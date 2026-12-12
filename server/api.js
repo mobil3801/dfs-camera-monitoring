@@ -4,10 +4,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
-import { FRAMES_DIR, DATA_DIR, ROOT, SEVERITIES } from './config.js';
+import { FRAMES_DIR, DATA_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands } from './brands.js';
 import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
+import { buildInstaller } from './installer.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
@@ -501,13 +502,16 @@ api.post('/notifications/test', async (req, res) => {
 api.get('/audit', (req, res) => res.json(db.audit.slice(0, 300)));
 
 // ---------- store PC setup ----------
-// The tunnel address is written by scripts/run-tunnel.ps1 on PCs installed with the setup script.
+// The tunnel address is written by scripts/run-tunnel.ps1 on PCs set up with the store PC installer.
 api.get('/setup', (req, res) => {
   let tunnelUrl = '';
   try { tunnelUrl = fs.readFileSync(path.join(DATA_DIR, 'tunnel-url.txt'), 'utf8').trim(); } catch { /* not installed by the script */ }
   res.json({ tunnelUrl });
 });
-api.get('/setup/script', (req, res) => res.download(path.join(ROOT, 'scripts', 'setup-windows.ps1'), 'dfs-setup.ps1'));
+api.get('/setup/installer', (req, res) => {
+  res.set({ 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="DFS-Camera-Setup.cmd"' });
+  res.send(buildInstaller());
+});
 api.get('/rules/active/:camId', (req, res) => { const cam = find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 
 // ---------- stored frames ----------

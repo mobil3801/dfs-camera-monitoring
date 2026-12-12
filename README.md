@@ -58,7 +58,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   failed ones restart with backoff. ffmpeg errors are translated into plain advice (wrong password, wrong
   path, unreachable host).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
-  the store PC setup script does this), the server starts it on a random 127.0.0.1 port with only its API
+  the store PC installer does this), the server starts it on a random 127.0.0.1 port with only its API
   enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded), and restarts
   it within 5 s when stream URLs change. A go2rtc left over from a hard-killed server is stopped on start
   (`data/go2rtc.pid`). `/live?cam=…&profile=…` checks the login and bridges the tile to go2rtc's MSE
@@ -140,21 +140,22 @@ npm start
 npm run tunnel
 ```
 
-### Store PC setup script
+### Store PC installer (one click)
 
 **Settings → Install on a store PC** (also linked from **DVR / NVR & Cameras**) downloads
-`scripts/setup-windows.ps1`. Run it on a Windows 10/11 PC on the DVR/NVR's network:
+`DFS-Camera-Setup.cmd`, built on request by `server/installer.js` from the running copy: a batch header, then
+`scripts/setup-windows.ps1`, then a base64 zip of the app code (`package*.json`, `README.md`, `server/`,
+`public/`, `scripts/`; never `data/`, `node_modules/` or `bin/`). On a Windows 10/11 PC on the DVR/NVR's network,
+double-click it and accept the administrator prompt (SmartScreen may ask for *More info → Run anyway*: the file
+is not code-signed). No GitHub account or typed commands are needed.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\dfs-setup.ps1"
-```
-
-It installs Node.js, Git, GitHub CLI and cloudflared with winget, downloads go2rtc (`scripts/get-go2rtc.ps1`), signs in to GitHub (the repository is
-private), clones or updates the app in `C:\dfs-camera-monitoring`, registers two logon tasks (*DFS Camera
-Monitoring* runs the server, logging to `data\app.log`; *DFS Camera Tunnel* runs `scripts/run-tunnel.ps1`),
-turns off sleep on AC power and opens the console. `run-tunnel.ps1` writes the current tunnel address to
-`data\tunnel-url.txt` (shown in that Settings page) and to *DFS camera link.txt* on the Desktop. Running the
-script again updates the app and restarts both tasks.
+The script installs Node.js and cloudflared with winget, stops a running copy, unpacks the app into
+`C:\dfs-camera-monitoring` (keeping `data\`), runs `npm install`, downloads go2rtc (`scripts/get-go2rtc.ps1`),
+registers two logon tasks (*DFS Camera Monitoring* runs the server, logging to `data\app.log`; *DFS Camera
+Tunnel* runs `scripts/run-tunnel.ps1`), turns off sleep on AC power, starts both, puts a *DFS Camera Monitoring*
+shortcut on the Desktop and opens the console. `run-tunnel.ps1` writes the current tunnel address to
+`data\tunnel-url.txt` (shown in that Settings page) and to *DFS camera link.txt* on the Desktop. Running a newer
+installer updates the app and restarts both tasks. Settings, password and cameras are per PC (in `data\`).
 
 ### Manual tunnel
 
@@ -169,6 +170,7 @@ password first.
 server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
+  installer.js      Builds the one-click store PC installer (DFS-Camera-Setup.cmd)
   api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs
   brands.js         DVR/NVR stream URL templates (single source of truth for URLs)
@@ -181,7 +183,7 @@ server/
   rules-catalog.js  Default alert rules
   db.js, config.js  JSON storage, defaults, paths
 scripts/
-  setup-windows.ps1 One-step install on a store PC (tools, app, logon tasks, tunnel)
+  setup-windows.ps1 Store PC setup, run by the one-click installer (tools, app, logon tasks, tunnel)
   run-tunnel.ps1    Cloudflare quick tunnel that records its public address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
 public/
