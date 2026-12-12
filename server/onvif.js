@@ -2,6 +2,7 @@
 // using WS-Security UsernameToken digest auth. Works with most cameras, DVRs and NVRs that enable ONVIF.
 import dgram from 'node:dgram';
 import crypto from 'node:crypto';
+import { urlHost, retargetUrl } from './brands.js';
 
 const tag = (xml, name) => { const m = new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([\\s\\S]*?)</(?:\\w+:)?${name}>`).exec(xml); return m ? m[1].trim() : ''; };
 const all = (xml, name) => [...xml.matchAll(new RegExp(`<(?:\\w+:)?${name}\\b([^>]*)>([\\s\\S]*?)</(?:\\w+:)?${name}>`, 'g'))].map(m => ({ attrs: m[1], body: m[2] }));
@@ -16,12 +17,14 @@ export function discover(timeoutMs = 3500) {
 <e:Header><w:MessageID>uuid:${crypto.randomUUID()}</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action e:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header>
 <e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>`);
     sock.on('message', (data, rinfo) => {
+      try { // a malformed reply from one device must not take the server down
       const xml = data.toString();
       const xaddrs = tag(xml, 'XAddrs').split(/\s+/).filter(Boolean);
       const scopes = decodeURIComponent(tag(xml, 'Scopes'));
       const pick = k => (new RegExp(`onvif://www.onvif.org/${k}/([^\\s]+)`).exec(scopes) || [])[1] || '';
       const x = xaddrs.find(a => a.includes(rinfo.address)) || xaddrs[0] || `http://${rinfo.address}/onvif/device_service`;
       found.set(rinfo.address, { address: rinfo.address, xaddr: x, name: pick('name').replace(/_/g, ' '), hardware: pick('hardware'), port: Number(new URL(x).port) || 80 });
+      } catch { /* skip this reply */ }
     });
     sock.on('error', () => { try { sock.close(); } catch { /* ignore */ } resolve([...found.values()]); });
     sock.bind(0, () => {
@@ -52,14 +55,9 @@ async function soap(url, body, user, pass) {
   return text;
 }
 
-const withAuth = (uri, user, pass) => {
-  if (!user) return uri;
-  try { const u = new URL(uri); u.username = encodeURIComponent(user); u.password = encodeURIComponent(pass || ''); return u.toString(); } catch { return uri; }
-};
-
 // Returns device info plus one entry per video source (channel), each with main/sub stream URIs.
-export async function probe({ host, port = 80, xaddr, username = '', password = '' }) {
-  const deviceUrl = xaddr || `http://${host}:${port}/onvif/device_service`;
+export async function probe({ host, port = 80, rtspPort, xaddr, username = '', password = '' }) {
+  const deviceUrl = xaddr || `http://${urlHost(host)}:${port}/onvif/device_service`;
   const info = await soap(deviceUrl, '<tds:GetDeviceInformation/>', username, password).catch(e => { throw e; });
   const caps = await soap(deviceUrl, '<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>', username, password);
   let mediaUrl = tag(tag(caps, 'Media'), 'XAddr') || deviceUrl.replace(/device_service.*/, 'Media');
@@ -73,9 +71,9 @@ export async function probe({ host, port = 80, xaddr, username = '', password = 
   }).filter(p => p.token);
   for (const p of profiles) {
     const x = await soap(mediaUrl, `<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup><trt:ProfileToken>${esc(p.token)}</trt:ProfileToken></trt:GetStreamUri>`, username, password).catch(() => '');
-    let uri = tag(tag(x, 'MediaUri'), 'Uri').replace(/&amp;/g, '&');
-    try { if (uri && host) { const u = new URL(uri); u.hostname = host; uri = u.toString(); } } catch { /* keep */ }
-    p.uri = withAuth(uri, username, password);
+    const uri = tag(tag(x, 'MediaUri'), 'Uri').replace(/&amp;/g, '&');
+    // Devices report their internal address; use the host (and forwarded RTSP port, if set) the user configured.
+    p.uri = uri && retargetUrl(uri, { host, rtspPort, username, password });
   }
   // Group by video source: biggest resolution = main, smallest = sub.
   const bySource = new Map();

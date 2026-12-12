@@ -58,9 +58,14 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
   Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
   (`{auth} {user} {pass} {host} {port} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
-  Recorder playback is available for the Hikvision and Dahua families.
+  Recorder playback is available for the Hikvision and Dahua families (times are sent in the recorder's local
+  time, so the server and recorder must share a time zone). The host field also accepts `host:port`, which
+  sets the RTSP port. Channel scans of Hikvision/ANNKE DVRs also look for IP cameras numbered after the
+  analog inputs (N+1…) or from 33, and list them when they have video.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
-  multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub).
+  multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
+  pointed at the configured host and, if set, a forwarded RTSP port; editing the recorder updates the login
+  and address of its imported cameras.
 - **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream, measures motion
   (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
   heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes, search tags

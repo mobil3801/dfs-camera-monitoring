@@ -32,16 +32,16 @@ function recordersTab(view) {
 
 function recForm(r = {}) {
   const brand = r.brand || 'hikvision', b = S.brands[brand] || {};
-  return `<form data-form="rec" data-id="${r.id || ''}" class="stack" id="recform">
+  return `<form data-form="rec" data-id="${r.id || ''}" data-brand="${brand}" class="stack" id="recform">
   <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}" placeholder="Store NVR"></label>
     <label class="f">Site<select name="siteId">${siteOpts(r.siteId)}</select></label>
     <label class="f">Device type<select name="kind">${[['nvr', 'NVR (IP cameras)'], ['dvr', 'DVR (analog / HD-TVI / AHD)'], ['ipcam', 'Single IP camera']].map(([v, l]) => `<option value="${v}" ${(r.kind || 'nvr') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
   <label class="f">Brand / protocol<select name="brand" data-chg="rec-brand">${Object.entries(S.brands).map(([k, x]) => `<option value="${k}" ${brand === k ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>${b.note ? `<small class="muted">${esc(b.note)}</small>` : ''}</label>
   <div class="formgrid"><label class="f">IP address or hostname<input name="host" required value="${esc(r.host || '')}" placeholder="192.168.1.64"></label>
-    ${brand === 'onvif' ? `<label class="f">ONVIF / HTTP port<input type="number" name="onvifPort" value="${r.onvifPort || b.onvifPort || 80}"></label>` : `<label class="f">RTSP port<input type="number" name="rtspPort" value="${r.rtspPort || b.rtspPort || 554}"></label>`}
+    ${brand === 'onvif' ? `<label class="f">ONVIF / HTTP port<input type="number" name="onvifPort" value="${r.onvifPort || b.onvifPort || 80}"></label><label class="f">RTSP port <small>only if port-forwarded</small><input type="number" name="rtspPort" value="${r.rtspPort || ''}" placeholder="as reported"></label>` : `<label class="f">RTSP port<input type="number" name="rtspPort" value="${r.rtspPort || b.rtspPort || 554}"></label>`}
     <label class="f">Channels<input type="number" name="channels" min="1" max="128" value="${r.channels || (r.kind === 'ipcam' ? 1 : 8)}"></label>
     <label class="f">RTSP transport<select name="transport">${['tcp', 'udp'].map(v => `<option ${r.transport === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
-  <div class="formgrid"><label class="f">Username<input name="username" value="${esc(r.username || 'admin')}" autocomplete="off"></label><label class="f">Password<input type="password" name="password" placeholder="${r.hasPassword ? 'Saved (leave blank to keep)' : ''}" autocomplete="new-password"></label></div>
+  <div class="formgrid"><label class="f">Username<input name="username" value="${esc(r.username || 'admin')}" autocomplete="off"></label><label class="f">Password<input type="password" name="password" value="${esc(r.password || '')}" placeholder="${r.hasPassword ? 'Saved (leave blank to keep)' : ''}" autocomplete="new-password"></label></div>
   ${brand === 'custom' ? `<label class="f">Main stream template<input name="mainTemplate" value="${esc(r.mainTemplate || b.main)}" class="mono"></label><label class="f">Sub stream template (optional)<input name="subTemplate" value="${esc(r.subTemplate || '')}" class="mono"></label><small class="muted">Placeholders: {auth} = user:pass@, {user} {pass} {host} {port} {ch} (1-based) {ch0} (0-based) {ch2} (01, 02…)</small>`
     : brand !== 'onvif' ? `<small class="muted mono" style="overflow-wrap:anywhere">Main: ${esc(b.main)}<br>Sub: ${esc(b.sub)}${b.playback ? '<br>Recorder playback supported' : ''}</small>` : ''}
   <div id="rectest"></div>
@@ -50,14 +50,22 @@ function recForm(r = {}) {
 const formBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); o.id = f.dataset.id || undefined; return o; };
 onAct('rec-new', () => modal('Add DVR / NVR', recForm({ siteId: S.site }), { wide: true }));
 onAct('rec-edit', t => { const r = S.recorders.find(x => x.id === t.dataset.id); modal('Edit ' + r.name, recForm(r), { wide: true }); });
-onChange('rec-brand', t => { const f = t.form, cur = { ...formBody(f), hasPassword: !!S.recorders.find(x => x.id === f.dataset.id)?.hasPassword }; const b = S.brands[t.value]; cur.rtspPort = b.rtspPort; cur.onvifPort = b.onvifPort; $('.modal .mbody').innerHTML = recForm(cur); });
+// Re-render the form for another brand, keeping what was typed (password, custom ports) and the last test result.
+function rerenderRec(f, brand) {
+  const cur = { ...formBody(f), brand, hasPassword: !!S.recorders.find(x => x.id === f.dataset.id)?.hasPassword };
+  const old = S.brands[f.dataset.brand] || {}, b = S.brands[brand];
+  for (const k of ['rtspPort', 'onvifPort']) if (!+cur[k] || +cur[k] === old[k]) cur[k] = b[k];
+  const result = $('#rectest')?.innerHTML || '';
+  $('.modal .mbody').innerHTML = recForm(cur); $('#rectest').innerHTML = result;
+}
+onChange('rec-brand', t => rerenderRec(t.form, t.value));
 async function testRec(t, autodetect) {
   const f = $('#recform'); const out = $('#rectest');
   out.innerHTML = `<div class="note info"><span class="spin"></span> ${autodetect ? 'Trying every known URL format on channel 1, this can take a minute…' : 'Connecting…'}</div>`;
   await busy(t, async () => {
     const r = await api('/recorders/test', { body: { ...formBody(f), autodetect } });
     out.innerHTML = `<div class="note ${r.ok ? 'info' : 'err'}"><div class="row" style="align-items:flex-start;gap:12px">${r.thumb ? `<img src="${r.thumb}" alt="Test frame" style="width:200px;border-radius:6px">` : ''}<div class="steps" style="flex:1">${r.steps.map(s => `<div class="${s.ok ? 'ok' : 'bad'}">${s.ok ? '✓' : '✗'} ${esc(s.msg)}</div>`).join('')}${r.ok ? `<b>Connected.</b>${r.stream ? ` ${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}${r.onvif ? `<div>${esc(r.onvif.manufacturer)} ${esc(r.onvif.model)} · ${r.onvif.channels.length} channels</div>` : ''}` : `<b>${esc(r.error || 'Failed')}</b>`}</div></div></div>`;
-    if (r.ok && r.brand && f.brand.value !== r.brand) { f.brand.value = r.brand; toast('Detected: ' + S.brands[r.brand].label); }
+    if (r.ok && r.brand && f.brand.value !== r.brand) { rerenderRec(f, r.brand); toast('Detected: ' + S.brands[r.brand].label); }
     if (r.ok && r.onvif) f.channels.value = r.onvif.channels.length;
   });
 }

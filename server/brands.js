@@ -54,7 +54,7 @@ export const BRANDS = {
     sub: 'rtsp://{auth}{host}:{port}/ch{ch2}/1'
   },
   onvif: {
-    label: 'Any ONVIF device (auto-resolve streams)', rtspPort: 554, httpPort: 80, onvifPort: 80, onvif: true
+    label: 'Any ONVIF device (auto-resolve streams)', rtspPort: 0, httpPort: 80, onvifPort: 80, onvif: true
   },
   custom: {
     label: 'Custom RTSP template', rtspPort: 554, httpPort: 80, onvifPort: 80, custom: true,
@@ -69,17 +69,21 @@ export const AUTODETECT_ORDER = ['hikvision', 'dahua', 'uniview', 'reolink', 'xm
 const pad2 = n => String(n).padStart(2, '0');
 function fmtTime(ms, kind) {
   const d = new Date(ms);
-  if (kind === 'hik') // Hikvision expects UTC "YYYYMMDDTHHMMSSZ"
-    return `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}Z`;
-  // Dahua expects device-local "YYYY_MM_DD_HH_MM_SS"; we assume the server and recorder share a time zone.
+  // Both read the time as device-local (Hikvision too, despite its "Z" suffix); we assume the server and
+  // recorder share a time zone. Hikvision: "YYYYMMDDTHHMMSSZ", Dahua: "YYYY_MM_DD_HH_MM_SS".
+  if (kind === 'hik')
+    return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}T${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}Z`;
   return `${d.getFullYear()}_${pad2(d.getMonth() + 1)}_${pad2(d.getDate())}_${pad2(d.getHours())}_${pad2(d.getMinutes())}_${pad2(d.getSeconds())}`;
 }
+
+// IPv6 literals need brackets inside URLs.
+export const urlHost = h => (String(h).includes(':') && !String(h).startsWith('[') ? `[${h}]` : String(h));
 
 export function fillTemplate(tpl, rec, ch, extra = {}) {
   const user = rec.username || '', pass = rec.password || '';
   const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : '';
   const vals = {
-    auth, user: encodeURIComponent(user), pass: encodeURIComponent(pass), host: rec.host,
+    auth, user: encodeURIComponent(user), pass: encodeURIComponent(pass), host: urlHost(rec.host),
     port: rec.rtspPort || 554, ch, ch0: ch - 1, ch2: pad2(ch), ...extra
   };
   return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vals ? String(vals[k]) : m));
@@ -98,8 +102,26 @@ export function recorderUrl(rec, ch, stream = 'main', playbackStartMs = 0) {
   return tpl ? fillTemplate(tpl, rec, ch) : null;
 }
 
-// Hide passwords in URLs before they reach logs or the browser.
-export const maskUrl = u => String(u || '').replace(/\/\/([^:@/]+):([^@/]*)@/, '//$1:***@').replace(/password=[^&]*/i, 'password=***');
+// Hide passwords in URLs before they reach logs or the browser, and put them back when a masked URL returns.
+const URL_PW = /\/\/([^:@/]+):([^@/]*)@/, QS_PW = /password=([^&]*)/i;
+export const maskUrl = u => String(u || '').replace(URL_PW, '//$1:***@').replace(QS_PW, 'password=***');
+export const unmaskUrl = (incoming, old) => {
+  if (!incoming || !String(incoming).includes('***') || !old) return incoming;
+  const pw = URL_PW.exec(old)?.[2] ?? QS_PW.exec(old)?.[1] ?? '';
+  return String(incoming).replace(':***@', `:${pw}@`).replace(/password=\*\*\*/i, `password=${pw}`);
+};
+
+// Point a device-reported stream URI (ONVIF) at the address, RTSP port and login the user configured.
+export function retargetUrl(uri, { host, rtspPort, username, password }) {
+  try {
+    const u = new URL(uri);
+    if (host) u.hostname = urlHost(host);
+    if (rtspPort) u.port = String(rtspPort);
+    u.username = username ? encodeURIComponent(username) : '';
+    u.password = username ? encodeURIComponent(password || '') : '';
+    return u.toString();
+  } catch { return uri; }
+}
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,

@@ -53,8 +53,9 @@ const outputArgs = (fps, width, q) =>
 // Translate ffmpeg's stderr into something a person can act on.
 export function explainError(stderr) {
   const s = String(stderr || '');
-  if (/401|Unauthorized/i.test(s)) return 'Login failed: check the username and password (401 Unauthorized).';
-  if (/404|Not Found/i.test(s)) return 'Stream path not found (404): wrong brand template, channel number or URL path.';
+  // Match RTSP status text only: ffmpeg also prints the URL, and paths like /Streaming/Channels/401 contain the digits.
+  if (/\b401 Unauthorized|Server returned 401|authorization failed/i.test(s)) return 'Login failed: check the username and password (401 Unauthorized).';
+  if (/\b404 Not Found|Server returned 404/i.test(s)) return 'Stream path not found (404): wrong brand template, channel number or URL path.';
   if (/Connection refused/i.test(s)) return 'Connection refused: wrong IP or port, or RTSP is disabled on the device.';
   if (/timed out|Operation timed out|timeout/i.test(s)) return 'Timed out: the device is unreachable from this server (IP, port, firewall, VPN).';
   if (/No route to host|Network is unreachable|getaddrinfo|resolve/i.test(s)) return 'Network unreachable: check the host/IP.';

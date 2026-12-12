@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
 import { FRAMES_DIR, SEVERITIES } from './config.js';
-import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, publicBrands } from './brands.js';
+import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands } from './brands.js';
 import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
@@ -22,11 +22,6 @@ const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const find = (list, id) => list.find(x => x.id === id);
 const keepSecret = (incoming, old) => (incoming === undefined || incoming === '' || incoming === '********' ? old : incoming);
 // A masked URL coming back from the browser keeps the stored password.
-const unmaskUrl = (incoming, old) => {
-  if (!incoming || !String(incoming).includes('***') || !old) return incoming;
-  const pw = /\/\/[^:@/]+:([^@/]*)@/.exec(old)?.[1] ?? /password=([^&]*)/i.exec(old)?.[1] ?? '';
-  return String(incoming).replace(':***@', `:${pw}@`).replace(/password=\*\*\*/i, `password=${pw}`);
-};
 
 // ---------- public views ----------
 const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined });
@@ -78,8 +73,11 @@ function normRecorder(body, old = {}) {
   const r = { ...old, ...pick(body, REC_FIELDS) };
   r.password = keepSecret(body.password, old.password) || '';
   r.channels = Math.max(1, Math.min(128, Number(r.channels) || 1));
+  r.host = String(r.host || '').trim().replace(/^\w+:\/\//, '').replace(/\/.*$/, '').replace(/^.*@/, '');
+  // "host:port" or "[v6]:port" typed in the host field: the port goes to the field it belongs to.
+  const hp = /^\[([^\]]+)\](?::(\d+))?$/.exec(r.host) || /^([^:]+):(\d+)$/.exec(r.host);
+  if (hp) { r.host = hp[1]; if (hp[2]) r[r.brand === 'onvif' ? 'onvifPort' : 'rtspPort'] = hp[2]; }
   for (const k of ['rtspPort', 'httpPort', 'onvifPort']) r[k] = Number(r[k]) || BRANDS[r.brand]?.[k] || undefined;
-  r.host = String(r.host || '').trim().replace(/^\w+:\/\//, '').replace(/\/.*$/, '');
   return r;
 }
 api.get('/recorders', (req, res) => res.json(db.recorders.map(pubRecorder)));
@@ -91,7 +89,13 @@ api.post('/recorders', (req, res) => {
 });
 api.put('/recorders/:id', (req, res) => {
   const i = db.recorders.findIndex(r => r.id === req.params.id); if (i < 0) return bad(res, 'Not found', 404);
-  db.recorders[i] = normRecorder(req.body, db.recorders[i]); saveDb();
+  const rec = db.recorders[i] = normRecorder(req.body, db.recorders[i]);
+  // ONVIF-imported cameras hold full stream URIs: point them at the new host, port and login.
+  if (rec.brand === 'onvif') {
+    rec.onvifChannels?.forEach(c => { c.main = retargetUrl(c.main, rec); c.sub = retargetUrl(c.sub, rec); });
+    db.cameras.filter(c => c.recorderId === rec.id && c.sourceType === 'rtsp').forEach(c => { c.url = retargetUrl(c.url, rec); if (c.subUrl) c.subUrl = retargetUrl(c.subUrl, rec); });
+  }
+  saveDb();
   db.cameras.filter(c => c.recorderId === req.params.id).forEach(c => restartCamera(c.id));
   audit(`Recorder updated: ${db.recorders[i].name}`); res.json(pubRecorder(db.recorders[i]));
 });
@@ -121,7 +125,7 @@ api.post('/recorders/test', async (req, res) => {
   const out = { host: rec.host, steps: [] };
   if (rec.brand === 'onvif') {
     try {
-      const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, username: rec.username, password: rec.password });
+      const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
       out.steps.push({ ok: true, msg: `ONVIF: ${info.manufacturer} ${info.model}, ${info.channels.length} channels` });
       out.onvif = { ...info, channels: info.channels.map(c => ({ channel: c.channel, name: c.name, main: { width: c.main.width, height: c.main.height, codec: c.main.codec }, sub: { width: c.sub.width, height: c.sub.height } })) };
       if (info.channels[0]) {
@@ -159,7 +163,7 @@ api.post('/recorders/:id/scan', async (req, res) => {
   const imported = new Set(db.cameras.filter(c => c.recorderId === rec.id).map(c => Number(c.channel)));
   if (rec.brand === 'onvif') {
     try {
-      const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, username: rec.username, password: rec.password });
+      const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
       rec.onvifChannels = info.channels.map(c => ({ channel: c.channel, name: c.name, main: c.main.uri, sub: c.sub.uri }));
       rec.channels = info.channels.length; saveDb();
       const results = await mapLimit(info.channels, 4, async c => {
@@ -170,13 +174,18 @@ api.post('/recorders/:id/scan', async (req, res) => {
     } catch (e) { return bad(res, e.message); }
   }
   const list = Array.from({ length: rec.channels }, (_, i) => i + 1);
-  const results = await mapLimit(list, 4, async ch => {
+  // Hikvision/ANNKE hybrid DVRs and older NVRs number IP cameras after the analog inputs (D1 = N+1) or from 33.
+  // Those extra channels are probed too and listed only when they have video.
+  const extra = rec.brand === 'hikvision' && rec.kind === 'dvr'
+    ? [...new Set([...Array.from({ length: 8 }, (_, i) => rec.channels + 1 + i), ...Array.from({ length: 8 }, (_, i) => 33 + i)])].filter(ch => ch > rec.channels)
+    : [];
+  const results = await mapLimit([...list, ...extra], 4, async ch => {
     try {
       const { jpeg, info } = await grabOnce({ type: 'rtsp', url: recorderUrl(rec, ch, 'sub') || recorderUrl(rec, ch, 'main'), transport: rec.transport }, { width: 320, timeoutMs: 10000 });
       return { channel: ch, ok: true, thumb: thumb(jpeg), stream: info, imported: imported.has(ch) };
     } catch (e) { return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) }; }
   });
-  res.json({ channels: results });
+  res.json({ channels: results.filter(r => r.ok || r.channel <= rec.channels) });
 });
 
 // Create cameras from recorder channels.
