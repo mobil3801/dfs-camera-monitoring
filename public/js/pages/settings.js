@@ -1,5 +1,5 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, security, appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite } from '../core.js';
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, copyText } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
@@ -84,21 +84,70 @@ onForm('set-ai', async fd => {
 });
 
 // ---------- install on a store PC ----------
+// The one-line command downloads from this page's own address (works on any PC that can open this page).
 async function install(el) {
-  const { tunnelUrl } = await api('/setup');
+  const { tunnel, command, minutes } = await api('/setup?origin=' + encodeURIComponent(location.origin));
+  const localOnly = /^http:\/\/(localhost|127\.)/.test(location.origin);
   el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('download', 'sm')} Set up a Windows PC at the store</h3></div>
     <p class="muted" style="margin:0">Run the app on a Windows 10/11 PC on the same network as the DVR/NVR, so it reaches the recorder directly (no port forwarding). The installer contains this app and sets up everything: Node.js, Cloudflare Tunnel and go2rtc (smooth live video), the app and a tunnel that start now and at every logon, and a PC that stays awake. Running a newer installer updates the app and keeps its settings.</p>
     <ol class="stack" style="margin:0;padding-left:20px">
-      <li>On the store PC, open this page (through the tunnel address) and download the installer.<div class="row" style="margin-top:6px"><a class="btn primary" href="/api/setup/installer" download="DFS-Camera-Setup.cmd">${ic('download', 'sm')} Download installer</a></div></li>
-      <li>Double-click <b>DFS-Camera-Setup.cmd</b> in Downloads and answer <b>Yes</b> to the administrator prompt. If Windows shows "Windows protected your PC", click <b>More info</b> → <b>Run anyway</b>. Setup takes about 5 minutes.</li>
+      <li>On the store PC, open this page (through the tunnel address) and use one of these:
+        <div class="stack" style="margin-top:8px;gap:10px">
+          <div><div class="row"><a class="btn primary" href="/api/setup/installer" download="DFS-Camera-Setup.cmd">${ic('download', 'sm')} Download &amp; run</a></div>
+            <div class="muted" style="margin-top:4px">Then open <b>DFS-Camera-Setup.cmd</b> from the browser's downloads. If Windows shows "Windows protected your PC", click <b>More info</b> → <b>Run anyway</b>.</div></div>
+          <div><b>Or paste one command</b> into PowerShell (Start menu → type <i>PowerShell</i> → Enter):
+            <div class="row" style="margin-top:6px;align-items:stretch"><code id="installcmd" class="mono" style="flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);overflow-wrap:anywhere;user-select:all">${esc(command)}</code><button class="btn" data-act="copy-install">Copy</button></div>
+            <div class="muted" style="margin-top:4px">It downloads the installer from this app, checks it, and runs it. The command works for ${minutes} minutes; reopen this page for a new one.${localOnly ? ' This page is open on <span class="mono">localhost</span>, so the command only works on this PC: open the page through the tunnel address to get one for another PC.' : ''}</div></div>
+        </div></li>
+      <li>Answer <b>Yes</b> to the administrator prompt. The setup window shows each step (about 5 minutes) and, if something fails, what to do and where the log is.</li>
       <li>When it finishes, the console opens at <span class="mono">http://localhost:8080</span> (shortcut on the Desktop). Set a password in Settings → Security, add the OpenRouter key, then add the DVR/NVR by its local IP (for example 192.168.0.110, port 554).</li>
     </ol>
-    <div class="note info">The remote address is a free Cloudflare quick tunnel: it changes when the store PC restarts. The current one is saved on that PC's Desktop as <b>DFS camera link.txt</b> and shown here.</div>
     <div class="note${S.relay?.ready ? ' info' : ''}">${S.relay?.ready ? '<b>Smooth live video is on</b> on this PC (go2rtc): RTSP cameras play their own H.264/H.265 stream in the browser, which uses far less upload than JPEG frames.'
       : S.relay?.installed ? `<b>go2rtc is installed but not running</b> on this PC: ${esc(S.relay.error || 'starting')}. Live view uses JPEG frames until it runs.`
       : '<b>Smooth live video is off</b> on this PC: go2rtc is not installed, so live view sends JPEG frames (more upload). Run <span class="mono">npm run get-go2rtc</span> in the app folder and restart the app, or run the installer again.'}</div>
-    ${tunnelUrl ? `<div class="kv"><b>This PC's tunnel address</b> <a href="${esc(tunnelUrl)}" target="_blank" rel="noopener" class="mono">${esc(tunnelUrl)}</a></div>` : ''}</section>`;
+</section>
+    ${tunnelCard(tunnel, localOnly)}`;
 }
+
+// ---------- remote address (Cloudflare tunnel, server/tunnel.js) ----------
+function tunnelCard(t, localOnly) {
+  const named = t.mode === 'named';
+  return `<section class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('site', 'sm')} Remote address</h3></div>
+    ${t.url ? `<div class="kv"><b>This PC's address from anywhere</b> <a href="${esc(t.url)}" target="_blank" rel="noopener" class="mono">${esc(t.url)}</a></div>` : ''}
+    <p class="muted" style="margin:0">${named
+      ? `Permanent address <b class="mono">https://${esc(t.hostname)}</b> (Cloudflare tunnel ${esc(t.tunnelId || '')}). It stays the same when the PC restarts.`
+      : 'Now a free temporary address (Cloudflare quick tunnel): it changes every time the store PC restarts and is saved on its Desktop as <b>DFS camera link.txt</b>. For an address that never changes, connect a named tunnel on a domain in your free Cloudflare account:'}</p>
+    ${t.error ? `<div class="note err">${esc(t.error)}</div>` : ''}
+    ${t.runner ? '' : '<div class="note">This PC does not run the <b>DFS Camera Tunnel</b> task (only PCs set up with the installer do), so a saved address is used once the installer has run here.</div>'}
+    ${named ? '' : `<ol class="stack" style="margin:0;padding-left:20px">
+      <li>In the Cloudflare dashboard, add your domain if it is not there yet, then open <b>Zero Trust → Networks → Tunnels</b> and create a tunnel of type <b>Cloudflared</b> (any name).</li>
+      <li>On the "Install and run a connector" step, copy the long token (the text after <span class="mono">--token</span> or <span class="mono">service install</span>). You do not need to run that command: this PC's tunnel task runs it.</li>
+      <li>Add a <b>public hostname</b>, for example <span class="mono">cameras</span> on your domain, with service <b>HTTP</b> and URL <span class="mono">localhost:8080</span>. Paste the token and that hostname below.</li>
+    </ol>`}
+    <form class="stack" data-form="tunnel-save">
+      <div class="formgrid"><label class="f">Public hostname<input name="hostname" value="${esc(t.hostname)}" placeholder="cameras.example.com" required class="mono" autocomplete="off"></label>
+      <label class="f">Tunnel token<input type="password" name="token" ${named ? 'placeholder="Saved. Leave empty to keep it"' : 'placeholder="eyJhIjoi…" required'} autocomplete="off" class="mono"><small>Stored on this PC only (data/tunnel.json); never shown again or put in the installer.</small></label></div>
+      ${localOnly ? '' : '<div class="note">You are connected through the tunnel: saving restarts it, so this page loses the connection for a moment. Open the new address after about a minute.</div>'}
+      <div class="row"><button class="btn primary">${named ? 'Save changes' : 'Use permanent address'}</button>
+        ${named ? '<button type="button" class="btn" data-act="tunnel-check">Check address</button><button type="button" class="btn ghost" data-act="tunnel-remove">Use a temporary address instead</button>' : ''}</div>
+      <div id="tunnelcheck"></div>
+    </form></section>`;
+}
+const tunnelSaved = (t, what) => {
+  toast(t.restarted ? `${what} The tunnel restarts now; the address works in about a minute.` : `${what} It is used once the installer's tunnel task runs on this PC.`);
+  install($('#sec'));
+};
+onForm('tunnel-save', async fd => tunnelSaved(await api('/setup/tunnel', { method: 'PUT', body: { hostname: fd.get('hostname'), token: fd.get('token') } }), 'Permanent address saved.'));
+onAct('tunnel-check', async t => busy(t, async () => {
+  const r = await api('/setup/tunnel/check', { body: {} });
+  $('#tunnelcheck').innerHTML = `<div class="note ${r.ok ? 'info' : 'err'}">${esc(r.message)}</div>`;
+}));
+onAct('tunnel-remove', async () => {
+  if (!confirm('Remove the permanent address? The PC goes back to a temporary address that changes on every restart. The saved token is deleted from this PC.')) return;
+  tunnelSaved(await api('/setup/tunnel', { method: 'DELETE' }), 'Back to a temporary address.');
+});
+
+onAct('copy-install', t => copyText(t, $('#installcmd').textContent));
 
 // ---------- notifications ----------
 function notifications(el) {

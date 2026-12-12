@@ -151,8 +151,21 @@ npm run tunnel
 `DFS-Camera-Setup.cmd`, built on request by `server/installer.js` from the running copy: a batch header, then
 `scripts/setup-windows.ps1`, then a base64 zip of the app code (`package*.json`, `README.md`, `server/`,
 `public/`, `scripts/`; never `data/`, `node_modules/` or `bin/`). On a Windows 10/11 PC on the DVR/NVR's network,
-double-click it and accept the administrator prompt (SmartScreen may ask for *More info → Run anyway*: the file
-is not code-signed). No GitHub account or typed commands are needed.
+use **Download & run** and open the file, or paste the page's one-line command into PowerShell, then accept the
+administrator prompt (SmartScreen may ask for *More info → Run anyway* for the downloaded file: it is not
+code-signed). No GitHub account is needed.
+
+The one-line command is `irm '<page address>/api/setup/install.ps1?t=<token>' | iex`. `GET /api/setup?origin=…`
+(signed-in only) makes it for the address the page is open on. The token is HMAC-signed with a key that exists
+only in the running process (a restart voids it), names that address and expires after 30 minutes; with it, and
+only for `/api/setup/install.ps1` and `/api/setup/installer`, no browser login is needed. `install.ps1` is served
+from `scripts/install.ps1` with the address, token and the installer's SHA-256 filled in (the zip uses file times,
+so the same files give the same bytes). It downloads the installer to `%TEMP%`, checks the checksum, runs it as
+administrator and reports in plain words an expired command, a failed download, a damaged file, a declined
+administrator prompt or a failed setup. It never closes the PowerShell window. Each start is in the audit log.
+
+The setup window numbers its steps (`[3/7] Installing app packages`, with a progress bar) and logs everything to
+`%TEMP%\dfs-setup.log`. On any failure it says what to do and where the log is, and exits with code 1.
 
 The script installs Node.js and cloudflared with winget, stops a running copy, unpacks the app into
 `C:\dfs-camera-monitoring` (keeping `data\`), runs `npm install`, downloads go2rtc (`scripts/get-go2rtc.ps1`),
@@ -162,12 +175,33 @@ shortcut on the Desktop and opens the console. `run-tunnel.ps1` writes the curre
 `data\tunnel-url.txt` (shown in that Settings page) and to *DFS camera link.txt* on the Desktop. Running a newer
 installer updates the app and restarts both tasks. Settings, password and cameras are per PC (in `data\`).
 
+### Permanent address (named tunnel)
+
+A quick tunnel's `trycloudflare.com` address changes on every restart. For a fixed address, use a domain in a
+free Cloudflare account: in **Zero Trust → Networks → Tunnels** create a *Cloudflared* tunnel, copy its token from
+the "Install and run a connector" step (no need to run that command), and add a public hostname (for example
+`cameras.example.com`) with service `HTTP` → `localhost:8080`. Then, on the store PC's console, paste the token and
+hostname in **Settings → Install on a store PC → Remote address**.
+
+- `server/tunnel.js` saves them in `data\tunnel.json` only: the token is write-only (no API response or page
+  shows it), and `data\` never goes into the installer. Saving or removing stops cloudflared (PID in
+  `data\cloudflared.pid`), so the change applies within seconds; the audit log records it. The loop's own PID is
+  in `data\tunnel-runner.pid`, which tells the page whether this PC runs the tunnel task.
+- `run-tunnel.ps1` loops: each round reads `data\tunnel.json`. With a token it runs `cloudflared tunnel run`
+  with the token in the `TUNNEL_TOKEN` environment variable (not in the visible command line) and, once
+  connected, records `https://<hostname>`. If that tunnel stops before connecting (wrong or deleted token), the
+  reason goes to `data\tunnel-error.txt` (shown on the page) and a quick tunnel runs instead, so remote access
+  is not lost. Without a token it runs a quick tunnel as before.
+- **Check address** fetches `https://<hostname>/api/setup/whoami`, which answers with a random id of the running
+  process, so it confirms the hostname reaches this very app (not another service or port).
+- A PC not set up by the installer has no tunnel task: the page says so, and a saved address applies once the
+  installer has run there. **Use a temporary address instead** deletes the token and goes back to a quick tunnel.
+
 ### Manual tunnel
 
 `npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
-tunnel restarts. For a permanent address, create a named tunnel in a free Cloudflare account with your own
-domain (`cloudflared tunnel login`, `cloudflared tunnel create`, `cloudflared tunnel route dns`). Set a login
-password first.
+tunnel restarts. For a permanent address on a PC without the installer, run a named tunnel yourself (create it
+as above, then `cloudflared tunnel run --token <token>`). Set a login password first.
 
 ## Project layout
 
@@ -175,7 +209,7 @@ password first.
 server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
-  installer.js      Builds the one-click store PC installer (DFS-Camera-Setup.cmd)
+  installer.js      Builds the one-click store PC installer (DFS-Camera-Setup.cmd), one-line install tokens
   api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs
   brands.js         DVR/NVR stream URL templates (single source of truth for URLs)
@@ -186,11 +220,13 @@ server/
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional password login
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
+  tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
   rules-catalog.js  Default alert rules
   db.js, config.js  JSON storage, defaults, paths
 scripts/
   setup-windows.ps1 Store PC setup, run by the one-click installer (tools, app, logon tasks, tunnel)
-  run-tunnel.ps1    Cloudflare quick tunnel that records its public address
+  install.ps1       One-line install bootstrap, served by the app (download, checksum, run as administrator)
+  run-tunnel.ps1    Cloudflare tunnel loop (named if data/tunnel.json is set, else quick); records the address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
 public/
   index.html, css/app.css

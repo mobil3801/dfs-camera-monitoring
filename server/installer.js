@@ -1,6 +1,9 @@
 // One-click Windows installer for a store PC: DFS-Camera-Setup.cmd = a batch header that asks for administrator
 // rights once and runs scripts/setup-windows.ps1, plus a base64 zip of this app's code (no data, no secrets) in a
 // PowerShell comment block that the script unpacks. Built from the running copy, so it installs this exact version.
+// The one-line install (irm '<url>/api/setup/install.ps1?t=…' | iex) serves scripts/install.ps1 with this app's
+// address, a signed download token and the installer's SHA-256 filled in; it downloads, checks and runs the .cmd.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -18,14 +21,14 @@ function listFiles(rel) {
   return fs.readdirSync(abs).flatMap(n => listFiles(path.join(rel, n)));
 }
 
-// Minimal zip writer (deflate), enough for PowerShell's Expand-Archive.
+// Minimal zip writer (deflate), enough for .NET's ZipFile, which setup-windows.ps1 uses to unpack it.
+// Entry times come from the files, so the same files always give the same bytes (and the same SHA-256).
 function zip(entries) {
-  const d = new Date();
-  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
-  const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   const locals = [], centrals = [];
   let offset = 0;
-  for (const { name, data } of entries) {
+  for (const { name, data, mtime: d } of entries) {
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
     const nameBuf = Buffer.from(name), comp = zlib.deflateRawSync(data), crc = crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6); local.writeUInt16LE(8, 8);
@@ -46,12 +49,15 @@ function zip(entries) {
 }
 
 export function buildInstaller() {
-  const files = APP_FILES.flatMap(listFiles).map(f => ({ name: f.split(path.sep).join('/'), data: fs.readFileSync(path.join(ROOT, f)) }));
+  const files = APP_FILES.flatMap(listFiles).sort().map(f => {
+    const abs = path.join(ROOT, f);
+    return { name: f.split(path.sep).join('/'), data: fs.readFileSync(abs), mtime: fs.statSync(abs).mtime };
+  });
   const b64 = zip(files).toString('base64').replace(/.{1,100}/g, '$&\r\n');
   const setup = fs.readFileSync(path.join(ROOT, 'scripts', 'setup-windows.ps1'), 'utf8').replace(/\r?\n/g, '\r\n');
   // The batch part stops at "exit /b"; the PowerShell part starts at the SETUP-START marker (spelled in two pieces
   // in the command so the command itself does not match).
-  return [
+  return Buffer.from([
     '@echo off',
     'title DFS Camera Monitoring setup',
     'rem One-click installer for DFS Camera Monitoring. Asks for administrator rights once, then sets everything up.',
@@ -63,5 +69,38 @@ export function buildInstaller() {
     '<#APP-ZIP',
     b64 + '#>',
     ''
-  ].join('\r\n');
+  ].join('\r\n'));
+}
+
+// ---------- one-line install ----------
+// A token lets one PowerShell command fetch the installer without a browser login. It is signed with a key that
+// lives only in this process (a restart voids every token), names the address it was made for, and expires.
+const KEY = crypto.randomBytes(32);
+export const TOKEN_MINUTES = 30;
+const sign = body => crypto.createHmac('sha256', KEY).update(body).digest('base64url');
+// http(s)://host[:port] only: the address is written into a PowerShell string, so nothing else may get through.
+export const validOrigin = o => /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(String(o || ''));
+
+export function installToken(origin) {
+  const body = Buffer.from(JSON.stringify({ o: origin, e: Date.now() + TOKEN_MINUTES * 60e3 })).toString('base64url');
+  return `${body}.${sign(body)}`;
+}
+// The token's address, or null when the token is missing, altered or expired.
+export function tokenOrigin(token) {
+  const [body, sig] = String(token || '').split('.');
+  if (!body || !sig) return null;
+  const want = Buffer.from(sign(body)), got = Buffer.from(sig);
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+  try {
+    const { o, e } = JSON.parse(Buffer.from(body, 'base64url').toString());
+    return e > Date.now() && validOrigin(o) ? o : null;
+  } catch { return null; }
+}
+
+export const installCommand = (origin, token) => `irm '${origin}/api/setup/install.ps1?t=${token}' | iex`;
+
+export function buildBootstrap(origin, token) {
+  const sha = crypto.createHash('sha256').update(buildInstaller()).digest('hex').toUpperCase();
+  return fs.readFileSync(path.join(ROOT, 'scripts', 'install.ps1'), 'utf8')
+    .replace('__ORIGIN__', origin).replace('__TOKEN__', token).replace('__SHA256__', sha);
 }

@@ -4,11 +4,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
-import { FRAMES_DIR, DATA_DIR, SEVERITIES } from './config.js';
+import { FRAMES_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands } from './brands.js';
 import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
-import { buildInstaller } from './installer.js';
+import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
+import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress, INSTANCE_ID } from './tunnel.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
@@ -44,6 +45,23 @@ function pubSettings() {
 api.get('/session', (req, res) => res.json({ authEnabled: authEnabled(), authed: isAuthed(req), remoteLocked: !authEnabled() && !isLocal(req) }));
 api.post('/login', login);
 api.post('/logout', logout);
+
+// ---------- store PC setup: downloads ----------
+// Answers with this process's random id, so checkAddress (tunnel.js) can tell a permanent address reaches this app.
+api.get('/setup/whoami', (req, res) => res.set('Cache-Control', 'no-store').json({ id: INSTANCE_ID }));
+// A signed-in browser, or a one-line install token from GET /setup (server/installer.js), may fetch these.
+const sendInstaller = (req, res) => {
+  res.set({ 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="DFS-Camera-Setup.cmd"', 'Cache-Control': 'no-store' });
+  res.send(buildInstaller());
+};
+api.get('/setup/installer', (req, res, next) => (isAuthed(req) || tokenOrigin(req.query.t) ? sendInstaller(req, res) : next()));
+api.get('/setup/install.ps1', (req, res) => {
+  const origin = tokenOrigin(req.query.t);
+  // A one-line message script with status 200: irm turns any error status into a red stack dump that hides the reason.
+  if (!origin) return res.type('text/plain').send(`Write-Host 'This install command has expired or is not valid. Copy a new one from Settings > Install on a store PC.' -ForegroundColor Red`);
+  audit('One-line install started from ' + origin);
+  res.set('Cache-Control', 'no-store').type('text/plain').send(buildBootstrap(origin, req.query.t));
+});
 
 api.use(requireAuth);
 api.get('/events', sseHandler);
@@ -503,15 +521,20 @@ api.get('/audit', (req, res) => res.json(db.audit.slice(0, 300)));
 
 // ---------- store PC setup ----------
 // The tunnel address is written by scripts/run-tunnel.ps1 on PCs set up with the store PC installer.
+// ?origin= is the address the one-line command should download from (the browser's own, or the tunnel's).
 api.get('/setup', (req, res) => {
-  let tunnelUrl = '';
-  try { tunnelUrl = fs.readFileSync(path.join(DATA_DIR, 'tunnel-url.txt'), 'utf8').trim(); } catch { /* not installed by the script */ }
-  res.json({ tunnelUrl });
+  const origin = String(req.query.origin || '').replace(/\/+$/, '');
+  if (!validOrigin(origin)) return bad(res, 'A web address like https://example.com is required');
+  res.json({ tunnel: tunnelStatus(), origin, command: installCommand(origin, installToken(origin)), minutes: TOKEN_MINUTES });
 });
-api.get('/setup/installer', (req, res) => {
-  res.set({ 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="DFS-Camera-Setup.cmd"' });
-  res.send(buildInstaller());
+// Permanent address (named Cloudflare tunnel). The token is write-only: responses never include it.
+api.put('/setup/tunnel', (req, res) => {
+  let out;
+  try { out = saveNamedTunnel(req.body || {}); } catch (e) { return bad(res, e.message); }
+  audit(`Permanent address set: https://${out.hostname}`); res.json(out);
 });
+api.delete('/setup/tunnel', (req, res) => { const out = removeNamedTunnel(); audit('Permanent address removed (back to a temporary address)'); res.json(out); });
+api.post('/setup/tunnel/check', async (req, res) => res.json(await checkAddress()));
 api.get('/rules/active/:camId', (req, res) => { const cam = find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 
 // ---------- stored frames ----------

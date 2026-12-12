@@ -1,6 +1,7 @@
 # DFS Camera Monitoring: one-click setup for a Windows 10/11 PC on the same network as the DVR/NVR.
 # Not run directly: the server (server/installer.js) wraps this script and a zip of the app into
-# DFS-Camera-Setup.cmd (Settings > Install on a store PC). Double-clicking that file runs this script, which
+# DFS-Camera-Setup.cmd (Settings > Install on a store PC). Double-clicking that file, or the one-line command
+# (scripts/install.ps1), runs this script, which
 # installs Node.js and Cloudflare Tunnel, unpacks the app, installs go2rtc, starts the app and the tunnel now
 # and at every logon, and stops the PC from sleeping. Running a newer installer updates the app and keeps data\.
 param(
@@ -9,9 +10,26 @@ param(
   [int]$Port = 8080
 )
 $ErrorActionPreference = 'Continue' # native tools (winget, npm) write progress to stderr; failures are checked explicitly
-function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
+$Log = Join-Path $env:TEMP 'dfs-setup.log'
+Start-Transcript -Path $Log -Force | Out-Null
+$script:step = 0
+$Steps = 7
+function Step($m) {
+  $script:step++
+  Write-Host "`n[$script:step/$Steps] $m" -ForegroundColor Cyan
+  Write-Progress -Activity 'DFS Camera Monitoring setup' -Status "Step $script:step of ${Steps}: $m" -PercentComplete (($script:step - 1) * 100 / $Steps)
+}
 function Have($c) { [bool](Get-Command $c -ErrorAction SilentlyContinue) }
-function Stop-Setup($m) { Write-Host "`n$m" -ForegroundColor Red; Read-Host 'Press Enter to close'; exit 1 }
+function Stop-Setup($m) {
+  Write-Progress -Activity 'DFS Camera Monitoring setup' -Completed
+  Write-Host "`nSetup stopped: $m" -ForegroundColor Red
+  Write-Host "Full log: $Log" -ForegroundColor Yellow
+  Stop-Transcript | Out-Null
+  Read-Host 'Press Enter to close'
+  exit 1
+}
+# Any error that would end the script still gets the plain message, the log and a non-zero exit code.
+trap { Stop-Setup "unexpected error: $($_.Exception.Message)" }
 function Update-PathVar { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';C:\Program Files (x86)\cloudflared' }
 function Install-Tool($cmd, $id, $name) {
   if (Have $cmd) { Write-Host "$name is already installed."; return }
@@ -41,17 +59,27 @@ if (-not $m.Success) { Stop-Setup 'The installer is incomplete. Download it agai
 $zip = Join-Path $env:TEMP 'dfs-camera-app.zip'
 [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', '')))
 New-Item -ItemType Directory -Force $Dir | Out-Null
-Expand-Archive $zip $Dir -Force
+# .NET extraction (overwrites, for updates): Expand-Archive fails when PowerShell 7's Archive module is loaded.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+  foreach ($e in $archive.Entries) {
+    $dest = Join-Path $Dir $e.FullName
+    New-Item -ItemType Directory -Force (Split-Path $dest -Parent) | Out-Null
+    if ($e.Name) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true) }
+  }
+} finally { $archive.Dispose() }
 Remove-Item $zip -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $Dir 'data') | Out-Null
 
 Step 'Installing app packages'
 Push-Location $Dir
 npm install --no-fund --no-audit
+$npmOk = $LASTEXITCODE -eq 0
 $ffmpeg = node -p "require('ffmpeg-static')"
 if (-not (Test-Path $ffmpeg)) { npm install-scripts approve ffmpeg-static; npm rebuild ffmpeg-static }
 Pop-Location
-if (-not (Test-Path (Join-Path $Dir 'node_modules\express'))) { Stop-Setup 'App packages did not install. Check the internet connection, then run the installer again.' }
+if (-not $npmOk -or -not (Test-Path (Join-Path $Dir 'node_modules\express'))) { Stop-Setup 'App packages did not install. Check the internet connection, then run the installer again.' }
 
 Step 'Installing go2rtc (smooth live video)'
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir 'scripts\get-go2rtc.ps1')
@@ -83,10 +111,13 @@ for ($i = 0; $i -lt 60 -and -not $url; $i++) { Start-Sleep 1; $f = Join-Path $Di
 $desktop = [Environment]::GetFolderPath('Desktop')
 Set-Content (Join-Path $desktop 'DFS Camera Monitoring.url') "[InternetShortcut]`r`nURL=http://localhost:$Port/"
 
+Write-Progress -Activity 'DFS Camera Monitoring setup' -Completed
 Write-Host "`nDone." -ForegroundColor Green
 Write-Host "On this PC:     http://localhost:$Port  (shortcut 'DFS Camera Monitoring' on the Desktop)"
-if ($url) { Write-Host "From anywhere:  $url  (also saved on the Desktop as 'DFS camera link.txt'; it changes when the PC restarts)" }
+if ($url -like '*.trycloudflare.com') { Write-Host "From anywhere:  $url  (also saved on the Desktop as 'DFS camera link.txt'; it changes when the PC restarts. For a permanent address: Settings > Install on a store PC > Remote address)" }
+elseif ($url) { Write-Host "From anywhere:  $url  (permanent address)" }
 else { Write-Host 'The tunnel address is not ready yet; it will appear on the Desktop as "DFS camera link.txt".' -ForegroundColor Yellow }
 Write-Host "`nNext: set a password in Settings > Security, add the OpenRouter key, then add the DVR/NVR by its local IP."
 Start-Process "http://localhost:$Port"
+Stop-Transcript | Out-Null
 Read-Host 'Press Enter to close this window'
