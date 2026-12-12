@@ -10,6 +10,7 @@ import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipeline
 import { relayName, relayStatus } from './relay.js';
 import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
 import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress, INSTANCE_ID } from './tunnel.js';
+import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpdate, requestRun, taskExists, UPDATE_TASK } from './updater.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
@@ -535,6 +536,17 @@ api.put('/setup/tunnel', (req, res) => {
 });
 api.delete('/setup/tunnel', (req, res) => { const out = removeNamedTunnel(); audit('Permanent address removed (back to a temporary address)'); res.json(out); });
 api.post('/setup/tunnel/check', async (req, res) => res.json(await checkAddress()));
+
+// ---------- updates (server/updater.js) ----------
+// task: this PC has the installer's "DFS Camera Update" task, which installs updates (the app cannot replace itself).
+const updateView = () => ({ current: currentVersion(), status: readStatus(), config: publicConfig(), task: taskExists(UPDATE_TASK) });
+api.get('/updates', (req, res) => res.json(updateView()));
+api.put('/updates', (req, res) => { saveConfig({ auto: !!req.body.auto }); audit(`Automatic updates ${req.body.auto ? 'on' : 'off'}`); res.json(updateView()); });
+api.post('/updates/check', async (req, res) => { await checkUpdate(); res.json(updateView()); });
+api.post('/updates/apply', (req, res) => {
+  if (!requestRun('apply')) return bad(res, 'This PC has no update task. Run the store PC installer once more (Settings > Install on a store PC) to turn on updates.');
+  audit('Update started from Settings'); res.json(updateView());
+});
 api.get('/rules/active/:camId', (req, res) => { const cam = find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 
 // ---------- stored frames ----------

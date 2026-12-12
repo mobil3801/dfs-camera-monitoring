@@ -10,10 +10,14 @@
     "tunnel": "cloudflared tunnel --no-autoupdate --url http://localhost:8080",
     "get-go2rtc": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/get-go2rtc.ps1",
     "dev": "node --watch server/index.js",
-    "check": "node --check server/index.js"
+    "check": "node --check server/index.js",
+    "release": "node scripts/release.js"
   },
   "engines": {
     "node": ">=20"
+  },
+  "updates": {
+    "repo": "mobil3801/dfs-camera-monitoring"
   },
   "dependencies": {
     "express": "^5.1.0",

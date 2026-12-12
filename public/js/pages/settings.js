@@ -1,11 +1,12 @@
-// Settings hub: AI models (OpenRouter), notifications, sites, security, appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, copyText } from '../core.js';
+// Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, security, appearance, audit log.
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, copyText } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
   ['ai', 'AI models (OpenRouter)', 'API key, vision model, analysis frequency and cost controls', 'ai'],
   ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder'],
   ['install', 'Install on a store PC', 'One-click installer for a Windows PC on the DVR/NVR network, with remote access', 'download'],
+  ['updates', 'Updates', 'Version of this PC and automatic updates from GitHub', 'refresh'],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
   ['sites', 'Sites', 'Locations, their recorders and cameras', 'site'],
   ['security', 'Security', 'Login password for this console', 'shield'],
@@ -22,7 +23,7 @@ export default {
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
     if (!meta) { view.innerHTML = `<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
-    await ({ ai, install, notifications, sites, security, appearance, audit })[sec]($('#sec'));
+    await ({ ai, install, updates, notifications, sites, security, appearance, audit })[sec]($('#sec'));
   }
 };
 
@@ -148,6 +149,35 @@ onAct('tunnel-remove', async () => {
 });
 
 onAct('copy-install', t => copyText(t, $('#installcmd').textContent));
+
+// ---------- updates (server/updater.js) ----------
+const UPDATE_STATE = { queued: 'Update requested; it starts within a minute.', downloading: 'Downloading the update…', applying: 'Installing the update; the app restarts and this page reconnects.' };
+let updatePoll = null;
+async function updates(el, u) {
+  u ||= await api('/updates');
+  const st = u.status || {};
+  const busyNow = !!UPDATE_STATE[st.state];
+  el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('refresh', 'sm')} Updates</h3></div>
+    <div class="kv"><b>This PC's version</b> <span class="mono">${esc(u.current)}</span></div>
+    <div class="kv"><b>Latest release</b> <span>${st.latest ? `<span class="mono">${esc(st.latest)}</span>${st.releaseUrl ? ` · <a href="${esc(st.releaseUrl)}" target="_blank" rel="noopener">release notes</a>` : ''}` : '<span class="muted">not checked yet</span>'}${st.checkedAt ? ` <span class="muted">(checked ${ago(st.checkedAt)})</span>` : ''}</span></div>
+    ${st.updatedAt ? `<div class="kv"><b>Last update</b> <span>${esc(st.from || '')} → ${esc(st.current || u.current)}, ${fmt(st.updatedAt)}</span></div>` : ''}
+    ${busyNow ? `<div class="note info"><span class="spin"></span> ${UPDATE_STATE[st.state]}</div>` : ''}
+    ${st.error ? `<div class="note err">${esc(st.error)}</div>` : ''}
+    ${!busyNow && st.available ? `<div class="note info"><b>Version ${esc(st.latest)} is available.</b> ${u.task ? (u.config.auto ? 'It installs tonight at 03:00, or now:' : 'Automatic updates are off; install it now:') : ''}</div>` : ''}
+    ${u.task ? '' : '<div class="note">This PC has no <b>DFS Camera Update</b> task, so it does not update itself. Store PCs get it from the installer: run the installer once more on PCs set up before updates existed. On a development copy, use <span class="mono">git pull</span>.</div>'}
+    <label class="row" style="gap:8px"><input type="checkbox" data-chg="update-auto" ${u.config.auto ? 'checked' : ''} ${u.task ? '' : 'disabled'}> Install new versions automatically (every night at 03:00 and after the PC starts)</label>
+    <div class="row"><button class="btn" data-act="update-check">Check now</button>
+      ${u.task && st.available && !busyNow ? '<button class="btn primary" data-act="update-apply">Update now</button>' : ''}</div>
+    <p class="muted" style="margin:0">Every PC checks <a href="https://github.com/${esc(u.config.repo)}/releases" target="_blank" rel="noopener" class="mono">github.com/${esc(u.config.repo)}/releases</a> over the internet, wherever it is. A release is installed only when its signature matches this app's release key; if the new version does not start, the previous one is restored. Settings, cameras and passwords on each PC are kept.</p></section>`;
+  clearTimeout(updatePoll);
+  if (busyNow) updatePoll = setTimeout(() => { if (document.body.contains(el)) api('/updates').then(n => updates(el, n), () => updates(el, u)); }, 4000);
+}
+onChange('update-auto', async t => { await updates($('#sec'), await api('/updates', { method: 'PUT', body: { auto: t.checked } })); toast(t.checked ? 'Automatic updates on' : 'Automatic updates off: new versions are only reported'); });
+onAct('update-check', async t => busy(t, async () => updates($('#sec'), await api('/updates/check', { body: {} }))));
+onAct('update-apply', async t => {
+  if (!confirm('Install the update now? The app restarts, so live view stops for about a minute.')) return;
+  await busy(t, async () => updates($('#sec'), await api('/updates/apply', { body: {} })));
+});
 
 // ---------- notifications ----------
 function notifications(el) {

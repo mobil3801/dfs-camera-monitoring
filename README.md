@@ -41,6 +41,8 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `OPENROUTER_API_KEY` | | Used when no key is saved in Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Forces a login password (otherwise set one in Settings → Security) |
+| `UPDATE_API_URL` | `https://api.github.com` | Where store PCs look for releases (a mirror or test server with GitHub's release routes) |
+| `DFS_RELEASE_KEY` | `~/.dfs-camera/release-key.pem` | Private release key used by `npm run release` (publisher's PC only) |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
 
 ## How it works
@@ -110,7 +112,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status and AI toggle, ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
-| Settings | AI models and cost controls, notifications (browser, webhook, Telegram with snapshot), sites, login password, theme, audit log |
+| Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -203,13 +205,52 @@ hostname in **Settings → Install on a store PC → Remote address**.
 tunnel restarts. For a permanent address on a PC without the installer, run a named tunnel yourself (create it
 as above, then `cloudflared tunnel run --token <token>`). Set a login password first.
 
+## Updates (every store PC, wherever it is)
+
+Each store PC updates itself from **GitHub Releases** of the public repository named in `package.json`
+(`"updates": { "repo": "mobil3801/dfs-camera-monitoring" }`). Nothing has to reach the store PCs: each one
+checks over its own internet connection, so a release reaches every location.
+
+**Publish an update** (on the publisher's PC, from a clean `main`):
+
+```powershell
+npm run release              # patch: 1.0.0 -> 1.0.1 (also: npm run release -- minor | major)
+npm run release -- --dry-run # build and verify the package in dist/ only
+```
+
+`scripts/release.js` checks the work is committed and the GitHub CLI is signed in, bumps the version, commits
+*Release vX.Y.Z*, tags and pushes it, then uploads a GitHub Release with `dfs-camera-X.Y.Z.zip` (the app's code,
+same files as the installer: `server/installer.js` `appZip`) and `manifest.json` (version, size, SHA-256) signed
+with the **release key** (ECDSA P-384). One-time setup: `npm run release -- --init-key` writes the private key to
+`%USERPROFILE%\.dfs-camera\release-key.pem` (keep it secret and backed up: without it no PC accepts a new
+version) and the public key to `server/release-key.pub.pem`, which ships with the app.
+
+**On each store PC** the installer registers the *DFS Camera Update* task (administrator rights): it runs
+`scripts/update.js` at 03:00, 10 minutes after logon (a PC that was off catches up) and when **Settings → Updates →
+Update now** asks (the app writes `data\update-request.json` and starts the task). `server/updater.js`:
+
+1. reads the latest release and accepts it only if `manifest.json`'s signature matches `server/release-key.pub.pem`
+   and the version is newer; a version that failed before is skipped until a newer one is released;
+2. downloads the zip and checks its size and SHA-256, unpacks it to `data\update\new` (paths checked) and checks the
+   version inside;
+3. stops the app (task and process tree), moves the current code (`APP_FILES`) to `data\update\previous`, moves the
+   new code in, runs `npm install` if `package-lock.json` changed, starts the app and waits up to 90 s for it to
+   answer;
+4. if any of that fails, restores the previous code, starts it again and records the failure (*rolled back*).
+
+`data\` (settings, cameras, passwords, tunnel) is never touched. Progress is logged to `data\update.log`; the
+state is in `data\update-status.json` and shown in **Settings → Updates** (version, latest release, last update,
+errors, *Check now*, *Update now*, and *Install new versions automatically*, which when off only reports new
+versions). PCs installed before updates existed need the installer run once more to get the task. A copy not set
+up by the installer (a development PC) only checks; update it with `git pull`.
+
 ## Project layout
 
 ```
 server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
-  installer.js      Builds the one-click store PC installer (DFS-Camera-Setup.cmd), one-line install tokens
+  installer.js      Store PC installer (DFS-Camera-Setup.cmd), app zip writer/reader, one-line install tokens
   api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs
   brands.js         DVR/NVR stream URL templates (single source of truth for URLs)
@@ -221,11 +262,15 @@ server/
   auth.js           Optional password login
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
+  updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
+  release-key.pub.pem  Public key that update packages must be signed with
   rules-catalog.js  Default alert rules
   db.js, config.js  JSON storage, defaults, paths
 scripts/
   setup-windows.ps1 Store PC setup, run by the one-click installer (tools, app, logon tasks, tunnel)
   install.ps1       One-line install bootstrap, served by the app (download, checksum, run as administrator)
+  update.js         Run by the DFS Camera Update task: check or install the latest release
+  release.js        npm run release: version bump, tag, signed update package, GitHub Release
   run-tunnel.ps1    Cloudflare tunnel loop (named if data/tunnel.json is set, else quick); records the address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
 public/

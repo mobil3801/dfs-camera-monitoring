@@ -3,7 +3,7 @@
 # DFS-Camera-Setup.cmd (Settings > Install on a store PC). Double-clicking that file, or the one-line command
 # (scripts/install.ps1), runs this script, which
 # installs Node.js and Cloudflare Tunnel, unpacks the app, installs go2rtc, starts the app and the tunnel now
-# and at every logon, and stops the PC from sleeping. Running a newer installer updates the app and keeps data\.
+# and at every logon, registers automatic updates (scripts/update.js), and stops the PC from sleeping. Running a newer installer updates the app and keeps data\.
 param(
   [Parameter(Mandatory = $true)][string]$Installer,
   [string]$Dir = 'C:\dfs-camera-monitoring',
@@ -50,6 +50,7 @@ Step "Unpacking the app to $Dir"
 # Stop a running copy first so its files can be replaced.
 Stop-ScheduledTask -TaskName 'DFS Camera Monitoring' -ErrorAction SilentlyContinue
 Stop-ScheduledTask -TaskName 'DFS Camera Tunnel' -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName 'DFS Camera Update' -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server\index.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-Process cloudflared, go2rtc -ErrorAction SilentlyContinue | Stop-Process -Force
 # The app is a base64 zip in a comment block at the end of the installer file.
@@ -85,7 +86,7 @@ Step 'Installing go2rtc (smooth live video)'
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir 'scripts\get-go2rtc.ps1')
 if ($LASTEXITCODE -ne 0) { Write-Host 'go2rtc could not be installed; live view will use JPEG frames.' -ForegroundColor Yellow }
 
-Step 'Starting the app and the tunnel at every logon'
+Step 'Starting the app and the tunnel at every logon, updates every night'
 $node = (Get-Command node).Source
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -93,6 +94,15 @@ $appAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c set PORT=$
 $tunnelAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Dir\scripts\run-tunnel.ps1`" -Port $Port" -WorkingDirectory $Dir
 Register-ScheduledTask -TaskName 'DFS Camera Monitoring' -Action $appAction -Trigger $trigger -Settings $settings -Force | Out-Null
 Register-ScheduledTask -TaskName 'DFS Camera Tunnel' -Action $tunnelAction -Trigger $trigger -Settings $settings -Force | Out-Null
+# Automatic updates from GitHub Releases (server/updater.js): at 03:00, 10 minutes after logon (a PC that was off at
+# 03:00 catches up), and when Settings > Updates asks. Administrator rights: it stops and starts the app's task.
+$updateAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c set PORT=$Port&& `"$node`" scripts\update.js >> data\update.log 2>&1" -WorkingDirectory $Dir
+$logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$logonTrigger.Delay = 'PT10M'
+$updateTriggers = @((New-ScheduledTaskTrigger -Daily -At 3am), $logonTrigger)
+$updateSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+$updatePrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName 'DFS Camera Update' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -Principal $updatePrincipal -Force | Out-Null
 
 Step 'Keeping the PC awake while plugged in'
 powercfg /change standby-timeout-ac 0
