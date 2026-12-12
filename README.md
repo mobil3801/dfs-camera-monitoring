@@ -90,6 +90,11 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   live model list with vision filter and prices.
 - **Storage** (`server/db.js`): JSON files with debounced atomic writes. Frames and observations older than
   the retention period are deleted hourly; frames referenced by alerts are kept.
+- **One copy per data folder** (`server/instance.js`): the server records itself in `data/server.pid` and a
+  second copy started on the same `DATA_DIR` exits with the address of the running one, before it loads or
+  writes any data (two copies would overwrite each other's `db.json` and stop each other's go2rtc). A port
+  already in use also stops the start with a plain message. If the browser loses the server (stopped or
+  restarting), requests say "Cannot reach the DFS server" instead of the browser's bare "Failed to fetch".
 
 ## Features
 
@@ -180,6 +185,7 @@ server/
   motion.js         Motion gate (jpeg-js)
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional password login
+  instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules
   db.js, config.js  JSON storage, defaults, paths
 scripts/

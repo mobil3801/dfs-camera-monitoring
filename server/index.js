@@ -1,4 +1,5 @@
 // Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer.
+import './instance.js'; // first: refuses to start a second copy on the same data folder
 import http from 'node:http';
 import express from 'express';
 import { WebSocketServer } from 'ws';
@@ -64,6 +65,12 @@ server.on('upgrade', (req, socket, head) => {
   target.handleUpgrade(req, socket, head, ws => target.emit('connection', ws, req));
 });
 
+server.on('error', err => {
+  console.error(err.code === 'EADDRINUSE'
+    ? `Port ${PORT} is already in use by another program. Stop it, or start this app with another port (PORT=8090).`
+    : `Server error: ${err.message}`);
+  process.exit(1);
+});
 server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   startAnalyzer();

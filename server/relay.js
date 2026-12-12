@@ -3,7 +3,7 @@
 // several times less upload than JPEG frames. The ffmpeg JPEG pipelines (stream.js) stay for the AI,
 // snapshots, playback, non-RTSP sources and any browser or codec MSE cannot play.
 // go2rtc listens on 127.0.0.1 only; browsers reach it through /live, which checks the app's login.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import { WebSocket } from 'ws';
 import { db } from './db.js';
 import { ROOT, DATA_DIR } from './config.js';
 import { sourceFor } from './stream.js';
+import { processName } from './instance.js';
 
 const EXE = process.platform === 'win32' ? 'go2rtc.exe' : 'go2rtc';
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
@@ -51,13 +52,7 @@ const freePort = () => new Promise((resolve, reject) => {
 function killStale() {
   let pid;
   try { pid = Number(fs.readFileSync(PID_FILE, 'utf8')); } catch { return; }
-  if (!pid) return;
-  try {
-    const name = process.platform === 'win32'
-      ? execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8', windowsHide: true })
-      : fs.readFileSync(`/proc/${pid}/comm`, 'utf8');
-    if (/go2rtc/i.test(name)) process.kill(pid);
-  } catch { /* already gone */ }
+  try { if (/go2rtc/i.test(processName(pid))) process.kill(pid); } catch { /* already gone */ }
 }
 
 async function start() {

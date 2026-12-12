@@ -65,7 +65,8 @@ export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { t
 export async function api(path, opts = {}) {
   const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: {} };
   if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
-  const res = await fetch('/api' + path, o);
+  // A network failure (server stopped or restarting) gives the browser's bare "Failed to fetch": say what it means.
+  const res = await fetch('/api' + path, o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
   if (res.status === 401 && !path.startsWith('/login')) { window.dispatchEvent(new Event('dfs:login')); throw new Error('Login required'); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   if (!res.ok) { const e = new Error(data?.error || `HTTP ${res.status}`); e.status = res.status; throw e; }
