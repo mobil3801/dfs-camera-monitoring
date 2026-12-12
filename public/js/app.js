@@ -151,12 +151,15 @@ onForm('ask', async fd => {
 });
 
 // ---------- login ----------
-function showLogin() {
+function showLogin(locked) {
   $('#app').hidden = true; $('#login').hidden = false;
-  $('#login').innerHTML = `<div class="login"><form class="card stack" data-form="login"><div class="brand" style="padding:0"><i>${ic('live')}</i><div><b>DFS</b><small>Camera Monitoring</small></div></div><label class="f">Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></div>`;
+  const brand = `<div class="brand" style="padding:0"><i>${ic('live')}</i><div><b>DFS</b><small>Camera Monitoring</small></div></div>`;
+  $('#login').innerHTML = locked === true
+    ? `<div class="login"><div class="card stack">${brand}<div class="note">Remote access is locked because no login password is set. On the computer running this server, open the console and set one in <b>Settings → Security</b>, then reload this page.</div></div></div>`
+    : `<div class="login"><form class="card stack" data-form="login">${brand}<label class="f">Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></div>`;
 }
 onForm('login', async fd => { await api('/login', { body: { password: fd.get('password') } }); location.reload(); });
-window.addEventListener('dfs:login', showLogin);
+window.addEventListener('dfs:login', () => showLogin());
 
 // ---------- boot ----------
 (async function boot() {
@@ -164,7 +167,7 @@ window.addEventListener('dfs:login', showLogin);
   if (theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
   if (pref('mini')) document.body.classList.add('side-mini');
   const sess = await api('/session');
-  if (!sess.authed) return showLogin();
+  if (!sess.authed) return showLogin(sess.remoteLocked);
   await reload();
   $('#app').hidden = false;
   drawShell();

@@ -1,4 +1,5 @@
-// Optional single-password login. Off until a password is set (Settings → Security or APP_PASSWORD env).
+// Optional single-password login (Settings → Security or APP_PASSWORD env). Until one is set, only local-network
+// requests are allowed (see isLocal).
 import crypto from 'node:crypto';
 import { db, saveDb } from './db.js';
 
@@ -20,8 +21,17 @@ function check(pw) {
 }
 
 const tokenOf = req => (String(req.headers.cookie || '').match(new RegExp(`${COOKIE}=([a-f0-9]+)`)) || [])[1];
+// Without a password only this computer and the local network may use the console. Requests through a
+// tunnel or reverse proxy (they carry forwarding headers) count as remote, even though they arrive from localhost.
+const PRIVATE = /^(::1|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:|fe80:)/i;
+export function isLocal(req) {
+  const h = req.headers;
+  if (h['cf-connecting-ip'] || h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
+  return PRIVATE.test(String(req.socket?.remoteAddress || '').replace(/^::ffff:/, ''));
+}
+
 export function isAuthed(req) {
-  if (!authEnabled()) return true;
+  if (!authEnabled()) return isLocal(req);
   const t = tokenOf(req), exp = t && sessions.get(t);
   return !!exp && exp > Date.now();
 }

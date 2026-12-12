@@ -113,7 +113,7 @@ onAct('site-del', async t => { if (!confirm('Delete this site?')) return; await 
 function security(el) {
   const s = S.settings.security;
   el.innerHTML = `<section class="card stack">${s.fromEnv ? '<div class="note info">The password is set by the APP_PASSWORD environment variable.</div>' : `
-    <div class="note ${s.hasPassword ? 'info' : ''}">${s.hasPassword ? 'A login password is set. Everyone opening this console must sign in.' : '<b>No password set.</b> Anyone who can reach this server on the network can view cameras and change settings. Set a password before exposing it beyond your own computer.'}</div>
+    <div class="note ${s.hasPassword ? 'info' : ''}">${s.hasPassword ? 'A login password is set. Everyone opening this console must sign in.' : '<b>No password set.</b> Devices on your local network can use this console without signing in; access from the internet (tunnel or port forward) stays locked until you set a password.'}</div>
     <form data-form="set-pw" class="stack"><label class="f">New password<input type="password" name="pw" minlength="8" autocomplete="new-password" ${s.hasPassword ? '' : 'required'}></label><div class="row"><button class="btn primary">${s.hasPassword ? 'Change password' : 'Set password'}</button>${s.hasPassword ? '<button type="button" class="btn" data-act="pw-remove">Remove password</button>' : ''}</div></form>`}
     <p class="muted small" style="margin:0">Camera and recorder passwords and API keys are stored in <span class="mono">data/db.json</span> on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></section>`;
 }

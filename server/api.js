@@ -11,7 +11,7 @@ import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { authEnabled, isAuthed, login, logout, requireAuth, setPassword } from './auth.js';
+import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 
 export const api = express.Router();
@@ -42,7 +42,7 @@ function pubSettings() {
 }
 
 // ---------- session (no auth needed) ----------
-api.get('/session', (req, res) => res.json({ authEnabled: authEnabled(), authed: isAuthed(req) }));
+api.get('/session', (req, res) => res.json({ authEnabled: authEnabled(), authed: isAuthed(req), remoteLocked: !authEnabled() && !isLocal(req) }));
 api.post('/login', login);
 api.post('/logout', logout);
 

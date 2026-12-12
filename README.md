@@ -102,8 +102,26 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 
 - Camera/recorder passwords and API keys are stored in `data/db.json` and never sent to the browser
   (masked as `***`). Protect the `data/` folder.
-- Set a login password (Settings → Security or `APP_PASSWORD`) before exposing the server beyond your
-  computer, and put it behind HTTPS (reverse proxy) for remote access.
+- Without a login password only this computer and the local network can use the console. Requests from
+  the internet (they arrive with tunnel/proxy forwarding headers or from a public IP) see a locked screen
+  until a password is set in Settings → Security or with `APP_PASSWORD`.
+
+## Access from anywhere (Cloudflare Tunnel)
+
+The server needs ffmpeg, a long-running WebSocket and a disk, so serverless hosts (Vercel, Netlify) cannot
+run it. Run it on an always-on PC instead — ideally one on the same network as the DVR/NVR — and publish it
+with a Cloudflare Tunnel, which gives an `https://` address without opening router ports:
+
+```powershell
+winget install --id Cloudflare.cloudflared -e
+npm start
+npm run tunnel
+```
+
+`npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
+tunnel restarts. For a permanent address, create a named tunnel in a free Cloudflare account with your own
+domain (`cloudflared tunnel login`, `cloudflared tunnel create`, `cloudflared tunnel route dns`). Set a login
+password first.
 
 ## Project layout
 
