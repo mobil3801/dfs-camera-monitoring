@@ -1,5 +1,5 @@
 # DFS Camera Monitoring: one-step setup for a Windows 10/11 PC on the same network as the DVR/NVR.
-# Installs Node.js, Git, GitHub CLI and Cloudflare Tunnel, downloads or updates the app, starts the app and the
+# Installs Node.js, Git, GitHub CLI and Cloudflare Tunnel, downloads or updates the app and go2rtc, starts the app and the
 # tunnel now and at every logon, and stops the PC from sleeping. Safe to run again: it updates and restarts.
 #
 # Run from the folder you saved it in:
@@ -50,6 +50,10 @@ $ffmpeg = node -p "require('ffmpeg-static')"
 if (-not (Test-Path $ffmpeg)) { npm install-scripts approve ffmpeg-static; npm rebuild ffmpeg-static }
 Pop-Location
 New-Item -ItemType Directory -Force (Join-Path $Dir 'data') | Out-Null
+
+Step 'Installing go2rtc (smooth live video)'
+powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir 'scripts\get-go2rtc.ps1')
+if ($LASTEXITCODE -ne 0) { Write-Host 'go2rtc could not be installed; live view will use JPEG frames.' -ForegroundColor Yellow }
 
 Step 'Starting the app and the tunnel at every logon'
 $node = (Get-Command node).Source

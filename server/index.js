@@ -8,6 +8,7 @@ import { api, frames } from './api.js';
 import { isAuthed } from './auth.js';
 import { follow, stopAll } from './stream.js';
 import { startAnalyzer } from './analyzer.js';
+import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -21,7 +22,7 @@ const server = http.createServer(app);
 // One WebSocket per browser carries every tile's JPEG frames (avoids the 6-connections-per-host limit
 // that breaks MJPEG grids). Client -> {op:'sub', items:[{camId, profile, pb}]}; server -> binary
 // [1 byte key length][key][jpeg] and JSON {type:'status', key, status, error}.
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 wss.on('connection', (ws, req) => {
   if (!isAuthed(req)) { ws.close(4401, 'Login required'); return; }
   const subs = new Map(); // key -> unsubscribe
@@ -50,10 +51,24 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => { for (const un of subs.values()) un(); subs.clear(); });
 });
 
+// /live bridges one tile to the go2rtc relay (relay.js) for smooth H.264/H.265 playback.
+const live = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+live.on('connection', (ws, req) => bridge(ws, new URL(req.url, 'http://x')));
+
+// Both WebSocket endpoints share the HTTP server, so upgrades are routed by path and checked for login here.
+server.on('upgrade', (req, socket, head) => {
+  const { pathname } = new URL(req.url, 'http://x');
+  const target = pathname === '/ws' ? wss : pathname === '/live' && relayStatus().ready ? live : null;
+  if (!target) return socket.destroy();
+  if (target === live && !isAuthed(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+  target.handleUpgrade(req, socket, head, ws => target.emit('connection', ws, req));
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   startAnalyzer();
+  startRelay();
 });
-const shutdown = () => { stopAll(); flushAll(); process.exit(0); };
+const shutdown = () => { stopRelay(); stopAll(); flushAll(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

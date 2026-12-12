@@ -1,11 +1,20 @@
-// Live video in the browser: one WebSocket carries JPEG frames for every visible tile.
-// Any element rendered with vidTile() is picked up automatically by sync().
+// Live video in the browser. Any element rendered with vidTile() is picked up automatically by sync().
+// Two ways to play a tile:
+//  - relay: the camera's own H.264/H.265 through go2rtc (server/relay.js), one /live WebSocket per tile,
+//    played with Media Source Extensions. Smooth and light on bandwidth. Used when the server offers it
+//    for that camera and profile and the browser can decode the codec.
+//  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
+//    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
+// Nothing streams while the browser tab is hidden.
 import { $$, esc, S, camOf, drawBoxes, ago, ic } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
 export const lastObs = new Map();      // camId -> latest AI observation
 const status = new Map();              // key -> {status, error}
+const relayFailed = new Map();         // key -> time the relay last failed for it
+const players = new Map();             // tile element -> relay player
+const RELAY_RETRY_MS = 120000;
 
 export const keyOf = (camId, profile = 'sub', pb = 0) => `${camId}|${profile}|${pb || 0}`;
 
@@ -14,6 +23,7 @@ export function vidTile(cam, { profile = 'sub', pb = 0, tools = true, overlay = 
   const k = keyOf(cam.id, profile, pb);
   return `<div class="vid" data-key="${k}" data-cam="${cam.id}" data-profile="${profile}" data-pb="${pb || 0}" ${overlay ? 'data-ov="1"' : ''}>
     <img alt="${esc(cam.name)} live">
+    <video muted playsinline hidden aria-label="${esc(cam.name)} live"></video>
     <canvas class="ov"></canvas>
     <div class="st"><span><span class="spin"></span><br>Connecting…</span></div>
     <span class="aitag" hidden></span>
@@ -22,11 +32,14 @@ export function vidTile(cam, { profile = 'sub', pb = 0, tools = true, overlay = 
   </div>`;
 }
 
+const markLive = el => { if (!el.dataset.live) { el.dataset.live = '1'; el.querySelector('.st')?.remove(); el.querySelector('.cap .dot')?.setAttribute('class', 'dot'); } };
+
+// ---------- JPEG frames over the shared WebSocket ----------
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => { retry = 0; if (wantMsg) ws.send(wantMsg); };
-  ws.onclose = () => { ws = null; setTimeout(connect, Math.min(10000, 1000 * 2 ** retry++)); };
+  ws.onclose = () => { ws = null; setTimeout(() => { if (!ws) connect(); }, Math.min(10000, 1000 * 2 ** retry++)); };
   ws.onmessage = ev => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
@@ -36,10 +49,9 @@ function connect() {
     const u8 = new Uint8Array(ev.data), n = u8[0];
     const key = new TextDecoder().decode(u8.subarray(1, 1 + n));
     const url = URL.createObjectURL(new Blob([u8.subarray(1 + n)], { type: 'image/jpeg' }));
-    const els = $$(`.vid[data-key="${CSS.escape(key)}"]`);
-    for (const el of els) {
-      const img = el.querySelector('img'); img.src = url;
-      if (!el.dataset.live) { el.dataset.live = '1'; el.querySelector('.st')?.remove(); el.querySelector('.cap .dot')?.setAttribute('class', 'dot'); }
+    for (const el of $$(`.vid[data-key="${CSS.escape(key)}"]`)) {
+      if (el.dataset.mode === 'relay') continue;
+      el.querySelector('img').src = url; markLive(el);
     }
     const old = lastUrl.get(key); lastUrl.set(key, url);
     if (old) setTimeout(() => URL.revokeObjectURL(old), 1500);
@@ -49,6 +61,7 @@ function connect() {
 function paintStatus(key) {
   const s = status.get(key); if (!s) return;
   for (const el of $$(`.vid[data-key="${CSS.escape(key)}"]`)) {
+    if (el.dataset.mode === 'relay') continue;
     const dot = el.querySelector('.cap .dot');
     if (s.status === 'error') {
       dot?.setAttribute('class', 'dot err');
@@ -59,14 +72,104 @@ function paintStatus(key) {
   }
 }
 
-// Re-scan the DOM and subscribe to exactly the streams on screen.
-export function sync() {
+// ---------- relay (go2rtc, Media Source Extensions) ----------
+const MSE = window.ManagedMediaSource || window.MediaSource;
+const CODECS = ['avc1.640029', 'avc1.64002A', 'avc1.640033', 'avc1.4D401F', 'avc1.42E01E', 'hvc1.1.6.L153.B0', 'hev1.1.6.L153.B0'];
+const codecList = () => CODECS.filter(c => MSE.isTypeSupported(`video/mp4; codecs="${c}"`)).join(',');
+
+function useRelay(el) {
+  const cam = camOf(el.dataset.cam);
+  if (!MSE || document.hidden || !cam?.relay?.includes(el.dataset.profile)) return false;
+  return Date.now() - (relayFailed.get(el.dataset.key) || 0) > RELAY_RETRY_MS;
+}
+
+class RelayPlayer {
+  constructor(el) {
+    this.el = el; this.video = el.querySelector('video'); this.playing = false; this.closed = false; this.drops = 0;
+    this.open();
+  }
+  open() {
+    const { el, video } = this;
+    const ms = this.ms = new MSE();
+    let sb = null; const queue = [];
+    const pump = () => {
+      if (!sb || sb.updating || !queue.length) return;
+      try { sb.appendBuffer(queue.shift()); } catch { this.fail(); }
+    };
+    const trim = () => { // keep a few seconds buffered and stay at the live edge
+      if (!sb || sb.updating || !sb.buffered.length) return;
+      const end = sb.buffered.end(sb.buffered.length - 1), start0 = sb.buffered.start(0);
+      if (end - start0 > 15) try { sb.remove(start0, end - 5); } catch { /* busy */ }
+      if (end - video.currentTime > 3) video.currentTime = end - 0.3;
+      video.playbackRate = end - video.currentTime > 1 ? 1.1 : 1;
+    };
+    ms.addEventListener('sourceopen', () => {
+      if (!window.ManagedMediaSource) URL.revokeObjectURL(video.src);
+      const sock = this.sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live?cam=${encodeURIComponent(el.dataset.cam)}&profile=${el.dataset.profile}`);
+      sock.binaryType = 'arraybuffer';
+      sock.onopen = () => sock.send(JSON.stringify({ type: 'mse', value: codecList() }));
+      sock.onmessage = ev => {
+        if (typeof ev.data !== 'string') { if (queue.length > 120) return this.reconnect(); // too far behind; a gap would corrupt playback
+          queue.push(ev.data); pump(); return; }
+        const m = JSON.parse(ev.data);
+        if (m.type === 'mse') {
+          try { sb = ms.addSourceBuffer(m.value); sb.mode = 'segments'; } catch { return this.fail(); }
+          sb.addEventListener('updateend', () => { pump(); trim(); });
+        } else if (m.type === 'error') this.fail();
+      };
+      sock.onclose = () => { if (!this.closed) this.playing ? this.reconnect() : this.fail(); };
+    }, { once: true });
+    if (window.ManagedMediaSource) { video.disableRemotePlayback = true; video.srcObject = ms; } else video.src = URL.createObjectURL(ms);
+    video.onplaying = () => {
+      if (this.closed) return;
+      this.playing = true; clearTimeout(this.timer);
+      video.hidden = false; el.querySelector('img').hidden = true; markLive(el); paintOverlays();
+    };
+    video.play().catch(() => { /* starts when data arrives */ });
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => { if (!this.playing) this.fail(); }, 15000);
+  }
+  teardown() {
+    clearTimeout(this.timer);
+    if (this.sock) { this.sock.onclose = null; this.sock.close(); this.sock = null; }
+    const v = this.video; v.onplaying = null; v.pause(); v.removeAttribute('src'); v.srcObject = null; v.load();
+  }
+  // Lost an established stream (relay restarted after a camera change, network blip): reconnect.
+  reconnect() {
+    this.teardown(); this.playing = false;
+    if (++this.drops > 5) return this.fail();
+    setTimeout(() => { if (!this.closed) this.open(); }, 2000);
+  }
+  // Could not play at all: switch this tile to JPEG frames and try the relay again later.
+  fail() {
+    if (this.closed) return;
+    relayFailed.set(this.el.dataset.key, Date.now());
+    this.close(); sync(true);
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true; this.teardown(); players.delete(this.el);
+    this.el.dataset.mode = 'jpeg'; this.video.hidden = true; this.el.querySelector('img').hidden = false;
+  }
+}
+
+// Re-scan the DOM: start or stop relay players and subscribe the shared socket to exactly the JPEG tiles on screen.
+export function sync(force = false) {
+  for (const [el, p] of players) if (!el.isConnected || !useRelay(el)) p.close();
   const items = new Map();
-  for (const el of $$('.vid[data-key]')) items.set(el.dataset.key, { camId: el.dataset.cam, profile: el.dataset.profile, pb: Number(el.dataset.pb) || 0, key: el.dataset.key });
+  for (const el of $$('.vid[data-key]')) {
+    if (useRelay(el)) {
+      el.dataset.mode = 'relay';
+      if (!players.has(el)) players.set(el, new RelayPlayer(el));
+      continue;
+    }
+    el.dataset.mode = 'jpeg';
+    if (!document.hidden) items.set(el.dataset.key, { camId: el.dataset.cam, profile: el.dataset.profile, pb: Number(el.dataset.pb) || 0, key: el.dataset.key });
+  }
   const msg = JSON.stringify({ op: 'sub', items: [...items.values()] });
-  if (msg === wantMsg) return paintOverlays();
+  if (msg === wantMsg && !force) return paintOverlays();
   wantMsg = msg;
-  if (ws?.readyState === 1) ws.send(msg); else if (!ws) connect();
+  if (ws?.readyState === 1) ws.send(msg); else if (!ws && items.size) connect();
   for (const k of items.keys()) { const u = lastUrl.get(k); if (u) for (const el of $$(`.vid[data-key="${CSS.escape(k)}"]`)) { el.querySelector('img').src = u; } paintStatus(k); }
   paintOverlays();
 }
@@ -76,8 +179,8 @@ export function paintOverlays() {
     const cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam), cv = el.querySelector('canvas.ov'), tag = el.querySelector('.aitag');
     const fresh = o && cam && Date.now() - o.t < ((cam.ai?.intervalSec || 20) * 2 + 15) * 1000;
     const show = S.overlay && fresh && el.dataset.profile !== 'pb';
-    const img = el.querySelector('img');
-    drawBoxes(cv, show ? o.objects : [], img.naturalWidth || 16, img.naturalHeight || 9);
+    const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
+    drawBoxes(cv, show ? o.objects : [], (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
     if (tag) { tag.hidden = !(S.overlay && o); if (o) tag.textContent = `AI · ${o.people} ppl · ${ago(o.t)}`; }
   }
 }
@@ -90,4 +193,7 @@ export function noteObservation(o) {
 
 window.addEventListener('dfs:dom', () => sync());
 window.addEventListener('resize', () => paintOverlays());
+// A hidden tab streams nothing (saves the site's upload); coming back reconnects everything.
+document.addEventListener('visibilitychange', () => sync(true));
 setInterval(paintOverlays, 5000);
+setInterval(() => sync(), 30000); // retries the relay for tiles that fell back to JPEG

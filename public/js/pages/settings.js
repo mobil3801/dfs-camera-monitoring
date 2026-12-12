@@ -88,7 +88,7 @@ const SETUP_CMD = 'powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\\D
 async function install(el) {
   const { tunnelUrl } = await api('/setup');
   el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('download', 'sm')} Set up a Windows PC at the store</h3></div>
-    <p class="muted" style="margin:0">Run the app on a PC that is on the same network as the DVR/NVR, so it reaches the recorder directly (no port forwarding). The script installs Node.js, Git, GitHub CLI and Cloudflare Tunnel, downloads this app from its private GitHub repository, starts the app and a tunnel now and at every logon, and keeps the PC awake. Running it again updates the app.</p>
+    <p class="muted" style="margin:0">Run the app on a PC that is on the same network as the DVR/NVR, so it reaches the recorder directly (no port forwarding). The script installs Node.js, Git, GitHub CLI, Cloudflare Tunnel and go2rtc (smooth live video), downloads this app from its private GitHub repository, starts the app and a tunnel now and at every logon, and keeps the PC awake. Running it again updates the app.</p>
     <ol class="stack" style="margin:0;padding-left:20px">
       <li>On the store PC, open this page (through the tunnel address) and download the script.<div class="row" style="margin-top:6px"><a class="btn primary" href="/api/setup/script" download="dfs-setup.ps1">${ic('download', 'sm')} Download setup script</a></div></li>
       <li>Open <b>PowerShell</b> and run:<div class="row" style="margin-top:6px"><code class="mono" style="flex:1;padding:8px 10px;background:var(--surface2);border-radius:8px;overflow-wrap:anywhere">${esc(SETUP_CMD)}</code><button type="button" class="btn sm" data-act="copy-setup">Copy</button></div></li>
@@ -96,6 +96,9 @@ async function install(el) {
       <li>When it finishes, the app opens at <span class="mono">http://localhost:8080</span>. Set a password in Settings → Security, add the OpenRouter key, then add the DVR/NVR by its local IP (for example 192.168.0.110, port 554).</li>
     </ol>
     <div class="note info">The remote address is a free Cloudflare quick tunnel: it changes when the store PC restarts. The current one is saved on that PC's Desktop as <b>DFS camera link.txt</b> and shown here.</div>
+    <div class="note${S.relay?.ready ? ' info' : ''}">${S.relay?.ready ? '<b>Smooth live video is on</b> on this PC (go2rtc): RTSP cameras play their own H.264/H.265 stream in the browser, which uses far less upload than JPEG frames.'
+      : S.relay?.installed ? `<b>go2rtc is installed but not running</b> on this PC: ${esc(S.relay.error || 'starting')}. Live view uses JPEG frames until it runs.`
+      : '<b>Smooth live video is off</b> on this PC: go2rtc is not installed, so live view sends JPEG frames (more upload). Run <span class="mono">npm run get-go2rtc</span> in the app folder and restart the app, or run the setup script again.'}</div>
     ${tunnelUrl ? `<div class="kv"><b>This PC's tunnel address</b> <a href="${esc(tunnelUrl)}" target="_blank" rel="noopener" class="mono">${esc(tunnelUrl)}</a></div>` : ''}</section>`;
 }
 onAct('copy-setup', t => copyText(t, SETUP_CMD));

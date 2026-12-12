@@ -7,6 +7,7 @@ import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
 import { FRAMES_DIR, DATA_DIR, ROOT, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands } from './brands.js';
 import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
+import { relayName, relayStatus } from './relay.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
@@ -25,7 +26,9 @@ const keepSecret = (incoming, old) => (incoming === undefined || incoming === ''
 
 // ---------- public views ----------
 const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined });
-const pubCamera = c => ({ ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', live: cameraStatus(c.id) });
+// relay: which profiles the browser can play through go2rtc (relay.js); others use JPEG frames.
+const pubCamera = c => ({ ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', live: cameraStatus(c.id),
+  relay: relayStatus().ready ? ['sub', 'main'].filter(p => relayName(c, p)) : [] });
 function pubSettings() {
   const s = structuredClone(db.settings);
   const k = s.openrouter.apiKey || process.env.OPENROUTER_API_KEY || '';
@@ -47,9 +50,9 @@ api.get('/events', sseHandler);
 api.get('/bootstrap', (req, res) => res.json({
   sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
   rules: db.rules, ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(), ai: aiStatus(),
-  counts: { openAlerts: db.alerts.filter(a => a.status === 'open').length }
+  counts: { openAlerts: db.alerts.filter(a => a.status === 'open').length }, relay: relayStatus()
 }));
-api.get('/status', (req, res) => res.json({ ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), usage: db.usage }));
+api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), usage: db.usage }));
 
 // ---------- sites ----------
 api.post('/sites', (req, res) => {

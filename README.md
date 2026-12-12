@@ -20,6 +20,9 @@ Open http://localhost:8080. Requirements: Node.js 20+ (the `ffmpeg-static` packa
 binary during `npm install`; if your npm blocks install scripts, run `npm install-scripts approve ffmpeg-static`
 and `npm rebuild ffmpeg-static`).
 
+For smooth live video, also run `npm run get-go2rtc` (Windows; on other systems put the go2rtc binary in `bin/`
+or on `PATH`) and restart. Without it, live view still works with JPEG frames.
+
 1. **DVR / NVR & Cameras → Add DVR / NVR**: pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
    channels that show video. No hardware yet? Use **Add a test-pattern camera**.
@@ -38,13 +41,14 @@ and `npm rebuild ffmpeg-static`).
 | `OPENROUTER_API_KEY` | | Used when no key is saved in Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Forces a login password (otherwise set one in Settings → Security) |
+| `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
 
 ## How it works
 
 ```
-DVR / NVR / IP camera ──RTSP (H.264/H.265)──► ffmpeg (one per camera+profile) ──JPEG frames──┐
-                                                                                              ├─► WebSocket /ws ─► browser grid
-                                                                                              └─► AI worker (1 fps, motion gate)
+DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──► WebSocket /live (one per tile) ─► browser <video> (MSE)
+                      ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
+                                                                                └─► AI worker (1 fps, motion gate)
 AI worker ──frame + active rules──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE, webhook, Telegram
 ```
 
@@ -53,8 +57,18 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   `main` (focus/HD, 1280 px, 12 fps), `ai` (1 fps), `pb` (recorder playback). Idle pipelines stop after 15 s;
   failed ones restart with backoff. ffmpeg errors are translated into plain advice (wrong password, wrong
   path, unreachable host).
-- **Browser video** (`public/js/video.js`): one WebSocket carries every tile's frames, so a 16-camera grid does
-  not hit the browser's 6-connections-per-host limit and H.265 recorders work in any browser.
+- **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
+  the store PC setup script does this), the server starts it on a random 127.0.0.1 port with only its API
+  enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded), and restarts
+  it within 5 s when stream URLs change. A go2rtc left over from a hard-killed server is stopped on start
+  (`data/go2rtc.pid`). `/live?cam=…&profile=…` checks the login and bridges the tile to go2rtc's MSE
+  WebSocket. go2rtc only connects to the recorder while someone watches. Without go2rtc everything uses JPEG.
+- **Browser video** (`public/js/video.js`): a tile plays the relay with Media Source Extensions when the server
+  offers it for that camera (`camera.relay` in the API) and the browser decodes the codec. It falls back to
+  JPEG frames on any failure (H.265 in a browser without HEVC support, recorder unreachable: the JPEG path then
+  shows the plain-language error) and retries the relay after 2 minutes. JPEG tiles share one WebSocket, so a
+  16-camera grid does not hit the 6-connections-per-host limit. A hidden browser tab streams nothing.
+  Playback, MJPEG, snapshot, file and test-pattern sources always use JPEG.
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
   Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
   (`{auth} {user} {pass} {host} {port} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
@@ -101,6 +115,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 - Counts in Analytics are per analyzed frame (a person in several frames counts several times): use them for
   trends, not exact visitor numbers.
 - Vision-model boxes are approximate; detection quality depends on the model you pick.
+- Remote viewing uses the store's upload. With go2rtc a tile costs about the recorder's own bitrate (sub-stream
+  typically 0.3–1 Mbps, main 2–6 Mbps); JPEG tiles cost about 1.5–2.5 Mbps (grid) or 4–6 Mbps (HD view).
+  Set the recorder's sub-streams to H.264 so every browser can use the relay.
 - Face recognition is intentionally not included (biometric laws such as NYC Admin. Code 22-1201 and Illinois BIPA).
 
 ## Security
@@ -132,7 +149,7 @@ npm run tunnel
 powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\dfs-setup.ps1"
 ```
 
-It installs Node.js, Git, GitHub CLI and cloudflared with winget, signs in to GitHub (the repository is
+It installs Node.js, Git, GitHub CLI and cloudflared with winget, downloads go2rtc (`scripts/get-go2rtc.ps1`), signs in to GitHub (the repository is
 private), clones or updates the app in `C:\dfs-camera-monitoring`, registers two logon tasks (*DFS Camera
 Monitoring* runs the server, logging to `data\app.log`; *DFS Camera Tunnel* runs `scripts/run-tunnel.ps1`),
 turns off sleep on AC power and opens the console. `run-tunnel.ps1` writes the current tunnel address to
@@ -150,7 +167,8 @@ password first.
 
 ```
 server/
-  index.js          HTTP server, static UI, WebSocket video multiplexer
+  index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
+  relay.js          go2rtc manager and /live bridge (smooth live video)
   api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs
   brands.js         DVR/NVR stream URL templates (single source of truth for URLs)
@@ -165,10 +183,11 @@ server/
 scripts/
   setup-windows.ps1 One-step install on a store PC (tools, app, logon tasks, tunnel)
   run-tunnel.ps1    Cloudflare quick tunnel that records its public address
+  get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing
-  js/video.js       WebSocket video client and tiles
+  js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client
   js/app.js         Shell, router, SSE, Ask AI drawer, login
   js/pages/*.js     One module per page (grid.js is the shared camera grid)
 ```
