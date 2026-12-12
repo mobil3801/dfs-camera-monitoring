@@ -13,7 +13,9 @@ $zip = Join-Path $env:TEMP $asset.name
 Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing
 $tmp = Join-Path $env:TEMP 'go2rtc-extract'
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-Expand-Archive $zip $tmp -Force
+# .NET extractor, not Expand-Archive: Windows PowerShell started from PowerShell 7 can load 7's Archive module and fail.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
 $exe = Get-ChildItem $tmp -Recurse -Filter 'go2rtc*.exe' | Select-Object -First 1
 if (-not $exe) { throw 'No go2rtc program in the download.' }
 Get-Process go2rtc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $bin 'go2rtc.exe') } | Stop-Process -Force
