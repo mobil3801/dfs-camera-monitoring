@@ -123,6 +123,24 @@ npm start
 npm run tunnel
 ```
 
+### Store PC setup script
+
+**Settings → Install on a store PC** (also linked from **DVR / NVR & Cameras**) downloads
+`scripts/setup-windows.ps1`. Run it on a Windows 10/11 PC on the DVR/NVR's network:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\dfs-setup.ps1"
+```
+
+It installs Node.js, Git, GitHub CLI and cloudflared with winget, signs in to GitHub (the repository is
+private), clones or updates the app in `C:\dfs-camera-monitoring`, registers two logon tasks (*DFS Camera
+Monitoring* runs the server, logging to `data\app.log`; *DFS Camera Tunnel* runs `scripts/run-tunnel.ps1`),
+turns off sleep on AC power and opens the console. `run-tunnel.ps1` writes the current tunnel address to
+`data\tunnel-url.txt` (shown in that Settings page) and to *DFS camera link.txt* on the Desktop. Running the
+script again updates the app and restarts both tasks.
+
+### Manual tunnel
+
 `npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
 tunnel restarts. For a permanent address, create a named tunnel in a free Cloudflare account with your own
 domain (`cloudflared tunnel login`, `cloudflared tunnel create`, `cloudflared tunnel route dns`). Set a login
@@ -144,6 +162,9 @@ server/
   auth.js           Optional password login
   rules-catalog.js  Default alert rules
   db.js, config.js  JSON storage, defaults, paths
+scripts/
+  setup-windows.ps1 One-step install on a store PC (tools, app, logon tasks, tunnel)
+  run-tunnel.ps1    Cloudflare quick tunnel that records its public address
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing

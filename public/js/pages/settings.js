@@ -1,10 +1,11 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, security, appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite } from '../core.js';
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, copyText } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
   ['ai', 'AI models (OpenRouter)', 'API key, vision model, analysis frequency and cost controls', 'ai'],
   ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder'],
+  ['install', 'Install on a store PC', 'Setup script for a Windows PC on the DVR/NVR network, with remote access', 'download'],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
   ['sites', 'Sites', 'Locations, their recorders and cameras', 'site'],
   ['security', 'Security', 'Login password for this console', 'shield'],
@@ -21,7 +22,7 @@ export default {
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
     if (!meta) { view.innerHTML = `<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
-    await ({ ai, notifications, sites, security, appearance, audit })[sec]($('#sec'));
+    await ({ ai, install, notifications, sites, security, appearance, audit })[sec]($('#sec'));
   }
 };
 
@@ -81,6 +82,23 @@ onForm('set-ai', async fd => {
   } });
   await reload(); drawShell(); toast('AI settings saved'); window.dispatchEvent(new Event('hashchange'));
 });
+
+// ---------- install on a store PC ----------
+const SETUP_CMD = 'powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\\Downloads\\dfs-setup.ps1"';
+async function install(el) {
+  const { tunnelUrl } = await api('/setup');
+  el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('download', 'sm')} Set up a Windows PC at the store</h3></div>
+    <p class="muted" style="margin:0">Run the app on a PC that is on the same network as the DVR/NVR, so it reaches the recorder directly (no port forwarding). The script installs Node.js, Git, GitHub CLI and Cloudflare Tunnel, downloads this app from its private GitHub repository, starts the app and a tunnel now and at every logon, and keeps the PC awake. Running it again updates the app.</p>
+    <ol class="stack" style="margin:0;padding-left:20px">
+      <li>On the store PC, open this page (through the tunnel address) and download the script.<div class="row" style="margin-top:6px"><a class="btn primary" href="/api/setup/script" download="dfs-setup.ps1">${ic('download', 'sm')} Download setup script</a></div></li>
+      <li>Open <b>PowerShell</b> and run:<div class="row" style="margin-top:6px"><code class="mono" style="flex:1;padding:8px 10px;background:var(--surface2);border-radius:8px;overflow-wrap:anywhere">${esc(SETUP_CMD)}</code><button type="button" class="btn sm" data-act="copy-setup">Copy</button></div></li>
+      <li>Sign in to GitHub when the browser opens (the repository is private).</li>
+      <li>When it finishes, the app opens at <span class="mono">http://localhost:8080</span>. Set a password in Settings → Security, add the OpenRouter key, then add the DVR/NVR by its local IP (for example 192.168.0.110, port 554).</li>
+    </ol>
+    <div class="note info">The remote address is a free Cloudflare quick tunnel: it changes when the store PC restarts. The current one is saved on that PC's Desktop as <b>DFS camera link.txt</b> and shown here.</div>
+    ${tunnelUrl ? `<div class="kv"><b>This PC's tunnel address</b> <a href="${esc(tunnelUrl)}" target="_blank" rel="noopener" class="mono">${esc(tunnelUrl)}</a></div>` : ''}</section>`;
+}
+onAct('copy-setup', t => copyText(t, SETUP_CMD));
 
 // ---------- notifications ----------
 function notifications(el) {

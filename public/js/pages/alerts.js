@@ -1,5 +1,5 @@
 // Alerts: filterable list + detail with AI snapshot, boxes, verdict, report, comments and activity.
-import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, fmt, ago, fmtT, drawBoxes, onAct, onChange, onForm, toast, camOptions, cap } from '../core.js';
+import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, fmt, ago, fmtT, drawBoxes, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
 import { setTop, drawBell, drawNav } from '../app.js';
 
 const AF = { status: 'open', severity: 'all', ruleId: 'all', camId: 'all', sel: null };
@@ -68,6 +68,6 @@ onAct('al-report', async t => {
 });
 onAct('al-copy', t => {
   const a = cur(), cam = camOf(a.camId);
-  navigator.clipboard.writeText(`${a.title} (${a.severity})\n${siteOf(a.siteId)?.name || ''}, ${cam?.name || ''}\n${fmt(a.time)}\n${a.summary}`).then(() => { t.textContent = 'Copied'; }, () => { t.textContent = 'Copy blocked'; });
+  copyText(t, `${a.title} (${a.severity})\n${siteOf(a.siteId)?.name || ''}, ${cam?.name || ''}\n${fmt(a.time)}\n${a.summary}`);
 });
 onForm('al-comment', async fd => replace(await api(`/alerts/${AF.sel}/comments`, { body: { text: fd.get('text') } })));

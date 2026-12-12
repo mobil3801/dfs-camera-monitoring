@@ -32,6 +32,7 @@ const P = {
   shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
   palette: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/><path d="M12 21a3 3 0 010-6h2"/>',
   log: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/>',
   refresh: '<path d="M21 12a9 9 0 11-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   zap: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
@@ -96,6 +97,9 @@ document.addEventListener('submit', async e => {
 });
 
 // Wrap an async button action with a spinner and error toast.
+// Copy text and say so on the button that asked for it.
+export const copyText = (btn, text) => navigator.clipboard.writeText(text).then(() => { btn.textContent = 'Copied'; }, () => { btn.textContent = 'Copy blocked'; });
+
 export async function busy(btn, fn) {
   const label = btn.innerHTML; btn.disabled = true; btn.innerHTML = '<span class="spin"></span> ' + btn.textContent;
   try { return await fn(); } catch (e) { toast(e.message, 'error'); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
