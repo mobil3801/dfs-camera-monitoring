@@ -1,0 +1,266 @@
+// Video pipelines. Each (camera, profile) pair gets at most one ffmpeg process that turns any source
+// (RTSP H.264/H.265 from a DVR/NVR, HTTP MJPEG, a video file, a test pattern) into a stream of JPEG
+// frames. Browsers, the AI analyzer and snapshot requests all share those frames.
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import ffmpegPath from 'ffmpeg-static';
+import { db } from './db.js';
+import { recorderUrl, maskUrl } from './brands.js';
+
+// Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'pb' recorder playback.
+export const PROFILES = {
+  sub: { fps: 6, width: 640, q: 7, stream: 'sub' },
+  main: { fps: 12, width: 1280, q: 5, stream: 'main' },
+  ai: { fps: 1, width: 768, q: 4, stream: 'sub' },
+  pb: { fps: 10, width: 1280, q: 5, stream: 'playback' }
+};
+
+// ---------- source resolution ----------
+export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
+  switch (cam.sourceType) {
+    case 'recorder': {
+      const rec = db.recorders.find(r => r.id === cam.recorderId);
+      if (!rec) throw new Error('Recorder not found for this camera');
+      const url = recorderUrl(rec, Number(cam.channel) || 1, stream, pbStartMs)
+        || (stream === 'sub' ? recorderUrl(rec, Number(cam.channel) || 1, 'main') : null);
+      if (!url) throw new Error(stream === 'playback' ? 'This recorder brand has no playback support here' : 'No stream URL');
+      return { type: 'rtsp', url, transport: rec.transport || 'tcp' };
+    }
+    case 'rtsp':
+      if (stream === 'playback') throw new Error('Playback needs a DVR/NVR with playback support');
+      return { type: 'rtsp', url: (stream === 'sub' && cam.subUrl) || cam.url, transport: cam.transport || 'tcp' };
+    case 'mjpeg': return { type: 'http', url: cam.url };
+    case 'snapshot': return { type: 'snapshot', url: cam.url };
+    case 'file': return { type: 'file', url: cam.url };
+    case 'demo': return { type: 'demo', url: 'testsrc2' };
+    default: throw new Error('Unknown source type ' + cam.sourceType);
+  }
+}
+
+function inputArgs(src) {
+  const lowLatency = ['-fflags', 'nobuffer', '-flags', 'low_delay'];
+  switch (src.type) {
+    case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', '10000000', '-i', src.url];
+    case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
+    case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
+    case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
+    default: throw new Error('Unsupported input ' + src.type);
+  }
+}
+const outputArgs = (fps, width, q) =>
+  ['-an', '-sn', '-dn', '-vf', `fps=${fps},scale='min(${width},iw)':-2`, '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
+
+// Translate ffmpeg's stderr into something a person can act on.
+export function explainError(stderr) {
+  const s = String(stderr || '');
+  if (/401|Unauthorized/i.test(s)) return 'Login failed: check the username and password (401 Unauthorized).';
+  if (/404|Not Found/i.test(s)) return 'Stream path not found (404): wrong brand template, channel number or URL path.';
+  if (/Connection refused/i.test(s)) return 'Connection refused: wrong IP or port, or RTSP is disabled on the device.';
+  if (/timed out|Operation timed out|timeout/i.test(s)) return 'Timed out: the device is unreachable from this server (IP, port, firewall, VPN).';
+  if (/No route to host|Network is unreachable|getaddrinfo|resolve/i.test(s)) return 'Network unreachable: check the host/IP.';
+  if (/Invalid data found/i.test(s)) return 'The device answered but sent no playable video (check stream path).';
+  if (/No such file/i.test(s)) return 'File not found on the server.';
+  const last = s.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
+  return last ? maskUrl(last).slice(0, 300) : 'Stream failed with no error message.';
+}
+
+function parseInfo(stderr) {
+  const m = /Stream #\S+.*?Video: (\w+).*?, (\d{2,5})x(\d{2,5})/.exec(stderr);
+  if (!m) return null;
+  const fps = /, ([\d.]+) fps/.exec(stderr.slice(m.index));
+  return { codec: m[1], width: +m[2], height: +m[3], fps: fps ? +fps[1] : null };
+}
+
+// Split a byte stream into JPEG frames (SOI 0xFFD8 ... EOI 0xFFD9).
+class JpegSplitter {
+  constructor(onFrame) { this.buf = Buffer.alloc(0); this.onFrame = onFrame; }
+  push(chunk) {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    for (;;) {
+      const s = this.buf.indexOf(Buffer.from([0xff, 0xd8]));
+      if (s < 0) { this.buf = Buffer.alloc(0); return; }
+      const e = this.buf.indexOf(Buffer.from([0xff, 0xd9]), s + 2);
+      if (e < 0) { if (s > 0) this.buf = this.buf.subarray(s); if (this.buf.length > 8e6) this.buf = Buffer.alloc(0); return; }
+      this.onFrame(Buffer.from(this.buf.subarray(s, e + 2)));
+      this.buf = this.buf.subarray(e + 2);
+    }
+  }
+}
+
+// One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
+export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
+  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => ({ jpeg, info: null }));
+  return new Promise((resolve, reject) => {
+    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src).filter(a => a !== '-re'),
+      '-frames:v', '1', '-an', '-vf', `scale='min(${width},iw)':-2`, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'];
+    const p = spawn(ffmpegPath, args, { windowsHide: true });
+    const out = []; let err = '';
+    const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);
+    p.stdout.on('data', d => out.push(d));
+    p.stderr.on('data', d => { err += d; if (err.length > 20000) err = err.slice(-10000); });
+    p.on('error', e => { clearTimeout(timer); reject(e); });
+    p.on('close', () => {
+      clearTimeout(timer);
+      const jpeg = Buffer.concat(out);
+      if (jpeg.length > 100) resolve({ jpeg, info: parseInfo(err) });
+      else reject(new Error(explainError(err)));
+    });
+  });
+}
+
+async function fetchSnapshot(rawUrl, timeoutMs = 10000) {
+  const u = new URL(rawUrl);
+  const headers = {};
+  if (u.username) {
+    headers.Authorization = 'Basic ' + Buffer.from(decodeURIComponent(u.username) + ':' + decodeURIComponent(u.password)).toString('base64');
+    u.username = ''; u.password = '';
+  }
+  const res = await fetch(u, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(res.status === 401 ? 'Login failed (401). Snapshot URLs support basic auth only.' : `HTTP ${res.status} from snapshot URL`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// ---------- long-running pipeline ----------
+class Pipeline extends EventEmitter {
+  constructor(key, cam, profileName, pbStartMs) {
+    super();
+    this.setMaxListeners(0);
+    Object.assign(this, { key, camId: cam.id, profileName, pbStartMs, subs: 0, status: 'starting', error: '',
+      lastFrame: null, lastFrameAt: 0, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
+    this.start();
+  }
+  get cam() { return db.cameras.find(c => c.id === this.camId); }
+  setStatus(status, error = '') {
+    if (this.status === status && this.error === error) return;
+    this.status = status; this.error = error;
+    this.emit('status', { key: this.key, status, error });
+  }
+  frame(buf) {
+    this.lastFrame = buf; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
+    if (this.status !== 'live') this.setStatus('live');
+    this.emit('frame', buf);
+  }
+  start() {
+    if (this.stopped) return;
+    const cam = this.cam;
+    if (!cam) return this.setStatus('error', 'Camera deleted');
+    const prof = { ...PROFILES[this.profileName] };
+    if (this.profileName === 'ai') { prof.width = db.settings.analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub'; }
+    let src;
+    try { src = sourceFor(cam, prof.stream, this.pbStartMs); } catch (e) { return this.setStatus('error', e.message); }
+    this.setStatus('starting');
+    if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
+    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src), ...outputArgs(prof.fps, prof.width, prof.q)];
+    const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true });
+    const split = new JpegSplitter(b => this.frame(b));
+    let err = '';
+    p.stdout.on('data', d => split.push(d));
+    p.stderr.on('data', d => { err += d; if (err.length > 8000) err = err.slice(-4000); });
+    p.on('error', e => this.setStatus('error', e.message));
+    p.on('close', () => {
+      if (this.proc !== p) return;
+      this.proc = null;
+      if (this.stopped) return;
+      this.setStatus('error', explainError(err || 'stream ended'));
+      this.scheduleRestart();
+    });
+  }
+  pollSnapshots(src, prof) {
+    const tick = async () => {
+      if (this.stopped) return;
+      try { this.frame(await fetchSnapshot(src.url)); } catch (e) { this.setStatus('error', e.message); }
+      this.snapTimer = setTimeout(tick, Math.max(250, 1000 / prof.fps));
+    };
+    tick();
+  }
+  scheduleRestart() {
+    const delay = Math.min(30000, 2000 * 2 ** this.retry++);
+    clearTimeout(this.restartTimer);
+    this.restartTimer = setTimeout(() => this.start(), delay);
+  }
+  subscribe(onFrame, onStatus) {
+    this.subs++;
+    clearTimeout(this.idleTimer);
+    this.on('frame', onFrame);
+    if (onStatus) { this.on('status', onStatus); onStatus({ key: this.key, status: this.status, error: this.error }); }
+    if (this.lastFrame && Date.now() - this.lastFrameAt < 5000) onFrame(this.lastFrame);
+    let done = false;
+    return () => {
+      if (done) return; done = true;
+      this.off('frame', onFrame); if (onStatus) this.off('status', onStatus);
+      if (--this.subs <= 0 && !this.stopped) this.idleTimer = setTimeout(() => this.stop(), 15000);
+    };
+  }
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.restartTimer); clearTimeout(this.snapTimer); clearTimeout(this.idleTimer);
+    if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGKILL'); }
+    if (pipelines.get(this.key) === this) pipelines.delete(this.key);
+  }
+}
+
+const pipelines = new Map();
+
+export function pipelineKey(camId, profile = 'sub', pbStartMs = 0) {
+  return profile === 'pb' ? `${camId}:pb:${Math.floor(pbStartMs / 1000)}` : `${camId}:${profile}`;
+}
+
+export function getPipeline(camId, profile = 'sub', pbStartMs = 0) {
+  const key = pipelineKey(camId, profile, pbStartMs);
+  let p = pipelines.get(key);
+  if (!p) {
+    const cam = db.cameras.find(c => c.id === camId);
+    if (!cam) throw new Error('Camera not found');
+    p = new Pipeline(key, cam, profile, pbStartMs);
+    pipelines.set(key, p);
+  }
+  return p;
+}
+
+// Subscribe to a camera's frames and survive pipeline restarts (settings changes). Returns unsubscribe.
+export function follow(camId, profile, pbStartMs, onFrame, onStatus) {
+  let unsub = null, closed = false, timer = null;
+  const attach = () => {
+    if (closed) return;
+    let p;
+    try { p = getPipeline(camId, profile, pbStartMs); }
+    catch (e) { onStatus?.({ key: pipelineKey(camId, profile, pbStartMs), status: 'error', error: e.message }); return; }
+    const onClosed = () => { unsub?.(); unsub = null; timer = setTimeout(attach, 500); };
+    p.once('closed', onClosed);
+    const u = p.subscribe(onFrame, onStatus);
+    unsub = () => { p.off('closed', onClosed); u(); };
+  };
+  attach();
+  return () => { closed = true; clearTimeout(timer); unsub?.(); unsub = null; };
+}
+
+// Restart every pipeline of a camera (after its settings or its recorder changed).
+export function restartCamera(camId) {
+  for (const p of [...pipelines.values()]) if (p.camId === camId) { p.stop(); p.emit('closed'); }
+}
+
+// Latest frame for a camera: reuse a running pipeline when fresh, otherwise grab one.
+export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280 } = {}) {
+  let best = null;
+  for (const p of pipelines.values()) if (p.camId === cam.id && p.profileName !== 'pb' && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) {
+    if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
+  }
+  if (best) return best.lastFrame;
+  const { jpeg } = await grabOnce(sourceFor(cam, 'main'), { width });
+  return jpeg;
+}
+
+export function cameraStatus(camId) {
+  const list = [...pipelines.values()].filter(p => p.camId === camId && p.profileName !== 'pb');
+  if (!list.length) return { status: 'idle' };
+  const live = list.find(p => p.status === 'live');
+  if (live) return { status: 'live', lastFrameAt: live.lastFrameAt };
+  const err = list.find(p => p.status === 'error');
+  return err ? { status: 'error', error: err.error } : { status: 'starting' };
+}
+
+export function pipelineStats() {
+  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, bytes: p.bytes }));
+}
+
+export function stopAll() { for (const p of [...pipelines.values()]) p.stop(); }

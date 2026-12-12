@@ -1,0 +1,171 @@
+// DVR / NVR & Cameras: connect recorders (brand templates, ONVIF, auto-detect), scan and import
+// channels, add standalone cameras (RTSP, MJPEG, snapshot URL, file, test pattern), per-camera AI settings.
+import { $, esc, ic, S, api, reload, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy } from '../core.js';
+import { setTop, drawShell } from '../app.js';
+
+const TABS = [['', 'DVR / NVR', 'recorder'], ['cameras', 'Cameras', 'cameras'], ['discover', 'Discover (ONVIF)', 'search']];
+const SOURCES = { rtsp: 'RTSP URL (IP camera or any NVR/DVR stream)', recorder: 'DVR / NVR channel', mjpeg: 'HTTP MJPEG stream URL', snapshot: 'HTTP JPEG snapshot URL (polled)', file: 'Video file on this server (loops)', demo: 'Test pattern (no hardware, for trying the app)' };
+const siteOpts = sel => S.sites.map(s => `<option value="${s.id}" ${s.id === (sel || S.site) ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+const again = async () => { await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); };
+
+export default {
+  title: 'DVR / NVR & Cameras',
+  async render(view, [tab = '']) {
+    setTop({ title: 'DVR / NVR & Cameras', crumb: 'Settings', center: `<div class="seg">${TABS.map(([k, l, i]) => `<button class="${tab === k ? 'on' : ''}" data-act="dev-tab" data-v="${k}">${ic(i, 'sm')} ${l}</button>`).join('')}</div>`,
+      actions: tab === 'cameras' ? `<button class="btn primary" data-act="cam-new">${ic('plus', 'sm')} Add camera</button>` : `<button class="btn primary" data-act="rec-new">${ic('plus', 'sm')} Add DVR / NVR</button>` });
+    if (tab === 'cameras') return camerasTab(view);
+    if (tab === 'discover') return discoverTab(view);
+    return recordersTab(view);
+  }
+};
+onAct('dev-tab', t => { location.hash = '#devices' + (t.dataset.v ? '/' + t.dataset.v : ''); });
+
+// ---------- recorders ----------
+function recordersTab(view) {
+  const recs = S.recorders.filter(r => r.siteId === S.site);
+  view.innerHTML = `<div class="note info" style="margin-bottom:14px">Connect the DVR/NVR on the same network as this server (or through a VPN / port forward). The server pulls RTSP streams (H.264 or H.265), transcodes them for the browser and feeds frames to the AI. Use <b>Auto-detect</b> if you are not sure which URL format the recorder uses, or pick <b>Any ONVIF device</b>.</div>
+  ${recs.length ? `<div class="stack">${recs.map(r => { const b = S.brands[r.brand] || {}, cams = S.cameras.filter(c => c.recorderId === r.id); return `<section class="card"><div class="row" style="gap:14px"><div class="kpi" style="padding:0;border:0"><i>${ic('recorder')}</i></div><div style="flex:1;min-width:200px"><b style="font-size:15px">${esc(r.name)}</b> <span class="pill">${esc((r.kind || 'nvr').toUpperCase())}</span><br><span class="muted small">${esc(b.label || r.brand)} · <span class="mono">${esc(r.host)}:${r.brand === 'onvif' ? r.onvifPort : r.rtspPort}</span> · ${r.channels} channels · user ${esc(r.username || '—')}</span></div>
+    <span class="pill ${cams.length ? 'ok' : ''}">${cams.length} cameras imported</span><button class="btn sm" data-act="rec-scan" data-id="${r.id}">${ic('search', 'sm')} Scan channels</button><button class="btn sm" data-act="rec-edit" data-id="${r.id}">${ic('edit', 'sm')} Edit</button><button class="iconbtn sm" data-act="rec-del" data-id="${r.id}" aria-label="Delete">${ic('trash', 'sm')}</button></div>
+    ${cams.length ? `<div class="chips" style="margin-top:10px">${cams.map(c => `<span class="chip" data-act="cam-edit" data-id="${c.id}"><i class="dot ${c.live?.status === 'error' ? 'err' : c.live?.status === 'live' ? '' : 'idle'}"></i> CH${c.channel} ${esc(c.name)}${c.ai?.enabled ? ' · AI' : ''}</span>`).join('')}</div>` : ''}</section>`; }).join('')}</div>`
+    : `<div class="card empty"><p>No DVR or NVR connected at ${esc(siteOf(S.site)?.name || 'this site')}.</p><button class="btn primary" data-act="rec-new">${ic('plus', 'sm')} Add DVR / NVR</button> <a class="btn" href="#devices/discover">${ic('search', 'sm')} Find ONVIF devices</a> <button class="btn" data-act="cam-demo">Add a test-pattern camera</button></div>`}`;
+}
+
+function recForm(r = {}) {
+  const brand = r.brand || 'hikvision', b = S.brands[brand] || {};
+  return `<form data-form="rec" data-id="${r.id || ''}" class="stack" id="recform">
+  <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}" placeholder="Store NVR"></label>
+    <label class="f">Site<select name="siteId">${siteOpts(r.siteId)}</select></label>
+    <label class="f">Device type<select name="kind">${[['nvr', 'NVR (IP cameras)'], ['dvr', 'DVR (analog / HD-TVI / AHD)'], ['ipcam', 'Single IP camera']].map(([v, l]) => `<option value="${v}" ${(r.kind || 'nvr') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+  <label class="f">Brand / protocol<select name="brand" data-chg="rec-brand">${Object.entries(S.brands).map(([k, x]) => `<option value="${k}" ${brand === k ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>${b.note ? `<small class="muted">${esc(b.note)}</small>` : ''}</label>
+  <div class="formgrid"><label class="f">IP address or hostname<input name="host" required value="${esc(r.host || '')}" placeholder="192.168.1.64"></label>
+    ${brand === 'onvif' ? `<label class="f">ONVIF / HTTP port<input type="number" name="onvifPort" value="${r.onvifPort || b.onvifPort || 80}"></label>` : `<label class="f">RTSP port<input type="number" name="rtspPort" value="${r.rtspPort || b.rtspPort || 554}"></label>`}
+    <label class="f">Channels<input type="number" name="channels" min="1" max="128" value="${r.channels || (r.kind === 'ipcam' ? 1 : 8)}"></label>
+    <label class="f">RTSP transport<select name="transport">${['tcp', 'udp'].map(v => `<option ${r.transport === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+  <div class="formgrid"><label class="f">Username<input name="username" value="${esc(r.username || 'admin')}" autocomplete="off"></label><label class="f">Password<input type="password" name="password" placeholder="${r.hasPassword ? 'Saved (leave blank to keep)' : ''}" autocomplete="new-password"></label></div>
+  ${brand === 'custom' ? `<label class="f">Main stream template<input name="mainTemplate" value="${esc(r.mainTemplate || b.main)}" class="mono"></label><label class="f">Sub stream template (optional)<input name="subTemplate" value="${esc(r.subTemplate || '')}" class="mono"></label><small class="muted">Placeholders: {auth} = user:pass@, {user} {pass} {host} {port} {ch} (1-based) {ch0} (0-based) {ch2} (01, 02…)</small>`
+    : brand !== 'onvif' ? `<small class="muted mono" style="overflow-wrap:anywhere">Main: ${esc(b.main)}<br>Sub: ${esc(b.sub)}${b.playback ? '<br>Recorder playback supported' : ''}</small>` : ''}
+  <div id="rectest"></div>
+  <div class="row"><button type="button" class="btn" data-act="rec-test">${ic('check', 'sm')} Test connection</button>${brand !== 'onvif' ? `<button type="button" class="btn" data-act="rec-auto">${ic('zap', 'sm')} Auto-detect brand</button>` : ''}<span class="sp"></span><button class="btn primary">${r.id ? 'Save' : 'Save and scan channels'}</button></div></form>`;
+}
+const formBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); o.id = f.dataset.id || undefined; return o; };
+onAct('rec-new', () => modal('Add DVR / NVR', recForm({ siteId: S.site }), { wide: true }));
+onAct('rec-edit', t => { const r = S.recorders.find(x => x.id === t.dataset.id); modal('Edit ' + r.name, recForm(r), { wide: true }); });
+onChange('rec-brand', t => { const f = t.form, cur = { ...formBody(f), hasPassword: !!S.recorders.find(x => x.id === f.dataset.id)?.hasPassword }; const b = S.brands[t.value]; cur.rtspPort = b.rtspPort; cur.onvifPort = b.onvifPort; $('.modal .mbody').innerHTML = recForm(cur); });
+async function testRec(t, autodetect) {
+  const f = $('#recform'); const out = $('#rectest');
+  out.innerHTML = `<div class="note info"><span class="spin"></span> ${autodetect ? 'Trying every known URL format on channel 1, this can take a minute…' : 'Connecting…'}</div>`;
+  await busy(t, async () => {
+    const r = await api('/recorders/test', { body: { ...formBody(f), autodetect } });
+    out.innerHTML = `<div class="note ${r.ok ? 'info' : 'err'}"><div class="row" style="align-items:flex-start;gap:12px">${r.thumb ? `<img src="${r.thumb}" alt="Test frame" style="width:200px;border-radius:6px">` : ''}<div class="steps" style="flex:1">${r.steps.map(s => `<div class="${s.ok ? 'ok' : 'bad'}">${s.ok ? '✓' : '✗'} ${esc(s.msg)}</div>`).join('')}${r.ok ? `<b>Connected.</b>${r.stream ? ` ${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}${r.onvif ? `<div>${esc(r.onvif.manufacturer)} ${esc(r.onvif.model)} · ${r.onvif.channels.length} channels</div>` : ''}` : `<b>${esc(r.error || 'Failed')}</b>`}</div></div></div>`;
+    if (r.ok && r.brand && f.brand.value !== r.brand) { f.brand.value = r.brand; toast('Detected: ' + S.brands[r.brand].label); }
+    if (r.ok && r.onvif) f.channels.value = r.onvif.channels.length;
+  });
+}
+onAct('rec-test', t => testRec(t, false));
+onAct('rec-auto', t => testRec(t, true));
+onForm('rec', async (fd, f) => {
+  const body = Object.fromEntries(fd);
+  const r = f.dataset.id ? await api('/recorders/' + f.dataset.id, { method: 'PUT', body }) : await api('/recorders', { body });
+  closeModal(); await reload(); drawShell();
+  if (!f.dataset.id) scan(r.id); else { toast('Recorder saved'); window.dispatchEvent(new Event('hashchange')); }
+});
+onAct('rec-del', async t => {
+  const r = S.recorders.find(x => x.id === t.dataset.id), n = S.cameras.filter(c => c.recorderId === r.id).length;
+  if (!confirm(n ? `Delete ${r.name} and its ${n} cameras?` : `Delete ${r.name}?`)) return;
+  await api(`/recorders/${r.id}${n ? '?cameras=delete' : ''}`, { method: 'DELETE' }); again();
+});
+onAct('rec-scan', t => scan(t.dataset.id));
+
+async function scan(id) {
+  const r = S.recorders.find(x => x.id === id);
+  modal(`Channels on ${r.name}`, `<div class="empty"><span class="spin"></span> Checking ${r.channels} channels on ${esc(r.host)}…</div>`, { wide: true });
+  let res;
+  try { res = await api(`/recorders/${id}/scan`, { body: {} }); } catch (e) { $('.modal .mbody').innerHTML = `<div class="note err">${esc(e.message)}</div>`; return; }
+  const ok = res.channels.filter(c => c.ok).length;
+  $('.modal .mbody').innerHTML = `<form data-form="rec-import" data-id="${id}" class="stack"><p class="muted" style="margin:0">${ok} of ${res.channels.length} channels have video. Name the ones you want and import them as cameras.</p>
+  <div class="row"><button type="button" class="btn sm" data-act="ch-all">Select all with video</button><span class="sp"></span><button class="btn primary">Import selected</button></div>
+  <div class="chgrid">${res.channels.map(c => `<div class="chcard"><div class="img">${c.thumb ? `<img src="${c.thumb}" alt="Channel ${c.channel}">` : esc(c.error || 'No video')}</div><div class="b"><label class="ck"><input type="checkbox" name="ch" value="${c.channel}" ${c.ok && !c.imported ? 'checked' : ''} ${c.imported ? 'disabled' : ''} ${c.ok ? 'data-ok="1"' : ''}> <b>CH${c.channel}</b>${c.imported ? ' <span class="pill ok">Imported</span>' : ''}</label>${c.stream ? `<span class="muted small mono">${esc(c.stream.codec)} ${c.stream.width}×${c.stream.height}</span>` : ''}<input type="text" name="name${c.channel}" value="${esc(c.name || `${r.name} CH${c.channel}`)}" aria-label="Name for channel ${c.channel}"><select name="area${c.channel}" aria-label="Area"><option>Inside</option><option>Outside</option></select></div></div>`).join('')}</div></form>`;
+}
+onAct('ch-all', t => t.form.querySelectorAll('input[name=ch][data-ok]:not(:disabled)').forEach(c => { c.checked = true; }));
+onForm('rec-import', async (fd, f) => {
+  const channels = fd.getAll('ch').map(ch => ({ channel: +ch, name: fd.get('name' + ch), area: fd.get('area' + ch) }));
+  if (!channels.length) return toast('Select at least one channel', 'error');
+  const made = await api(`/recorders/${f.dataset.id}/import`, { body: { channels } });
+  closeModal(); toast(`${made.length} cameras imported. Turn on AI for them in the Cameras tab.`); await reload(); drawShell(); location.hash = '#devices/cameras';
+});
+
+// ---------- cameras ----------
+function camerasTab(view) {
+  const cams = S.cameras.filter(c => c.siteId === S.site);
+  const src = c => c.sourceType === 'recorder' ? `${esc(S.recorders.find(r => r.id === c.recorderId)?.name || 'Recorder')} · CH${c.channel}` : c.recorderId ? `${esc(S.recorders.find(r => r.id === c.recorderId)?.name || '')} (ONVIF)` : `${esc(SOURCES[c.sourceType]?.split(' (')[0] || c.sourceType)}${c.url ? `<br><span class="mono muted small" style="overflow-wrap:anywhere">${esc(c.url)}</span>` : ''}`;
+  const st = c => { const a = S.ai.cameras?.[c.id]; const s = c.enabled === false ? ['idle', 'Disabled'] : (c.live?.status === 'error' || a?.status === 'error') ? ['err', 'Error'] : (c.live?.status === 'live' || a?.status === 'live') ? ['', 'Online'] : ['idle', 'Idle']; return `<span class="pill ${s[0] === 'err' ? 'critical' : s[1] === 'Online' ? 'ok' : ''}"><i class="dot ${s[0]}"></i> ${s[1]}</span>`; };
+  view.innerHTML = `<div class="toolbar"><span class="pill accent">${cams.length} cameras</span><span class="muted small">${cams.filter(c => c.ai?.enabled).length} with AI</span><span class="sp"></span>${cams.length ? `<button class="btn sm" data-act="ai-all" data-v="1">${ic('ai', 'sm')} AI on for all</button><button class="btn sm" data-act="ai-all" data-v="0">AI off for all</button>` : ''}</div>
+  <section class="card flush"><div class="tablewrap"><table><thead><tr><th>Camera</th><th>Status</th><th>Source</th><th>Area</th><th>AI analysis</th><th>Every</th><th></th></tr></thead><tbody>${cams.map(c => { const a = S.ai.cameras?.[c.id]; return `<tr>
+    <td><b>${esc(c.name)}</b><br><span class="muted small">${esc(siteOf(c.siteId)?.name || '')}</span></td><td>${st(c)}${c.live?.error || a?.error ? `<br><span class="small" style="color:var(--crit)">${esc(c.live?.error || a?.error).slice(0, 120)}</span>` : ''}</td>
+    <td class="small">${src(c)}</td><td>${esc(c.area)}</td>
+    <td><label class="sw"><input type="checkbox" data-chg="cam-ai" data-id="${c.id}" ${c.ai?.enabled ? 'checked' : ''} aria-label="AI for ${esc(c.name)}"><span></span></label>${a ? `<br><span class="muted small">${a.runs} runs · ${a.skipped} skipped (no motion)${a.lastRun ? ' · ' + ago(a.lastRun) : ''}</span>` : ''}</td>
+    <td class="mono">${c.ai?.intervalSec || 20}s</td>
+    <td style="white-space:nowrap"><button class="btn sm" data-act="cam-edit" data-id="${c.id}">${ic('edit', 'sm')} Edit</button> <button class="iconbtn sm" data-act="cam-del" data-id="${c.id}" aria-label="Delete">${ic('trash', 'sm')}</button></td></tr>`; }).join('') || `<tr><td colspan="7"><div class="empty">No cameras at this site. <a href="#devices">Add a DVR/NVR</a>, <button class="btn sm" data-act="cam-new">add a camera</button> or <button class="btn sm" data-act="cam-demo">add a test pattern</button>.</div></td></tr>`}</tbody></table></div></section>
+  <p class="muted small">AI cost control: each AI camera sends at most one frame every “Every” seconds, and only when the scene changed (motion gate) or the heartbeat is due. Change the defaults in <a href="#settings/ai">Settings → AI models</a>.</p>`;
+}
+
+function camForm(c = {}) {
+  const t = c.sourceType || 'rtsp';
+  return `<form data-form="cam" data-id="${c.id || ''}" class="stack" id="camform">
+  <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(c.name || '')}" placeholder="Front door"></label><label class="f">Site<select name="siteId">${siteOpts(c.siteId)}</select></label><label class="f">Area<select name="area">${['Inside', 'Outside'].map(a => `<option ${c.area === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label></div>
+  <label class="f">Source<select name="sourceType" data-chg="cam-src">${Object.entries(SOURCES).map(([k, l]) => `<option value="${k}" ${t === k ? 'selected' : ''} ${k === 'recorder' && !S.recorders.length ? 'disabled' : ''}>${l}</option>`).join('')}</select></label>
+  ${t === 'recorder' ? `<div class="formgrid"><label class="f">Recorder<select name="recorderId">${S.recorders.map(r => `<option value="${r.id}" ${c.recorderId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label><label class="f">Channel<input type="number" name="channel" min="1" value="${c.channel || 1}"></label></div>`
+    : t === 'demo' ? '<p class="muted small" style="margin:0">A moving ffmpeg test pattern. Useful to try the grid, playback and the AI pipeline without hardware.</p>'
+    : `<label class="f">${t === 'file' ? 'File path on the server' : 'URL'}<input name="url" required value="${esc(c.url || '')}" class="mono" placeholder="${t === 'rtsp' ? 'rtsp://user:pass@192.168.1.20:554/stream1' : t === 'mjpeg' ? 'http://user:pass@192.168.1.20/video.mjpg' : t === 'snapshot' ? 'http://user:pass@192.168.1.20/snapshot.jpg' : 'C:/videos/lobby.mp4'}"></label>
+      ${t === 'rtsp' ? `<div class="formgrid"><label class="f">Sub stream URL (optional, for the grid)<input name="subUrl" value="${esc(c.subUrl || '')}" class="mono"></label><label class="f">RTSP transport<select name="transport">${['tcp', 'udp'].map(v => `<option ${c.transport === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>` : ''}`}
+  <fieldset><legend>${ic('ai', 'sm')} AI analysis (OpenRouter)</legend><div class="stack">
+    <label class="ck"><span class="sw"><input type="checkbox" name="aiEnabled" ${c.ai?.enabled ? 'checked' : ''}><span></span></span> Analyze this camera with AI</label>
+    <div class="formgrid"><label class="f">Analyze at most every (seconds)<input type="number" name="intervalSec" min="5" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"></label><label class="f">Stream used for AI<select name="aiStream"><option value="sub" ${c.ai?.stream !== 'main' ? 'selected' : ''}>Sub stream (cheaper)</option><option value="main" ${c.ai?.stream === 'main' ? 'selected' : ''}>Main stream (sharper)</option></select></label></div>
+    <label class="f">What does this camera look at? (helps the AI)<input name="context" value="${esc(c.ai?.context || '')}" placeholder="Cash counter seen from behind; the register is on the left; staff stand behind the counter"></label></div></fieldset>
+  <label class="ck"><input type="checkbox" name="enabled" ${c.enabled !== false ? 'checked' : ''}> Camera enabled</label>
+  <div id="camtest"></div>
+  <div class="row"><button type="button" class="btn" data-act="cam-test">${ic('check', 'sm')} Test</button><span class="sp"></span><button class="btn primary">Save camera</button></div></form>`;
+}
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
+onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
+onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
+onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); });
+onAct('cam-test', async t => {
+  const out = $('#camtest'); out.innerHTML = '<div class="note info"><span class="spin"></span> Connecting…</div>';
+  await busy(t, async () => {
+    const r = await api('/cameras/test', { body: camBody($('#camform')) });
+    out.innerHTML = r.ok ? `<div class="note info row" style="align-items:flex-start"><img src="${r.thumb}" alt="Test frame" style="width:220px;border-radius:6px"><div><b>Video received.</b>${r.stream ? `<br>${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}</div></div>` : `<div class="note err">${esc(r.error)}</div>`;
+  });
+});
+onForm('cam', async (fd, f) => {
+  const body = camBody(f);
+  if (f.dataset.id) await api('/cameras/' + f.dataset.id, { method: 'PUT', body }); else await api('/cameras', { body });
+  closeModal(); toast('Camera saved'); again();
+});
+onAct('cam-del', async t => { const c = camOf(t.dataset.id); if (!confirm(`Delete camera ${c.name}? Its alerts stay.`)) return; await api('/cameras/' + c.id, { method: 'DELETE' }); again(); });
+onAct('cam-demo', async () => { await api('/cameras', { body: { name: 'Test pattern ' + (S.cameras.filter(c => c.sourceType === 'demo').length + 1), siteId: S.site, sourceType: 'demo', area: 'Inside' } }); toast('Test camera added'); await reload(); drawShell(); location.hash = '#live'; });
+onChange('cam-ai', async t => {
+  if (t.checked && !S.ai.hasKey) toast('AI will start once an OpenRouter key is set in Settings → AI models');
+  await api('/cameras/' + t.dataset.id, { method: 'PUT', body: { ai: { enabled: t.checked } } }); await reload();
+});
+onAct('ai-all', async t => {
+  const on = t.dataset.v === '1';
+  await api('/cameras', { method: 'PUT', body: { updates: S.cameras.filter(c => c.siteId === S.site).map(c => ({ id: c.id, ai: { enabled: on } })) } });
+  again();
+});
+
+// ---------- ONVIF discovery ----------
+function discoverTab(view) {
+  view.innerHTML = `<section class="card"><div class="hd"><h3>${ic('search', 'sm')} Find ONVIF cameras, DVRs and NVRs on this network</h3><span class="sp"></span><button class="btn primary" data-act="onvif-scan">Scan network</button></div>
+  <p class="muted" style="margin-top:0">Sends a WS-Discovery probe from this server. Devices must have ONVIF enabled (on Hikvision/ANNKE: Configuration → Network → Advanced → Integration Protocol; on Dahua: Network → ONVIF) and be on the same subnet as the server.</p><div id="onvifres"></div></section>`;
+}
+onAct('onvif-scan', async t => {
+  const out = $('#onvifres'); out.innerHTML = '<div class="empty"><span class="spin"></span> Listening for devices…</div>';
+  await busy(t, async () => {
+    const list = await api('/onvif/discover', { body: { timeoutMs: 4000 } });
+    const known = new Set(S.recorders.map(r => r.host));
+    out.innerHTML = list.length ? `<div class="tablewrap"><table><thead><tr><th>Device</th><th>Address</th><th>Hardware</th><th></th></tr></thead><tbody>${list.map(d => `<tr><td><b>${esc(d.name || 'ONVIF device')}</b></td><td class="mono">${esc(d.address)}:${d.port}</td><td>${esc(d.hardware)}</td><td>${known.has(d.address) ? '<span class="pill ok">Added</span>' : `<button class="btn sm primary" data-act="onvif-add" data-host="${esc(d.address)}" data-port="${d.port}" data-name="${esc(d.name || d.hardware || d.address)}">Add</button>`}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty">No ONVIF devices answered. Check that ONVIF is enabled and the device is on the same subnet, or add it by IP.</div>';
+  });
+});
+onAct('onvif-add', t => modal('Add ONVIF device', recForm({ name: t.dataset.name, host: t.dataset.host, onvifPort: +t.dataset.port, brand: 'onvif', siteId: S.site, channels: 1 }), { wide: true }));

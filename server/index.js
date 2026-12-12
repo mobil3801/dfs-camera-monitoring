@@ -1,0 +1,59 @@
+// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer.
+import http from 'node:http';
+import express from 'express';
+import { WebSocketServer } from 'ws';
+import { PORT, HOST, PUBLIC_DIR, APP_NAME } from './config.js';
+import { db, flushAll } from './db.js';
+import { api, frames } from './api.js';
+import { isAuthed } from './auth.js';
+import { follow, stopAll } from './stream.js';
+import { startAnalyzer } from './analyzer.js';
+
+const app = express();
+app.disable('x-powered-by');
+app.use('/api', api);
+app.use('/frames', frames);
+app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
+app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: err.message }); });
+
+const server = http.createServer(app);
+
+// One WebSocket per browser carries every tile's JPEG frames (avoids the 6-connections-per-host limit
+// that breaks MJPEG grids). Client -> {op:'sub', items:[{camId, profile, pb}]}; server -> binary
+// [1 byte key length][key][jpeg] and JSON {type:'status', key, status, error}.
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+wss.on('connection', (ws, req) => {
+  if (!isAuthed(req)) { ws.close(4401, 'Login required'); return; }
+  const subs = new Map(); // key -> unsubscribe
+  const send = (key, jpeg) => {
+    if (ws.readyState !== 1 || ws.bufferedAmount > 3e6) return; // drop frames for slow clients
+    const k = Buffer.from(key);
+    ws.send(Buffer.concat([Buffer.from([k.length]), k, jpeg]), { binary: true });
+  };
+  const status = s => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'status', ...s }));
+  ws.on('message', raw => {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m.op !== 'sub' || !Array.isArray(m.items)) return;
+    const want = new Map();
+    for (const it of m.items.slice(0, 64)) {
+      if (!db.cameras.some(c => c.id === it.camId)) continue;
+      const profile = ['sub', 'main', 'pb'].includes(it.profile) ? it.profile : 'sub';
+      const pb = profile === 'pb' ? Number(it.pb) || 0 : 0;
+      want.set(`${it.camId}|${profile}|${pb}`, { ...it, profile, pb });
+    }
+    for (const [k, un] of subs) if (!want.has(k)) { un(); subs.delete(k); }
+    for (const [k, it] of want) if (!subs.has(k)) {
+      const clientKey = it.key || k;
+      subs.set(k, follow(it.camId, it.profile, it.pb, jpeg => send(clientKey, jpeg), s => status({ ...s, key: clientKey })));
+    }
+  });
+  ws.on('close', () => { for (const un of subs.values()) un(); subs.clear(); });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  startAnalyzer();
+});
+const shutdown = () => { stopAll(); flushAll(); process.exit(0); };
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

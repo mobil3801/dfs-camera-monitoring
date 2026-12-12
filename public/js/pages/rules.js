@@ -1,0 +1,51 @@
+// Alert rules: plain-language conditions the vision model checks on every analyzed frame.
+import { esc, ic, S, api, camsOfSite, camOf, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
+import { setTop } from '../app.js';
+
+const ICON = { shoplift: 'cases', grazing: 'cases', cash: 'zap', intrusion: 'shield', behavior: 'user', weapon: 'shield', fire: 'fire', abandoned: 'cases', crowd: 'watchlist', unattended: 'user', spill: 'zap', keyword: 'search' };
+const DESC = { 'Loss prevention & theft': 'Detect theft, fraud, and suspicious activities that lead to retail shrink.', 'Security & safety': 'Protect people, assets, and premises from security threats and safety incidents.', 'Store operations': 'Improve store efficiency, enforce operational standards, and reduce disruptions.', Custom: 'Describe anything in plain words and get alerted when the AI sees it.' };
+
+export default {
+  title: 'Alert Rules',
+  render(view) {
+    setTop({ title: 'Manage Alerts', crumb: 'Alerts', actions: `<button class="btn primary" data-act="rule-new">${ic('plus', 'sm')} New rule</button>` });
+    const aiCams = S.cameras.filter(c => c.ai?.enabled).length;
+    const groups = [...new Set([...S.ruleGroups, ...S.rules.map(r => r.group)])];
+    view.innerHTML = `${!S.ai.hasKey ? '<div class="note" style="margin-bottom:12px">Rules run only when an OpenRouter key is set (Settings → AI models).</div>' : ''}${!aiCams ? '<div class="note info" style="margin-bottom:12px">No camera has AI turned on yet. Turn it on per camera in <a href="#devices/cameras">DVR / NVR & Cameras → Cameras</a>.</div>' : ''}
+    <p class="muted" style="margin-top:0">Each rule is a sentence the vision model checks on every analyzed frame of the cameras you pick (no cameras picked = every AI camera). A match above the confidence threshold creates an alert with a snapshot. More rules per frame do not cost more calls, only a little more text.</p>`
+    + groups.map(g => { const rs = S.rules.filter(r => r.group === g); return rs.length ? `<h3 style="font-size:16px;margin:20px 0 2px">${esc(g)}</h3><p class="muted small" style="margin:0 0 10px">${esc(DESC[g] || '')}</p><div class="cards3">${rs.map(card).join('')}</div>` : ''; }).join('');
+  }
+};
+
+function card(r) {
+  const n = r.cameraIds?.length ? r.cameraIds.filter(id => camOf(id)).length : S.cameras.filter(c => c.ai?.enabled).length;
+  return `<div class="card rule"><div class="ill">${ic(ICON[r.key] || 'ai')}</div><div class="row"><b style="flex:1">${esc(r.name)}</b><label class="sw"><input type="checkbox" data-chg="rule-toggle" data-id="${r.id}" ${r.enabled ? 'checked' : ''} aria-label="Enable ${esc(r.name)}"><span></span></label></div>
+  <div class="muted small">${esc(r.description || r.prompt)}</div>
+  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
+}
+
+function ruleForm(r) {
+  const cams = S.cameras;
+  return `<form data-form="rule" data-id="${r.id || ''}" class="stack">
+    <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}"></label><label class="f">Group<input name="group" list="rgroups" value="${esc(r.group || 'Custom')}"><datalist id="rgroups">${S.ruleGroups.map(g => `<option value="${esc(g)}">`).join('')}</datalist></label></div>
+    <label class="f">What should the AI watch for? <small>Write one clear sentence describing what is visible when this happens.</small><textarea name="prompt" rows="3" required placeholder="A person is carrying a gas can away from the pumps.">${esc(r.prompt || '')}</textarea></label>
+    <label class="f">Short description<input name="description" value="${esc(r.description || '')}"></label>
+    <div class="formgrid"><label class="f">Severity<select name="severity">${['info', 'warning', 'critical'].map(s => `<option ${r.severity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
+      <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" min="0" value="${r.cooldownSec ?? 180}"></label></div>
+    <div class="formgrid"><label class="f">Schedule<select name="mode"><option value="always" ${r.schedule?.mode !== 'hours' ? 'selected' : ''}>Always</option><option value="hours" ${r.schedule?.mode === 'hours' ? 'selected' : ''}>Only between</option></select></label><label class="f">From<input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f">To<input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
+    <fieldset><legend>Cameras (none checked = every camera with AI on)</legend><div class="formgrid">${cams.map(c => `<label class="ck"><input type="checkbox" name="cam" value="${c.id}" ${(r.cameraIds || []).includes(c.id) ? 'checked' : ''}>${esc(c.name)}${c.ai?.enabled ? '' : ' <span class="muted small">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>
+    <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled !== false ? 'checked' : ''}><span></span></span> Enabled</label>
+    <div class="row"><button class="btn primary">Save rule</button><span class="sp"></span>${r.id ? `<button type="button" class="btn" data-act="rule-del" data-id="${r.id}">${ic('trash', 'sm')} Delete</button>` : ''}</div></form>`;
+}
+const again = () => window.dispatchEvent(new Event('hashchange'));
+onAct('rule-open', t => { const r = S.rules.find(x => x.id === t.dataset.id); modal(r.name, ruleForm(r)); });
+onAct('rule-new', () => modal('New rule', ruleForm({ group: 'Custom', severity: 'warning', enabled: true, cameraIds: [] })));
+onForm('rule', async (fd, f) => {
+  const body = { name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
+  const r = f.dataset.id ? await api('/rules/' + f.dataset.id, { method: 'PUT', body }) : await api('/rules', { body });
+  const i = S.rules.findIndex(x => x.id === r.id); if (i >= 0) S.rules[i] = r; else S.rules.push(r);
+  closeModal(); toast('Rule saved'); again();
+});
+onChange('rule-toggle', async t => { const r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); Object.assign(S.rules.find(x => x.id === r.id), r); again(); });
+onAct('rule-del', async t => { if (!confirm('Delete this rule?')) return; await api('/rules/' + t.dataset.id, { method: 'DELETE' }); S.rules = S.rules.filter(r => r.id !== t.dataset.id); closeModal(); again(); });

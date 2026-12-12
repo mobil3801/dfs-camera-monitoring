@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DFS Camera Monitoring</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%234f46e5'/%3E%3Cpath d='M5 12s3-5 7-5 7 5 7 5-3 5-7 5-7-5-7-5z' fill='none' stroke='white' stroke-width='1.8'/%3E%3Ccircle cx='12' cy='12' r='2.2' fill='white'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div id="app" hidden>
+  <aside id="side">
+    <div class="brand"><i id="logo"></i><div><b>DFS</b><small>Camera Monitoring</small></div><button class="iconbtn collapse" data-act="side-collapse" aria-label="Collapse sidebar"></button></div>
+    <button class="sitebtn" data-act="site-menu" id="sitebtn"></button>
+    <nav id="nav"></nav>
+    <div class="me" id="me"></div>
+  </aside>
+  <main>
+    <header class="top">
+      <button class="iconbtn" id="navbtn" data-act="nav-toggle" aria-label="Menu"></button>
+      <div class="ttl"><small id="crumb"></small><h1 id="title">Dashboard</h1></div>
+      <div id="topcenter" class="topcenter"></div>
+      <span class="sp"></span>
+      <div id="topactions" class="row"></div>
+      <button class="btn ask" data-act="ask-open"><i class="askdot"></i>Ask AI</button>
+      <button class="btn searchbtn" data-act="search-open"><span id="ic-search"></span>Search<kbd>Ctrl K</kbd></button>
+      <button class="iconbtn bell" data-act="bell" aria-label="Notifications" id="bell"></button>
+    </header>
+    <div id="view"></div>
+  </main>
+</div>
+<div id="login" hidden></div>
+<div id="drawer"></div>
+<div class="toasts" id="toasts"></div>
+<div id="modalroot"></div>
+<div id="poproot"></div>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

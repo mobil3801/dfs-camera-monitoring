@@ -1,0 +1,180 @@
+// App shell: login, sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications.
+import { $, $$, esc, ic, S, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions } from './core.js';
+import { sync, noteObservation } from './video.js';
+import dashboard from './pages/dashboard.js';
+import live from './pages/live.js';
+import playback from './pages/playback.js';
+import alerts from './pages/alerts.js';
+import search from './pages/search.js';
+import cases from './pages/cases.js';
+import watchlist from './pages/watchlist.js';
+import analytics from './pages/analytics.js';
+import rules from './pages/rules.js';
+import devices from './pages/devices.js';
+import settings from './pages/settings.js';
+
+const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, analytics, rules, devices, settings };
+const NAV = [
+  ['Monitor', [['dashboard', 'Dashboard', 'dashboard'], ['live', 'Live View', 'live'], ['playback', 'Playback', 'playback'], ['alerts', 'Alerts', 'alerts']]],
+  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['analytics', 'Analytics', 'analytics']]],
+  ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings']]]
+];
+S.overlay = pref('overlay') ?? true;
+let cleanup = null, current = '';
+
+// ---------- shell ----------
+function drawShell() {
+  $('#logo').innerHTML = ic('live');
+  $('.collapse').innerHTML = ic('panel', 'sm');
+  $('#navbtn').innerHTML = ic('menu');
+  $('#ic-search').innerHTML = ic('search', 'sm');
+  $('#me').innerHTML = `<span class="av">AD</span><div><b>Administrator</b><small>${S.settings.security?.hasPassword ? '<a href="#" data-act="logout">Sign out</a>' : 'Local access'}</small></div>`;
+  drawSite(); drawNav(); drawBell();
+}
+function drawSite() {
+  const cams = camsOfSite();
+  const online = cams.filter(c => c.enabled !== false && c.live?.status !== 'error' && S.ai.cameras?.[c.id]?.status !== 'error').length;
+  $('#sitebtn').innerHTML = `${ic('site', 'sm')}<span>${esc(siteOf(S.site)?.name || 'No site')}</span><em><i class="dot ${online ? '' : 'idle'}"></i>${online}/${cams.length}</em>`;
+}
+function drawNav() {
+  const r = current.split('/')[0];
+  $('#nav').innerHTML = NAV.map(([g, items]) => `<h6>${g}</h6>` + items.map(([k, label, icon]) =>
+    `<a href="#${k}" class="${k === r ? 'on' : ''}" title="${label}">${ic(icon)}<span>${label}</span>${k === 'alerts' && S.counts.openAlerts ? `<span class="bdg">${S.counts.openAlerts}</span>` : ''}</a>`).join('')).join('');
+}
+function drawBell() {
+  const n = S.counts.openAlerts || 0;
+  $('#bell').innerHTML = ic('bell') + (n ? `<b>${n > 99 ? '99+' : n}</b>` : '');
+}
+export function setTop({ title, crumb = '', center = '', actions = '' }) {
+  $('#title').textContent = title; $('#crumb').textContent = crumb;
+  $('#topcenter').innerHTML = center; $('#topactions').innerHTML = actions;
+  document.title = `${title} · DFS Camera Monitoring`;
+}
+
+// ---------- router ----------
+export async function render() {
+  const hash = (location.hash || '#dashboard').slice(1);
+  const [route, ...params] = hash.split('/');
+  const page = ROUTES[route] || dashboard;
+  if (typeof cleanup === 'function') cleanup();
+  cleanup = null; current = hash;
+  document.body.classList.remove('nav-open');
+  drawNav(); drawSite();
+  setTop({ title: page.title, crumb: '' });
+  const view = $('#view');
+  try { cleanup = await page.render(view, params.map(decodeURIComponent)); }
+  catch (e) { view.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; }
+  sync();
+}
+window.addEventListener('hashchange', () => { $('#view').scrollTop = 0; render(); });
+export const refresh = async () => { const top = $('#view').scrollTop; await render(); $('#view').scrollTop = top; };
+
+// ---------- live events ----------
+function startEvents() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('alert', ev => {
+    const a = JSON.parse(ev.data);
+    S.counts.openAlerts = (S.counts.openAlerts || 0) + 1; drawBell(); drawNav();
+    alertToast(a);
+    window.dispatchEvent(new CustomEvent('dfs:alert', { detail: a }));
+  });
+  es.addEventListener('alert-update', ev => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: JSON.parse(ev.data) })));
+  es.addEventListener('alert-test', ev => alertToast({ ...JSON.parse(ev.data), camId: '' }));
+  es.addEventListener('observation', ev => { const o = JSON.parse(ev.data); noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
+}
+function alertToast(a) {
+  const cam = camOf(a.camId);
+  const el = document.createElement('div');
+  el.className = 'toast ' + a.severity;
+  el.innerHTML = `<div>${a.frame ? `<img src="${frameUrl(a.frame)}" alt="">` : ''}</div><div>${sevPill(a.severity)}<div style="margin:4px 0"><b style="font-weight:600">${esc(a.title)}</b></div><div class="muted small">${esc(siteOf(a.siteId)?.name || '')} · ${esc(cam?.name || '')}</div><div class="row" style="margin-top:6px"><button class="btn sm primary" data-act="toast-open" data-id="${a.id}">View</button><button class="btn sm" data-act="toast-x">Dismiss</button></div></div>`;
+  $('#toasts').appendChild(el); setTimeout(() => el.remove(), 15000);
+  if (S.settings.notifications?.browser && 'Notification' in window && Notification.permission === 'granted' && document.hidden)
+    new Notification(a.title, { body: `${cam?.name || ''}: ${a.summary || ''}`, tag: a.id });
+}
+onAct('toast-x', t => t.closest('.toast').remove());
+onAct('toast-open', t => { t.closest('.toast').remove(); location.hash = '#alerts/' + t.dataset.id; });
+
+// ---------- global actions ----------
+onAct('nav-toggle', () => document.body.classList.toggle('nav-open'));
+onAct('side-collapse', () => { document.body.classList.toggle('side-mini'); pref('mini', document.body.classList.contains('side-mini')); });
+onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>`));
+onAct('site-set', t => { S.site = t.dataset.id; localStorage.setItem('dfs.site', S.site); render(); });
+onAct('bell', async t => {
+  const { items } = await api(`/alerts?status=open&limit=8`);
+  popover(t, `<div class="row" style="padding:6px 8px"><b>Open alerts</b><span class="sp"></span>${items.length ? '<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div><div class="alist">${items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts</div>'}</div><a class="it" href="#alerts" style="justify-content:center">All alerts</a>`);
+});
+onAct('resolve-all', async () => { const r = await api('/alerts/resolve-all', { body: {} }); S.counts.openAlerts = 0; drawBell(); drawNav(); toast(`${r.resolved} alerts resolved`); refresh(); });
+onAct('search-open', () => { location.hash = '#search'; setTimeout(() => $('#sq')?.focus(), 50); });
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); location.hash = '#search'; setTimeout(() => $('#sq')?.focus(), 50); } });
+onAct('logout', async () => { await api('/logout', { body: {} }); location.reload(); });
+
+// Camera tile tools (shared by every page that shows video).
+onAct('cam-snap', async t => {
+  const cam = camOf(t.dataset.id);
+  const res = await fetch(`/api/cameras/${t.dataset.id}/snapshot?w=1920`); if (!res.ok) return toast('Snapshot failed', 'error');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = `${cam?.name || 'camera'}-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`; a.click();
+});
+onAct('cam-analyze', async t => {
+  t.disabled = true; t.textContent = 'Analyzing…';
+  try {
+    const r = await api(`/cameras/${t.dataset.id}/analyze`, { body: {} });
+    noteObservation(r.observation);
+    modal(`AI analysis · ${camOf(t.dataset.id)?.name}`, `<img class="snap" src="${frameUrl(r.observation.frame)}" alt=""><p>${esc(r.observation.description)}</p><dl class="kv"><dt>People</dt><dd>${r.observation.people}</dd><dt>Vehicles</dt><dd>${r.observation.vehicles}</dd><dt>Objects</dt><dd>${esc(r.observation.objects.map(o => `${o.label}${o.attributes ? ' (' + o.attributes + ')' : ''}`).join(', ') || 'none')}</dd><dt>Tags</dt><dd>${esc(r.observation.tags.join(', ') || 'none')}</dd><dt>Alerts</dt><dd>${r.alerts.length ? r.alerts.map(a => esc(a.title)).join(', ') : 'No rule matched'}</dd></dl>`);
+  } catch (e) { toast(e.message, 'error'); }
+  finally { if (t.isConnected) { t.disabled = false; t.textContent = 'Analyze'; } }
+});
+onAct('cam-full', t => { const el = t.closest('.vid'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); });
+onAct('ask-cam', t => openAsk(t.dataset.id));
+
+// ---------- Ask AI drawer ----------
+let chat = { camId: '', history: [] };
+function openAsk(camId) {
+  if (camId !== undefined) { if (camId !== chat.camId) chat.history = []; chat.camId = camId; }
+  const cam = camOf(chat.camId);
+  $('#drawer').innerHTML = `<div class="drawer" role="dialog" aria-label="Ask AI"><div class="hd"><span class="askdot" style="width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--accent),#a855f7,var(--accent))"></span><h3>Ask AI</h3><button class="iconbtn sm" data-act="ask-close" aria-label="Close">${ic('x', 'sm')}</button></div>
+  <div class="body" id="askbody">${!S.ai.hasKey ? `<div class="note">Add your OpenRouter API key in <a href="#settings/ai">Settings → AI models</a> to use the assistant.</div>` : ''}
+  ${cam ? `<img class="snap" src="/api/cameras/${cam.id}/snapshot?w=640&t=${Date.now()}" alt="Current frame from ${esc(cam.name)}">` : ''}
+  ${chat.history.map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join('') || `<div class="muted small">${cam ? `Ask about what camera <b>${esc(cam.name)}</b> sees right now, e.g. "How many people are at the counter?"` : 'Ask about recent activity across this site, e.g. "Were there any vehicles at the pumps in the last hour?" or "Summarize today\'s alerts".'}</div>`}</div>
+  <form data-form="ask"><select name="cam" data-chg="ask-cam" aria-label="Scope"><option value="">All cameras · ${esc(siteOf(S.site)?.name || '')}</option>${camOptions(chat.camId)}</select><div class="row"><input name="q" placeholder="Ask anything about your cameras" style="flex:1" required aria-label="Question" autocomplete="off"><button class="btn primary" aria-label="Send">${ic('send', 'sm')}</button></div></form></div>`;
+  $('#askbody').scrollTop = 1e9; $('#drawer input[name=q]').focus();
+}
+onAct('ask-open', () => openAsk());
+onAct('ask-close', () => { $('#drawer').innerHTML = ''; });
+onChange('ask-cam', t => openAsk(t.value));
+onForm('ask', async fd => {
+  const q = String(fd.get('q'));
+  chat.history.push({ role: 'user', content: q }); openAsk();
+  $('#askbody').insertAdjacentHTML('beforeend', '<div class="msg assistant"><span class="spin"></span></div>'); $('#askbody').scrollTop = 1e9;
+  try { const r = await api('/ask', { body: { question: q, camId: chat.camId || undefined, siteId: S.site, history: chat.history.slice(0, -1) } }); chat.history.push({ role: 'assistant', content: r.answer }); }
+  catch (e) { chat.history.push({ role: 'assistant', content: 'Error: ' + e.message }); }
+  openAsk();
+});
+
+// ---------- login ----------
+function showLogin() {
+  $('#app').hidden = true; $('#login').hidden = false;
+  $('#login').innerHTML = `<div class="login"><form class="card stack" data-form="login"><div class="brand" style="padding:0"><i>${ic('live')}</i><div><b>DFS</b><small>Camera Monitoring</small></div></div><label class="f">Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></div>`;
+}
+onForm('login', async fd => { await api('/login', { body: { password: fd.get('password') } }); location.reload(); });
+window.addEventListener('dfs:login', showLogin);
+
+// ---------- boot ----------
+(async function boot() {
+  const theme = pref('theme') || 'system';
+  if (theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
+  if (pref('mini')) document.body.classList.add('side-mini');
+  const sess = await api('/session');
+  if (!sess.authed) return showLogin();
+  await reload();
+  $('#app').hidden = false;
+  drawShell();
+  startEvents();
+  if (!location.hash) location.hash = S.cameras.length ? '#dashboard' : '#devices';
+  render();
+  // Keep online counts and AI status fresh.
+  setInterval(async () => { try { const st = await api('/status'); S.ai = st.ai; S.cameras.forEach(c => { c.live = st.cameras[c.id] || c.live; }); drawSite(); window.dispatchEvent(new Event('dfs:status')); } catch { /* offline */ } }, 10000);
+})();
+
+export { drawShell, drawNav, drawBell };
+export const closeDrawer = () => { $('#drawer').innerHTML = ''; };
+export { closeModal, $$ };

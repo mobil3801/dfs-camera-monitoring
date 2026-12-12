@@ -1,0 +1,177 @@
+// Shared helpers, app state, API client, actions registry, modal/toast/popover. Every page imports from here.
+export const $ = (s, r = document) => r.querySelector(s);
+export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const fmt = ms => new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+export const fmtT = ms => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+export const fmtD = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+export const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); if (s < 45) return 'just now'; const m = Math.round(s / 60); if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); return h < 36 ? h + ' h ago' : Math.round(h / 24) + ' d ago'; };
+export const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
+export const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+export const localDate = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+const P = {
+  dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  live: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  playback: '<path d="M7 4.5v15l12-7.5z"/>',
+  alerts: '<path d="M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21a2 2 0 004 0"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  cases: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2"/>',
+  watchlist: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0113 0"/><path d="M16 4.5a3.5 3.5 0 010 7M21.5 20a6.5 6.5 0 00-4-6"/>',
+  vehicles: '<path d="M5 16l1.5-5a2 2 0 011.9-1.4h7.2a2 2 0 011.9 1.4L19 16"/><rect x="3" y="16" width="18" height="4" rx="1"/>',
+  analytics: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  rules: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  cameras: '<path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>',
+  recorder: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="7" cy="12" r="1.2"/><path d="M11 12h8"/>',
+  ai: '<path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
+  site: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0119 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  bell: '<path d="M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21a2 2 0 004 0"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  palette: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/><path d="M12 21a3 3 0 010-6h2"/>',
+  log: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  refresh: '<path d="M21 12a9 9 0 11-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  zap: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>',
+  fire: '<path d="M12 3c1 4 5 5 5 10a5 5 0 01-10 0c0-3 2-4 2-6 2 1 3 3 3 5 1-2 1-5 0-9z"/>',
+  file: '<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>',
+  send: '<path d="M4 12l16-8-6 16-2-7z"/>',
+  grid1: '<rect x="4" y="4" width="16" height="16" rx="2"/>',
+  grid4: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
+  grid9: '<path d="M4 4h16v16H4zM9.3 4v16M14.6 4v16M4 9.3h16M4 14.6h16"/>',
+  grid16: '<path d="M4 4h16v16H4zM8 4v16M12 4v16M16 4v16M4 8h16M4 12h16M4 16h16"/>',
+  prev: '<path d="M15 6l-6 6 6 6"/>', next: '<path d="M9 6l6 6-6 6"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'
+};
+export const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
+
+// ---------- state ----------
+export const S = { sites: [], cameras: [], recorders: [], rules: [], ruleGroups: [], brands: {}, settings: {}, ai: {}, counts: {}, site: localStorage.getItem('dfs.site') || '' };
+export const siteOf = id => S.sites.find(s => s.id === id);
+export const camOf = id => S.cameras.find(c => c.id === id);
+export const camsOfSite = (site = S.site) => S.cameras.filter(c => c.siteId === site);
+export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
+
+// ---------- API ----------
+export async function api(path, opts = {}) {
+  const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: {} };
+  if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
+  const res = await fetch('/api' + path, o);
+  if (res.status === 401 && !path.startsWith('/login')) { window.dispatchEvent(new Event('dfs:login')); throw new Error('Login required'); }
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) { const e = new Error(data?.error || `HTTP ${res.status}`); e.status = res.status; throw e; }
+  return data;
+}
+export async function reload() {
+  const b = await api('/bootstrap');
+  Object.assign(S, b);
+  if (!siteOf(S.site)) S.site = S.sites[0]?.id || '';
+  localStorage.setItem('dfs.site', S.site);
+  return S;
+}
+
+// ---------- actions (event delegation) ----------
+const acts = {}, chgs = {}, forms = {};
+export const onAct = (name, fn) => { acts[name] = fn; };
+export const onChange = (name, fn) => { chgs[name] = fn; };
+export const onForm = (name, fn) => { forms[name] = fn; };
+document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act]) { e.preventDefault(); acts[t.dataset.act](t, e); } });
+document.addEventListener('change', e => { const t = e.target.closest('[data-chg]'); if (t && chgs[t.dataset.chg]) chgs[t.dataset.chg](t, e); });
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-form]'); if (!f || !forms[f.dataset.form]) return;
+  e.preventDefault();
+  const btn = f.querySelector('button[type=submit],button:not([type])'); const label = btn?.innerHTML;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + (btn.textContent || ''); }
+  try { await forms[f.dataset.form](new FormData(f), f, e.submitter); }
+  catch (err) { toast(err.message, 'error'); }
+  finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
+});
+
+// Wrap an async button action with a spinner and error toast.
+export async function busy(btn, fn) {
+  const label = btn.innerHTML; btn.disabled = true; btn.innerHTML = '<span class="spin"></span> ' + btn.textContent;
+  try { return await fn(); } catch (e) { toast(e.message, 'error'); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
+}
+
+// ---------- overlays ----------
+export function modal(title, body, { wide = false } = {}) {
+  $('#modalroot').innerHTML = `<div class="modalbg" data-act="modal-bg"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><h3>${esc(title)}</h3><button class="iconbtn sm" data-act="modal-x" aria-label="Close">${ic('x', 'sm')}</button></div><div class="mbody">${body}</div></div></div>`;
+  window.dispatchEvent(new Event('dfs:dom'));
+  return $('#modalroot .mbody');
+}
+export const closeModal = () => { $('#modalroot').innerHTML = ''; window.dispatchEvent(new Event('dfs:dom')); };
+onAct('modal-x', closeModal);
+onAct('modal-bg', (t, e) => { if (e.target === t) closeModal(); });
+
+export function toast(text, kind = 'plain', ms = 5000) {
+  const el = document.createElement('div');
+  el.className = 'toast plain' + (kind === 'error' ? ' critical' : '');
+  if (kind === 'error') el.style.borderLeftColor = 'var(--crit)';
+  el.innerHTML = `<div>${esc(text)}</div>`;
+  $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms);
+}
+
+export function popover(anchor, html) {
+  const r = anchor.getBoundingClientRect();
+  const root = $('#poproot');
+  root.innerHTML = `<div class="pop" style="top:${Math.round(r.bottom + 6)}px;${r.left > innerWidth / 2 ? `right:${Math.round(innerWidth - r.right)}px` : `left:${Math.round(r.left)}px`}">${html}</div>`;
+  setTimeout(() => document.addEventListener('click', function off(e) { if (!e.target.closest('.pop') || e.target.closest('.pop [data-act]')) { root.innerHTML = ''; document.removeEventListener('click', off, true); } }, true));
+  return root.firstElementChild;
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#poproot').innerHTML = ''; } });
+
+// ---------- small shared renderers ----------
+export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;
+export const frameUrl = f => f ? '/frames/' + f.split('/').map(encodeURIComponent).join('/') : '';
+export function alertItem(a, sel = false) {
+  const cam = camOf(a.camId);
+  return `<button class="aitem ${a.severity} ${sel ? 'on' : ''}" data-act="alert-open" data-id="${a.id}">
+    <span class="th">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="" loading="lazy">` : ''}<em>${esc(a.title)}</em></span>
+    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict === 'suspicious' ? ' · suspicious' : ''}</small></span>
+    <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
+}
+export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+
+// Draw AI boxes from an observation on a canvas laid over a video/image element.
+export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
+  const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
+  canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
+  const x = canvas.getContext('2d'); x.clearRect(0, 0, canvas.width, canvas.height);
+  if (!objects?.length) return;
+  // Account for object-fit: contain letterboxing.
+  const s = Math.min(canvas.width / imgW, canvas.height / imgH), w = imgW * s, h = imgH * s, ox = (canvas.width - w) / 2, oy = (canvas.height - h) / 2;
+  const fs = Math.max(10, Math.round(11 * dpr));
+  x.font = `600 ${fs}px Inter, sans-serif`; x.lineWidth = Math.max(1.5, 2 * dpr);
+  for (const o of objects) {
+    if (!o.box) continue;
+    const [bx, by, bw, bh] = o.box; const col = /person|man|woman/.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke/.test(o.label) ? '#ef4444' : '#2dd4bf';
+    const X = ox + bx * w, Y = oy + by * h;
+    x.strokeStyle = col; x.strokeRect(X, Y, bw * w, bh * h);
+    const lab = o.label; const tw = x.measureText(lab).width + 8;
+    x.fillStyle = col; x.fillRect(X, Math.max(0, Y - fs - 4), tw, fs + 4);
+    x.fillStyle = '#0b0d14'; x.fillText(lab, X + 4, Math.max(fs, Y - 4));
+  }
+}
+
+// Inline SVG area chart.
+export function areaChart(vals, labels, { h = 220 } = {}) {
+  if (!vals.length) return '<div class="empty">No data yet.</div>';
+  const W = 800, H = h, p = { l: 44, r: 16, t: 14, b: 26 };
+  const max = Math.max(1, ...vals) * 1.15;
+  const X = i => p.l + (W - p.l - p.r) * (vals.length === 1 ? 0.5 : i / (vals.length - 1)), Y = v => p.t + (H - p.t - p.b) * (1 - v / max);
+  const line = vals.map((v, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join('');
+  const area = line + `L${X(vals.length - 1)} ${H - p.b}L${X(0)} ${H - p.b}Z`;
+  const step = Math.ceil(vals.length / 8);
+  const grid = [0, 1, 2, 3, 4].map(k => { const v = max * k / 4, y = Y(v); return `<line x1="${p.l}" x2="${W - p.r}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${p.l - 6}" y="${y + 4}" text-anchor="end" fill="var(--muted)" font-size="11">${Math.round(v)}</text>`; }).join('');
+  const xl = labels.map((l, i) => i % step === 0 ? `<text x="${X(i)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="11">${esc(l)}</text>` : '').join('');
+  const li = vals.length - 1;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Chart">${grid}${xl}<defs><linearGradient id="ag" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs><path d="${area}" fill="url(#ag)"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/><circle cx="${X(li)}" cy="${Y(vals[li])}" r="4.5" fill="var(--accent)"/><text x="${X(li) - 8}" y="${Y(vals[li]) - 10}" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600">${vals[li]}</text></svg>`;
+}

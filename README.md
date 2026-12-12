@@ -1,0 +1,130 @@
+# DFS Camera Monitoring
+
+An AI security camera monitoring console for one or more sites. It connects to DVRs, NVRs and IP cameras
+(RTSP, ONVIF, brand URL templates, HTTP MJPEG/snapshot), shows live grids in the browser, and uses any
+vision model on [OpenRouter](https://openrouter.ai) to describe scenes, raise alerts from plain-language
+rules, search past footage by description, and answer questions about the cameras.
+
+The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
+dashboard, live view, playback with an event timeline, alerts with snapshot and verdict, AI search, case
+management, watchlist, analytics, alert rules and settings.
+
+## Quick start
+
+```powershell
+npm install
+npm start
+```
+
+Open http://localhost:8080. Requirements: Node.js 20+ (the `ffmpeg-static` package downloads its own ffmpeg
+binary during `npm install`; if your npm blocks install scripts, run `npm install-scripts approve ffmpeg-static`
+and `npm rebuild ffmpeg-static`).
+
+1. **DVR / NVR & Cameras → Add DVR / NVR**: pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
+   RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
+   channels that show video. No hardware yet? Use **Add a test-pattern camera**.
+2. **Settings → AI models**: paste your OpenRouter API key, press **Browse models** to pick a vision model
+   (prices shown live), **Test key and model**, save.
+3. **DVR / NVR & Cameras → Cameras**: turn **AI analysis** on for the cameras to watch.
+4. **Alert Rules**: enable rules or write your own ("A person is carrying a gas can away from the pumps").
+
+## Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP port |
+| `HOST` | `0.0.0.0` | Bind address (use `127.0.0.1` to keep it local) |
+| `DATA_DIR` | `./data` | Where `db.json`, `observations.json` and AI frames are stored |
+| `OPENROUTER_API_KEY` | | Used when no key is saved in Settings |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
+| `APP_PASSWORD` | | Forces a login password (otherwise set one in Settings → Security) |
+
+## How it works
+
+```
+DVR / NVR / IP camera ──RTSP (H.264/H.265)──► ffmpeg (one per camera+profile) ──JPEG frames──┐
+                                                                                              ├─► WebSocket /ws ─► browser grid
+                                                                                              └─► AI worker (1 fps, motion gate)
+AI worker ──frame + active rules──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE, webhook, Telegram
+```
+
+- **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
+  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (grid, 640 px, 6 fps),
+  `main` (focus/HD, 1280 px, 12 fps), `ai` (1 fps), `pb` (recorder playback). Idle pipelines stop after 15 s;
+  failed ones restart with backoff. ffmpeg errors are translated into plain advice (wrong password, wrong
+  path, unreachable host).
+- **Browser video** (`public/js/video.js`): one WebSocket carries every tile's frames, so a 16-camera grid does
+  not hit the browser's 6-connections-per-host limit and H.265 recorders work in any browser.
+- **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
+  Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
+  (`{auth} {user} {pass} {host} {port} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
+  Recorder playback is available for the Hikvision and Dahua families.
+- **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
+  multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub).
+- **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream, measures motion
+  (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
+  heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes, search tags
+  and a verdict per active rule. Matches above the rule's confidence create alerts (with per-rule cooldown).
+  License plates read by the model are matched against the watchlist.
+- **OpenRouter** (`server/openrouter.js`): chat completions with `image_url` data URLs, optional
+  `response_format: json_object` (retried without it if a provider rejects it), usage and cost tracking,
+  live model list with vision filter and prices.
+- **Storage** (`server/db.js`): JSON files with debounced atomic writes. Frames and observations older than
+  the retention period are deleted hourly; frames referenced by alerts are kept.
+
+## Features
+
+| Page | What it does |
+| --- | --- |
+| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity, 7-day trend |
+| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI overlay boxes, per-tile Snapshot / Analyze / Ask AI |
+| Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
+| Alerts | Filters, snapshot with boxes, AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
+| Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
+| Watchlist | License plates matched from AI plate reading, recent sightings |
+| Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
+| Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status and AI toggle, ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
+| Settings | AI models and cost controls, notifications (browser, webhook, Telegram with snapshot), sites, login password, theme, audit log |
+| Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
+
+## Costs and limits
+
+- Each AI camera makes at most `86400 / interval` calls a day; the motion gate skips unchanged scenes and the
+  heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**.
+- Counts in Analytics are per analyzed frame (a person in several frames counts several times): use them for
+  trends, not exact visitor numbers.
+- Vision-model boxes are approximate; detection quality depends on the model you pick.
+- Face recognition is intentionally not included (biometric laws such as NYC Admin. Code 22-1201 and Illinois BIPA).
+
+## Security
+
+- Camera/recorder passwords and API keys are stored in `data/db.json` and never sent to the browser
+  (masked as `***`). Protect the `data/` folder.
+- Set a login password (Settings → Security or `APP_PASSWORD`) before exposing the server beyond your
+  computer, and put it behind HTTPS (reverse proxy) for remote access.
+
+## Project layout
+
+```
+server/
+  index.js          HTTP server, static UI, WebSocket video multiplexer
+  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
+  stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs
+  brands.js         DVR/NVR stream URL templates (single source of truth for URLs)
+  onvif.js          WS-Discovery and ONVIF media profiles / stream URIs
+  analyzer.js       AI worker, prompt, observations, alerts, plate watchlist, retention cleanup
+  openrouter.js     OpenRouter client, model list, usage tracking
+  motion.js         Motion gate (jpeg-js)
+  events.js         Server-Sent Events, webhook and Telegram notifications
+  auth.js           Optional password login
+  rules-catalog.js  Default alert rules
+  db.js, config.js  JSON storage, defaults, paths
+public/
+  index.html, css/app.css
+  js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing
+  js/video.js       WebSocket video client and tiles
+  js/app.js         Shell, router, SSE, Ask AI drawer, login
+  js/pages/*.js     One module per page (grid.js is the shared camera grid)
+```

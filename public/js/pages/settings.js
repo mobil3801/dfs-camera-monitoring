@@ -1,0 +1,141 @@
+// Settings hub: AI models (OpenRouter), notifications, sites, security, appearance, audit log.
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite } from '../core.js';
+import { setTop, drawShell } from '../app.js';
+
+const SECTIONS = [
+  ['ai', 'AI models (OpenRouter)', 'API key, vision model, analysis frequency and cost controls', 'ai'],
+  ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder'],
+  ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
+  ['sites', 'Sites', 'Locations, their recorders and cameras', 'site'],
+  ['security', 'Security', 'Login password for this console', 'shield'],
+  ['appearance', 'Appearance', 'Theme and display preferences', 'palette'],
+  ['audit', 'Audit log', 'Changes made in this console', 'log']
+];
+let models = null;
+
+export default {
+  title: 'Settings',
+  async render(view, [sec]) {
+    if (sec === 'devices') { location.hash = '#devices'; return; }
+    const meta = SECTIONS.find(s => s[0] === sec);
+    setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
+    if (!meta) { view.innerHTML = `<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
+    view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
+    await ({ ai, notifications, sites, security, appearance, audit })[sec]($('#sec'));
+  }
+};
+
+// ---------- AI ----------
+async function ai(el) {
+  const o = S.settings.openrouter, a = S.settings.analysis;
+  const aiCams = S.cameras.filter(c => c.ai?.enabled);
+  el.innerHTML = `<form data-form="set-ai" class="stack">
+  <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter</h3><span class="sp"></span><a class="btn sm" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get an API key ↗</a></div>
+    <p class="muted" style="margin:0">One OpenRouter key gives access to hundreds of models (Google Gemini, OpenAI GPT, Anthropic Claude, Qwen-VL, Llama, Mistral…). Camera analysis needs a model that accepts <b>images</b>.</p>
+    <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${o.keyFromEnv ? '<small>Currently read from the OPENROUTER_API_KEY environment variable. A key saved here takes priority.</small>' : '<small>Stored on this server only (data/db.json); the browser only sees the last 4 characters.</small>'}</label>
+    <div class="formgrid"><label class="f">Vision model (camera analysis, Ask AI on a camera)<input name="model" list="mlist" value="${esc(o.model)}" required class="mono"></label>
+      <label class="f">Text model (search re-rank, reports, site-wide Ask AI) <small>empty = same model</small><input name="chatModel" list="mlist-all" value="${esc(o.chatModel)}" class="mono" placeholder="(same as vision model)"></label></div>
+    <datalist id="mlist"></datalist><datalist id="mlist-all"></datalist>
+    <div id="mbrowse"><div class="row"><button type="button" class="btn sm" data-act="models-load">${ic('refresh', 'sm')} Browse models</button><span class="muted small">Loads the live model list with prices from OpenRouter.</span></div></div>
+    <div class="formgrid"><label class="f">Max output tokens<input type="number" name="maxTokens" min="100" value="${o.maxTokens}"></label><label class="f">Temperature<input type="number" name="temperature" min="0" max="2" step="0.1" value="${o.temperature}"></label>
+      <label class="f">HTTP-Referer sent to OpenRouter<input name="referer" value="${esc(o.referer)}"></label></div>
+    <label class="ck"><input type="checkbox" name="jsonMode" ${o.jsonMode ? 'checked' : ''}> Ask the model for strict JSON (response_format). Automatically retried without it if a model does not support it.</label>
+    <div id="ortest"></div>
+    <div class="row"><button type="button" class="btn" data-act="or-test">${ic('check', 'sm')} Test key and model</button></div></section>
+  <section class="card stack"><div class="hd"><h3>${ic('cameras', 'sm')} Camera analysis</h3></div>
+    <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${a.enabled ? 'checked' : ''}><span></span></span> AI analysis running (master switch for all cameras)</label>
+    <div class="formgrid"><label class="f">Default interval per camera (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}"></label>
+      <label class="f">Max AI calls at the same time<input type="number" name="maxConcurrent" min="1" max="10" value="${a.maxConcurrent}"></label>
+      <label class="f">Frame width sent to AI (px)<input type="number" name="frameWidth" min="320" max="1920" step="64" value="${a.frameWidth}"></label>
+      <label class="f">Keep frames and observations (days)<input type="number" name="retentionDays" min="1" max="90" value="${a.retentionDays}"></label></div>
+    <label class="ck"><span class="sw"><input type="checkbox" name="motionGate" ${a.motionGate ? 'checked' : ''}><span></span></span> Motion gate: skip AI calls while the scene is unchanged</label>
+    <div class="formgrid"><label class="f">Motion threshold (% of image changed)<input type="number" name="motionThreshold" min="0.5" max="50" step="0.5" value="${a.motionThreshold}"></label><label class="f">Heartbeat: analyze at least every (s)<input type="number" name="heartbeatSec" min="30" value="${a.heartbeatSec}"></label></div>
+    <div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. Worst case (constant motion) that is up to <b id="est">${aiCams.reduce((s, c) => s + Math.floor(86400 / (c.ai.intervalSec || a.defaultIntervalSec)), 0).toLocaleString()}</b> calls a day; with the motion gate, quiet scenes cost one call per heartbeat. Check real spend in Analytics → OpenRouter usage.</div></section>
+  <div class="row"><button class="btn primary">Save AI settings</button></div></form>`;
+  if (models) fillModels();
+}
+function fillModels(filter = '', visionOnly = true) {
+  const list = models.filter(m => (!visionOnly || m.vision) && (!filter || (m.id + ' ' + m.name).toLowerCase().includes(filter.toLowerCase())));
+  $('#mlist').innerHTML = models.filter(m => m.vision).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+  $('#mlist-all').innerHTML = models.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+  const price = m => m.promptPrice || m.completionPrice ? `$${m.promptPrice.toFixed(2)} / $${m.completionPrice.toFixed(2)}` : 'free';
+  $('#mbrowse').innerHTML = `<div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="Filter models (gemini, gpt, claude, qwen…)" value="${esc(filter)}" style="flex:1" data-chg="models-filter"><label class="ck"><input type="checkbox" id="mvision" ${visionOnly ? 'checked' : ''} data-chg="models-filter"> Vision only</label><span class="muted small">${list.length} models</span></div>
+  <div class="tablewrap" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Model</th><th>Input / output per 1M tokens</th><th>Context</th><th></th></tr></thead><tbody>${list.slice(0, 300).map(m => `<tr><td><b>${esc(m.name)}</b><br><span class="mono muted small">${esc(m.id)}</span>${m.vision ? ' <span class="pill accent">vision</span>' : ''}</td><td class="mono small">${price(m)}</td><td class="mono small">${(m.context || 0).toLocaleString()}</td><td style="white-space:nowrap">${m.vision ? `<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="model">Use for cameras</button> ` : ''}<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="chatModel">Use for text</button></td></tr>`).join('')}</tbody></table></div>`;
+}
+onAct('models-load', async t => busy(t, async () => { models = await api('/openrouter/models'); fillModels(); }));
+onChange('models-filter', () => fillModels($('#mfilter').value, $('#mvision').checked));
+document.addEventListener('input', e => { if (e.target.id === 'mfilter' && models) { const v = e.target.value, pos = e.target.selectionStart; fillModels(v, $('#mvision').checked); const f = $('#mfilter'); f.focus(); f.setSelectionRange(pos, pos); } });
+onAct('model-use', t => { const f = $('form[data-form="set-ai"]'); f[t.dataset.k].value = t.dataset.v; toast(`${t.dataset.k === 'model' ? 'Vision' : 'Text'} model set to ${t.dataset.v}. Save to apply.`); });
+onAct('or-test', async t => {
+  const f = t.form, out = $('#ortest');
+  await busy(t, async () => {
+    const r = await api('/openrouter/test', { body: { apiKey: f.apiKey.value, model: f.model.value } });
+    out.innerHTML = r.ok ? `<div class="note info">✓ Key works${r.key?.label ? ` (${esc(r.key.label)})` : ''}. Model <span class="mono">${esc(r.model)}</span> replied “${esc(String(r.reply).trim().slice(0, 40))}”.${r.key?.limit != null ? ` Credit limit $${r.key.limit}, used $${Number(r.key.usage || 0).toFixed(2)}.` : r.key?.usage != null ? ` Used $${Number(r.key.usage).toFixed(2)}.` : ''}</div>` : `<div class="note err">${esc(r.error)}</div>`;
+  });
+});
+onForm('set-ai', async fd => {
+  const b = Object.fromEntries(fd);
+  await api('/settings', { method: 'PUT', body: {
+    openrouter: { apiKey: b.apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, jsonMode: fd.get('jsonMode') === 'on' },
+    analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('motionGate') === 'on', defaultIntervalSec: b.defaultIntervalSec, maxConcurrent: b.maxConcurrent, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, heartbeatSec: b.heartbeatSec }
+  } });
+  await reload(); drawShell(); toast('AI settings saved'); window.dispatchEvent(new Event('hashchange'));
+});
+
+// ---------- notifications ----------
+function notifications(el) {
+  const n = S.settings.notifications;
+  el.innerHTML = `<form data-form="set-notif" class="stack"><section class="card stack">
+    <div class="row"><b style="flex:1;font-weight:550">Browser notifications <span class="muted small">(desktop pop-ups while this tab is in the background)</span></b><button type="button" class="btn sm" data-act="notif-perm">${'Notification' in window ? (Notification.permission === 'granted' ? 'Allowed in this browser' : 'Allow in this browser') : 'Not supported'}</button><label class="sw"><input type="checkbox" name="browser" ${n.browser ? 'checked' : ''} aria-label="Browser notifications"><span></span></label></div>
+    <label class="f">Send alerts at or above<select name="minSeverity">${['info', 'warning', 'critical'].map(s => `<option ${n.minSeverity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+    <label class="f">Webhook URL <small>JSON POST for every alert (Slack/Discord bridges, Home Assistant, n8n, Zapier…)</small><input name="webhookUrl" type="url" value="${esc(n.webhookUrl)}" placeholder="https://example.com/hooks/cameras"></label>
+    <div class="formgrid"><label class="f">Telegram bot token <small>from @BotFather</small><input type="password" name="telegramToken" value="${esc(n.telegramToken)}" autocomplete="off"></label><label class="f">Telegram chat ID<input name="telegramChatId" value="${esc(n.telegramChatId)}"></label></div>
+    <small class="muted">Telegram alerts include the snapshot.</small>
+    <div class="row"><button class="btn primary">Save</button><button type="button" class="btn" data-act="notif-test">Send test alert</button></div></section></form>`;
+}
+onAct('notif-perm', async t => { if ('Notification' in window) { const p = await Notification.requestPermission(); t.textContent = p === 'granted' ? 'Allowed in this browser' : 'Blocked in this browser'; } });
+onAct('notif-test', async t => busy(t, async () => { await api('/notifications/test', { body: {} }); toast('Test alert sent to the configured channels'); }));
+onForm('set-notif', async fd => { await api('/settings', { method: 'PUT', body: { notifications: { browser: fd.get('browser') === 'on', minSeverity: fd.get('minSeverity'), webhookUrl: fd.get('webhookUrl'), telegramToken: fd.get('telegramToken'), telegramChatId: fd.get('telegramChatId') } } }); await reload(); toast('Notification settings saved'); });
+
+// ---------- sites ----------
+function sites(el) {
+  el.innerHTML = `<section class="card"><div class="hd"><h3>${S.sites.length} sites</h3></div><div class="stack">${S.sites.map(s => `<form data-form="site" data-id="${s.id}" class="row"><span class="kpi" style="padding:0;border:0"><i>${ic('site', 'sm')}</i></span><input name="name" value="${esc(s.name)}" required style="flex:1" aria-label="Site name"><input name="address" value="${esc(s.address || '')}" placeholder="Address" style="flex:2" aria-label="Address"><span class="muted small">${camsOfSite(s.id).length} cameras · ${S.recorders.filter(r => r.siteId === s.id).length} recorders</span><button class="btn sm">Save</button><button type="button" class="iconbtn sm" data-act="site-del" data-id="${s.id}" aria-label="Delete">${ic('trash', 'sm')}</button></form>`).join('')}</div>
+  <form data-form="site" class="row" style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px"><input name="name" required placeholder="New site name" style="flex:1" aria-label="New site name"><input name="address" placeholder="Address" style="flex:2" aria-label="Address"><button class="btn primary">${ic('plus', 'sm')} Add site</button></form></section>`;
+}
+onForm('site', async (fd, f) => {
+  const body = { name: fd.get('name'), address: fd.get('address') };
+  if (f.dataset.id) await api('/sites/' + f.dataset.id, { method: 'PUT', body }); else await api('/sites', { body });
+  await reload(); drawShell(); toast('Site saved'); window.dispatchEvent(new Event('hashchange'));
+});
+onAct('site-del', async t => { if (!confirm('Delete this site?')) return; await api('/sites/' + t.dataset.id, { method: 'DELETE' }); await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); });
+
+// ---------- security ----------
+function security(el) {
+  const s = S.settings.security;
+  el.innerHTML = `<section class="card stack">${s.fromEnv ? '<div class="note info">The password is set by the APP_PASSWORD environment variable.</div>' : `
+    <div class="note ${s.hasPassword ? 'info' : ''}">${s.hasPassword ? 'A login password is set. Everyone opening this console must sign in.' : '<b>No password set.</b> Anyone who can reach this server on the network can view cameras and change settings. Set a password before exposing it beyond your own computer.'}</div>
+    <form data-form="set-pw" class="stack"><label class="f">New password<input type="password" name="pw" minlength="8" autocomplete="new-password" ${s.hasPassword ? '' : 'required'}></label><div class="row"><button class="btn primary">${s.hasPassword ? 'Change password' : 'Set password'}</button>${s.hasPassword ? '<button type="button" class="btn" data-act="pw-remove">Remove password</button>' : ''}</div></form>`}
+    <p class="muted small" style="margin:0">Camera and recorder passwords and API keys are stored in <span class="mono">data/db.json</span> on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></section>`;
+}
+onForm('set-pw', async fd => { await api('/settings', { method: 'PUT', body: { security: { password: fd.get('pw') } } }); toast('Password saved. You will be asked to sign in.'); setTimeout(() => location.reload(), 800); });
+onAct('pw-remove', async () => { if (!confirm('Remove the login password?')) return; await api('/settings', { method: 'PUT', body: { security: { password: '' } } }); await reload(); window.dispatchEvent(new Event('hashchange')); });
+
+// ---------- appearance ----------
+function appearance(el) {
+  const t = pref('theme') || 'system';
+  el.innerHTML = `<section class="card stack"><div class="hd"><h3>Theme</h3></div><div class="seg">${['system', 'light', 'dark'].map(k => `<button class="${t === k ? 'on' : ''}" data-act="theme" data-v="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>
+  <label class="ck"><span class="sw"><input type="checkbox" data-chg="pref-overlay" ${S.overlay ? 'checked' : ''}><span></span></span> Show AI boxes over live video</label></section>`;
+}
+onAct('theme', t => {
+  pref('theme', t.dataset.v);
+  const dark = t.dataset.v === 'dark' || (t.dataset.v === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  if (dark) document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme;
+  t.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === t));
+});
+onChange('pref-overlay', t => { S.overlay = t.checked; pref('overlay', t.checked); });
+
+// ---------- audit ----------
+async function audit(el) {
+  const log = await api('/audit');
+  el.innerHTML = `<section class="card">${log.map(a => `<div style="padding:7px 0;border-bottom:1px solid var(--line)"><span class="mono muted small">${fmt(a.t)}</span> · ${esc(a.msg)}</div>`).join('') || '<div class="empty">Changes appear here.</div>'}</section>`;
+}

@@ -1,0 +1,495 @@
+// REST API. Secrets (camera/recorder passwords, API keys) never leave the server unmasked.
+import net from 'node:net';
+import path from 'node:path';
+import fs from 'node:fs';
+import express from 'express';
+import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
+import { FRAMES_DIR, SEVERITIES } from './config.js';
+import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, publicBrands } from './brands.js';
+import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
+import * as onvif from './onvif.js';
+import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
+import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
+import { sseHandler, broadcast } from './events.js';
+import { authEnabled, isAuthed, login, logout, requireAuth, setPassword } from './auth.js';
+import { RULE_GROUPS } from './rules-catalog.js';
+
+export const api = express.Router();
+api.use(express.json({ limit: '2mb' }));
+
+const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
+const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
+const find = (list, id) => list.find(x => x.id === id);
+const keepSecret = (incoming, old) => (incoming === undefined || incoming === '' || incoming === '********' ? old : incoming);
+// A masked URL coming back from the browser keeps the stored password.
+const unmaskUrl = (incoming, old) => {
+  if (!incoming || !String(incoming).includes('***') || !old) return incoming;
+  const pw = /\/\/[^:@/]+:([^@/]*)@/.exec(old)?.[1] ?? /password=([^&]*)/i.exec(old)?.[1] ?? '';
+  return String(incoming).replace(':***@', `:${pw}@`).replace(/password=\*\*\*/i, `password=${pw}`);
+};
+
+// ---------- public views ----------
+const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined });
+const pubCamera = c => ({ ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', live: cameraStatus(c.id) });
+function pubSettings() {
+  const s = structuredClone(db.settings);
+  const k = s.openrouter.apiKey || process.env.OPENROUTER_API_KEY || '';
+  s.openrouter.apiKey = k ? '********' + k.slice(-4) : '';
+  s.openrouter.keyFromEnv = !db.settings.openrouter.apiKey && !!process.env.OPENROUTER_API_KEY;
+  s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
+  s.security = { hasPassword: authEnabled(), fromEnv: !!process.env.APP_PASSWORD };
+  return s;
+}
+
+// ---------- session (no auth needed) ----------
+api.get('/session', (req, res) => res.json({ authEnabled: authEnabled(), authed: isAuthed(req) }));
+api.post('/login', login);
+api.post('/logout', logout);
+
+api.use(requireAuth);
+api.get('/events', sseHandler);
+
+api.get('/bootstrap', (req, res) => res.json({
+  sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
+  rules: db.rules, ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(), ai: aiStatus(),
+  counts: { openAlerts: db.alerts.filter(a => a.status === 'open').length }
+}));
+api.get('/status', (req, res) => res.json({ ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), usage: db.usage }));
+
+// ---------- sites ----------
+api.post('/sites', (req, res) => {
+  if (!req.body.name) return bad(res, 'Name is required');
+  const s = { id: uid('s_'), ...pick(req.body, ['name', 'address']) };
+  db.sites.push(s); audit(`Site added: ${s.name}`); res.json(s);
+});
+api.put('/sites/:id', (req, res) => {
+  const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
+  Object.assign(s, pick(req.body, ['name', 'address'])); saveDb(); res.json(s);
+});
+api.delete('/sites/:id', (req, res) => {
+  if (db.sites.length <= 1) return bad(res, 'Keep at least one site');
+  if (db.cameras.some(c => c.siteId === req.params.id) || db.recorders.some(r => r.siteId === req.params.id)) return bad(res, 'Move or delete this site\'s cameras and recorders first');
+  db.sites = db.sites.filter(s => s.id !== req.params.id); audit('Site deleted'); saveDb(); res.json({ ok: true });
+});
+
+// ---------- recorders (DVR / NVR / multi-channel devices) ----------
+const REC_FIELDS = ['name', 'siteId', 'kind', 'brand', 'host', 'rtspPort', 'httpPort', 'onvifPort', 'username', 'channels', 'transport', 'mainTemplate', 'subTemplate', 'notes'];
+function normRecorder(body, old = {}) {
+  const r = { ...old, ...pick(body, REC_FIELDS) };
+  r.password = keepSecret(body.password, old.password) || '';
+  r.channels = Math.max(1, Math.min(128, Number(r.channels) || 1));
+  for (const k of ['rtspPort', 'httpPort', 'onvifPort']) r[k] = Number(r[k]) || BRANDS[r.brand]?.[k] || undefined;
+  r.host = String(r.host || '').trim().replace(/^\w+:\/\//, '').replace(/\/.*$/, '');
+  return r;
+}
+api.get('/recorders', (req, res) => res.json(db.recorders.map(pubRecorder)));
+api.post('/recorders', (req, res) => {
+  const r = normRecorder(req.body);
+  if (!r.name || !r.host || !BRANDS[r.brand]) return bad(res, 'Name, brand and host are required');
+  r.id = uid('d_'); r.siteId = r.siteId || db.sites[0].id; r.createdAt = Date.now();
+  db.recorders.push(r); audit(`Recorder added: ${r.name} (${BRANDS[r.brand].label}, ${r.host})`); res.json(pubRecorder(r));
+});
+api.put('/recorders/:id', (req, res) => {
+  const i = db.recorders.findIndex(r => r.id === req.params.id); if (i < 0) return bad(res, 'Not found', 404);
+  db.recorders[i] = normRecorder(req.body, db.recorders[i]); saveDb();
+  db.cameras.filter(c => c.recorderId === req.params.id).forEach(c => restartCamera(c.id));
+  audit(`Recorder updated: ${db.recorders[i].name}`); res.json(pubRecorder(db.recorders[i]));
+});
+api.delete('/recorders/:id', (req, res) => {
+  const r = find(db.recorders, req.params.id); if (!r) return bad(res, 'Not found', 404);
+  const cams = db.cameras.filter(c => c.recorderId === r.id);
+  if (req.query.cameras === 'delete') { cams.forEach(c => restartCamera(c.id)); db.cameras = db.cameras.filter(c => c.recorderId !== r.id); }
+  else if (cams.length) return bad(res, `${cams.length} cameras use this recorder. Delete them too?`, 409);
+  db.recorders = db.recorders.filter(x => x.id !== r.id); audit(`Recorder deleted: ${r.name}`); saveDb(); res.json({ ok: true });
+});
+
+function tcpCheck(host, port, timeout = 3000) {
+  return new Promise(resolve => {
+    const s = net.connect({ host, port, timeout });
+    const done = ok => { s.destroy(); resolve(ok); };
+    s.on('connect', () => done(true)); s.on('timeout', () => done(false)); s.on('error', () => done(false));
+  });
+}
+const thumb = jpeg => 'data:image/jpeg;base64,' + jpeg.toString('base64');
+
+// Test a recorder config (saved or unsaved). Optional auto-detect of the brand's URL format.
+api.post('/recorders/test', async (req, res) => {
+  const old = req.body.id ? find(db.recorders, req.body.id) : {};
+  const rec = normRecorder(req.body, old || {});
+  if (!rec.host) return bad(res, 'Host is required');
+  const ch = Number(req.body.channel) || 1;
+  const out = { host: rec.host, steps: [] };
+  if (rec.brand === 'onvif') {
+    try {
+      const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, username: rec.username, password: rec.password });
+      out.steps.push({ ok: true, msg: `ONVIF: ${info.manufacturer} ${info.model}, ${info.channels.length} channels` });
+      out.onvif = { ...info, channels: info.channels.map(c => ({ channel: c.channel, name: c.name, main: { width: c.main.width, height: c.main.height, codec: c.main.codec }, sub: { width: c.sub.width, height: c.sub.height } })) };
+      if (info.channels[0]) {
+        const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: info.channels[0].sub.uri, transport: rec.transport }, { width: 640, timeoutMs: 12000 });
+        out.thumb = thumb(jpeg); out.stream = si; out.ok = true;
+      }
+    } catch (e) { out.steps.push({ ok: false, msg: e.message }); out.error = e.message; }
+    return res.json(out);
+  }
+  const port = rec.rtspPort || 554;
+  const reach = await tcpCheck(rec.host, port);
+  out.steps.push({ ok: reach, msg: reach ? `Port ${port} on ${rec.host} is reachable` : `Cannot reach ${rec.host}:${port} from this server` });
+  if (!reach) { out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward).`; return res.json(out); }
+  const order = req.body.autodetect ? AUTODETECT_ORDER : [rec.brand];
+  for (const brand of order) {
+    const url = recorderUrl({ ...rec, brand }, ch, req.body.autodetect ? 'sub' : 'main');
+    if (!url) continue;
+    try {
+      const { jpeg, info } = await grabOnce({ type: 'rtsp', url, transport: rec.transport }, { width: 640, timeoutMs: req.body.autodetect ? 8000 : 15000 });
+      out.ok = true; out.brand = brand; out.thumb = thumb(jpeg); out.stream = info; out.url = maskUrl(url);
+      out.steps.push({ ok: true, msg: `${BRANDS[brand].label}: video received${info ? ` (${info.codec} ${info.width}x${info.height})` : ''}` });
+      break;
+    } catch (e) {
+      out.steps.push({ ok: false, msg: `${BRANDS[brand].label}: ${e.message}` }); out.error = e.message;
+      if (/Login failed/.test(e.message) && !req.body.autodetect) break;
+    }
+  }
+  if (out.ok) delete out.error;
+  res.json(out);
+});
+
+// Probe every channel of a saved recorder.
+api.post('/recorders/:id/scan', async (req, res) => {
+  const rec = find(db.recorders, req.params.id); if (!rec) return bad(res, 'Not found', 404);
+  const imported = new Set(db.cameras.filter(c => c.recorderId === rec.id).map(c => Number(c.channel)));
+  if (rec.brand === 'onvif') {
+    try {
+      const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, username: rec.username, password: rec.password });
+      rec.onvifChannels = info.channels.map(c => ({ channel: c.channel, name: c.name, main: c.main.uri, sub: c.sub.uri }));
+      rec.channels = info.channels.length; saveDb();
+      const results = await mapLimit(info.channels, 4, async c => {
+        try { const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: c.sub.uri, transport: rec.transport }, { width: 320, timeoutMs: 10000 }); return { channel: c.channel, name: c.name, ok: true, thumb: thumb(jpeg), stream: si, imported: imported.has(c.channel) }; }
+        catch (e) { return { channel: c.channel, name: c.name, ok: false, error: e.message, imported: imported.has(c.channel) }; }
+      });
+      return res.json({ channels: results });
+    } catch (e) { return bad(res, e.message); }
+  }
+  const list = Array.from({ length: rec.channels }, (_, i) => i + 1);
+  const results = await mapLimit(list, 4, async ch => {
+    try {
+      const { jpeg, info } = await grabOnce({ type: 'rtsp', url: recorderUrl(rec, ch, 'sub') || recorderUrl(rec, ch, 'main'), transport: rec.transport }, { width: 320, timeoutMs: 10000 });
+      return { channel: ch, ok: true, thumb: thumb(jpeg), stream: info, imported: imported.has(ch) };
+    } catch (e) { return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) }; }
+  });
+  res.json({ channels: results });
+});
+
+// Create cameras from recorder channels.
+api.post('/recorders/:id/import', (req, res) => {
+  const rec = find(db.recorders, req.params.id); if (!rec) return bad(res, 'Not found', 404);
+  const made = [];
+  for (const c of req.body.channels || []) {
+    const ch = Number(c.channel); if (!ch) continue;
+    if (db.cameras.some(x => x.recorderId === rec.id && Number(x.channel) === ch)) continue;
+    const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch });
+    if (rec.brand === 'onvif') {
+      const oc = rec.onvifChannels?.find(x => x.channel === ch);
+      if (!oc) continue;
+      Object.assign(cam, { sourceType: 'rtsp', url: oc.main, subUrl: oc.sub, transport: rec.transport || 'tcp' });
+    }
+    db.cameras.push(cam); made.push(pubCamera(cam));
+  }
+  audit(`Imported ${made.length} cameras from ${rec.name}`); reconcile(); res.json(made);
+});
+
+async function mapLimit(items, n, fn) {
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
+  return out;
+}
+
+// ---------- ONVIF ----------
+api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));
+
+// ---------- cameras ----------
+const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'transport', 'enabled', 'notes'];
+function newCamera(b) {
+  return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
+    ai: { enabled: false, intervalSec: db.settings.analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
+}
+function applyCamera(cam, body) {
+  const old = { url: cam.url, subUrl: cam.subUrl };
+  Object.assign(cam, pick(body, CAM_FIELDS));
+  cam.url = unmaskUrl(cam.url, old.url); cam.subUrl = unmaskUrl(cam.subUrl, old.subUrl);
+  if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['enabled', 'intervalSec', 'stream', 'context']) };
+  cam.ai.intervalSec = Math.max(5, Number(cam.ai.intervalSec) || 20);
+  return cam;
+}
+api.get('/cameras', (req, res) => res.json(db.cameras.map(pubCamera)));
+api.post('/cameras', (req, res) => {
+  const cam = applyCamera(newCamera({ siteId: db.sites[0].id }), req.body);
+  if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
+  try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
+  db.cameras.push(cam); audit(`Camera added: ${cam.name}`); reconcile(); res.json(pubCamera(cam));
+});
+api.put('/cameras/:id', (req, res) => {
+  const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
+  const before = JSON.stringify([cam.sourceType, cam.url, cam.subUrl, cam.recorderId, cam.channel, cam.transport, cam.ai?.stream, cam.enabled]);
+  applyCamera(cam, req.body); saveDb();
+  if (before !== JSON.stringify([cam.sourceType, cam.url, cam.subUrl, cam.recorderId, cam.channel, cam.transport, cam.ai?.stream, cam.enabled])) restartCamera(cam.id);
+  reconcile(); res.json(pubCamera(cam));
+});
+api.put('/cameras', (req, res) => { // bulk AI toggle etc.
+  for (const u of req.body.updates || []) { const cam = find(db.cameras, u.id); if (cam) applyCamera(cam, u); }
+  saveDb(); reconcile(); res.json(db.cameras.map(pubCamera));
+});
+api.delete('/cameras/:id', (req, res) => {
+  const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
+  restartCamera(cam.id); db.cameras = db.cameras.filter(c => c.id !== cam.id);
+  db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(id => id !== cam.id); });
+  audit(`Camera deleted: ${cam.name}`); reconcile(); saveDb(); res.json({ ok: true });
+});
+api.post('/cameras/test', async (req, res) => {
+  const old = req.body.id ? find(db.cameras, req.body.id) : null;
+  const cam = applyCamera(newCamera(old ? structuredClone(old) : {}), req.body);
+  try {
+    const { jpeg, info } = await grabOnce(sourceFor(cam, 'main'), { width: 640, timeoutMs: 15000 });
+    res.json({ ok: true, thumb: thumb(jpeg), stream: info });
+  } catch (e) { res.json({ ok: false, error: e.message }); }
+});
+api.get('/cameras/:id/snapshot', async (req, res) => {
+  const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
+  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280 }); res.type('image/jpeg').set('Cache-Control', 'no-store').send(jpeg); }
+  catch (e) { bad(res, e.message, 502); }
+});
+api.post('/cameras/:id/analyze', async (req, res) => {
+  const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
+  try { res.json(await analyzeNow(cam)); } catch (e) { bad(res, e.message, 502); }
+});
+
+// ---------- rules ----------
+const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule'];
+function applyRule(r, b) {
+  Object.assign(r, pick(b, RULE_FIELDS));
+  if (!SEVERITIES.includes(r.severity)) r.severity = 'warning';
+  r.cooldownSec = Math.max(0, Number(r.cooldownSec) || 0); r.minConfidence = Math.min(1, Math.max(0, Number(r.minConfidence) || 0.6));
+  r.cameraIds = (r.cameraIds || []).filter(id => find(db.cameras, id));
+  return r;
+}
+api.get('/rules', (req, res) => res.json(db.rules));
+api.post('/rules', (req, res) => {
+  const r = applyRule({ id: uid('r_'), group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
+  if (!r.name || !r.prompt) return bad(res, 'Name and what to watch for are required');
+  db.rules.push(r); audit(`Rule added: ${r.name}`); res.json(r);
+});
+api.put('/rules/:id', (req, res) => {
+  const r = find(db.rules, req.params.id); if (!r) return bad(res, 'Not found', 404);
+  applyRule(r, req.body); audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
+});
+api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !== req.params.id); audit('Rule deleted'); res.json({ ok: true }); });
+
+// ---------- alerts ----------
+api.get('/alerts', (req, res) => {
+  const { siteId, status, severity, ruleId, camId, limit = 200, since } = req.query;
+  const list = db.alerts.filter(a => (!siteId || a.siteId === siteId) && (!status || status === 'all' || a.status === status)
+    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (ruleId === 'plate' && a.kind === 'plate'))
+    && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
+  res.json({ total: list.length, items: list.slice(0, Number(limit)) });
+});
+api.put('/alerts/:id', (req, res) => {
+  const a = find(db.alerts, req.params.id); if (!a) return bad(res, 'Not found', 404);
+  if (req.body.verdict) {
+    a.verdict = req.body.verdict; if (req.body.verdict === 'safe') a.status = 'resolved';
+    a.log.push({ t: Date.now(), msg: `Marked ${req.body.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` });
+    audit(`Alert marked ${req.body.verdict}: ${a.title}`);
+  }
+  if (req.body.status) { a.status = req.body.status; a.log.push({ t: Date.now(), msg: `Status set to ${a.status}` }); }
+  saveDb(); broadcast('alert-update', a); res.json(a);
+});
+api.post('/alerts/:id/comments', (req, res) => {
+  const a = find(db.alerts, req.params.id); if (!a) return bad(res, 'Not found', 404);
+  const text = String(req.body.text || '').trim(); if (!text) return bad(res, 'Empty comment');
+  a.comments.push({ t: Date.now(), text }); a.log.push({ t: Date.now(), msg: 'Comment added' }); saveDb(); res.json(a);
+});
+api.post('/alerts/resolve-all', (req, res) => {
+  let n = 0; for (const a of db.alerts) if (a.status === 'open' && (!req.body.siteId || a.siteId === req.body.siteId)) { a.status = 'resolved'; a.log.push({ t: Date.now(), msg: 'Bulk resolved' }); n++; }
+  audit(`Resolved ${n} alerts`); res.json({ resolved: n });
+});
+api.delete('/alerts/:id', (req, res) => { db.alerts = db.alerts.filter(a => a.id !== req.params.id); saveDb(); res.json({ ok: true }); });
+
+// AI-written incident report -> case.
+api.post('/alerts/:id/report', async (req, res) => {
+  const a = find(db.alerts, req.params.id); if (!a) return bad(res, 'Not found', 404);
+  const existing = db.cases.find(c => c.alertId === a.id); if (existing) return res.json(existing);
+  const cam = find(db.cameras, a.camId), site = find(db.sites, a.siteId);
+  let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${new Date(a.time).toLocaleString()}.\n${a.summary}`;
+  if (hasKey()) {
+    try {
+      const img = a.frame && fs.existsSync(path.join(FRAMES_DIR, a.frame)) ? [fs.readFileSync(path.join(FRAMES_DIR, a.frame))] : [];
+      const r = await chat({ messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${new Date(a.time).toLocaleString()}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, model: db.settings.openrouter.chatModel || undefined, maxTokens: 700, temperature: 0.2 });
+      notes = r.text.trim() || notes;
+    } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
+  }
+  const c = { id: uid('k_'), type: 'report', title: `${a.title} · ${cam?.name || ''}`, notes, alertId: a.id, siteId: a.siteId, status: 'open', created: Date.now() };
+  db.cases.unshift(c); a.log.push({ t: Date.now(), msg: 'Report created' }); audit(`Report created: ${c.title}`); res.json(c);
+});
+
+// ---------- observations, playback, search ----------
+const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags });
+api.get('/observations', (req, res) => {
+  const { camId, siteId, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
+  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!siteId || o.siteId === siteId) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
+  res.json(items);
+});
+api.get('/playback', (req, res) => {
+  const cam = find(db.cameras, req.query.camId); if (!cam) return bad(res, 'Not found', 404);
+  const from = +req.query.from, to = +req.query.to;
+  const obs = observations.items.filter(o => o.camId === cam.id && o.t >= from && o.t <= to).map(obsView).reverse();
+  const alerts = db.alerts.filter(a => a.camId === cam.id && a.time >= from && a.time <= to);
+  const rec = cam.sourceType === 'recorder' && find(db.recorders, cam.recorderId);
+  res.json({ observations: obs, alerts, recorderPlayback: !!(rec && BRANDS[rec.brand]?.playback) });
+});
+
+const STOP = new Set('a an the in on at of with and or for to is are was were who that this person people show me find any some wearing'.split(' '));
+const SYN = { grey: 'gray', man: 'person', woman: 'person', guy: 'person', customer: 'person', suv: 'car', sedan: 'car', vehicle: 'car', hoodie: 'hoodie', coat: 'jacket', hat: 'cap', bag: 'backpack' };
+const toks = s => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !STOP.has(w)).map(w => SYN[w] || w.replace(/s$/, ''));
+api.post('/search', async (req, res) => {
+  const { q = '', siteId, camId, from = 0, to = Date.now() + 1, ai = false } = req.body;
+  const want = [...new Set(toks(q))];
+  const pool = observations.items.filter(o => (!siteId || o.siteId === siteId) && (!camId || camId === 'all' || o.camId === camId) && o.t >= +from && o.t <= +to);
+  let scored = pool.map(o => {
+    const hay = new Set(toks(`${o.description} ${o.tags.join(' ')} ${o.objects.map(x => x.label + ' ' + x.attributes).join(' ')}`));
+    const hit = want.filter(w => hay.has(w)).length;
+    return { o, score: want.length ? hit / want.length : 0 };
+  }).filter(x => x.score >= 0.5).sort((a, b) => b.score - a.score || b.o.t - a.o.t).slice(0, 60);
+  let aiUsed = false, aiError = '';
+  if (ai && hasKey() && q.trim()) {
+    const cands = (scored.length ? scored.map(x => x.o) : pool.slice(0, 80)).slice(0, 80);
+    if (cands.length) {
+      try {
+        const r = await chat({ json: true, model: db.settings.openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
+          messages: [{ role: 'user', content: `A security operator searches recorded camera frames for: "${q}".\nHere are frame descriptions (id: text). Return JSON {"matches":[{"id":"...","score":0-1}]} listing only frames that truly match, best first.\n` + cands.map(o => `${o.id}: ${o.description} [${o.tags.join(', ')}] ${o.objects.map(x => x.label + ' ' + x.attributes).join('; ')}`).join('\n') }] });
+        const m = parseJson(r.text).matches || [];
+        const ranked = m.map(x => ({ o: cands.find(c => c.id === x.id), score: Number(x.score) || 0.5 })).filter(x => x.o);
+        // Keep the keyword matches when the model finds nothing better.
+        if (ranked.length || !scored.length) { scored = ranked; aiUsed = true; } else aiError = 'AI found no stronger matches; showing keyword matches';
+      } catch (e) { aiError = e.message; }
+    }
+  }
+  res.json({ total: scored.length, aiUsed, aiError, items: scored.map(x => ({ ...obsView(x.o), score: x.score })) });
+});
+
+// ---------- Ask AI (assistant) ----------
+api.post('/ask', async (req, res) => {
+  const { question = '', camId, siteId, history = [] } = req.body;
+  if (!question.trim()) return bad(res, 'Ask a question');
+  const cam = camId && find(db.cameras, camId);
+  const since = Date.now() - 6 * 3600e3;
+  const scope = observations.items.filter(o => o.t >= since && (cam ? o.camId === cam.id : !siteId || o.siteId === siteId)).slice(0, 60);
+  const camName = id => find(db.cameras, id)?.name || id;
+  const alerts = db.alerts.filter(a => (cam ? a.camId === cam.id : !siteId || a.siteId === siteId)).slice(0, 15);
+  const ctx = `Current time: ${new Date().toLocaleString()}.\nCameras: ${db.cameras.filter(c => !siteId || c.siteId === siteId).map(c => `${c.name} (${c.area}${c.ai?.enabled ? ', AI on' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${new Date(o.t).toLocaleTimeString()} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${new Date(a.time).toLocaleString()} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
+  let images = [];
+  if (cam) { try { images = [await latestFrame(cam, { width: 1024 })]; } catch (e) { return bad(res, `Could not get a frame from ${cam.name}: ${e.message}`, 502); } }
+  try {
+    const r = await chat({
+      model: cam ? undefined : (db.settings.openrouter.chatModel || undefined), maxTokens: 700, temperature: 0.2, images,
+      messages: [
+        { role: 'system', content: `You are the assistant of a video surveillance console. Answer the operator briefly and concretely using the context${cam ? ' and the attached live frame from camera "' + cam.name + '"' : ''}. If the context does not contain the answer, say so.\n\n${ctx}` },
+        ...history.slice(-8).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content).slice(0, 2000) })),
+        { role: 'user', content: question }
+      ]
+    });
+    res.json({ answer: r.text, model: r.model });
+  } catch (e) { bad(res, e.message, 502); }
+});
+
+// ---------- cases & plates ----------
+api.get('/cases', (req, res) => res.json(db.cases));
+api.post('/cases', (req, res) => {
+  const c = { id: uid('k_'), status: 'open', created: Date.now(), type: 'report', ...pick(req.body, ['type', 'title', 'notes', 'siteId', 'alertId']) };
+  if (!c.title) return bad(res, 'Title is required');
+  db.cases.unshift(c); audit(`Case created: ${c.title}`); res.json(c);
+});
+api.put('/cases/:id', (req, res) => {
+  const c = find(db.cases, req.params.id); if (!c) return bad(res, 'Not found', 404);
+  Object.assign(c, pick(req.body, ['title', 'notes', 'status', 'type'])); saveDb(); res.json(c);
+});
+api.delete('/cases/:id', (req, res) => { db.cases = db.cases.filter(c => c.id !== req.params.id); saveDb(); res.json({ ok: true }); });
+api.get('/plates', (req, res) => res.json(db.plates));
+api.post('/plates', (req, res) => {
+  const plate = String(req.body.plate || '').toUpperCase().trim(); if (!plate) return bad(res, 'Plate is required');
+  const p = { id: uid('p_'), plate, note: String(req.body.note || ''), t: Date.now() };
+  db.plates.unshift(p); audit(`Plate added to watchlist: ${plate}`); res.json(p);
+});
+api.delete('/plates/:id', (req, res) => { db.plates = db.plates.filter(p => p.id !== req.params.id); saveDb(); res.json({ ok: true }); });
+
+// ---------- analytics ----------
+api.get('/analytics', (req, res) => {
+  const days = Math.min(90, Number(req.query.days) || 7), siteId = req.query.siteId;
+  const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - days + 1);
+  const obs = observations.items.filter(o => o.t >= +since && (!siteId || o.siteId === siteId));
+  const alerts = db.alerts.filter(a => a.time >= +since && (!siteId || a.siteId === siteId));
+  const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const dayList = Array.from({ length: days }, (_, i) => dayKey(+since + i * 864e5 + 3600e3));
+  const daily = Object.fromEntries(dayList.map(d => [d, { people: 0, vehicles: 0, frames: 0, alerts: 0, peak: 0 }]));
+  const hourly = Array.from({ length: 24 }, () => ({ people: 0, frames: 0 }));
+  const heat = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ people: 0, frames: 0 })));
+  const perCam = {};
+  for (const o of obs) {
+    const d = daily[dayKey(o.t)]; const dt = new Date(o.t);
+    if (d) { d.people += o.people; d.vehicles += o.vehicles; d.frames++; d.peak = Math.max(d.peak, o.people); }
+    hourly[dt.getHours()].people += o.people; hourly[dt.getHours()].frames++;
+    const hc = heat[(dt.getDay() + 6) % 7][dt.getHours()]; hc.people += o.people; hc.frames++;
+    const pc = perCam[o.camId] || (perCam[o.camId] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 });
+    pc.frames++; pc.people += o.people; pc.vehicles += o.vehicles; pc.peak = Math.max(pc.peak, o.people);
+  }
+  const byRule = {};
+  for (const a of alerts) {
+    if (daily[dayKey(a.time)]) daily[dayKey(a.time)].alerts++;
+    byRule[a.title] = (byRule[a.title] || 0) + 1;
+    (perCam[a.camId] || (perCam[a.camId] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 })).alerts++;
+  }
+  res.json({ days: dayList, daily, hourly, heat, perCam, byRule, totals: { frames: obs.length, alerts: alerts.length, suspicious: alerts.filter(a => a.verdict === 'suspicious').length }, usage: db.usage });
+});
+
+// ---------- settings ----------
+api.get('/settings', (req, res) => res.json(pubSettings()));
+api.put('/settings', (req, res) => {
+  const b = req.body, s = db.settings;
+  if (b.openrouter) {
+    const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'referer']);
+    if (typeof b.openrouter.apiKey === 'string' && !b.openrouter.apiKey.startsWith('********')) o.apiKey = b.openrouter.apiKey.trim();
+    Object.assign(s.openrouter, o);
+    s.openrouter.maxTokens = Number(s.openrouter.maxTokens) || DEFAULTS.openrouter.maxTokens;
+    s.openrouter.temperature = Number(s.openrouter.temperature) || 0;
+  }
+  if (b.analysis) {
+    for (const [k, v] of Object.entries(b.analysis)) if (k in DEFAULTS.analysis) s.analysis[k] = typeof DEFAULTS.analysis[k] === 'number' ? Number(v) || DEFAULTS.analysis[k] : !!v;
+  }
+  if (b.notifications) {
+    const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);
+    if (typeof b.notifications.telegramToken === 'string' && b.notifications.telegramToken !== '********') n.telegramToken = b.notifications.telegramToken.trim();
+    Object.assign(s.notifications, n);
+  }
+  if (b.security && 'password' in b.security) { if (process.env.APP_PASSWORD) return bad(res, 'Password is set by the APP_PASSWORD environment variable'); setPassword(String(b.security.password || '')); audit(b.security.password ? 'Login password set' : 'Login password removed'); }
+  audit('Settings updated'); reconcile(); res.json(pubSettings());
+});
+api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
+api.post('/openrouter/test', async (req, res) => {
+  const key = req.body.apiKey && !req.body.apiKey.startsWith('********') ? req.body.apiKey : undefined;
+  try {
+    const info = await testKey(key);
+    const r = await chat({ key, model: req.body.model || undefined, maxTokens: 20, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] });
+    res.json({ ok: true, key: { label: info.label, usage: info.usage, limit: info.limit, freeTier: info.is_free_tier }, reply: r.text, model: r.model });
+  } catch (e) { res.json({ ok: false, error: e.message }); }
+});
+api.post('/notifications/test', async (req, res) => {
+  const { notifyAlert } = await import('./events.js');
+  const fake = { id: 'test', time: Date.now(), severity: 'critical', title: 'Test alert', summary: 'This is a test notification from DFS Camera Monitoring.' };
+  const saved = db.settings.notifications.minSeverity; db.settings.notifications.minSeverity = 'info';
+  try { await notifyAlert(fake, { name: 'Test camera' }, db.sites[0], null); } finally { db.settings.notifications.minSeverity = saved; }
+  broadcast('alert-test', fake); res.json({ ok: true });
+});
+api.get('/audit', (req, res) => res.json(db.audit.slice(0, 300)));
+api.get('/rules/active/:camId', (req, res) => { const cam = find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
+
+// ---------- stored frames ----------
+export const frames = express.Router();
+frames.use(requireAuth);
+frames.use(express.static(FRAMES_DIR, { maxAge: '7d', immutable: true, index: false }));
