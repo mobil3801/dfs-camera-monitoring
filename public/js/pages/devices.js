@@ -59,10 +59,14 @@ function rerenderRec(f, brand) {
   $('.modal .mbody').innerHTML = recForm(cur); $('#rectest').innerHTML = result;
 }
 onChange('rec-brand', t => rerenderRec(t.form, t.value));
+// Run a connection test; if the request itself fails (server down, network), show that instead of a spinner forever.
+const runTest = (t, out, fn) => busy(t, async () => {
+  try { await fn(); } catch (e) { out.innerHTML = `<div class="note err">Test could not run: ${esc(e.message)}</div>`; }
+});
 async function testRec(t, autodetect) {
   const f = $('#recform'); const out = $('#rectest');
   out.innerHTML = `<div class="note info"><span class="spin"></span> ${autodetect ? 'Trying every known URL format on channel 1, this can take a minute…' : 'Connecting…'}</div>`;
-  await busy(t, async () => {
+  await runTest(t, out, async () => {
     const r = await api('/recorders/test', { body: { ...formBody(f), autodetect } });
     out.innerHTML = `<div class="note ${r.ok ? 'info' : 'err'}"><div class="row" style="align-items:flex-start;gap:12px">${r.thumb ? `<img src="${r.thumb}" alt="Test frame" style="width:200px;border-radius:6px">` : ''}<div class="steps" style="flex:1">${r.steps.map(s => `<div class="${s.ok ? 'ok' : 'bad'}">${s.ok ? '✓' : '✗'} ${esc(s.msg)}</div>`).join('')}${r.ok ? `<b>Connected.</b>${r.stream ? ` ${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}${r.onvif ? `<div>${esc(r.onvif.manufacturer)} ${esc(r.onvif.model)} · ${r.onvif.channels.length} channels</div>` : ''}` : `<b>${esc(r.error || 'Failed')}</b>`}</div></div></div>`;
     if (r.ok && r.brand && f.brand.value !== r.brand) { rerenderRec(f, r.brand); toast('Detected: ' + S.brands[r.brand].label); }
@@ -140,7 +144,7 @@ onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c
 onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); });
 onAct('cam-test', async t => {
   const out = $('#camtest'); out.innerHTML = '<div class="note info"><span class="spin"></span> Connecting…</div>';
-  await busy(t, async () => {
+  await runTest(t, out, async () => {
     const r = await api('/cameras/test', { body: camBody($('#camform')) });
     out.innerHTML = r.ok ? `<div class="note info row" style="align-items:flex-start"><img src="${r.thumb}" alt="Test frame" style="width:220px;border-radius:6px"><div><b>Video received.</b>${r.stream ? `<br>${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}</div></div>` : `<div class="note err">${esc(r.error)}</div>`;
   });
