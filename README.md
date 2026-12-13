@@ -552,8 +552,10 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
 
 - `Dockerfile`: Node.js, the app with its own ffmpeg (`ffmpeg-static`) and go2rtc for Linux in `bin/`. Everything
   the app keeps is in `/data` (`DATA_DIR`), mounted from `STORAGE_PATH` on the server (default `/srv/dfs-camera`).
-- `docker-compose.yml`: the app and Caddy, which serves `https://<DOMAIN>` with a certificate it gets and renews
-  itself and passes requests (WebSockets included) to the app. The app's own port is not published, so every
+- `docker-compose.yml`: the app and Caddy (`Caddyfile`), which serves `https://<DOMAIN>` with a certificate it
+  gets and renews itself and passes requests (WebSockets included) to the app. A second name can lead to it:
+  the script asks for it, or add `REDIRECT_FROM=www.example.com` to `.env` (its DNS must point at the server too)
+  and run the script again; that name then redirects to `https://<DOMAIN>`. The app's own port is not published, so every
   outside request goes through the login (`APP_PASSWORD` from `.env`; Settings → Security cannot change it there).
 - **Time zone**: `TZ` in `.env` must be the store's (recording file names and DVR playback use local time).
 - **Update**: `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
@@ -648,7 +650,7 @@ scripts/
   setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, login), docker compose up
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
   window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
-Dockerfile, docker-compose.yml, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
+Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing

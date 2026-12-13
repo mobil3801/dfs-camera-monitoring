@@ -25,6 +25,7 @@ if [ ! -f .env ]; then
   read -rp "Address people will open, a domain whose DNS A record points at this server${fallback:+ [$fallback]}: " DOMAIN
   DOMAIN=${DOMAIN:-$fallback}
   [ -n "$DOMAIN" ] || { echo "An address is needed."; exit 1; }
+  read -rp "Another name that should lead to it, for example www.$DOMAIN (its DNS points here too) [none]: " REDIRECT_FROM
   zone=$(cat /etc/timezone 2>/dev/null || echo UTC)
   read -rp "Time zone of the store, for example America/New_York [$zone]: " TZ_IN
   TZ_IN=${TZ_IN:-$zone}
@@ -41,6 +42,7 @@ if [ ! -f .env ]; then
   umask 077
   # Single quotes keep docker compose from reading $ in the password as a variable.
   printf "DOMAIN=%s\nTZ=%s\nSTORAGE_PATH=%s\nAPP_PASSWORD='%s'\n" "$DOMAIN" "$TZ_IN" "$STORAGE_PATH" "${PW//\'/\\\'}" > .env
+  [ -z "$REDIRECT_FROM" ] || printf "REDIRECT_FROM=%s\n" "$REDIRECT_FROM" >> .env
   unset PW PW2
 else
   echo "[2/4] Keeping the settings in .env"

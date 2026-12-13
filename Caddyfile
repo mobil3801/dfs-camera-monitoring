@@ -1,0 +1,10 @@
+# Caddy for docker-compose.yml: https for DOMAIN with a certificate it gets and renews by itself, passed on to the
+# app (WebSockets included). REDIRECT_FROM (optional, .env) is another name that leads to DOMAIN, for example
+# www.example.com; unset, docker-compose.yml fills in a placeholder that never gets a request or a certificate.
+{$DOMAIN} {
+	reverse_proxy app:8080
+}
+
+{$REDIRECT_FROM} {
+	redir https://{$DOMAIN}{uri} permanent
+}

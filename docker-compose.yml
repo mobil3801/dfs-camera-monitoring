@@ -1,6 +1,7 @@
 # DFS Camera Monitoring on a Linux server: the app plus Caddy, which gives it an https:// address with a
 # certificate it gets and renews by itself. Settings come from .env (scripts/setup-server.sh writes it):
 #   DOMAIN        the address people open, for example cameras.example.com (its DNS A record points at this server)
+#   REDIRECT_FROM optional: another name that leads to DOMAIN, for example www.example.com (its DNS points here too)
 #   APP_PASSWORD  the login PIN (4-12 digits) or password (8+ characters)
 #   TZ            the store's time zone, for example America/Chicago (recordings and DVR playback use local time)
 #   STORAGE_PATH  folder on the server's big disk for the database, images, clips and recordings
@@ -25,12 +26,15 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
-    command: caddy reverse-proxy --from ${DOMAIN:?Set DOMAIN in .env} --to app:8080
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      REDIRECT_FROM: ${REDIRECT_FROM:-http://unused.invalid}
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
     volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
