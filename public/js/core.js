@@ -50,7 +50,8 @@ const P = {
   grid9: '<path d="M4 4h16v16H4zM9.3 4v16M14.6 4v16M4 9.3h16M4 14.6h16"/>',
   grid16: '<path d="M4 4h16v16H4zM8 4v16M12 4v16M16 4v16M4 8h16M4 12h16M4 16h16"/>',
   prev: '<path d="M15 6l-6 6 6 6"/>', next: '<path d="M9 6l6 6-6 6"/>',
-  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>'
 };
 export const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
 
@@ -137,12 +138,15 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal
 
 // ---------- small shared renderers ----------
 export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;
-export const frameUrl = f => f ? '/frames/' + f.split('/').map(encodeURIComponent).join('/') : '';
+// Stored files: a path relative to the storage folder's images (/frames) or videos (/clips) folder -> its URL.
+const storedUrl = (base, f) => f ? base + f.split('/').map(encodeURIComponent).join('/') : '';
+export const frameUrl = f => storedUrl('/frames/', f);
+export const clipUrl = f => storedUrl('/clips/', f);
 export function alertItem(a, sel = false) {
   const cam = camOf(a.camId);
   return `<button class="aitem ${a.severity} ${sel ? 'on' : ''}" data-act="alert-open" data-id="${a.id}">
     <span class="th">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="" loading="lazy">` : ''}<em>${esc(a.title)}</em></span>
-    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict === 'suspicious' ? ' · suspicious' : ''}</small></span>
+    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict === 'suspicious' ? ' · suspicious' : ''}${a.clip?.status === 'saved' ? ' · video' : ''}</small></span>
     <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
 }
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');

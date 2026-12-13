@@ -9,6 +9,8 @@ import { follow, latestFrame } from './stream.js';
 import { chat, parseJson, hasKey } from './openrouter.js';
 import { grid, motionScore } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
+import { writeFileAtomic } from './storage.js';
+import { recordClip } from './clips.js';
 
 const workers = new Map();   // camId -> worker state
 let inFlight = 0;
@@ -46,11 +48,11 @@ Return JSON with exactly these keys:
 ${rules.length ? 'Evaluate each of these alert rules against the frame. Mark matched=true only with clear visual evidence:\n' + rules.map(r => `- id "${r.id}": ${r.prompt}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
+// Store a frame as <storage>/images/<camId>/<t>.jpg (<t>-1.jpg... if that name is taken: nothing is overwritten)
+// and return its path relative to the images folder.
 function saveFrame(camId, t, jpeg) {
-  const dir = path.join(FRAMES_DIR, camId);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${t}.jpg`), jpeg);
-  return `${camId}/${t}.jpg`;
+  const file = writeFileAtomic(path.join(FRAMES_DIR, camId, `${t}.jpg`), jpeg, { unique: true });
+  return path.relative(FRAMES_DIR, file).split(path.sep).join('/');
 }
 
 const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -66,6 +68,7 @@ function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId
   if (db.alerts.length > 5000) db.alerts.length = 5000;
   saveDb();
   broadcast('alert', alert);
+  recordClip(alert); // video clip of the alert (clips.js)
   return alert;
 }
 

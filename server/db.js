@@ -1,15 +1,16 @@
 // Tiny JSON-file store. Two files: db.json (config, alerts, cases...) and observations.json
-// (high-volume AI frame descriptions). Writes are debounced and atomic (tmp file + rename).
+// (high-volume AI frame descriptions), in the storage folder's database/ subfolder (storage.js). Writes are
+// debounced, atomic and flushed to disk, and keep the previous version as .bak.
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
 // that check. This store writes db.json on load and on exit, so it must never load in a second copy.
 import './instance.js';
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, FRAMES_DIR } from './config.js';
+import { DB_DIR } from './config.js';
+import { initStorage, loadJson, writeFileAtomic } from './storage.js';
 import { DEFAULT_RULES } from './rules-catalog.js';
 
-fs.mkdirSync(FRAMES_DIR, { recursive: true });
+initStorage();
 
 export const uid = (p = '') => p + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
@@ -34,27 +35,43 @@ const DEFAULT_SETTINGS = {
     retentionDays: 7,
     maxObservations: 20000
   },
+  clips: {
+    enabled: true,            // record a video clip for every alert (clips.js)
+    seconds: 10,              // clip length from the alert on (5-60)
+    stream: 'sub',            // 'sub' (smaller files, less CPU) or 'main' (sharper)
+    retentionDays: 30         // clips older than this are deleted
+  },
   notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' },
   security: { passwordHash: '' }
 };
 
 class Store {
-  constructor(file, defaults) {
-    this.file = path.join(DATA_DIR, file);
+  constructor(name, defaults) {
+    this.name = name;
     this.timer = null;
-    let data = {};
-    try { data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
-    this.data = { ...structuredClone(defaults), ...data };
+    this.failing = false;
+    this.data = { ...structuredClone(defaults), ...(loadJson(this.file) || {}) };
   }
+  // Follows the storage folder when it moves (storage.js).
+  get file() { return path.join(DB_DIR, this.name); }
   save(delay = 400) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), delay);
   }
-  flush() {
+  // A failed write (disk full, drive removed) is retried every 10 s and never loses the data in memory.
+  // strict: throw instead (storage.js, when it switches folders).
+  flush(strict = false) {
     clearTimeout(this.timer);
-    const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data));
-    fs.renameSync(tmp, this.file);
+    try {
+      writeFileAtomic(this.file, JSON.stringify(this.data), { backup: true });
+      if (this.failing) console.log(`${this.file} saved again.`);
+      this.failing = false;
+    } catch (e) {
+      if (strict) throw e;
+      if (!this.failing) console.error(`Could not save ${this.file} (${e.code || e.message}). Retrying every 10 s.`);
+      this.failing = true;
+      this.timer = setTimeout(() => this.flush(), 10000);
+    }
   }
 }
 
@@ -83,5 +100,5 @@ export function audit(msg, user = 'admin') {
   saveDb();
 }
 
-export function flushAll() { main.flush(); obs.flush(); }
-process.on('exit', flushAll);
+export function flushAll(strict = false) { for (const st of [main, obs]) st.flush(strict); }
+process.on('exit', () => flushAll());

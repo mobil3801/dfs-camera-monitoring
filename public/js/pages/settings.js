@@ -1,5 +1,6 @@
-// Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, security, appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, copyText } from '../core.js';
+// Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, local storage, security,
+// appearance, audit log.
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, copyText, modal, closeModal } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
@@ -9,6 +10,7 @@ const SECTIONS = [
   ['updates', 'Updates', 'Version of this PC and automatic updates from GitHub', 'refresh'],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
   ['sites', 'Sites', 'Locations, their recorders and cameras', 'site'],
+  ['storage', 'Local storage', 'Folder for alert images, videos, recordings, logs and the database', 'folder'],
   ['security', 'Security', 'Login password for this console', 'shield'],
   ['appearance', 'Appearance', 'Theme and display preferences', 'palette'],
   ['audit', 'Audit log', 'Changes made in this console', 'log']
@@ -23,7 +25,7 @@ export default {
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
     if (!meta) { view.innerHTML = `<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
-    await ({ ai, install, updates, notifications, sites, security, appearance, audit })[sec]($('#sec'));
+    await ({ ai, install, updates, notifications, sites, storage, security, appearance, audit })[sec]($('#sec'));
   }
 };
 
@@ -34,7 +36,7 @@ async function ai(el) {
   el.innerHTML = `<form data-form="set-ai" class="stack">
   <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter</h3><span class="sp"></span><a class="btn sm" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get an API key ↗</a></div>
     <p class="muted" style="margin:0">One OpenRouter key gives access to hundreds of models (Google Gemini, OpenAI GPT, Anthropic Claude, Qwen-VL, Llama, Mistral…). Camera analysis needs a model that accepts <b>images</b>.</p>
-    <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${o.keyFromEnv ? '<small>Currently read from the OPENROUTER_API_KEY environment variable. A key saved here takes priority.</small>' : '<small>Stored on this server only (data/db.json); the browser only sees the last 4 characters.</small>'}</label>
+    <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${o.keyFromEnv ? '<small>Currently read from the OPENROUTER_API_KEY environment variable. A key saved here takes priority.</small>' : '<small>Stored on this server only (database/db.json in the storage folder, Settings → Local storage); the browser only sees the last 4 characters.</small>'}</label>
     <div class="formgrid"><label class="f">Vision model (camera analysis, Ask AI on a camera)<input name="model" list="mlist" value="${esc(o.model)}" required class="mono"></label>
       <label class="f">Text model (search re-rank, reports, site-wide Ask AI) <small>empty = same model</small><input name="chatModel" list="mlist-all" value="${esc(o.chatModel)}" class="mono" placeholder="(same as vision model)"></label></div>
     <datalist id="mlist"></datalist><datalist id="mlist-all"></datalist>
@@ -206,13 +208,104 @@ onForm('site', async (fd, f) => {
 });
 onAct('site-del', async t => { if (!confirm('Delete this site?')) return; await api('/sites/' + t.dataset.id, { method: 'DELETE' }); await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); });
 
+// ---------- local storage (server/storage.js) ----------
+const MOVING = { copying: 'Copying files', switching: 'Switching to the new folder' };
+let storagePoll = null;
+async function storage(el, st) {
+  st ||= await api('/storage');
+  const j = st.job, moving = !!(j && MOVING[j.state]);
+  el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('folder', 'sm')} Storage folder</h3></div>
+    <div class="row" style="align-items:center"><code class="mono" style="flex:1;overflow-wrap:anywhere">${esc(st.dir)}</code>${st.isDefault ? '<span class="pill">default</span>' : ''}</div>
+    <p class="muted" style="margin:0">Everything the app records is saved here on this PC as soon as it happens, each kind in its own subfolder: ${st.totalText} in use${st.freeText ? `, ${st.freeText} free of ${st.diskText} on this drive` : ''}. Files are written to a temporary name and renamed when complete, and an existing file is never overwritten, so a crash or power cut cannot leave half a file.</p>
+    ${st.pending ? `<div class="note info">The app switches to <span class="mono">${esc(st.pending)}</span> the next time it starts.</div>` : ''}
+    ${j?.state === 'failed' ? `<div class="note err"><b>The last move to <span class="mono">${esc(j.to)}</span> failed</b> and nothing changed: ${esc(j.error)}</div>` : ''}
+    ${j?.state === 'done' && !j.restart && j.finishedAt > Date.now() - 36e5 ? `<div class="note info">Moved from <span class="mono">${esc(j.from)}</span> ${fmt(j.finishedAt)} (${j.files} files, ${esc(j.totalText)}).${j.keepOld ? ' The old copy is still there; delete it when you no longer need it.' : ` ${j.removed ?? 0} old files were removed.`}${j.warning ? ` ${esc(j.warning)}` : ''}</div>` : ''}
+    <div class="tablewrap"><table><thead><tr><th>Subfolder</th><th>Contents</th><th>Files</th><th>Size</th></tr></thead><tbody>${st.folders.map(f => `<tr><td><b>${esc(f.label)}</b><br><span class="mono muted small">${esc(f.name)}</span></td><td class="small">${esc(f.desc)}</td><td class="mono small">${f.files.toLocaleString()}</td><td class="mono small">${esc(f.sizeText)}</td></tr>`).join('')}</tbody></table></div></section>
+  ${clipsCard()}
+  <section class="card stack" style="margin-top:14px"><div class="hd"><h3>Change the storage folder</h3></div>
+    ${moving ? `<div class="stack"><div class="row"><span class="spin"></span> ${MOVING[j.state]} to <span class="mono">${esc(j.to)}</span>: ${j.done} of ${j.files} files (${esc(j.copiedText)} of ${esc(j.totalText)})</div>
+      <progress max="${j.total || 1}" value="${j.copied || 0}" style="width:100%"></progress><p class="muted small" style="margin:0">The cameras, AI and alerts keep running; new files are saved in the old folder until the switch and then in the new one.</p></div>`
+    : `<form data-form="storage-move" class="stack">
+      <p class="muted" style="margin:0">A folder on this PC (the one running the app), for example on a larger drive. The current data is copied there and checked file by file, then the app switches to it at once, without a restart; the choice is kept across restarts. If anything fails, the app stays on the current folder.</p>
+      <label class="f">New folder<div class="row"><input name="dir" class="mono" style="flex:1" required placeholder="${esc(st.dir)}" autocomplete="off"><button type="button" class="btn" data-act="storage-browse">${ic('folder', 'sm')} Browse</button>${st.isDefault ? '' : `<button type="button" class="btn ghost" data-act="storage-default" data-v="${esc(st.defaultDir)}">Default folder</button>`}</div></label>
+      <label class="ck"><input type="checkbox" name="removeOld"> Remove the files from the current folder after they are copied and checked (otherwise the old copy stays as a backup)</label>
+      <div id="storagecheck"></div>
+      <div class="row"><button class="btn primary">Move storage</button></div></form>`}</section>`;
+  clearTimeout(storagePoll);
+  if (moving) storagePoll = setTimeout(() => { if (document.body.contains(el)) api('/storage').then(n => storage(el, n), () => storage(el, st)); }, 1000);
+}
+// Alert video clips (server/clips.js), saved in the videos subfolder.
+function clipsCard() {
+  const c = S.settings.clips;
+  return `<form data-form="set-clips" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('playback', 'sm')} Alert video clips</h3></div>
+    <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}><span></span></span> Record a video clip of every alert</label>
+    <p class="muted" style="margin:0">From the moment the alert is raised, the camera's live video is recorded and saved as an MP4 that plays on the alert's page. Another alert on the same camera while it records joins that clip and extends it (up to 60 s). It costs CPU while encoding and, for a remote recorder, the stream's bandwidth while recording.</p>
+    <div class="formgrid"><label class="f">Clip length (seconds)<input type="number" name="seconds" min="5" max="60" value="${c.seconds}"></label>
+      <label class="f">Video from<select name="stream"><option value="sub" ${c.stream === 'sub' ? 'selected' : ''}>Sub-stream (smaller files)</option><option value="main" ${c.stream === 'main' ? 'selected' : ''}>Main stream (sharper)</option></select></label>
+      <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}"></label></div>
+    <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
+}
+onForm('set-clips', async fd => {
+  await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', seconds: fd.get('seconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
+  await reload(); toast('Clip settings saved');
+});
+
+const startMove = async (body, verb) => {
+  storage($('#sec'), await api('/storage/move', { body }));
+  toast(verb);
+};
+onForm('storage-move', async fd => {
+  const dir = String(fd.get('dir') || '').trim(), keepOld = fd.get('removeOld') !== 'on', out = $('#storagecheck');
+  const c = await api('/storage/check', { body: { dir } });
+  if (!c.ok) { out.innerHTML = `<div class="note err">${esc(c.problem)}</div>`; return; }
+  if (c.occupied) {
+    out.innerHTML = `<div class="note"><b><span class="mono">${esc(c.dir)}</span> already has storage folders with files.</b> Nothing there is overwritten. Choose what to do:
+      <div class="row" style="margin-top:8px;flex-wrap:wrap">${c.existing ? `<button type="button" class="btn" data-act="storage-use" data-v="${esc(c.dir)}">Use the data in that folder</button>` : ''}
+      <button type="button" class="btn" data-act="storage-replace" data-v="${esc(c.dir)}" data-keep="${keepOld ? 1 : 0}">Move the current data there</button></div>
+      <p class="small" style="margin:8px 0 0">${c.existing ? '<b>Use</b>: the app switches to that folder\'s data (cameras, alerts, settings) the next time it starts; nothing is copied. ' : ''}<b>Move</b>: that folder's own storage subfolders are kept aside in a <span class="mono">replaced-…</span> subfolder there, then the current data is copied in.</p></div>`;
+    return;
+  }
+  if (!confirm(`Move the storage to ${c.dir}? The current data is copied there and checked first.`)) return;
+  await startMove({ dir: c.dir, keepOld }, 'Moving the storage…');
+});
+onAct('storage-use', async t => {
+  if (!confirm(`Use the data in ${t.dataset.v} from the next start of the app? Until then the app keeps using the current folder.`)) return;
+  await busy(t, () => startMove({ dir: t.dataset.v, mode: 'use' }, 'Set: the app uses that folder after its next restart'));
+});
+onAct('storage-replace', async t => {
+  if (!confirm(`Move the current data to ${t.dataset.v}? Its existing storage subfolders are kept aside in a replaced-… folder there, not deleted.`)) return;
+  await busy(t, () => startMove({ dir: t.dataset.v, mode: 'replace', keepOld: t.dataset.keep === '1' }, 'Moving the storage…'));
+});
+onAct('storage-default', t => { $('form[data-form="storage-move"]').dir.value = t.dataset.v; });
+
+// Folder picker: folders on the PC running the app (server/storage.js browse).
+async function browseTo(p) {
+  let r;
+  try { r = await api('/storage/browse?path=' + encodeURIComponent(p)); } catch (e) {
+    if (p) return browseTo(''); // a typed path that is not there: start from the drives
+    toast(e.message, 'err'); return;
+  }
+  modal('Choose a folder', `<div class="stack">
+    <div class="row"><button class="btn sm" data-act="storage-dir" data-p="${esc(r.parent ?? '')}" ${r.parent === null ? 'disabled' : ''}>${ic('prev', 'sm')} Up</button><code class="mono" style="flex:1;overflow-wrap:anywhere">${esc(r.path || 'This PC')}</code></div>
+    <div style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px">${r.dirs.map(d => `<button class="btn ghost" style="display:flex;width:100%;justify-content:flex-start;border-radius:0" data-act="storage-dir" data-p="${esc(d.path)}">${ic('folder', 'sm')} ${esc(d.name)}</button>`).join('') || '<div class="empty">No subfolders</div>'}</div>
+    ${r.path ? `<label class="f">New subfolder <small>optional: created inside this folder</small><input id="newsub" placeholder="DFS Camera Data" autocomplete="off"></label>
+    <div class="row"><button class="btn primary" data-act="storage-pick" data-p="${esc(r.path)}">Use this folder</button></div>` : '<p class="muted small" style="margin:0">Open a drive.</p>'}</div>`);
+}
+onAct('storage-browse', () => browseTo($('form[data-form="storage-move"]').dir.value.trim()));
+onAct('storage-dir', t => browseTo(t.dataset.p));
+onAct('storage-pick', t => {
+  const sub = $('#newsub').value.trim().replace(/[\\/]+/g, ''), base = t.dataset.p, sep = base.includes('\\') ? '\\' : '/';
+  $('form[data-form="storage-move"]').dir.value = sub ? base.replace(/[\\/]$/, '') + sep + sub : base;
+  closeModal();
+});
+
 // ---------- security ----------
 function security(el) {
   const s = S.settings.security;
   el.innerHTML = `<section class="card stack">${s.fromEnv ? '<div class="note info">The PIN or password is set by the APP_PASSWORD environment variable.</div>' : `
     <div class="note ${s.hasPassword ? 'info' : ''}">${s.hasPassword ? 'A login PIN or password is set. Everyone opening this console must sign in.' : '<b>No PIN or password set.</b> Devices on your local network can use this console without signing in; access from the internet (tunnel or port forward) stays locked until you set one.'}</div>
     <form data-form="set-pw" class="stack"><label class="f">New PIN or password<input type="password" name="pw" autocomplete="new-password" ${s.hasPassword ? '' : 'required'}><small>A PIN of 4 to 12 digits, or a password of at least 8 characters (any letters, digits or symbols). After 5 wrong tries, sign-in from that device pauses, longer each time.</small></label><div class="row"><button class="btn primary">${s.hasPassword ? 'Change PIN or password' : 'Set PIN or password'}</button>${s.hasPassword ? '<button type="button" class="btn" data-act="pw-remove">Remove PIN or password</button>' : ''}</div></form>`}
-    <p class="muted small" style="margin:0">Camera and recorder passwords and API keys are stored in <span class="mono">data/db.json</span> on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></section>`;
+    <p class="muted small" style="margin:0">Camera and recorder passwords and API keys are stored in <span class="mono">database/db.json</span> in the storage folder (Settings → Local storage) on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></section>`;
 }
 onForm('set-pw', async fd => { await api('/settings', { method: 'PUT', body: { security: { password: fd.get('pw') } } }); toast('Saved. You will be asked to sign in.'); setTimeout(() => location.reload(), 800); });
 onAct('pw-remove', async () => { if (!confirm('Remove the login PIN or password? Access from the internet is then locked until you set one again.')) return; await api('/settings', { method: 'PUT', body: { security: { password: '' } } }); await reload(); window.dispatchEvent(new Event('hashchange')); });

@@ -1,21 +1,25 @@
-// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer.
+// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer + alert clips.
 import './instance.js'; // first: refuses to start a second copy on the same data folder
 import http from 'node:http';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { PORT, HOST, PUBLIC_DIR, APP_NAME } from './config.js';
+import { PORT, HOST, PUBLIC_DIR, APP_NAME, STORAGE_DIR } from './config.js';
 import { db, flushAll } from './db.js';
-import { api, frames } from './api.js';
+import { api, frames, clips } from './api.js';
 import { isAuthed } from './auth.js';
 import { follow, stopAll } from './stream.js';
 import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
 import { startViewers } from './viewer.js';
+import { startLogging } from './storage.js';
+import { startClips } from './clips.js';
 
+startLogging(); // console output also goes to <storage>/logs
 const app = express();
 app.disable('x-powered-by');
 app.use('/api', api);
 app.use('/frames', frames);
+app.use('/clips', clips);
 app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
 app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: err.message }); });
 
@@ -73,8 +77,9 @@ server.on('error', err => {
   process.exit(1);
 });
 server.listen(PORT, HOST, () => {
-  console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}, storage in ${STORAGE_DIR}`);
   startAnalyzer();
+  startClips();
   startRelay();
   startViewers();
 });

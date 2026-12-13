@@ -1,0 +1,358 @@
+// Local storage: the one place that decides where the app's files go and how they are written.
+// - The storage folder (Settings > Local storage) holds everything the app records, one subfolder per kind
+//   (STORAGE_LAYOUT in config.js). data/storage.json remembers the choice across restarts; without it the
+//   storage folder is DATA_DIR itself.
+// - writeFileAtomic is how every file is saved: a temporary file, flushed to disk, then renamed into place, so a
+//   crash or power cut leaves the old file or the new one, never half of one. unique:true never replaces a file.
+// - loadJson reads a JSON store and falls back to its .bak copy when the file is damaged; a damaged file is kept
+//   aside, never overwritten.
+// - moveStorage copies everything to a new folder, checks each file, switches over without a restart, and only
+//   then (if asked) removes the old copies.
+// - startLogging copies the server's console output to logs/server-YYYY-MM-DD.log.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import util from 'node:util';
+import crypto from 'node:crypto';
+import {
+  ROOT, DATA_DIR, STORAGE_LAYOUT, STORAGE_POINTER, readStoragePointer, setStorageDir, pauseSync,
+  STORAGE_DIR, DB_DIR, FRAMES_DIR, LOGS_DIR
+} from './config.js';
+import { processName } from './instance.js';
+
+const WIN = process.platform === 'win32';
+const LOG_DAYS = 30;
+const OWNER = '.owner.json';                 // { pid } of the server using a storage folder
+const DB_FILES = ['db.json', 'observations.json', 'faces.json'];
+const folderOf = k => STORAGE_LAYOUT[k][0];
+const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB';
+
+// ---------- paths ----------
+const norm = p => (WIN ? path.resolve(p).toLowerCase() : path.resolve(p));
+const samePath = (a, b) => norm(a) === norm(b);
+// Is a strictly inside b?
+const isInside = (a, b) => { const r = path.relative(norm(b), norm(a)); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+
+// ---------- safe writes ----------
+// Windows refuses a rename for a moment while an antivirus or indexer has the file open: retry.
+function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { return fs.renameSync(from, to); } catch (e) {
+      if (i >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      pauseSync(50 * (i + 1));
+    }
+  }
+}
+
+// file-1.jpg, file-2.jpg... the first name not taken yet.
+function freeName(file) {
+  if (!fs.existsSync(file)) return file;
+  const { dir, name, ext } = path.parse(file);
+  for (let i = 1; ; i++) { const f = path.join(dir, `${name}-${i}${ext}`); if (!fs.existsSync(f)) return f; }
+}
+
+// A temporary name next to file (its folder is created), for a file another program writes, such as ffmpeg.
+export function tempPath(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
+// Put a finished temporary file in place as file: flushed to disk, then renamed. unique: keep an existing file
+// and use the next free name. backup: the replaced version is kept as file.bak. The temporary file is removed on
+// failure. Returns the path written.
+export function commitTemp(tmp, file, { unique = false, backup = false } = {}) {
+  try {
+    const fd = fs.openSync(tmp, 'r+');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    const target = unique ? freeName(file) : file;
+    if (backup && fs.existsSync(target)) renameRetry(target, target + '.bak');
+    renameRetry(tmp, target);
+    return target;
+  } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+
+// Save data to file atomically (see commitTemp for unique and backup). Returns the path written.
+export function writeFileAtomic(file, data, opts = {}) {
+  const tmp = tempPath(file);
+  try { fs.writeFileSync(tmp, data, { flag: 'wx' }); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+  return commitTemp(tmp, file, opts);
+}
+
+// A JSON store's content, from file or else its .bak copy; null when neither exists (first run). A damaged file
+// is renamed to file.corrupt-<time> so it is never overwritten, and a file that cannot be read stops the start.
+export function loadJson(file) {
+  for (const f of [file, file + '.bak']) {
+    let text;
+    try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; throw new Error(`${f} cannot be read (${e.code || e.message}). The app stops so it does not save over it.`); }
+    try {
+      const v = JSON.parse(text);
+      if (f !== file) console.warn(`${file} was missing or damaged: restored from its backup ${path.basename(f)}.`);
+      return v;
+    } catch {
+      const keep = `${f}.corrupt-${Date.now()}`;
+      renameRetry(f, keep);
+      console.error(`${f} is damaged and was kept as ${path.basename(keep)}.`);
+    }
+  }
+  return null;
+}
+
+// ---------- start ----------
+// Data from before the storage folder had subfolders (data/db.json, data/frames...) is moved into them.
+function migrateLegacy() {
+  if (!samePath(STORAGE_DIR, DATA_DIR)) return;
+  const moves = [...DB_FILES.map(f => [f, path.join(DB_DIR, f)]), ['frames', FRAMES_DIR]];
+  for (const [name, to] of moves) {
+    const from = path.join(DATA_DIR, name);
+    if (!fs.existsSync(from)) continue;
+    if (fs.existsSync(to)) { console.warn(`Old ${from} left in place: ${to} already exists.`); continue; }
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    renameRetry(from, to);
+    console.log(`Storage: moved ${name} to ${path.relative(DATA_DIR, to)}`);
+  }
+}
+
+const ensureLayout = dir => { for (const k of Object.keys(STORAGE_LAYOUT)) fs.mkdirSync(path.join(dir, folderOf(k)), { recursive: true }); };
+const readOwner = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, OWNER), 'utf8')); } catch { return null; } };
+const writeOwner = dir => writeFileAtomic(path.join(dir, OWNER), JSON.stringify({ pid: process.pid, at: Date.now() }));
+// Another running copy of the app records itself in the folder: its PID still belongs to a node process.
+const ownedByOther = dir => { const o = readOwner(dir); return !!o?.pid && o.pid !== process.pid && /node/i.test(processName(o.pid)); };
+
+// Run once by db.js before it loads the stores.
+export function initStorage() {
+  if (!samePath(STORAGE_DIR, DATA_DIR) && !fs.existsSync(path.join(DB_DIR, 'db.json')) && !fs.existsSync(STORAGE_DIR))
+    throw new Error(`The storage folder ${STORAGE_DIR} (Settings > Local storage) is not there. Connect the drive it is on, or delete ${STORAGE_POINTER} to use the default folder ${DATA_DIR}.`);
+  migrateLegacy();
+  ensureLayout(STORAGE_DIR);
+  writeOwner(STORAGE_DIR);
+  process.on('exit', () => { if (readOwner(STORAGE_DIR)?.pid === process.pid) fs.rmSync(path.join(STORAGE_DIR, OWNER), { force: true }); });
+}
+
+// ---------- logs ----------
+const dayOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function logLine(level, args) {
+  const now = new Date();
+  try { fs.appendFileSync(path.join(LOGS_DIR, `server-${dayOf(now)}.log`), `${now.toISOString()} ${level} ${util.format(...args)}\n`); } catch { /* a log line is never worth a crash */ }
+}
+function pruneLogs() {
+  const cutoff = dayOf(new Date(Date.now() - LOG_DAYS * 864e5));
+  try { for (const f of fs.readdirSync(LOGS_DIR)) { const d = /^server-(\d{4}-\d\d-\d\d)\.log$/.exec(f)?.[1]; if (d && d < cutoff) fs.rmSync(path.join(LOGS_DIR, f), { force: true }); } } catch { /* none yet */ }
+}
+// Console output also goes to the storage folder's logs, kept LOG_DAYS days.
+export function startLogging() {
+  for (const [m, level] of [['log', 'INFO'], ['info', 'INFO'], ['warn', 'WARN'], ['error', 'ERROR']]) {
+    const orig = console[m].bind(console);
+    console[m] = (...a) => { orig(...a); logLine(level, a); };
+  }
+  process.on('uncaughtExceptionMonitor', e => logLine('FATAL', [e]));
+  pruneLogs();
+  setInterval(pruneLogs, 864e5).unref();
+}
+
+// ---------- usage ----------
+// Every file under dir: [{ rel, size }], rel relative to base. Temporary and partial files are left out.
+async function walk(dir, base = dir, out = []) {
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) await walk(full, base, out);
+    else if (e.isFile() && !/\.(tmp|part)$/.test(e.name)) {
+      try { out.push({ rel: path.relative(base, full), size: (await fsp.stat(full)).size }); } catch { /* deleted meanwhile */ }
+    }
+  }
+  return out;
+}
+function disk(dir) {
+  try { const s = fs.statfsSync(dir); return { free: s.bavail * s.bsize, size: s.blocks * s.bsize }; } catch { return { free: null, size: null }; }
+}
+
+// ---------- moving ----------
+let job = null; // the last move: { state: copying | switching | done | failed, from, to, ... }
+const running = () => job && ['copying', 'switching'].includes(job.state);
+const publicJob = () => job && { ...job, created: undefined, replaced: undefined, copiedText: fmtBytes(job.copied || 0), totalText: fmtBytes(job.total || 0) };
+
+// Can the storage move to dir? { ok, dir, problem, existing: holds this app's data, occupied: has files in a
+// storage subfolder, free, need }
+export async function checkTarget(input) {
+  const raw = String(input || '').trim();
+  const no = problem => ({ ok: false, problem });
+  if (!raw || !path.isAbsolute(raw)) return no(`Enter a full folder path, for example ${WIN ? 'D:\\DFS Camera Data' : '/srv/dfs-camera-data'}.`);
+  const dir = path.resolve(raw);
+  if (samePath(dir, STORAGE_DIR)) return no('This is already the storage folder.');
+  if (isInside(dir, STORAGE_DIR)) return no('Choose a folder outside the current storage folder.');
+  const up = path.relative(norm(dir), norm(STORAGE_DIR)).split(path.sep)[0];
+  if (isInside(STORAGE_DIR, dir) && Object.values(STORAGE_LAYOUT).some(([f]) => f.toLowerCase() === up.toLowerCase()))
+    return no(`The current storage folder is that folder's "${up}" subfolder. Choose another folder.`);
+  if (!samePath(dir, DATA_DIR) && (isInside(dir, ROOT) || isInside(dir, DATA_DIR)))
+    return no(`Choose a folder outside the app folder ${ROOT} (updates replace it), or the default folder ${DATA_DIR}.`);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return no(`The folder cannot be created: ${e.code === 'ENOENT' ? 'that drive or folder is not there' : e.message}.`); }
+  try {
+    const f = writeFileAtomic(path.join(dir, '.dfs-write-test'), 'ok');
+    const back = fs.readFileSync(f, 'utf8'); fs.rmSync(f, { force: true });
+    if (back !== 'ok') throw new Error('the test file read back wrong');
+  } catch (e) { return no(`This folder cannot be written to (${e.code || e.message}). Choose another folder or give the app's Windows user write access.`); }
+  if (ownedByOther(dir)) return no('Another running copy of the app uses that folder. Choose another folder.');
+  const existing = fs.existsSync(path.join(dir, folderOf('database'), 'db.json'));
+  const occupied = existing || Object.values(STORAGE_LAYOUT).some(([f]) => { try { return fs.readdirSync(path.join(dir, f)).length > 0; } catch { return false; } });
+  const need = (await walk(STORAGE_DIR)).reduce((s, f) => s + f.size, 0);
+  const { free } = disk(dir);
+  if (free != null && free < need * 1.05 + 200e6) return no(`Not enough free space there: the data needs ${fmtBytes(need)} and ${fmtBytes(free)} is free.`);
+  return { ok: true, dir, existing, occupied, free, need };
+}
+
+// Files to move: every storage subfolder except database (the stores are written from memory at the switch).
+async function filesToCopy(from) {
+  const out = [];
+  for (const k of Object.keys(STORAGE_LAYOUT)) {
+    if (k === 'database') continue;
+    for (const f of await walk(path.join(from, folderOf(k)))) out.push({ rel: path.join(folderOf(k), f.rel), size: f.size });
+  }
+  return out;
+}
+
+// Copy one file, never over an existing one: to a .part file, size checked, then renamed. false when the source
+// was deleted meanwhile (retention clean-up), which is not an error.
+async function copyOne(from, to, rel, created) {
+  const src = path.join(from, rel), dst = path.join(to, rel), part = `${dst}.${process.pid}.part`;
+  if (fs.existsSync(dst)) return true; // already copied (catch-up pass)
+  await fsp.mkdir(path.dirname(dst), { recursive: true });
+  try { await fsp.copyFile(src, part, fs.constants.COPYFILE_EXCL); } catch (e) {
+    await fsp.rm(part, { force: true });
+    if (e.code === 'ENOENT' && !fs.existsSync(src)) return false;
+    throw new Error(`Copying ${rel} failed: ${e.code || e.message}`);
+  }
+  const [a, b] = await Promise.all([fsp.stat(src).catch(() => null), fsp.stat(part)]);
+  if (a && a.size !== b.size) { await fsp.rm(part, { force: true }); throw new Error(`Copying ${rel} failed: the copy has a different size`); }
+  if (fs.existsSync(dst)) { await fsp.rm(part, { force: true }); throw new Error(`${dst} appeared while copying; nothing is overwritten`); }
+  renameRetry(part, dst);
+  created.push(dst);
+  return true;
+}
+
+// The target's own storage subfolders are kept aside in replaced-<time>/ (mode 'replace'), never deleted.
+function setAside(dir) {
+  const aside = path.join(dir, `replaced-${new Date().toISOString().replace(/[:.]/g, '-')}`), moved = [];
+  for (const [f] of Object.values(STORAGE_LAYOUT)) {
+    const p = path.join(dir, f);
+    if (!fs.existsSync(p)) continue;
+    fs.mkdirSync(aside, { recursive: true });
+    renameRetry(p, path.join(aside, f)); moved.push([path.join(aside, f), p]);
+  }
+  return moved;
+}
+
+function writePointer(dir) {
+  writeFileAtomic(STORAGE_POINTER, JSON.stringify({ dir: samePath(dir, DATA_DIR) ? '' : dir, changedAt: Date.now() }, null, 1));
+}
+
+// Start moving the storage to dir. mode, for a folder that already has storage subfolders with files:
+//   'use'     it holds this app's data: switch to that data at the next restart (nothing is copied);
+//   'replace' keep its subfolders aside in replaced-<time>/ and copy the current data in.
+// keepOld: false removes the old copies once everything is copied and checked. flush(strict) writes the stores.
+// Returns the job at once; storageStatus().job follows it.
+export async function moveStorage({ dir, mode = '', keepOld = true }, flush) {
+  if (running()) throw new Error('Storage is already being moved.');
+  const c = await checkTarget(dir);
+  if (!c.ok) throw new Error(c.problem);
+  if (c.occupied && !['use', 'replace'].includes(mode)) throw new Error('That folder already has storage folders with files. Choose whether to use or replace them.');
+  if (mode === 'use' && !c.existing) throw new Error('That folder has no data of this app to use.');
+  if (mode === 'use') {
+    writePointer(c.dir);
+    job = { state: 'done', from: STORAGE_DIR, to: c.dir, restart: true, finishedAt: Date.now() };
+    console.log(`Storage: ${c.dir} is used after the next restart.`);
+    return publicJob();
+  }
+  job = { state: 'copying', from: STORAGE_DIR, to: c.dir, keepOld, total: 0, copied: 0, files: 0, done: 0, startedAt: Date.now(), created: [], replaced: [] };
+  runMove(job, c.occupied, flush).catch(e => {
+    if (job.switched) return Object.assign(job, { state: 'done', finishedAt: Date.now(), created: [], warning: e.message });
+    for (const f of job.created) fs.rmSync(f, { force: true });
+    for (const [aside, back] of job.replaced) { try { renameRetry(aside, back); } catch { /* left in replaced-... */ } }
+    Object.assign(job, { state: 'failed', error: e.message, finishedAt: Date.now() });
+    console.error(`Storage move to ${job.to} failed: ${e.message}. The storage stays in ${job.from}.`);
+  });
+  return publicJob();
+}
+
+async function runMove(j, occupied, flush) {
+  const { from, to } = j;
+  console.log(`Storage: moving ${from} -> ${to}`);
+  if (occupied) j.replaced = setAside(to);
+  const files = await filesToCopy(from);
+  j.files = files.length; j.total = files.reduce((s, f) => s + f.size, 0);
+  for (const f of files) { await copyOne(from, to, f.rel, j.created); j.done++; j.copied += f.size; }
+
+  // Switch: files saved during the copy are copied too, then the stores are written to the new folder and
+  // storage.json points there. Nothing else runs meanwhile, so no file lands in the old folder after this.
+  j.state = 'switching';
+  for (const f of await filesToCopy(from)) if (!fs.existsSync(path.join(to, f.rel))) await copyOne(from, to, f.rel, j.created);
+  flush(true);
+  setStorageDir(to);
+  try {
+    ensureLayout(to);
+    flush(true);
+    for (const f of DB_FILES) { const p = path.join(DB_DIR, f); if (fs.existsSync(p)) JSON.parse(fs.readFileSync(p, 'utf8')); }
+    writeOwner(to);
+    writePointer(to); // last: until here a restart still uses the old folder
+  } catch (e) {
+    for (const f of [...DB_FILES.flatMap(n => [n, n + '.bak']).map(n => path.join(to, folderOf('database'), n)), path.join(to, OWNER)]) fs.rmSync(f, { force: true });
+    setStorageDir(from); flush(false); throw new Error(`switching failed (${e.message})`); }
+  j.switched = true; // from here on the new folder is live: a later error never removes its files
+  fs.rmSync(path.join(from, OWNER), { force: true });
+  console.log(`Storage: now in ${to} (${j.files} files, ${fmtBytes(j.total)} copied)`);
+
+  if (!j.keepOld) try {
+    // Only files whose copy is there with the same size are removed; the old database files too (just written new).
+    let removed = 0;
+    for (const f of await filesToCopy(from)) {
+      try { const a = fs.statSync(path.join(from, f.rel)), b = fs.statSync(path.join(to, f.rel)); if (a.size === b.size) { fs.rmSync(path.join(from, f.rel)); removed++; } } catch { /* kept */ }
+    }
+    for (const f of DB_FILES) for (const s of ['', '.bak']) fs.rmSync(path.join(from, folderOf('database'), f + s), { force: true });
+    for (const [f] of Object.values(STORAGE_LAYOUT)) removeEmptyDirs(path.join(from, f));
+    j.removed = removed;
+  } catch (e) { console.error(`Storage: removing the old copies in ${from} stopped: ${e.message}. They can be deleted by hand.`); }
+  Object.assign(j, { state: 'done', finishedAt: Date.now(), created: [] });
+}
+
+function removeEmptyDirs(dir) {
+  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) if (e.isDirectory()) removeEmptyDirs(path.join(dir, e.name));
+  try { fs.rmdirSync(dir); } catch { /* not empty */ }
+}
+
+// ---------- views ----------
+// Settings > Local storage: where everything is, how much it takes, and the last move.
+export async function storageStatus() {
+  const folders = [];
+  for (const [key, [name, label, desc]] of Object.entries(STORAGE_LAYOUT)) {
+    const files = await walk(path.join(STORAGE_DIR, name));
+    const bytes = files.reduce((s, f) => s + f.size, 0);
+    folders.push({ key, name, label, desc, path: path.join(STORAGE_DIR, name), files: files.length, bytes, sizeText: fmtBytes(bytes) });
+  }
+  const pointed = readStoragePointer(), total = folders.reduce((s, f) => s + f.bytes, 0), d = disk(STORAGE_DIR);
+  return {
+    dir: STORAGE_DIR, defaultDir: DATA_DIR, isDefault: samePath(STORAGE_DIR, DATA_DIR),
+    pending: samePath(pointed, STORAGE_DIR) ? '' : pointed, folders, total, totalText: fmtBytes(total),
+    freeText: d.free == null ? '' : fmtBytes(d.free), diskText: d.size == null ? '' : fmtBytes(d.size), job: publicJob()
+  };
+}
+
+const SKIP_DIRS = new Set(['$recycle.bin', 'system volume information', 'windows', 'programdata', '$windows.~bt', 'recovery', 'node_modules']);
+// The folder picker: subfolders of p on this PC (drives when p is empty on Windows).
+export async function browse(p) {
+  if (!p) {
+    if (WIN) {
+      const drives = [];
+      for (let c = 65; c <= 90; c++) { const d = String.fromCharCode(c) + ':\\'; try { await fsp.access(d); drives.push({ name: d, path: d }); } catch { /* none */ } }
+      return { path: '', parent: null, dirs: drives };
+    }
+    p = '/';
+  }
+  const dir = path.resolve(String(p));
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { throw new Error(`${dir} cannot be opened (${e.code || e.message}).`); }
+  const dirs = entries.filter(e => e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name.toLowerCase()))
+    .map(e => ({ name: e.name, path: path.join(dir, e.name) })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 500);
+  const up = path.dirname(dir);
+  return { path: dir, parent: up === dir ? (WIN ? '' : null) : up, dirs };
+}

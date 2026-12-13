@@ -3,8 +3,9 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
-import { FRAMES_DIR, SEVERITIES } from './config.js';
+import { db, observations, saveDb, uid, audit, flushAll, DEFAULTS } from './db.js';
+import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
@@ -598,6 +599,13 @@ api.put('/settings', (req, res) => {
   if (b.analysis) {
     for (const [k, v] of Object.entries(b.analysis)) if (k in DEFAULTS.analysis) s.analysis[k] = typeof DEFAULTS.analysis[k] === 'number' ? Number(v) || DEFAULTS.analysis[k] : !!v;
   }
+  if (b.clips) {
+    const c = s.clips, i = b.clips, d = DEFAULTS.clips;
+    if ('enabled' in i) { c.enabled = !!i.enabled; audit(`Alert video clips ${c.enabled ? 'on' : 'off'}`); }
+    if ('seconds' in i) c.seconds = Math.min(60, Math.max(5, Number(i.seconds) || d.seconds));
+    if ('retentionDays' in i) c.retentionDays = Math.min(365, Math.max(1, Number(i.retentionDays) || d.retentionDays));
+    if ('stream' in i) c.stream = i.stream === 'main' ? 'main' : 'sub';
+  }
   if (b.notifications) {
     const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);
     if (typeof b.notifications.telegramToken === 'string' && b.notifications.telegramToken !== '********') n.telegramToken = b.notifications.telegramToken.trim();
@@ -659,7 +667,33 @@ api.post('/updates/apply', (req, res) => {
 });
 api.get('/rules/active/:camId', (req, res) => { const cam = find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 
-// ---------- stored frames ----------
-export const frames = express.Router();
-frames.use(requireAuth);
-frames.use(express.static(FRAMES_DIR, { maxAge: '7d', immutable: true, index: false }));
+// ---------- local storage (server/storage.js) ----------
+api.get('/storage', async (req, res) => res.json(await storageStatus()));
+api.get('/storage/browse', async (req, res) => { try { res.json(await browse(String(req.query.path || ''))); } catch (e) { bad(res, e.message); } });
+api.post('/storage/check', async (req, res) => res.json(await checkTarget(req.body.dir)));
+// Body: { dir, mode: '' | 'use' | 'replace', keepOld }. The move runs in the background; GET /storage follows it.
+api.post('/storage/move', async (req, res) => {
+  const b = req.body || {};
+  try {
+    const job = await moveStorage({ dir: b.dir, mode: String(b.mode || ''), keepOld: b.keepOld !== false }, flushAll);
+    audit(job.restart ? `Storage folder set to ${job.to} (used after the next restart)` : `Storage moving to ${job.to}`);
+    res.json(await storageStatus());
+  } catch (e) { bad(res, e.message); }
+});
+
+// ---------- stored frames (/frames) and alert video clips (/clips) ----------
+// Served from wherever the folder is now (it follows a storage move, storage.js). File names are never reused,
+// so they are cached for 7 days. Range requests let the browser seek in a clip.
+function storedFiles(dirNow) {
+  const r = express.Router();
+  let cur = null;
+  r.use(requireAuth);
+  r.use((req, res, next) => {
+    const dir = dirNow();
+    if (cur?.dir !== dir) cur = { dir, serve: express.static(dir, { maxAge: '7d', immutable: true, index: false }) };
+    cur.serve(req, res, next);
+  });
+  return r;
+}
+export const frames = storedFiles(() => FRAMES_DIR);
+export const clips = storedFiles(() => VIDEOS_DIR);

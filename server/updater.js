@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, DATA_DIR, PORT } from './config.js';
+import { ROOT, DATA_DIR, PORT, pauseSync } from './config.js';
 import { APP_FILES, unzip } from './installer.js';
 
 const PKG_FILE = path.join(ROOT, 'package.json');
@@ -102,7 +102,7 @@ function stopApp() {
   const pid = Number(readJson(lock, {}).pid);
   if (pid) run('taskkill', ['/T', '/F', '/PID', String(pid)]); // the server and its ffmpeg/go2rtc children
   fs.rmSync(lock, { force: true }); // a forced kill skips the server's own cleanup (server/instance.js)
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); // let Windows release the files
+  pauseSync(2000); // let Windows release the files
 }
 function startApp() { if (run('schtasks', ['/Run', '/TN', APP_TASK]).status !== 0) throw new Error('The app task could not be started.'); }
 async function appAnswers(seconds = 90) {

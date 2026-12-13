@@ -1,5 +1,5 @@
-// Alerts: filterable list + detail with AI snapshot, boxes, verdict, report, comments and activity.
-import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, fmt, ago, fmtT, drawBoxes, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
+// Alerts: filterable list + detail with AI snapshot, boxes, video clip, verdict, report, comments and activity.
+import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipUrl, fmt, ago, fmtT, drawBoxes, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
 import { setTop, drawBell, drawNav } from '../app.js';
 
 const AF = { status: 'open', severity: 'all', ruleId: 'all', camId: 'all', sel: null };
@@ -24,8 +24,11 @@ export default {
     <div class="split"><div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || '<div class="card empty">No alerts match these filters.</div>'}</div><div id="adetail"></div></div>`;
     detail();
     const onNew = e => { if (e.detail.siteId === S.site && AF.status !== 'resolved') { list.unshift(e.detail); $('#alist')?.insertAdjacentHTML('afterbegin', alertItem(e.detail)); } };
+    // A clip finishing (clips.js) or another console changing the alert.
+    const onUpdate = e => replace(e.detail);
     window.addEventListener('dfs:alert', onNew);
-    return () => window.removeEventListener('dfs:alert', onNew);
+    window.addEventListener('dfs:alert-update', onUpdate);
+    return () => { window.removeEventListener('dfs:alert', onNew); window.removeEventListener('dfs:alert-update', onUpdate); };
   }
 };
 
@@ -36,6 +39,7 @@ function detail() {
   el.innerHTML = `<section class="card">
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
     <div class="vid">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="Alert snapshot" id="alimg">` : ''}<canvas class="ov" id="alov"></canvas><span class="cap">${esc(cam?.name || '')} · ${fmtT(a.time)}</span></div>
+    ${clipView(a.clip)}
     <p style="margin:12px 0 4px"><b>AI finding:</b> ${esc(a.summary)}</p>
     <dl class="kv"><dt>Severity</dt><dd>${sevPill(a.severity)}</dd><dt>Status</dt><dd>${cap(a.status)}${a.verdict ? ` · marked ${a.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` : ''}</dd>
       <dt>Camera</dt><dd>${esc(cam?.name || 'Deleted camera')}</dd><dt>Site</dt><dd>${esc(siteOf(a.siteId)?.name || '')}</dd>
@@ -50,8 +54,21 @@ function detail() {
   if (img) img.onload = () => drawBoxes($('#alov'), a.objects, img.naturalWidth, img.naturalHeight);
 }
 
+// The alert's video clip (server/clips.js): player, recording, or why there is none.
+function clipView(c) {
+  if (!c) return '';
+  if (c.status === 'saved') return `<video class="clip" src="${clipUrl(c.file)}" controls preload="metadata" playsinline style="width:100%;margin-top:10px;border-radius:10px;background:#000"></video>
+    <div class="row muted small" style="margin-top:4px">Video clip · ${c.seconds} s<span class="sp"></span><a href="${clipUrl(c.file)}" download>${ic('download', 'sm')} Download</a></div>`;
+  if (c.status === 'recording') return '<div class="note info" style="margin-top:10px"><span class="spin"></span> Recording the video clip…</div>';
+  return `<div class="muted small" style="margin-top:8px">No video clip${c.error ? `: ${esc(c.error)}` : ''}</div>`;
+}
+
 const cur = () => list.find(x => x.id === AF.sel);
-const replace = a => { const i = list.findIndex(x => x.id === a.id); if (i >= 0) list[i] = a; const btn = document.querySelector(`.aitem[data-id="${a.id}"]`); if (btn) btn.outerHTML = alertItem(a, true); detail(); };
+const replace = a => {
+  const i = list.findIndex(x => x.id === a.id); if (i < 0) return; list[i] = a;
+  const btn = document.querySelector(`.aitem[data-id="${a.id}"]`); if (btn) btn.outerHTML = alertItem(a, a.id === AF.sel);
+  if (a.id === AF.sel) detail();
+};
 async function countOpen() { const r = await api('/alerts?status=open&limit=1'); S.counts.openAlerts = r.total; drawBell(); drawNav(); }
 
 onAct('alert-open', t => { if (location.hash.startsWith('#alerts')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); detail(); } else location.hash = '#alerts/' + t.dataset.id; });

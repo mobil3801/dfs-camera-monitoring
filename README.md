@@ -41,7 +41,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address (use `127.0.0.1` to keep it local) |
-| `DATA_DIR` | `./data` | Where `db.json`, `observations.json` and AI frames are stored |
+| `DATA_DIR` | `./data` | The app folder (start lock, go2rtc, tunnel and update files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
 | `OPENROUTER_API_KEY` | | Used when no key is saved in Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
@@ -158,8 +158,19 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   exclude: true}` so reasoning ("thinking") models do not spend the whole reply limit before answering, an error
   (not an empty observation) when a reply has no text, with the reason (reply limit used up), usage and cost tracking,
   live model list with vision filter and prices.
-- **Storage** (`server/db.js`): JSON files with debounced atomic writes. Frames and observations older than
-  the retention period are deleted hourly; frames referenced by alerts are kept.
+- **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
+  every alert (AI rule, watchlist plate; `makeAlert` in `server/analyzer.js`) records the camera's
+  live video from that moment for *Clip length* (10 s) from the shared `sub` (default) or `main` pipeline, so any
+  source type works, and ffmpeg encodes it to H.264 MP4 (`videos/<camera>/<time>.mp4`, written to a temporary file
+  and renamed, never over a file). Another alert on the same camera while it records joins that clip and extends it
+  (up to 60 s); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved, failed with the
+  reason, deleted) and an `alert-update` event refreshes the alert page, which plays the clip (served at `/clips/`
+  with seeking) and offers a download. Clips older than *Keep clips* (30 days) are deleted hourly, as are clip
+  files no alert points to (a deleted alert's) after an hour. A clip starts when the alert is raised, so it shows
+  what happened after the analyzed frame, not before it.
+- **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
+  atomic writes. Frames and observations older than the retention period are deleted hourly; frames referenced by
+  alerts are kept.
 - **One copy per data folder** (`server/instance.js`): the server records its PID, port and a random id in
   `data/server.pid`, and a second copy started on the same `DATA_DIR` exits with the address of the running one,
   before it loads or writes any data (two copies would overwrite each other's `db.json` and stop each other's
@@ -179,14 +190,14 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity, 7-day trend |
 | Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI overlay boxes, per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
-| Alerts | Filters, snapshot with boxes, AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| Alerts | Filters, snapshot with boxes, video clip (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | License plates matched from AI plate reading, recent sightings |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login PIN or password, theme, audit log |
+| Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, local storage folder (usage per subfolder, move with progress) and alert video clips, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -203,11 +214,51 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
 - Face recognition is intentionally not included (biometric laws such as NYC Admin. Code 22-1201 and Illinois BIPA).
+- Alert video clips cost CPU for a few seconds per alert (H.264 encoding of the sub-stream) and about 0.5–2 MB
+  per 10 s clip; for a remote recorder, the stream's bandwidth while recording.
+
+## Local storage
+
+Everything the app records goes into one **storage folder** on the PC running it, chosen in **Settings → Local
+storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfolder per kind (`STORAGE_LAYOUT` in
+`server/config.js` is the one list):
+
+| Subfolder | Contents |
+|---|---|
+| `database/` | `db.json` (settings, sites, recorders, cameras, rules, alerts, cases, plates, audit log, usage), `observations.json` (AI frame descriptions), each with a `.bak` of the previous save |
+| `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`) |
+| `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
+| `recordings/` | Reserved for continuous recordings (the app records none yet) |
+| `models/` | AI models, downloaded on first use |
+| `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
+
+- **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
+  (`writeFileAtomic`), so a crash or power cut leaves the old file or the new one, never half of one. Images never
+  replace an existing file (a name already taken gets `-1`, `-2`...). Database changes are saved within 0.4 s
+  (observations within 5 s) and on exit; a failed save (disk full, drive removed) keeps the data
+  in memory and retries every 10 s.
+- **Reading**: a damaged JSON file is renamed to `<file>.corrupt-<time>` (never overwritten) and its `.bak` is
+  loaded instead; a file that exists but cannot be read stops the start, so it is never saved over.
+- **Changing the folder** (Browse lists the folders of that PC): the folder must be writable, outside the app
+  folder (updates replace it) and outside the current storage folder, with enough free space. The files are copied
+  in the background (each to a `.part` file, size checked, then renamed; never over an existing file) while the
+  cameras keep running. The switch then copies the files saved meanwhile, writes the database to the new folder,
+  checks it and records the choice in `data/storage.json`, without a restart. If any step fails, the copies are
+  removed and the app stays on the old folder. The old copy is kept unless *Remove the files from the current
+  folder* is ticked; then only files whose copy has the same size are removed.
+- A folder that already has storage subfolders with files is never overwritten: **Use the data in that folder**
+  switches to it at the next start (nothing copied), **Move the current data there** first moves its subfolders
+  into `replaced-<time>/`. A folder another running copy of the app uses (`.owner.json`) is refused.
+- `data/` itself keeps the files the installer's tasks and scripts look for there: `server.pid`, `go2rtc.*`,
+  `tunnel*`, `update*`, `app.log` and `storage.json`. If the storage folder is missing at start (a disconnected
+  drive), the app does not start rather than starting empty: reconnect the drive or delete `data/storage.json`.
+- Data from before the subfolders existed (`data/db.json`, `data/frames/`...) is moved into them at the first start.
+  An older version of the app (an update rolled back to a version from before this) does not find it there.
 
 ## Security
 
-- Camera/recorder passwords and API keys are stored in `data/db.json` and never sent to the browser
-  (masked as `***`). Protect the `data/` folder.
+- Camera/recorder passwords and API keys are stored in `database/db.json` in the storage folder and never sent to
+  the browser (masked as `***`). Protect the storage folder and `data/`.
 - The login secret is a **PIN** (4–12 digits) or a **password** (8+ characters of any kind), set in
   Settings → Security or with `APP_PASSWORD`; `secretProblem` in `server/auth.js` is the one rule. It is stored
   as a salted scrypt hash.
@@ -258,7 +309,7 @@ registers two logon tasks (*DFS Camera Monitoring* runs the server, logging to `
 Tunnel* runs `scripts/run-tunnel.ps1`), turns off sleep on AC power, starts both, puts a *DFS Camera Monitoring*
 shortcut on the Desktop and opens the console. `run-tunnel.ps1` writes the current tunnel address to
 `data\tunnel-url.txt` (shown in that Settings page) and to *DFS camera link.txt* on the Desktop. Running a newer
-installer updates the app and restarts both tasks. Settings, password and cameras are per PC (in `data\`).
+installer updates the app and restarts both tasks. Settings, password and cameras are per PC (in the storage folder, `data\` by default).
 
 ### Permanent address (named tunnel)
 
@@ -321,7 +372,7 @@ Update now** asks (the app writes `data\update-request.json` and starts the task
    answer;
 4. if any of that fails, restores the previous code, starts it again and records the failure (*rolled back*).
 
-`data\` (settings, cameras, passwords, tunnel) is never touched. Progress is logged to `data\update.log`; the
+`data\` and the storage folder (settings, cameras, passwords, tunnel, images) are never touched. Progress is logged to `data\update.log`; the
 state is in `data\update-status.json` and shown in **Settings → Updates** (version, latest release, last update,
 errors, *Check now*, *Update now*, and *Install new versions automatically*, which when off only reports new
 versions). PCs installed before updates existed need the installer run once more to get the task. A copy not set
@@ -334,7 +385,7 @@ server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
   installer.js      Store PC installer (DFS-Camera-Setup.cmd), app zip writer/reader, one-line install tokens
-  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
+  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings, storage)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
@@ -349,7 +400,9 @@ server/
   updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
   release-key.pub.pem  Public key that update packages must be signed with
   rules-catalog.js  Default alert rules
-  db.js, config.js  JSON storage, defaults, paths
+  clips.js          Alert video clips: record the live stream after an alert, encode to MP4, retention
+  storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
+  db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
   setup-windows.ps1 Store PC setup, run by the one-click installer (tools, app, logon tasks, tunnel)
   install.ps1       One-line install bootstrap, served by the app (download, checksum, run as administrator)
