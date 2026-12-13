@@ -154,6 +154,7 @@ function camForm(c = {}) {
     <div class="formgrid"><label class="f">Analyze at most every (seconds)<input type="number" name="intervalSec" min="5" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"></label><label class="f">AI frames from<select name="aiStream">${aiStreams(c, t).map(([v, l]) => `<option value="${v}" ${(c.ai?.stream || 'sub') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <label class="f">What does this camera look at? (helps the AI)<input name="context" value="${esc(c.ai?.context || '')}" placeholder="Cash counter seen from behind; the register is on the left; staff stand behind the counter"></label></div></fieldset>
   <label class="ck"><input type="checkbox" name="enabled" ${c.enabled !== false ? 'checked' : ''}> Camera enabled</label>
+  <label class="ck"><input type="checkbox" name="recordHere" ${c.recordHere !== false ? 'checked' : ''}> Record on this PC <small class="muted">(with Settings → Local storage → Recording on this PC on; turn off when the DVR/NVR already records it, to save this PC's CPU and the store's upload)</small></label>
   <div id="camtest"></div>
   <div class="row"><button type="button" class="btn" data-act="cam-test">${ic('check', 'sm')} Test</button><span class="sp"></span><button class="btn primary">Save camera</button></div></form>`;
 }
@@ -164,7 +165,7 @@ function aiStreams(c, t) {
     list.push(['snapshot', 'Recorder snapshots (low bandwidth, remote links)']);
   return list;
 }
-const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', recordHere: fd.get('recordHere') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
 onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
 onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
 onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); });

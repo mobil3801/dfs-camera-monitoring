@@ -315,7 +315,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   for at most 2 s.
 - **Recording on this PC** (`server/recorder.js`, on by default, **Settings → Local storage → Recording on this
   PC**): every enabled camera without DVR/NVR playback (`dvrPlayback`: a cloud (UID) recorder's viewer tiles, plain
-  RTSP/MJPEG/window/file cameras; not test patterns) is recorded around the clock from the shared `main` pipeline,
+  RTSP/MJPEG/window/file cameras and ONVIF recorders; not test patterns) is recorded around the clock from the shared `main` pipeline,
   the same picture as Live View: one ffmpeg process per camera encodes H.264 (15 fps, CRF 23) into one MPEG-TS
   file a minute, `recordings/<camera>/<YYYYMMDD-HHMMSS>.ts` named by its local start time (TS stays playable when the
   app or PC stops suddenly). Playback's Recorder mode for such a camera (`/api/playback` returns
@@ -323,7 +323,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   segments from the chosen second on, which the `pb` pipeline reads in real time; a time with no recording plays from
   the next recorded moment. Files older than *Keep recordings* (7 days) go hourly, and the oldest go first while
   the disk has less than *Always keep free* (20 GB) free (never the last 10 minutes). Recording starts when the
-  feature is on: earlier times cannot be played back.
+  feature is on: earlier times cannot be played back. A camera's **Record on this PC** box (`camera.recordHere`, on
+  unless unticked) leaves it out: untick it when the DVR/NVR keeps its own copy, because each recorded camera pulls
+  its full main stream (over the internet for a remote recorder) and costs this PC a decode and an encode.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
@@ -358,7 +360,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting (with Playback links) and add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
 | Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites, local storage folder (usage per subfolder, move with progress), alert video clips and Recording on this PC (on/off, days kept, space always kept free), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 

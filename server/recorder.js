@@ -22,12 +22,13 @@ const NAME = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.ts$/;
 const GAP_MS = 5000;                 // segments closer than this count as one recorded range
 const writers = new Map();           // camId -> { stop }
 
-// Cameras recorded here: enabled, not a test pattern, and without playback from their own DVR/NVR.
+// Cameras recorded here: enabled, not a test pattern, without playback from their own DVR/NVR, and not switched off
+// per camera (`recordHere: false`, for a recorder that keeps its own copy but has no playback template here).
 export function dvrPlayback(cam) {
   const rec = cam.sourceType === 'recorder' && db.recorders.find(r => r.id === cam.recorderId);
   return !!(rec && BRANDS[rec.brand]?.playback);
 }
-const recordedHere = cam => cam.enabled !== false && cam.sourceType !== 'demo' && !dvrPlayback(cam);
+const recordedHere = cam => cam.enabled !== false && cam.recordHere !== false && cam.sourceType !== 'demo' && !dvrPlayback(cam);
 const camDir = id => path.join(RECORDINGS_DIR, id);
 
 // ---------- writing ----------
