@@ -2,7 +2,7 @@
 # One image: the app, its own ffmpeg (the ffmpeg-static package) and go2rtc for smooth live video.
 FROM node:24-bookworm-slim
 
-# tzdata: ffmpeg names recordings by local time (TZ in .env). ca-certificates: HTTPS to AI providers and GitHub.
+# tzdata: alert times and DVR playback use local time (TZ in .env). ca-certificates: HTTPS to AI providers and GitHub.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
   && rm -rf /var/lib/apt/lists/*
 
@@ -22,8 +22,10 @@ COPY server server
 COPY public public
 COPY scripts scripts
 
-# Everything the app keeps (database, images, clips, recordings, models, logs) lives in /data: mount a volume there.
-ENV NODE_ENV=production DATA_DIR=/data PORT=8080
+# Everything the app keeps (database, images, alert clips, models, logs) lives in /data: mount a volume there.
+# RECORDING=off: the server saves alert clips only, no around-the-clock recording. CLIP_DAYS=30: each clip is kept
+# 30 days from its alert, not changeable in Settings (server/config.js).
+ENV NODE_ENV=production DATA_DIR=/data PORT=8080 RECORDING=off CLIP_DAYS=30
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \

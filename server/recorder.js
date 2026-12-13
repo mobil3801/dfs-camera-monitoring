@@ -4,14 +4,15 @@
 // writes one MPEG-TS file per SEGMENT_S: <storage>/recordings/<camId>/<YYYYMMDD-HHMMSS>.ts, named by the local time
 // it starts. TS segments stay playable when the app or the PC stops suddenly. Playback's Recorder mode reads them
 // back (playbackSource, used by stream.js sourceFor). Old files go hourly after settings.recording.retentionDays,
-// and the oldest first whenever the disk has less than minFreeGB free.
+// and the oldest first whenever the disk has less than minFreeGB free. With RECORDING=off (config.js, a rented
+// server) nothing is recorded; files brought from a PC still play and age out.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 import { db } from './db.js';
-import { RECORDINGS_DIR } from './config.js'; // live binding: follows a storage move
+import { RECORDINGS_DIR, RECORDING_ALLOWED } from './config.js'; // RECORDINGS_DIR is a live binding: follows a storage move
 import { BRANDS } from './brands.js';
 import { follow } from './stream.js';
 
@@ -63,7 +64,7 @@ function startWriter(cam) {
 
 export function reconcileRecording() {
   const r = db.settings.recording;
-  const want = new Set(r.enabled ? db.cameras.filter(recordedHere).map(c => c.id) : []);
+  const want = new Set(r.enabled && RECORDING_ALLOWED ? db.cameras.filter(recordedHere).map(c => c.id) : []);
   for (const [id, w] of writers) if (!want.has(id)) { w.stop(); writers.delete(id); }
   for (const id of want) if (!writers.has(id)) writers.set(id, startWriter(db.cameras.find(c => c.id === id)));
 }

@@ -68,8 +68,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 ```
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
-  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; cash tracking),
-  `main` (the main stream: live grid tiles in HD, the focused (double-clicked) live view and alert clips, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
+  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; alert clips, the default; cash tracking),
+  `main` (the main stream: live grid tiles in HD, the focused (double-clicked) live view, and alert clips when *Video from* is the main stream, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
   Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (playback: the DVR/NVR's recording, or the recording on this PC, 15 fps). The `ai` and `sub` pipelines also
   write each frame as a small grayscale picture on a second pipe (`PROFILES gray`: the AI's 48×27 motion grid, the
   tracker's 480×270 picture), so the server never decodes their JPEGs in JavaScript: with 20+ AI cameras that
@@ -302,8 +302,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   come mostly from cameras at head height; overhead cameras rarely see one).
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
-  `server/faces.js`) keeps a pre-roll buffer in memory: its last *Seconds before* (10 s) of the shared `main`
-  (default: HD, 15 fps) or `sub` (6 fps) pipeline, so any source type works, plus 60 s because an alert is raised
+  `server/faces.js`) keeps a pre-roll buffer in memory: its last *Seconds before* (10 s) of the shared `sub`
+  (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 60 s because an alert is raised
   only after the AI looked at its frame (at most 150 MB per camera). Every alert (AI rule, watchlist plate,
   watchlist face; `makeAlert` in `server/alerts.js`) takes the buffered video from *Seconds before* the alert's
   frame, records *Seconds after* (10 s) more, and ffmpeg encodes it to H.264 MP4 (CRF 20; `videos/<camera>/<time>.mp4`
@@ -314,12 +314,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   event refreshes the alert page, which shows one player: the clip with the alert's snapshot as its thumbnail
   (the snapshot alone while it records or when there is none; served at `/clips/` with seeking) and a download;
   Playback shows the clip in place of an alert's frame (`clipView` / `clipMarks` in `public/js/core.js`, shared by
-  both pages) and starts it when opened from an alert. Clips older than *Keep clips* (30 days) are deleted hourly,
+  both pages) and starts it when opened from an alert. Clips older than *Keep clips* (30 days, counted from the alert's time; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly,
   as are clip files no alert points to (a deleted alert's) after an hour. The clip keeps the camera's marks while it
   recorded (`clip.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
   600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the clip as it plays, each
   for at most 2 s.
-- **Recording on this PC** (`server/recorder.js`, on by default, **Settings → Local storage → Recording on this
+- **Recording on this PC** (`server/recorder.js`, off by default, **Settings → Local storage → Recording on this
   PC**): every enabled camera without DVR/NVR playback (`dvrPlayback`: a cloud (UID) recorder's viewer tiles, plain
   RTSP/MJPEG/window/file cameras and ONVIF recorders; not test patterns) is recorded around the clock from the shared `main` pipeline,
   the same picture as Live View: one ffmpeg process per camera encodes H.264 (15 fps, CRF 23) into one MPEG-TS
@@ -332,6 +332,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   feature is on: earlier times cannot be played back. A camera's **Record on this PC** box (`camera.recordHere`, on
   unless unticked) leaves it out: untick it when the DVR/NVR keeps its own copy, because each recorded camera pulls
   its full main stream (over the internet for a remote recorder) and costs this PC a decode and an encode.
+  On a rented server it never runs (`RECORDING=off`, see *Run on a rented server*).
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
@@ -355,7 +356,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent alerts, AI activity (only the AI's looks that found an alert rule met, with the rule's name; `/api/observations?matched=1`), 7-day trend |
+| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent alerts, 7-day trend |
 | Live View | Full grid with Inside/Outside groups, SD/HD switch (SD by default), paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step; an alert's frame shows its video clip, started by itself when opened from the alert) and Recorder mode: playback from Hikvision/Dahua-family DVR/NVRs, or for every other camera (a cloud (UID) recorder's included) from the recording on this PC, its recorded time shaded on the timeline |
 | Alerts | Filters (rules, watchlist plate, watchlist face), one player: the video clip with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious (either one resolves the alert: it leaves the Open list, the next alert opens, and it stays under Resolved and All), AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
@@ -387,11 +388,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
-- Alert video clips keep each alert-capable camera's main-stream pipeline running for the pre-roll buffer (one
-  ffmpeg process and up to 150 MB of memory per camera, and for a remote recorder the main stream's bandwidth all
+- Alert video clips keep each alert-capable camera's pipeline of the chosen stream running for the pre-roll buffer (one
+  ffmpeg process and up to 150 MB of memory per camera, and for a remote recorder that stream's bandwidth all
   the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s HD clip on the
-  local storage folder. Choose *Sub-stream* or *Seconds before* 0 on a small PC or a slow link.
-- Recording on this PC runs one H.264 encoder per recorded camera all the time (light at a viewer's 480×264
+  local storage folder, less from the sub-stream (the default). Keep *Sub-stream*, or set *Seconds before* 0, on a small PC or a slow link.
+- Recording on this PC, when switched on, runs one H.264 encoder per recorded camera all the time (light at a viewer's 480×264
   tile) and takes roughly 1.5–3 GB per camera per day at that size, several times more for HD RTSP cameras.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
@@ -532,12 +533,16 @@ recorders must be reachable from the internet (a public hostname or IP with the 
 *Connecting from outside the store* on the recorder form); cloud (UID) recorders and window capture need Windows
 and do not work there.
 
-**Size it by the cameras.** Each camera that is recorded, or keeps a pre-roll for alert clips, decodes its main
-stream all day and encodes it again: count about half a CPU core to one core per HD camera, plus the AI and
-face frames. Recording 25 HD cameras wrote about 135 GB a day in practice, so 7 days need about 1 TB. The server
-also downloads every such camera's main stream all the time (2–6 Mbps each): pick a plan with unmetered or
-generous traffic. A smaller server works with fewer recorded cameras, fewer days kept (**Settings → Local
-storage**) or alert clips from the sub-stream.
+**The server saves alert clips only.** The image sets `RECORDING=off` (`RECORDING_ALLOWED` in `server/config.js`),
+so *Recording on this PC* never runs there, whatever its setting: Settings shows a note in place of the switch, and
+Playback's Recorder mode plays from the DVR/NVR's own recording (Hikvision and Dahua families).
+
+**Size it by the cameras.** Each camera that keeps a pre-roll for alert clips decodes that stream all day (the
+sub-stream by default; the main stream costs about half a CPU core to one core per HD camera and 2–6 Mbps of
+download each), plus the AI and face frames. Clips take about 3–10 MB per 30 s in HD, less from the sub-stream.
+
+**Clips stay 30 days.** The image sets `CLIP_DAYS=30` (`CLIP_DAYS_LOCK` in `server/config.js`, used by `clipDays` in
+`server/clips.js`): each clip is deleted 30 days after its alert, and *Keep clips* in Settings is shown read-only.
 
 ```bash
 git clone https://github.com/mobil3801/dfs-camera-monitoring.git /opt/dfs-camera
@@ -557,11 +562,11 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   the script asks for it, or add `REDIRECT_FROM=www.example.com` to `.env` (its DNS must point at the server too)
   and run the script again; that name then redirects to `https://<DOMAIN>`. The app's own port is not published, so every
   outside request goes through the login (`APP_PASSWORD` from `.env`; Settings → Security cannot change it there).
-- **Time zone**: `TZ` in `.env` must be the store's (recording file names and DVR playback use local time).
+- **Time zone**: `TZ` in `.env` must be the store's (DVR playback uses local time).
 - **Update**: `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
   **Settings → Updates** only reports new versions there. **Logs**: `docker compose logs -f app`.
 - **Bring the data from a PC**: stop the app on the PC, then copy the storage folder's subfolders (not `logs/`;
-  `recordings/` only if the old recordings are wanted) into the server's storage folder before the first start,
+  `recordings/` only if the old recordings are wanted for Playback: they age out and nothing new is recorded) into the server's storage folder before the first start,
   for example from PowerShell in the storage folder:
   `tar -cf - database images videos models | ssh root@<server> "mkdir -p /srv/dfs-camera && tar -xf - -C /srv/dfs-camera"`.
   Do not copy `data/storage.json`: on the server the storage folder is `/data` itself.

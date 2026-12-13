@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, RECORDING_ALLOWED, CLIP_DAYS_LOCK } from './config.js';
+import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { dvrPlayback, recordedRanges } from './recorder.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -54,6 +55,8 @@ function pubSettings() {
   for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
   s.security = { hasPassword: authEnabled(), fromEnv: !!process.env.APP_PASSWORD };
+  s.recording.locked = !RECORDING_ALLOWED;
+  s.clips.retentionDays = clipDays(); s.clips.retentionLocked = !!CLIP_DAYS_LOCK;
   return s;
 }
 
@@ -524,11 +527,9 @@ api.post('/alerts/:id/report', async (req, res) => {
 
 // ---------- observations, playback, search ----------
 const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags, rules: o.rules || [] });
-// An observation in which the AI found an alert rule met (matched=1 on /observations; the dashboard's AI activity).
-const ruleMet = o => (o.rules || []).some(r => r.matched);
 api.get('/observations', (req, res) => {
-  const { camId, siteId, from = 0, to = Date.now() + 1, limit = 500, matched } = req.query;
-  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!siteId || o.siteId === siteId) && o.t >= +from && o.t <= +to && (!matched || ruleMet(o))).slice(0, +limit).map(obsView);
+  const { camId, siteId, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
+  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!siteId || o.siteId === siteId) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
   res.json(items);
 });
 api.get('/playback', (req, res) => {
@@ -767,7 +768,7 @@ api.put('/settings', (req, res) => {
     s.clips.seconds = Math.min(60, Math.max(5, s.clips.seconds));
     s.clips.preSeconds = Math.min(30, Math.max(0, Number(b.clips.preSeconds ?? s.clips.preSeconds) || 0)); // 0 = no pre-roll (mergeSection would turn 0 into the default)
     s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
-    if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = 'main';
+    if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = DEFAULTS.clips.stream;
     if ('enabled' in b.clips) audit(`Alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
   }
   if (b.recording) {

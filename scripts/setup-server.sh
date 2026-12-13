@@ -30,7 +30,7 @@ if [ ! -f .env ]; then
   read -rp "Time zone of the store, for example America/New_York [$zone]: " TZ_IN
   TZ_IN=${TZ_IN:-$zone}
   [ -e "/usr/share/zoneinfo/$TZ_IN" ] || { echo "Unknown time zone: $TZ_IN"; exit 1; }
-  read -rp "Folder for the database, images and recordings (on the big disk) [/srv/dfs-camera]: " STORAGE_PATH
+  read -rp "Folder for the database, images and alert clips (on the big disk) [/srv/dfs-camera]: " STORAGE_PATH
   STORAGE_PATH=${STORAGE_PATH:-/srv/dfs-camera}
   while :; do
     read -rsp "Login PIN (4-12 digits) or password (8+ characters): " PW; echo

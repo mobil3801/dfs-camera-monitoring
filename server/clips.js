@@ -13,7 +13,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 import { db, saveDb } from './db.js';
-import { VIDEOS_DIR } from './config.js';
+import { VIDEOS_DIR, CLIP_DAYS_LOCK } from './config.js';
 import { follow } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
@@ -32,7 +32,7 @@ const ENCODE_TIMEOUT_MS = 120000;
 const recording = new Map();         // camId -> { start, until, alerts, frames, bytes }
 const buffers = new Map();           // camId -> { stream, stop, frames: [{ t, jpeg }], bytes }
 
-const clipStream = () => db.settings.clips.stream === 'sub' ? 'sub' : 'main';
+const clipStream = () => db.settings.clips.stream === 'main' ? 'main' : 'sub';
 // Keep a pre-roll buffer for every camera that can raise an alert; stop the others. Runs every 5 s.
 function reconcileBuffers() {
   const c = db.settings.clips, stream = clipStream();
@@ -125,10 +125,12 @@ function encode(frames, file, fps) {
   });
 }
 
-// Hourly: clips older than settings.clips.retentionDays go (the alert keeps status 'deleted'); files no alert
+// Days an alert clip is kept, counted from its alert's time: the server's lock (config.js), else the setting.
+export const clipDays = () => CLIP_DAYS_LOCK || db.settings.clips.retentionDays;
+// Hourly: clips older than clipDays() go (the alert keeps status 'deleted'); files no alert
 // points to and leftover temporary files go after an hour.
 export function cleanupClips() {
-  const keepDays = db.settings.clips.retentionDays, cutoff = Date.now() - keepDays * 864e5, refs = new Set();
+  const keepDays = clipDays(), cutoff = Date.now() - keepDays * 864e5, refs = new Set();
   let changed = false;
   for (const a of db.alerts) {
     if (a.clip?.status !== 'saved') continue;

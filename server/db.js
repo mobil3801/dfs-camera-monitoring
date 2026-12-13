@@ -61,11 +61,11 @@ const DEFAULT_SETTINGS = {
     enabled: true,            // record a video clip for every alert (clips.js)
     preSeconds: 10,           // video kept from before the analyzed frame (0-30; clips.js pre-roll buffer)
     seconds: 10,              // video recorded after the alert is raised (5-60)
-    stream: 'main',           // 'main' (HD, 15 fps, smooth) or 'sub' (smaller files, 6 fps)
+    stream: 'sub',            // 'sub' (smaller files, 6 fps) or 'main' (HD, 15 fps, smooth)
     retentionDays: 30         // clips older than this are deleted
   },
   recording: {
-    enabled: true,            // record cameras without DVR/NVR playback on this PC (recorder.js), for Playback
+    enabled: false,           // record cameras without DVR/NVR playback on this PC (recorder.js), for Playback
     retentionDays: 7,         // recordings older than this are deleted
     minFreeGB: 20             // the oldest recordings go first when the disk has less free than this
   },

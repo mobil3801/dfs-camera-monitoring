@@ -464,13 +464,14 @@ function clipsCard() {
     <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after the alert. It is saved as an MP4 on this PC's storage and plays on the alert's page and in Playback. Another alert on the same camera while it records joins that clip and extends it (up to 60 s). It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
     <div class="formgrid"><label class="f">Seconds before<input type="number" name="preSeconds" min="0" max="30" value="${c.preSeconds}"></label>
       <label class="f">Seconds after<input type="number" name="seconds" min="5" max="60" value="${c.seconds}"></label>
-      <label class="f">Video from<select name="stream"><option value="main" ${c.stream !== 'sub' ? 'selected' : ''}>Main stream (HD, 15 fps, smooth)</option><option value="sub" ${c.stream === 'sub' ? 'selected' : ''}>Sub-stream (smaller, 6 fps)</option></select></label>
-      <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}"></label></div>
+      <label class="f">Video from<select name="stream"><option value="sub" ${c.stream !== 'main' ? 'selected' : ''}>Sub-stream (smaller, 6 fps)</option><option value="main" ${c.stream === 'main' ? 'selected' : ''}>Main stream (HD, 15 fps, smooth)</option></select></label>
+      <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}" ${c.retentionLocked ? 'readonly title="Fixed on this server (CLIP_DAYS)"' : ''}>${c.retentionLocked ? hint(`Fixed at ${c.retentionDays} days on this server`) : ''}</label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
 // Recording on this PC (server/recorder.js), saved in the recordings subfolder, played in Playback's Recorder mode.
 function recordingCard() {
   const r = S.settings.recording;
+  if (r.locked) return `<section class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording</h3></div><div class="note info">This server saves alert video clips only. Around-the-clock recording is switched off here (RECORDING=off): Playback's Recorder mode plays from the DVR/NVR's own recording.</div></section>`;
   return `<form data-form="set-recording" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording on this PC</h3></div>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled ? 'checked' : ''}><span></span></span> Record cameras whose DVR/NVR cannot be played back here</label>
     <p class="muted" style="margin:0">Cameras of a cloud (UID) recorder, plain RTSP and other cameras without DVR/NVR playback are recorded around the clock from the same picture as Live View (H.264, one file a minute), so Playback's Recorder mode can play any time you have. Roughly 20–40 GB a day for 13 cameras of a viewer window; more for HD cameras. Hikvision and Dahua family recorders play back from their own disk instead.</p>

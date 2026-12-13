@@ -46,6 +46,12 @@ export const PUBLIC_DIR = path.join(ROOT, 'public');
 export const PORT = Number(process.env.PORT) || 8080;
 export const HOST = process.env.HOST || '0.0.0.0';
 export const APP_NAME = 'DFS Camera Monitoring';
+// RECORDING=off (set in the Dockerfile for a rented server): around-the-clock recording never runs, whatever the
+// setting says. Such a server saves alert clips only; Playback's Recorder mode plays from the DVR/NVR.
+export const RECORDING_ALLOWED = process.env.RECORDING !== 'off';
+// CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever
+// the setting says. 0 = not locked, Settings > Local storage > Keep clips decides.
+export const CLIP_DAYS_LOCK = Math.max(0, Math.round(Number(process.env.CLIP_DAYS)) || 0);
 
 // Severity order shared by the analyzer, notifier and API filters.
 export const SEVERITIES = ['info', 'warning', 'critical'];
