@@ -452,7 +452,7 @@ api.get('/alerts', (req, res) => {
 api.put('/alerts/:id', (req, res) => {
   const a = find(db.alerts, req.params.id); if (!a) return bad(res, 'Not found', 404);
   if (req.body.verdict) {
-    a.verdict = req.body.verdict; if (req.body.verdict === 'safe') a.status = 'resolved';
+    a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (it moves to Resolved)
     a.log.push({ t: Date.now(), msg: `Marked ${req.body.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` });
     audit(`Alert marked ${req.body.verdict}: ${a.title}`);
   }

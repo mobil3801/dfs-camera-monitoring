@@ -15,7 +15,7 @@ export default {
     if (id && !list.find(a => a.id === id)) { const all = await api('/alerts?limit=2000&status=all'); const a = all.items.find(x => x.id === id); if (a) { list.unshift(a); if (a.siteId !== S.site) { S.site = a.siteId; localStorage.setItem('dfs.site', S.site); } } }
     if (!list.find(a => a.id === AF.sel)) AF.sel = list[0]?.id || null;
     view.innerHTML = `<div class="toolbar">
-      <span class="pill accent">${r.total} alerts</span>
+      <span class="pill accent" id="alcount">${r.total} alerts</span>
       <div class="seg">${[['open', 'Open'], ['resolved', 'Resolved'], ['all', 'All']].map(([k, l]) => `<button class="${AF.status === k ? 'on' : ''}" data-act="al-status" data-v="${k}">${l}</button>`).join('')}</div>
       <select data-chg="al-f" data-k="ruleId" aria-label="Type"><option value="all">All types</option>${S.rules.map(x => `<option value="${x.id}" ${AF.ruleId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="plate" ${AF.ruleId === 'plate' ? 'selected' : ''}>Watchlist plate</option><option value="face" ${AF.ruleId === 'face' ? 'selected' : ''}>Watchlist face</option></select>
       <select data-chg="al-f" data-k="camId" aria-label="Camera"><option value="all">All cameras</option>${camOptions(AF.camId)}</select>
@@ -56,9 +56,25 @@ function detail() {
 }
 
 const cur = () => list.find(x => x.id === AF.sel);
+// An alert changed (a verdict, Resolve/Reopen, a clip finishing, another console). When it no longer belongs to the
+// tab shown (marked on Open: it is resolved now), it leaves this list and the next alert opens; it stays in the tab
+// it moved to (Resolved, All).
 const replace = a => {
-  const i = list.findIndex(x => x.id === a.id); if (i < 0) return; list[i] = a;
-  const btn = document.querySelector(`.aitem[data-id="${a.id}"]`); if (btn) btn.outerHTML = alertItem(a, a.id === AF.sel);
+  const i = list.findIndex(x => x.id === a.id); if (i < 0) return;
+  const btn = document.querySelector(`.aitem[data-id="${a.id}"]`);
+  if (AF.status !== 'all' && a.status !== AF.status) {
+    list.splice(i, 1); btn?.remove();
+    const n = $('#alcount'); if (n) n.textContent = `${Math.max(0, parseInt(n.textContent, 10) - 1)} alerts`;
+    if (!list.length) $('#alist').innerHTML = '<div class="card empty">No alerts match these filters.</div>';
+    if (a.id === AF.sel) {
+      AF.sel = (list[i] || list[i - 1])?.id || null;
+      document.querySelector(`.aitem[data-id="${AF.sel}"]`)?.classList.add('on');
+      detail(); toast(`Moved to ${cap(a.status)}`);
+    }
+    return;
+  }
+  list[i] = a;
+  if (btn) btn.outerHTML = alertItem(a, a.id === AF.sel);
   if (a.id === AF.sel) detail();
 };
 async function countOpen() { const r = await api('/alerts?status=open&limit=1'); S.counts.openAlerts = r.total; drawBell(); drawNav(); }
