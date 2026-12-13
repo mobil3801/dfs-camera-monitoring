@@ -28,6 +28,7 @@ const MAX_TEMPLATES = 12;   // signatures kept per person (different angles and 
 const NEW_TEMPLATE_BELOW = 0.8; // a recognized face this different from what we have is worth keeping
 const MAX_SIGHTINGS = 300;
 const QUALITY_MARGIN = 0.1; // a new person or a new signature needs this much more detector confidence
+const MIN_FRONTAL = 0.4;    // ...and a face turned no further than this from the camera (face-worker.js faceShape)
 
 const state = { status: 'off', error: '', errorAt: 0, frames: 0, skipped: 0, detections: 0, lastFaceAt: 0, startedAt: 0 };
 // Worker threads. One frame costs about 100-250 ms of one core (JPEG decode and image work in JavaScript; the models
@@ -171,7 +172,8 @@ function onMessage(slot, m) {
 }
 
 // ---------- recognition ----------
-const quality = f => f.score * Math.min(f.box[2], f.box[3]);
+// The best picture of a face: confident, big and facing the camera (a profile counts half).
+const quality = f => f.score * Math.min(f.box[2], f.box[3]) * (0.5 + 0.5 * (f.frontal ?? 1));
 const personDir = id => path.join(FACES_DIR, id);
 const rel = file => path.relative(FRAMES_DIR, file).split(path.sep).join('/');
 // unique: an existing crop is never overwritten (/frames is cached as immutable); a taken name gets -1, -2...
@@ -204,10 +206,10 @@ function recognize(job, r) {
   state.detections += r.faces.length; state.lastFaceAt = t;
   for (const face of [...r.faces].sort((a, b) => b.score - a.score)) {
     const emb = face.emb instanceof Float32Array ? face.emb : new Float32Array(face.emb);
-    const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN);
+    const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN) && (face.frontal ?? 1) >= MIN_FRONTAL;
     let { person: p, sim } = bestMatch(emb, used, f.matchThreshold);
     if (!p || sim < f.matchThreshold) {
-      if (!good) continue; // a blurry or partial face may match someone known but never starts a new person
+      if (!good) continue; // a blurry, partial or turned-away face may match someone known but never starts a new person
       p = newPerson(t); sim = 1;
     }
     used.add(p.id);

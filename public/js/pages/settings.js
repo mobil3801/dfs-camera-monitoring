@@ -35,7 +35,7 @@ const hint = t => `<small>${t}</small>`;
 const camSummary = n => n ? `${n} camera${n === 1 ? '' : 's'}` : 'All cameras';
 const ASSUMED_MS = 6000; // time per AI call for an agent that has not run yet
 async function ai(el) {
-  const o = S.settings.openrouter, a = S.settings.analysis, slots = S.settings.agents.slots;
+  const o = S.settings.openrouter, a = S.settings.analysis, ag = S.settings.agents, slots = ag.slots;
   const siteName = id => S.sites.find(s => s.id === id)?.name || '';
   el.innerHTML = `<form data-form="set-ai" class="stack">
   <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter connection</h3><span class="sp"></span><a class="btn sm" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get an API key ↗</a></div>
@@ -43,9 +43,9 @@ async function ai(el) {
     <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${hint(o.keyFromEnv ? 'Affects: every AI call. Now read from the OPENROUTER_API_KEY environment variable; a key saved here takes priority.' : 'Affects: every AI call (all agents, search, reports, Ask AI). Stored on this server only (database/db.json in the storage folder); the browser only sees the last 4 characters.')}</label></section>
 
   <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} Models</h3></div>
-    <div class="formgrid"><label class="f">Default vision model<input name="model" list="mlist" value="${esc(o.model)}" required class="mono">${hint('Affects: every agent whose model is left on <i>Default</i>, plus <b>Analyze</b> and <b>Ask AI</b> on a camera. Must accept images.')}</label>
+    <div class="formgrid"><label class="f">Default vision model<select name="model" class="agmodel" data-nodefault="1" data-chg="default-model">${agentModelOptions(o.model, false)}</select>${hint('Affects: every agent whose model is <i>Default</i>, plus <b>Analyze</b> and <b>Ask AI</b> on a camera. Must accept images. Picking one asks whether the agents should use it too.')}</label>
       <label class="f">Text model<input name="chatModel" list="mlist-all" value="${esc(o.chatModel)}" class="mono" placeholder="(same as default vision model)">${hint('Affects: AI Search re-ranking, incident reports and site-wide Ask AI. Empty = the default vision model.')}</label></div>
-    <datalist id="mlist"></datalist><datalist id="mlist-all"></datalist>
+    <datalist id="mlist-all"></datalist>
     <div id="mbrowse"><div class="row"><button type="button" class="btn sm" data-act="models-load">${ic('refresh', 'sm')} Browse models</button><span class="muted small">Shows the live OpenRouter model list with prices, to compare models. The agents' model lists load by themselves.</span></div></div>
     <details><summary class="small"><b>Reply options</b> (rarely changed)</summary><div class="stack" style="margin-top:10px">
       <div class="formgrid"><label class="f">Max output tokens<input type="number" name="maxTokens" min="100" value="${o.maxTokens}">${hint('Affects: every AI call. The longest reply a model may write. Raise it if you see "returned an empty answer" errors; a higher limit can cost more.')}</label>
@@ -55,18 +55,21 @@ async function ai(el) {
     <div id="ortest"></div>
     <div class="row"><button type="button" class="btn" data-act="or-test">${ic('check', 'sm')} Test key and default model</button></div></section>
 
-  <section class="card stack"><div class="hd"><h3>${ic('cameras', 'sm')} AI agents <span class="pill">${slots.length}</span></h3></div>
-    <p class="muted" style="margin:0">An agent is one AI model that looks at camera frames. When a camera is due for analysis, a free agent that covers it takes the frame, so more agents keep more cameras on time. Each agent can watch <b>all cameras</b> or only the ones you tick. Agents with different free models also spread OpenRouter's per-model rate limits: an agent that hits a limit rests for a minute and the others take over.</p>
-    <div class="row"><button type="button" class="btn sm" data-act="ag-add">${ic('plus', 'sm')} Add agent</button><button type="button" class="btn sm" data-act="ag-all">Use all ${slots.length} on all cameras</button><button type="button" class="btn sm" data-act="ag-split">Split cameras between the agents that are on</button><span class="sp"></span><button type="button" class="btn sm ghost" data-act="ag-showall">Show all ${slots.length}</button></div>
+  <section class="card stack" id="agcard" data-mode="${ag.mode}"><div class="hd"><h3>${ic('cameras', 'sm')} AI agents <span class="pill">${slots.length}</span></h3></div>
+    <p class="muted" style="margin:0">An agent is one AI model that looks at camera frames. When a camera is due for analysis, a free agent for it takes the frame, so more agents keep more cameras on time. Agents with different free models also spread OpenRouter's per-model rate limits: an agent that hits a limit rests for a minute and the others take over.</p>
+    <label class="ck"><input type="radio" name="agMode" value="auto" ${ag.mode === 'auto' ? 'checked' : ''}> <span><b>Automatic</b> (recommended): the system works out how many agents it needs from your AI cameras, their intervals and each agent's speed, and splits the cameras between them.</span></label>
+    <label class="ck"><input type="radio" name="agMode" value="manual" ${ag.mode === 'manual' ? 'checked' : ''}> <span><b>Manual</b>: you turn agents on and tick the cameras each one watches.</span></label>
+    <div class="formgrid auto-only"><label class="f">Most agents to use<input type="number" name="maxAgents" min="1" max="${slots.length}" value="${ag.maxAgents}">${hint(`Affects: automatic mode only. The system uses as few agents as the cameras need, never more than this (1–${slots.length}).`)}</label></div>
+    <div class="row"><span class="row manual-only"><button type="button" class="btn sm" data-act="ag-add">${ic('plus', 'sm')} Add agent</button><button type="button" class="btn sm" data-act="ag-all">Use all ${slots.length} on all cameras</button><button type="button" class="btn sm" data-act="ag-split">Split cameras between the agents that are on</button></span><span class="sp"></span><button type="button" class="btn sm ghost" data-act="ag-showall">Show all ${slots.length}</button></div>
     <div class="tablewrap"><table class="agtable"><thead><tr><th>On</th><th>Name</th><th>Model <small class="muted" id="agmodelcount"></small></th><th>Cameras</th><th>Calls at once</th><th>Status</th></tr></thead><tbody>
-    ${slots.map((g, i) => `<tr data-agent="${g.id}" ${g.enabled || g.model || g.cameraIds.length || i === 0 ? '' : 'hidden'}>
-      <td><label class="ck"><span class="sw"><input type="checkbox" name="${g.id}_on" ${g.enabled ? 'checked' : ''}><span></span></span></label></td>
+    ${slots.map((g, i) => `<tr data-agent="${g.id}" ${(ag.mode === 'auto' ? S.ai.plan?.ids.includes(g.id) : g.enabled || g.model || g.cameraIds.length) || i === 0 ? '' : 'hidden'}>
+      <td><label class="ck manual-only"><span class="sw"><input type="checkbox" name="${g.id}_on" ${g.enabled ? 'checked' : ''}><span></span></span></label><span class="auto-only" id="agin-${g.id}"></span></td>
       <td><input name="${g.id}_name" value="${esc(g.name)}" maxlength="40" style="width:110px"></td>
       <td><div class="row" style="gap:6px;flex-wrap:nowrap"><select name="${g.id}_model" class="agmodel">${agentModelOptions(g.model)}</select><button type="button" class="btn sm" data-act="ag-copy" data-id="${g.id}" title="Copy this agent's model to other agents">Copy to…</button></div></td>
-      <td><details class="agcams"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${shownCams().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${S.sites.length > 1 ? ` <span class="muted">· ${esc(siteName(c.siteId))}</span>` : ''}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
+      <td><span class="auto-only small" id="agcam-${g.id}"></span><details class="agcams manual-only"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${shownCams().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${S.sites.length > 1 ? ` <span class="muted">· ${esc(siteName(c.siteId))}</span>` : ''}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
       <td><input type="number" name="${g.id}_calls" min="1" max="10" value="${g.calls}" style="width:64px"></td>
       <td class="small" id="agst-${g.id}"></td></tr>`).join('')}</tbody></table></div>
-    <div class="muted small"><b>On</b>: the agent takes frames. <b>Model</b>: which AI it uses, from OpenRouter's full live list (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: which cameras it may analyze; agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
+    <div class="muted small"><b>On</b> (manual): the agent takes frames; in automatic mode it shows whether the system uses the agent. <b>Model</b>: which AI it uses, from OpenRouter's full live list (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: automatic mode shows the cameras the system gave the agent (it also helps with others when they are busy); manual mode lets you tick them, and agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
     <div id="agcap"></div></section>
 
   <section class="card stack"><div class="hd"><h3>${ic('cameras', 'sm')} When cameras are analyzed</h3></div>
@@ -81,12 +84,12 @@ async function ai(el) {
     <div id="agcost"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>`;
   const f = $('form[data-form="set-ai"]');
-  const draw = () => { if (f.isConnected) { slots.forEach(g => { $('#agst-' + g.id).innerHTML = agentStatus(f, g); }); drawCapacity(f); } };
+  const draw = () => { if (f.isConnected) { slots.forEach(g => { $('#agst-' + g.id).innerHTML = agentStatus(f, g); }); drawAuto(f); drawCapacity(f); } };
   draw();
   if (models) fillModels();
   else api('/openrouter/models').then(list => { models = list; if (f.isConnected) { fillModels(); fillAgentModels(); } })
     .catch(e => { if (f.isConnected) $('#agmodelcount').textContent = `(model list not loaded: ${e.message})`; });
-  const onInput = e => { if (e.target.form !== f) return; if (e.target.name?.endsWith('_cam')) { const d = e.target.closest('details'); d.querySelector('summary').textContent = camSummary(d.querySelectorAll('input:checked').length); } draw(); };
+  const onInput = e => { if (e.target.form !== f) return; if (e.target.name === 'agMode') $('#agcard').dataset.mode = e.target.value; if (e.target.name?.endsWith('_cam')) { const d = e.target.closest('details'); d.querySelector('summary').textContent = camSummary(d.querySelectorAll('input:checked').length); } draw(); };
   document.addEventListener('input', onInput); window.addEventListener('dfs:status', draw);
   return () => { document.removeEventListener('input', onInput); window.removeEventListener('dfs:status', draw); };
 }
@@ -95,23 +98,27 @@ async function ai(el) {
 const modelPrice = m => m.promptPrice || m.completionPrice ? `$${m.promptPrice.toFixed(2)} / $${m.completionPrice.toFixed(2)}` : 'free';
 // An agent's model dropdown: Default, then every OpenRouter model (vision free, vision paid, text-only). A saved
 // model that is not in the list stays selectable.
-function agentModelOptions(cur) {
+function agentModelOptions(cur, withDefault = true) {
   const opt = (v, t) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
   const list = models || [], group = (label, ms) => ms.length ? `<optgroup label="${esc(label)}">${ms.map(m => opt(m.id, `${m.name} · ${modelPrice(m)}`)).join('')}</optgroup>` : '';
   const free = m => !m.promptPrice && !m.completionPrice;
-  return opt('', `Default: ${S.settings.openrouter.model}`)
+  return (withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model}`) : '')
     + (cur && !list.some(m => m.id === cur) ? opt(cur, cur + (models ? ' (not in the OpenRouter list)' : '')) : '')
     + group('Vision, free', list.filter(m => m.vision && free(m))) + group('Vision, paid (input / output per 1M tokens)', list.filter(m => m.vision && !free(m)))
     + group('Text only: cannot see camera frames', list.filter(m => !m.vision));
 }
 function fillAgentModels() {
-  document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value); });
+  document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value, !sel.dataset.nodefault); });
   $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision)`;
 }
 
 // Live state of one agent from /status (analyzer.js aiStatus).
+// Automatic mode as the form shows it now; the plan is the server's (aiStatus) and exists once auto is saved.
+const isAuto = f => f.agMode.value === 'auto';
+const autoPlan = () => S.settings.agents.mode === 'auto' ? S.ai.plan : null;
+const agentOn = (f, g) => isAuto(f) ? !!autoPlan()?.ids.includes(g.id) : f[`${g.id}_on`].checked;
 function agentStatus(f, g) {
-  if (!f[`${g.id}_on`].checked) return '<span class="muted">Off</span>';
+  if (!agentOn(f, g)) return `<span class="muted">${isAuto(f) ? 'Not needed now' : 'Off'}</span>`;
   const st = S.ai.agents?.[g.id];
   if (!st || (!st.runs && !st.errors && !st.busy)) return '<span class="muted">Waiting for a frame</span>';
   const parts = [`${st.runs} done`];
@@ -120,21 +127,43 @@ function agentStatus(f, g) {
   return `${st.resting ? '<span class="pill warning">Resting: rate limit</span> ' : ''}${parts.join(' · ')}${st.lastError ? `<div style="color:var(--crit)" title="${esc(st.lastError)}">${esc(st.lastError.slice(0, 90))}</div>` : ''}`;
 }
 
-// Capacity (frames a minute the agents that are on can analyze) against what the AI cameras ask for, plus cost.
+// Automatic mode cells: whether the system uses each agent and the cameras it leads.
+function drawAuto(f) {
+  const p = autoPlan();
+  for (const g of S.settings.agents.slots) {
+    $('#agin-' + g.id).innerHTML = !p ? '<span class="pill">After save</span>' : p.ids.includes(g.id) ? '<span class="pill ok">In use</span>' : '<span class="pill">Standby</span>';
+    const led = p ? S.cameras.filter(c => p.lead[c.id] === g.id) : [];
+    $('#agcam-' + g.id).innerHTML = led.length ? led.map(c => esc(c.name)).join(', ') : p?.ids.includes(g.id) ? '<span class="muted">Helps the others</span>' : '';
+  }
+}
+
+// Capacity (frames a minute the agents can analyze) against what the AI cameras ask for, plus cost.
 function drawCapacity(f) {
   const slots = S.settings.agents.slots, aiCams = S.cameras.filter(c => c.ai?.enabled), master = f.enabled.checked;
+  if (isAuto(f)) drawAutoCapacity(f, aiCams); else drawManualCapacity(f, slots, aiCams);
+  drawCost(f, aiCams, master);
+}
+const camInterval = (f, c) => c.ai.intervalSec || +f.defaultIntervalSec.value || 20;
+function drawAutoCapacity(f, aiCams) {
+  const p = autoPlan();
+  $('#agcap').innerHTML = !p ? '<div class="note info">Save to let the system plan the agents and split the cameras.</div>'
+    : `<div class="note ${p.capacity >= p.need ? 'info' : ''}"><b>Automatic plan:</b> ${p.ids.length} agent${p.ids.length === 1 ? '' : 's'} (at most ${S.settings.agents.maxAgents}) for ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'}. They can analyze about <b>${p.capacity} frames a minute</b>; the cameras ask for up to <b>${p.need}</b> when all of them see motion (planned with 25% spare, measured speed or ${ASSUMED_MS / 1000} s a call assumed). Re-planned every minute as agents get faster or slower.
+      ${p.capacity < p.need ? ' <b>Not enough:</b> raise <i>Most agents to use</i> or <i>Calls at once</i>, pick faster models, or analyze cameras less often.' : ''}</div>`;
+}
+function drawManualCapacity(f, slots, aiCams) {
   const on = slots.filter(g => f[`${g.id}_on`].checked);
   const camsOf = g => [...f.querySelectorAll(`input[name="${g.id}_cam"]:checked`)].map(x => x.value);
   const perMin = on.reduce((n, g) => n + Math.min(10, Math.max(1, +f[`${g.id}_calls`].value || 1)) * 60000 / (S.ai.agents?.[g.id]?.avgMs || ASSUMED_MS), 0);
-  const interval = c => c.ai.intervalSec || +f.defaultIntervalSec.value || 20;
-  const need = aiCams.reduce((n, c) => n + 60 / interval(c), 0);
+  const need = aiCams.reduce((n, c) => n + 60 / camInterval(f, c), 0);
   const lost = aiCams.filter(c => !on.some(g => { const ids = camsOf(g); return !ids.length || ids.includes(c.id); }));
   const enough = perMin >= need;
   $('#agcap').innerHTML = !on.length ? `<div class="note err"><b>No agent is on</b>, so no camera is analyzed. Turn on at least one agent.</div>`
     : `<div class="note ${enough && !lost.length ? 'info' : ''}"><b>Capacity:</b> the ${on.length} agent${on.length === 1 ? '' : 's'} on can analyze about <b>${Math.round(perMin)} frames a minute</b> (measured speed, else ${ASSUMED_MS / 1000} s a call assumed). Your ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'} ask for up to <b>${Math.round(need)} a minute</b> when all of them see motion; the motion gate makes it far less in quiet scenes.
       ${enough ? '' : ' When every camera is busy, some frames wait: add agents, raise <i>Calls at once</i>, or analyze cameras less often.'}
       ${lost.length ? `<div style="margin-top:6px"><b>Not covered by any agent, so never analyzed:</b> ${lost.map(c => esc(c.name)).join(', ')}. Tick them on an agent or set one agent to all cameras.</div>` : ''}</div>`;
-  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. Worst case (constant motion) that is up to <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / interval(c)), 0).toLocaleString()}</b> calls a day; with the motion gate, quiet scenes cost one call per heartbeat. Agents change who answers, not how many calls are made. Check real spend in Analytics → OpenRouter usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
+}
+function drawCost(f, aiCams, master) {
+  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. Worst case (constant motion) that is up to <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day; with the motion gate, quiet scenes cost one call per heartbeat. Agents change who answers, not how many calls are made. Check real spend in Analytics → OpenRouter usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
 }
 
 // Quick setups for the agent table. They only fill the form: Save applies them.
@@ -152,18 +181,26 @@ onAct('ag-add', () => { const row = agRows().find(r => r.hidden); if (!row) retu
 onAct('ag-showall', () => agRows().forEach(r => { r.hidden = false; }));
 onAct('ag-all', () => { agRows().forEach(r => agSet(r, { on: true, cams: [] })); agChanged(`All ${agRows().length} agents are on, each for all cameras.`); });
 // Copy one agent's model to the agents ticked in a dialog (the ones that are on are ticked to start with).
-onAct('ag-copy', t => {
-  const f = agForm(), from = t.dataset.id, sel = f[`${from}_model`], label = sel.selectedOptions[0]?.textContent || 'Default';
-  const others = agRows().filter(r => r.dataset.agent !== from).map(r => ({ id: r.dataset.agent, name: f[`${r.dataset.agent}_name`].value, on: f[`${r.dataset.agent}_on`].checked, model: f[`${r.dataset.agent}_model`].selectedOptions[0]?.textContent || '' }));
-  modal('Copy model to other agents', `<div class="stack"><p style="margin:0">Model: <b>${esc(label)}</b></p>
-    <div class="row"><button type="button" class="btn sm" data-act="agc-pick" data-v="all">All</button><button type="button" class="btn sm" data-act="agc-pick" data-v="on">Agents that are on</button><button type="button" class="btn sm" data-act="agc-pick" data-v="none">None</button></div>
-    <div class="agcamlist" id="agclist" style="max-height:320px">${others.map(a => `<label class="ck small"><input type="checkbox" value="${a.id}" data-on="${a.on ? 1 : ''}" ${a.on ? 'checked' : ''}> <b>${esc(a.name)}</b> <span class="muted">${a.on ? '' : '(off) '}· now ${esc(a.model)}</span></label>`).join('')}</div>
-    <label class="ck"><input type="checkbox" id="agcturnon" checked> Also turn the ticked agents on</label>
-    <div class="row"><button type="button" class="btn primary" data-act="agc-apply" data-from="${from}">Copy model</button><button type="button" class="btn ghost" data-act="modal-x">Cancel</button></div></div>`);
+// Dialog that gives a model ('' = Default) to the agents ticked in it. Ticked to start: all agents in automatic
+// mode or with preset 'all', else the agents that are on. Used by Copy to… and by a new default vision model.
+function modelDialog({ title, value, label, exclude = '', preset = 'on', apply = 'Copy model', cancel = 'Cancel' }) {
+  const f = agForm(), auto = isAuto(f), all = auto || preset === 'all';
+  const others = agRows().filter(r => r.dataset.agent !== exclude).map(r => { const id = r.dataset.agent; return { id, name: f[`${id}_name`].value, on: agentOn(f, { id }), model: f[`${id}_model`].selectedOptions[0]?.textContent || '' }; });
+  modal(title, `<div class="stack"><p style="margin:0">Model: <b>${esc(label)}</b></p>
+    <div class="row"><button type="button" class="btn sm" data-act="agc-pick" data-v="all">All</button>${auto ? '' : '<button type="button" class="btn sm" data-act="agc-pick" data-v="on">Agents that are on</button>'}<button type="button" class="btn sm" data-act="agc-pick" data-v="none">None</button></div>
+    <div class="agcamlist" id="agclist" style="max-height:320px">${others.map(a => `<label class="ck small"><input type="checkbox" value="${a.id}" data-on="${a.on ? 1 : ''}" ${all || a.on ? 'checked' : ''}> <b>${esc(a.name)}</b> <span class="muted">${a.on || auto ? '' : '(off) '}· now ${esc(a.model)}</span></label>`).join('')}</div>
+    ${auto ? '' : '<label class="ck"><input type="checkbox" id="agcturnon" checked> Also turn the ticked agents on</label>'}
+    <div class="row"><button type="button" class="btn primary" data-act="agc-apply" data-value="${esc(value)}">${apply}</button><button type="button" class="btn ghost" data-act="modal-x">${cancel}</button></div></div>`);
+}
+onAct('ag-copy', t => { const sel = agForm()[`${t.dataset.id}_model`]; modelDialog({ title: 'Copy model to other agents', value: sel.value, label: sel.selectedOptions[0]?.textContent || 'Default', exclude: t.dataset.id }); });
+// A new default vision model: the agents' Default entries now name it, and the dialog offers it to every agent.
+onChange('default-model', t => {
+  if (models) fillAgentModels();
+  modelDialog({ title: 'Use the new default model for the agents?', value: '', label: t.selectedOptions[0]?.textContent || t.value, preset: 'all', apply: 'Use it for the ticked agents', cancel: 'Keep agents as they are' });
 });
 onAct('agc-pick', t => document.querySelectorAll('#agclist input').forEach(x => { x.checked = t.dataset.v === 'all' || (t.dataset.v === 'on' && !!x.dataset.on); }));
 onAct('agc-apply', t => {
-  const f = agForm(), model = f[`${t.dataset.from}_model`].value, turnOn = $('#agcturnon').checked;
+  const f = agForm(), model = t.dataset.value, turnOn = !!$('#agcturnon')?.checked;
   const ids = [...document.querySelectorAll('#agclist input:checked')].map(x => x.value);
   if (!ids.length) return toast('Tick at least one agent');
   for (const id of ids) {
@@ -172,7 +209,7 @@ onAct('agc-apply', t => {
     sel.value = model;
     agSet(f.querySelector(`tr[data-agent="${id}"]`), turnOn ? { on: true } : {});
   }
-  closeModal(); agChanged(`Model copied to ${ids.length} agent${ids.length === 1 ? '' : 's'}.`);
+  closeModal(); agChanged(`Model set on ${ids.length} agent${ids.length === 1 ? '' : 's'}.`);
 });
 onAct('ag-split', () => {
   const f = agForm(), on = agRows().filter(r => f[`${r.dataset.agent}_on`].checked), cams = S.cameras.filter(c => c.ai?.enabled);
@@ -184,7 +221,6 @@ onAct('ag-split', () => {
 
 function fillModels(filter = '', visionOnly = true) {
   const list = models.filter(m => (!visionOnly || m.vision) && (!filter || (m.id + ' ' + m.name).toLowerCase().includes(filter.toLowerCase())));
-  $('#mlist').innerHTML = models.filter(m => m.vision).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
   $('#mlist-all').innerHTML = models.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
   $('#mbrowse').innerHTML = `<div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="Filter models (gemini, gpt, claude, qwen…)" value="${esc(filter)}" style="flex:1" data-chg="models-filter"><label class="ck"><input type="checkbox" id="mvision" ${visionOnly ? 'checked' : ''} data-chg="models-filter"> Vision only</label><span class="muted small">${list.length} models</span></div>
   <div class="tablewrap" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Model</th><th>Input / output per 1M tokens</th><th>Context</th><th></th></tr></thead><tbody>${list.slice(0, 300).map(m => `<tr><td><b>${esc(m.name)}</b><br><span class="mono muted small">${esc(m.id)}</span>${m.vision ? ' <span class="pill accent">vision</span>' : ''}</td><td class="mono small">${modelPrice(m)}</td><td class="mono small">${(m.context || 0).toLocaleString()}</td><td style="white-space:nowrap">${m.vision ? `<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="model">Use as default</button> ` : ''}<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="chatModel">Use for text</button></td></tr>`).join('')}</tbody></table></div>`;
@@ -192,7 +228,11 @@ function fillModels(filter = '', visionOnly = true) {
 onAct('models-load', async t => busy(t, async () => { models = await api('/openrouter/models'); fillModels(); fillAgentModels(); }));
 onChange('models-filter', () => fillModels($('#mfilter').value, $('#mvision').checked));
 document.addEventListener('input', e => { if (e.target.id === 'mfilter' && models) { const v = e.target.value, pos = e.target.selectionStart; fillModels(v, $('#mvision').checked); const f = $('#mfilter'); f.focus(); f.setSelectionRange(pos, pos); } });
-onAct('model-use', t => { const f = $('form[data-form="set-ai"]'); f[t.dataset.k].value = t.dataset.v; toast(`${t.dataset.k === 'model' ? 'Default vision' : 'Text'} model set to ${t.dataset.v}. Save to apply.`); });
+onAct('model-use', t => {
+  const f = $('form[data-form="set-ai"]'); f[t.dataset.k].value = t.dataset.v;
+  if (t.dataset.k === 'model') f.model.dispatchEvent(new Event('change', { bubbles: true })); // asks about the agents
+  else toast(`Text model set to ${t.dataset.v}. Save to apply.`);
+});
 onAct('or-test', async t => {
   const f = t.form, out = $('#ortest');
   await busy(t, async () => {
@@ -205,7 +245,7 @@ onForm('set-ai', async fd => {
   await api('/settings', { method: 'PUT', body: {
     openrouter: { apiKey: b.apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, jsonMode: fd.get('jsonMode') === 'on' },
     analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('motionGate') === 'on', verifyMatches: fd.get('verifyMatches') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, heartbeatSec: b.heartbeatSec },
-    agents: S.settings.agents.slots.map(g => ({ id: g.id, enabled: fd.get(`${g.id}_on`) === 'on', name: fd.get(`${g.id}_name`), model: fd.get(`${g.id}_model`), cameraIds: fd.getAll(`${g.id}_cam`), calls: fd.get(`${g.id}_calls`) }))
+    agents: { mode: fd.get('agMode'), maxAgents: b.maxAgents, slots: S.settings.agents.slots.map(g => ({ id: g.id, enabled: fd.get(`${g.id}_on`) === 'on', name: fd.get(`${g.id}_name`), model: fd.get(`${g.id}_model`), cameraIds: fd.getAll(`${g.id}_cam`), calls: fd.get(`${g.id}_calls`) })) }
   } });
   await reload(); drawShell(); toast('AI settings saved'); window.dispatchEvent(new Event('hashchange'));
 });

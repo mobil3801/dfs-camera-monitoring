@@ -34,9 +34,10 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    camera is on; DVR / NVR & Cameras still lists them). For a recorder reached over the internet (port forward,
    DDNS), also enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
    DVR/NVR links* below).
-2. **Settings → AI models**: paste your OpenRouter API key, press **Browse models** to pick the default vision model
-   (prices shown live), **Test key and default model**, save. Agent 1 is on and uses that model for all cameras; add
-   more **AI agents** (up to 20) when one model cannot keep up (see *AI agents* below).
+2. **Settings → AI models**: paste your OpenRouter API key, pick the **default vision model** from the dropdown (it
+   asks whether the AI agents should use it too), **Test key and default model**, save. The **AI agents** are in
+   automatic mode: the system uses as many as your cameras need and splits the cameras between them (see *AI agents*
+   below).
 3. **DVR / NVR & Cameras → Cameras**: turn **AI analysis** on for the cameras to watch (if not done on import).
 4. **Alert Rules**: enable rules or write your own ("A person is carrying a gas can away from the pumps").
 
@@ -170,16 +171,24 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   as a skeptical reviewer, and only a confirmed match becomes an alert (a failed second-look call keeps the first
   verdict). `/api/status` counts rejected matches (`verifyRejected`).
   License plates read by the model are matched against the watchlist.
-- **AI agents** (`settings.agents.slots`, 20 fixed slots made in `server/db.js`): each agent is one model (empty =
-  the default vision model) with its own cameras (none ticked = every AI camera) and *calls at once*. A due frame
-  goes to a free agent that covers its camera: agents that tick the camera first, then the least busy, then the
-  fastest (`pickAgent` in `server/analyzer.js`). An agent that gets a rate-limit error rests 60 s and the camera's
+- **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
+  default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
+  - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
+    every AI camera at its interval with all of them in motion, plus 25% spare, at each agent's measured speed
+    (6 s a call assumed before it has run), up to *Most agents to use* (`maxAgents`). The AI cameras are dealt out
+    to those agents in turn as their lead agent. Re-planned every minute, after a settings save and when a camera
+    turns AI on or off. The settings page shows each agent as *In use* or *Standby* with the cameras it leads.
+  - **Manual**: each agent's own on/off and camera ticks (none ticked = every AI camera) decide.
+
+  A due frame goes to a free agent for its camera: its lead agent (automatic) or an agent that ticks it (manual)
+  first, then the least busy, then the fastest (`pickAgent`). An agent that gets a rate-limit error rests 60 s and the camera's
   next frame goes to another agent, so agents on different free models spread OpenRouter's per-model limits.
   `/api/status` reports each agent's runs, average call time, errors and rest; each observation records its agent.
-  The settings page shows the agents' capacity (frames a minute at their measured speed) against what the AI
-  cameras ask for, and lists AI cameras no agent covers. Each agent's model is a dropdown of OpenRouter's full live
-  model list (vision free, vision paid with prices, text-only), and **Copy to…** gives one agent's model to the
-  agents ticked in a dialog. Upgrading from a single model turns agent 1 on with the
+  The settings page shows the agents' capacity (frames a minute) against what the AI cameras ask for (in manual mode
+  also the AI cameras no agent covers). The default vision model and each agent's model are dropdowns of
+  OpenRouter's full live model list (vision free, vision paid with prices, text-only). **Copy to…** gives one
+  agent's model to the agents ticked in a dialog; picking a new default vision model opens the same dialog to set
+  the agents to *Default*. Upgrading from a single model turns agent 1 on with the
   old *Max AI calls at the same time* as its calls at once.
 - **AI over remote DVR/NVR links**: a camera's *AI frames from* setting (`camera.ai.stream`) is `sub`, `main` or
   `snapshot`. With `snapshot` the AI polls the recorder's HTTP JPEG snapshot every 5 s (no ffmpeg, no RTSP
@@ -200,10 +209,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
   a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips scenes that did not change (re-checked every 10 s), finds faces, aligns each one on its
   eyes, nose and mouth, and turns it into a 128-number signature. Faces narrower than *Smallest face* (40 px) are
-  ignored. A signature whose cosine similarity to a known person reaches *Match strictness* (0.40) is a sighting
+  ignored, and so is any detection not laid out like a face (`faceShape`: with the eyes level, head tilt under 45°,
+  eye distance 0.2-0.8 of the box width, nose below and between the eyes, mouth below the nose, every landmark
+  inside the box), and any detection the detector does not find again, with the same confidence, in a second look
+  at the area around it zoomed to 320 px (`verify`). Together they drop the tops of heads, hands, lights and
+  patterns the detector sometimes takes for faces in small or overhead pictures. A signature whose cosine similarity to a known person reaches *Match strictness* (0.40) is a sighting
   of that person (the same camera within 60 s is the same visit; a watchlist person who reaches it wins over a closer
-  entry that is not on the watchlist, so an unmerged duplicate never hides a match); otherwise a clear face starts
-  a new *Person #N*.
+  entry that is not on the watchlist, so an unmerged duplicate never hides a match); otherwise a clear face (detector confidence 0.1 above the setting, turned no further
+  than 60 % of the way to a profile) starts a new *Person #N*. The saved picture of a visit and a person's cover
+  are the most confident, biggest and most front-facing face seen.
   Each person keeps up to 12 signatures (new angles and light) plus any uploaded reference photos, a cover crop and
   up to 300 sightings. A person on the watchlist raises an alert with the frame (severity set per person, one per
   person per *alert cooldown*, 300 s) through the usual channels. **Add photo to watchlist** enrolls the largest
@@ -225,7 +239,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
-  `images/faces/<person>/`; sightings of people who are neither named nor
+  `images/faces/<person>/`: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
+  zoomed to 224 px square (`face-worker.js thumb`); watchlist face alerts keep the whole camera frame as their
+  snapshot; sightings of people who are neither named nor
   on the watchlist go after *Keep unknown faces* (30 days), and such a person goes with their last sighting.
 - **One copy per data folder** (`server/instance.js`): the server records its PID, port and a random id in
   `data/server.pid`, and a second copy started on the same `DATA_DIR` exits with the address of the running one,
