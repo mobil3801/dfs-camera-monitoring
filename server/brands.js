@@ -64,6 +64,17 @@ export const BRANDS = {
       'Here: Host = the swiftconn.com hostname (or the store\'s public IP), RTSP port = the forwarded port, user admin and the DVR password, then Test connection. The "Port 80" in the phone app is the app\'s port, not RTSP.'
     ]
   },
+  // The DVR by its cloud ID (UID), through Tigersecu's own PC viewer on this server (viewer.js): no port forwarding.
+  tigersecu_cloud: {
+    label: 'Tigersecu by cloud ID (UID), through TIGERSECU CMS on this PC', rtspPort: 0, httpPort: 80, onvifPort: 0, viewer: 'tigersecu',
+    note: 'Uses the UID from the TIGERSECU HD Viewer phone app (Settings → device). This app runs Tigersecu\'s own TIGERSECU CMS on this Windows PC (installed automatically), logs it in by the UID and records each channel from its 4 × 4 live grid. Quality is the grid tile size; nothing to set up on the DVR or the router.',
+    remote: [
+      'Host = the UID from the phone app, Port = the port shown there (usually 80), user admin and the DVR password, Channels = the DVR\'s channel count.',
+      'Test connection installs TIGERSECU CMS (Tigersecu\'s signed download) if needed, starts it and logs it in. Then Save and scan channels, and import the channels with video.',
+      'Keep this PC on and signed in to Windows, and leave the TIGERSECU CMS window open: the app restores it when it is minimized, restarts it when it is closed and logs in again with the saved password.',
+      'For full-quality video instead, connect the DVR by its IP or SwiftConn.com hostname with the "Tigersecu Super HD DVR" brand (needs port forwarding at the store).'
+    ]
+  },
   generic_ch: {
     label: 'Generic DVR (chNN/0 style, Swann and others)', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/ch{ch2}/0',
@@ -116,6 +127,7 @@ export function fillTemplate(tpl, rec, ch, extra = {}) {
 }
 
 // Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'playback' | 'snapshot'.
+// A viewer brand (no URL: its channels are tiles of the viewer's window, viewer.js) gives null.
 // A recorder's own snapshot template (any brand) overrides the brand's; null when neither exists.
 export function recorderUrl(rec, ch, stream = 'main', playbackStartMs = 0) {
   const b = BRANDS[rec.brand] || BRANDS.custom;
@@ -157,5 +169,5 @@ export function retargetUrl(uri, { host, rtspPort, username, password }) {
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,
-  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', remote: remoteSteps(k)
+  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, viewer: b.viewer || '', note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', remote: remoteSteps(k)
 }]));

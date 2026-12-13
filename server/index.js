@@ -10,6 +10,7 @@ import { isAuthed } from './auth.js';
 import { follow, stopAll } from './stream.js';
 import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
+import { startViewers } from './viewer.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -75,6 +76,7 @@ server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   startAnalyzer();
   startRelay();
+  startViewers();
 });
 const shutdown = () => { stopRelay(); stopAll(); flushAll(); process.exit(0); };
 process.on('SIGINT', shutdown);

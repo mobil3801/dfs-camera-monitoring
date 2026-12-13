@@ -9,6 +9,7 @@ import ffmpegPath from 'ffmpeg-static';
 import { db } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth } from './motion.js';
+import { viewerOf, viewerSource } from './viewer.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'pb' recorder playback.
 export const PROFILES = {
@@ -42,6 +43,10 @@ export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
     case 'recorder': {
       const rec = db.recorders.find(r => r.id === cam.recorderId);
       if (!rec) throw new Error('Recorder not found for this camera');
+      if (viewerOf(rec)) {
+        if (stream === 'playback') throw new Error('Playback of a cloud (UID) recorder is not available here: use the maker\'s app');
+        return viewerSource(rec, Number(cam.channel) || 1);
+      }
       const url = recorderUrl(rec, Number(cam.channel) || 1, stream, pbStartMs)
         || (stream === 'sub' ? recorderUrl(rec, Number(cam.channel) || 1, 'main') : null);
       if (!url) throw new Error(stream === 'playback' ? 'This recorder brand has no playback support here' : 'No stream URL');

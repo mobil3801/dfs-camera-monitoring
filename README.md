@@ -25,7 +25,8 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 
 1. **DVR / NVR & Cameras → Add DVR / NVR** (also on **Live View**): pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
-   channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). No hardware
+   channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). Only the phone
+   app's cloud ID (UID) of a Tigersecu DVR? Pick *Tigersecu by cloud ID* and enter the UID instead (Windows). No hardware
    yet? Use **Add a test-pattern camera**. For a recorder reached over the internet (port forward, DDNS), also
    enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
    DVR/NVR links* below).
@@ -93,8 +94,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   Recorder playback is available for the Hikvision and Dahua families (times are sent in the recorder's local
   time, so the server and recorder must share a time zone). The host field also accepts `host:port`, which
   sets the RTSP port, and refuses a phone app's cloud (P2P) device ID such as `5XA75FDJ1TXB63P6111A`
-  (Tigersecu, XMeye, TUTK/Kalay apps): that closed cloud protocol is not supported, so the error lists the
-  brand's remote-access steps instead. Every brand has those steps (`remoteSteps` in `brands.js`), shown on the
+  (Tigersecu, XMeye, TUTK/Kalay apps) for RTSP brands: that closed cloud protocol is not supported, so the error
+  lists the brand's remote-access steps instead (a Tigersecu DVR can use its UID through the cloud recorder type
+  below). Every brand has those steps (`remoteSteps` in `brands.js`), shown on the
   recorder form under **Connecting from outside the store**: a fixed IP, DDNS, router port forwarding of RTSP 554
   (and the HTTP port for AI snapshots), or this app on a store PC. Channel scans of Hikvision/ANNKE DVRs also look
   for IP cameras numbered after the analog inputs (N+1…) or from 33, and list them when they have video.
@@ -103,9 +105,30 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   app's UID/QR login is Tigersecu's closed P2P cloud. For remote access the DVR enables DDNS with the free
   SwiftConn.com service (Network → DDNS, user and password empty), which gives it a `*.swiftconn.com` hostname,
   and the store router forwards TCP 554 to the DVR; that hostname is then the recorder's host here.
-- **Window capture** (`sourceType: 'window'`, Windows only): for a recorder that only its maker's app can reach
-  (phone-app cloud ID, no port forwarding), run the maker's PC viewer on the server PC and log in, e.g.
-  TIGERSECU CMS (`https://www.tigersecu.com/cms-win.zip`, host = the UID, port 80). Each camera captures the
+- **Cloud (UID) recorders** (`brands.js` `viewer`, `server/viewer.js`, Windows only): brand *Tigersecu by cloud
+  ID (UID), through TIGERSECU CMS on this PC*. Host = the phone app's UID, Port = the app's port (80). The app
+  runs Tigersecu's own PC viewer, TIGERSECU CMS, which logs in by the UID through Tigersecu's cloud and shows the
+  channels in a grid; each channel's camera captures its tile (the window source below, tile =
+  `ceil(√channels)` columns, 16 channels = 4 × 4). `viewer.js`:
+  - installs CMS once into `bin/viewers/tigersecu/` from `https://download.tigersecu.com/cms-win.zip` and keeps it
+    only when its exe has a valid code signature from its maker (Definitely Win Corp.);
+  - finds the window (processes `TIGERSECU CMS*`; logged in = title `<alias> - TIGERSECU_CMS …`, matched by the
+    recorder's name as alias, or the only logged-in window when there is one such recorder) and saves its title
+    on the recorder (`windowTitle`), restarting the cameras when it changes;
+  - at the login screen, with the recorder's password saved, fills Host, Port, User, Password and Alias (= the
+    recorder name) and presses Connect (`scripts/viewer-window.ps1`: Win32 `WM_SETTEXT` / `BM_CLICK`; the
+    password goes over stdin, never a command line); a failed automatic login is retried at most every 10
+    minutes, *Reconnect* retries now;
+  - every 20 s, for recorders with enabled cameras: starts CMS when it is closed, logs in, restores the window
+    when minimized (`SW_SHOWNOACTIVATE`, the focus stays where it is).
+  *Test connection* starts and logs in the viewer and captures the window; *Scan channels* captures each tile and
+  marks tiles that are about 80 % near black (CMS's logo placeholder for a channel without a camera,
+  `motion.js darkShare` > 60 %) as "No camera". The recorder card shows the viewer's state and a *Reconnect*
+  button (`POST /api/recorders/:id/connect`). The CMS video stream itself (`/cgi-bin/net_video.cgi` through its
+  local tunnel) is scrambled by the DVR's encryption chip, so window capture is the way in. No playback.
+- **Window capture** (`sourceType: 'window'`, Windows only): for a recorder that only its maker's app can reach,
+  the camera captures the maker's PC viewer window on this PC (cloud recorders above build this source for
+  their channels; a camera can also use it directly with a window title and crop). Each camera captures the
   viewer's window by its exact title (ffmpeg `gdigrab`, client area, no mouse) and keeps one channel's tile:
   `camera.crop` = `{x, y, w, h}` in percent of the window (a 4×4 grid tile is 25 × 25). The window must stay open,
   not minimized (the camera then shows "Window not found or minimized") and not covered, and the server must
@@ -162,7 +185,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Watchlist | License plates matched from AI plate reading, recent sightings |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
 | Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
@@ -317,7 +340,8 @@ server/
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker, prompt, observations, alerts, plate watchlist, retention cleanup
   openrouter.js     OpenRouter client, model list, usage tracking
-  motion.js         Motion gate and snapshot downscaling (jpeg-js)
+  motion.js         Motion gate, snapshot downscaling, near-black share (jpeg-js)
+  viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional PIN or password login, wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
@@ -333,6 +357,7 @@ scripts/
   release.js        npm run release: version bump, tag, signed update package, GitHub Release
   run-tunnel.ps1    Cloudflare tunnel loop (named if data/tunnel.json is set, else quick); records the address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
+  viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing
