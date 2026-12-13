@@ -17,7 +17,7 @@ export const AGENT_SLOTS = 20;
 export const uid = (p = '') => p + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
 // Settings each site has its own copy of (db.siteSettings, read through siteSettings() below): a site is an
-// independent project with its own AI keys, models and agents, analysis, faces, clips, recording and notifications.
+// independent project with its own AI keys, models and agents, analysis, faces, clips and notifications.
 const SITE_DEFAULTS = {
   openrouter: {
     apiKey: '',
@@ -65,11 +65,6 @@ const SITE_DEFAULTS = {
     seconds: 10,              // video recorded after the alert is raised (5-60)
     stream: 'sub',            // 'sub' (smaller files, 6 fps) or 'main' (HD, 15 fps, smooth)
     retentionDays: 30         // clips older than this are deleted
-  },
-  recording: {
-    enabled: false,           // record cameras without DVR/NVR playback on this PC (recorder.js), for Playback
-    retentionDays: 7,         // recordings older than this are deleted
-    minFreeGB: 20             // the oldest recordings go first when the disk has less free than this
   },
   // AI agents (analyzer.js): AGENT_SLOTS slots, each a model that takes camera frames; filled in below.
   // mode 'auto': the analyzer picks how many agents (up to maxAgents) and splits the cameras between them;
@@ -128,6 +123,7 @@ const data = main.data;
 // site's first agent is on; on upgrade it takes over the old single-model setup's "Max AI calls at the same time").
 function complete(s) {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
+  delete s.recording; // around-the-clock recording was removed: only alert clips are saved
   const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
   const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];
   s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({

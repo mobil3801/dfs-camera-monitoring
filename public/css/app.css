@@ -185,15 +185,6 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .verdict button.bad{background:var(--crit);color:#fff}
 .verdict button.sel{outline:2px solid var(--accent);outline-offset:-2px}
 
-/* ---------- playback ---------- */
-.track{position:relative;height:54px;background:var(--surface2);border-radius:9px;cursor:pointer;overflow:hidden;border:1px solid var(--line)}
-.track i{position:absolute;bottom:6px;width:3px;border-radius:2px;background:var(--accent);opacity:.75}
-.track i.veh{background:#d97706}
-.track b.recd{position:absolute;top:0;bottom:0;background:var(--accent);opacity:.18}
-.track i.al{background:var(--crit);top:4px;bottom:4px;width:4px;opacity:1}
-.track .ph{position:absolute;top:0;bottom:0;width:2px;background:var(--ink)}
-.ticks{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--muted);margin-top:4px}
-
 /* ---------- misc ---------- */
 .cards3{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
 .rule{display:flex;flex-direction:column;gap:10px}

@@ -46,7 +46,7 @@ function reconcileBuffers() {
   for (const [id, b] of buffers) if (want.get(id) !== b.stream) { b.stop(); buffers.delete(id); }
   for (const [id, stream] of want) if (!buffers.has(id)) {
     const b = { stream, frames: [], bytes: 0 };
-    b.stop = follow(id, stream, 0, jpeg => {
+    b.stop = follow(id, stream, jpeg => {
       const cam = db.cameras.find(x => x.id === id), now = Date.now(), keepFrom = now - (cam ? clipsOf(cam).preSeconds : 0) * 1000 - LATENCY_MS;
       b.frames.push({ t: now, jpeg }); b.bytes += jpeg.length;
       while (b.frames.length && (b.frames[0].t < keepFrom || b.bytes > MAX_BUFFER_BYTES)) b.bytes -= b.frames.shift().jpeg.length;
@@ -80,7 +80,7 @@ export function recordClip(alert) {
     for (const f of buffers.get(cam.id)?.frames || []) if (f.t >= from) { rec.frames.push(f); rec.bytes += f.jpeg.length; }
     recording.set(cam.id, rec);
     update(alert, { status: 'recording' }, `Recording a video clip (${rec.frames.length ? `from ${Math.round((Date.now() - rec.frames[0].t) / 1000)} s before, ` : ''}${c.seconds} s after)`);
-    const stop = follow(cam.id, rec.stream, 0, jpeg => {
+    const stop = follow(cam.id, rec.stream, jpeg => {
       if (Date.now() > rec.until || rec.bytes + jpeg.length > MAX_BYTES) return;
       rec.frames.push({ t: Date.now(), jpeg }); rec.bytes += jpeg.length;
     });

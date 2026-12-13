@@ -15,7 +15,6 @@ export const STORAGE_LAYOUT = {
   database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), face recognition (faces.json)'],
   images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts (<camera>/<time>.jpg) and face crops (faces/)'],
   videos: ['videos', 'Alert videos', 'A video clip of each alert (<camera>/<time>.mp4), see Alert video clips below'],
-  recordings: ['recordings', 'Recordings', 'Around-the-clock recording of cameras without DVR/NVR playback (<camera>/<time>.ts), for Playback'],
   models: ['models', 'AI models', 'Face recognition models, downloaded on first use'],
   logs: ['logs', 'Logs', 'Server log, one file per day (server-YYYY-MM-DD.log)']
 };
@@ -25,7 +24,7 @@ export const STORAGE_LAYOUT = {
 export const readStoragePointer = () => {
   try { const d = JSON.parse(fs.readFileSync(STORAGE_POINTER, 'utf8')).dir; return d ? path.resolve(d) : DATA_DIR; } catch { return DATA_DIR; }
 };
-export let STORAGE_DIR, DB_DIR, FRAMES_DIR, FACES_DIR, MODELS_DIR, LOGS_DIR, VIDEOS_DIR, RECORDINGS_DIR;
+export let STORAGE_DIR, DB_DIR, FRAMES_DIR, FACES_DIR, MODELS_DIR, LOGS_DIR, VIDEOS_DIR;
 export function setStorageDir(dir) {
   STORAGE_DIR = path.resolve(dir || DATA_DIR);
   const sub = k => path.join(STORAGE_DIR, STORAGE_LAYOUT[k][0]);
@@ -35,7 +34,6 @@ export function setStorageDir(dir) {
   MODELS_DIR = sub('models');
   LOGS_DIR = sub('logs');
   VIDEOS_DIR = sub('videos');
-  RECORDINGS_DIR = sub('recordings');
 }
 setStorageDir(readStoragePointer());
 
@@ -46,9 +44,6 @@ export const PUBLIC_DIR = path.join(ROOT, 'public');
 export const PORT = Number(process.env.PORT) || 8080;
 export const HOST = process.env.HOST || '0.0.0.0';
 export const APP_NAME = 'DFS Camera Monitoring';
-// RECORDING=off (set in the Dockerfile for a rented server): around-the-clock recording never runs, whatever the
-// setting says. Such a server saves alert clips only; Playback's Recorder mode plays from the DVR/NVR.
-export const RECORDING_ALLOWED = process.env.RECORDING !== 'off';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever
 // the setting says. 0 = not locked, Settings > Local storage > Keep clips decides.
 export const CLIP_DAYS_LOCK = Math.max(0, Math.round(Number(process.env.CLIP_DAYS)) || 0);

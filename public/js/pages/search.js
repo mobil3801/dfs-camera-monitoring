@@ -36,6 +36,6 @@ onForm('search', async fd => { Object.assign(SQ, { q: String(fd.get('q') || ''),
 onAct('search-chip', t => { $('#sq').value = t.dataset.v; $('#sq').form.requestSubmit(); });
 onAct('search-open', t => {
   const o = SQ.res.items[+t.dataset.i];
-  modal(`${camOf(o.camId)?.name || ''} · ${fmt(o.t)}`, `<div class="vid"><img src="${frameUrl(o.frame)}" alt="" id="smimg"><canvas class="ov" id="smov"></canvas></div><p>${esc(o.description)}</p><p class="muted small">${esc(o.objects.map(x => x.label + (x.attributes ? ` (${x.attributes})` : '')).join('; '))}</p><div class="row"><a class="btn primary" href="#playback/${o.camId}/${o.t}" data-act="modal-x-nav">${ic('playback', 'sm')} Open in playback</a></div>`, { wide: true });
+  modal(`${camOf(o.camId)?.name || ''} · ${fmt(o.t)}`, `<div class="vid"><img src="${frameUrl(o.frame)}" alt="" id="smimg"><canvas class="ov" id="smov"></canvas></div><p>${esc(o.description)}</p><p class="muted small">${esc(o.objects.map(x => x.label + (x.attributes ? ` (${x.attributes})` : '')).join('; '))}</p>`, { wide: true });
   const img = $('#smimg'); img.onload = () => drawBoxes($('#smov'), o.objects, img.naturalWidth, img.naturalHeight);
 });

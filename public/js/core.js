@@ -124,8 +124,6 @@ export function modal(title, body, { wide = false } = {}) {
 }
 export const closeModal = () => { $('#modalroot').innerHTML = ''; window.dispatchEvent(new Event('dfs:dom')); };
 onAct('modal-x', closeModal);
-// A link inside a modal (e.g. to playback): close the modal, then go there.
-onAct('modal-x-nav', t => { closeModal(); location.hash = t.getAttribute('href'); });
 // The backdrop is not a [data-act]: the action dispatcher cancels the click's default action, and as an
 // ancestor of every modal control it would undo each checkbox, switch, label and time-picker click inside it.
 document.addEventListener('click', e => { if (e.target.classList?.contains('modalbg')) closeModal(); });
@@ -154,7 +152,7 @@ const storedUrl = (base, f) => f ? base + f.split('/').map(encodeURIComponent).j
 export const frameUrl = f => storedUrl('/frames/', f);
 export const clipUrl = f => storedUrl('/clips/', f);
 
-// An alert's video clip (server/clips.js): player, recording, or why there is none. Shared by Alerts and Playback;
+// An alert's video clip (server/clips.js): player, recording, or why there is none (the alert list of Alerts and Playback);
 // clipMarks(root, clip) then draws the clip's marks inside root as it plays. poster: the alert's frame, shown as the
 // player's thumbnail until it plays (the page then needs no separate snapshot); caption: the camera and time.
 export function clipView(c, poster = '', caption = '') {
@@ -184,7 +182,7 @@ export function alertItem(a, sel = false) {
   const cam = camOf(a.camId);
   return `<button class="aitem ${a.severity} ${sel ? 'on' : ''}" data-act="alert-open" data-id="${a.id}">
     <span class="th">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="" loading="lazy">` : ''}<em>${esc(a.title)}</em></span>
-    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict === 'suspicious' ? ' · suspicious' : ''}${a.clip?.status === 'saved' ? ' · video' : ''}</small></span>
+    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict ? (a.verdict === 'safe' ? ' · not suspicious' : ' · suspicious') : ''}${a.clip?.status === 'saved' ? ' · video' : ''}</small></span>
     <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
 }
 // Camera checkboxes for "which cameras" choices among the selected site's cameras (none checked = every camera). hint(cam) adds a note after a name.

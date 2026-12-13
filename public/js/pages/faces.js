@@ -79,7 +79,7 @@ async function openPerson(id) {
       ${all.length ? `<div class="row"><span class="muted small">Same person as</span><select id="fmerge" aria-label="Merge into" style="flex:1">${all.map(x => `<option value="${x.id}">${esc(x.label)}${x.list ? ' · ' + esc(x.list) : ''}</option>`).join('')}</select><button type="button" class="btn" data-act="face-merge" data-id="${p.id}">Merge</button></div>` : ''}
     </form></div>
   <h4 style="margin:16px 0 8px">Sightings (${p.sightings.length})</h4>
-  ${p.sightings.length ? `<div class="sights">${p.sightings.map(s => `<div class="sight"><a href="#playback/${s.camId}/${s.t}" title="Open in Playback"><img src="${frameUrl(s.thumb)}" alt="" loading="lazy"></a>
+  ${p.sightings.length ? `<div class="sights">${p.sightings.map(s => `<div class="sight"><img src="${frameUrl(s.thumb)}" alt="" loading="lazy">
     <small><b>${esc(camOf(s.camId)?.name || 'Deleted camera')}</b><br>${fmt(s.t)}${s.n > 1 ? ` · ${s.n} frames` : ''}${s.sim < 1 ? ` · ${Math.round(s.sim * 100)}%` : ''}</small>
     <button class="iconbtn sm" data-act="face-sight-del" data-id="${p.id}" data-t="${s.t}" title="Not this person: remove">${ic('x', 'sm')}</button></div>`).join('')}</div>` : '<p class="muted small">Not seen on a camera yet.</p>'}`, { wide: true });
 }

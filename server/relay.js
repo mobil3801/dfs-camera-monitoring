@@ -1,7 +1,7 @@
 // Live-view relay. When go2rtc is installed, it passes each camera's own H.264/H.265 stream to the browser
 // (fMP4 over WebSocket, played with Media Source Extensions): full frame rate at the recorder's bitrate,
 // several times less upload than JPEG frames. The ffmpeg JPEG pipelines (stream.js) stay for the AI,
-// snapshots, playback, non-RTSP sources and any browser or codec MSE cannot play.
+// snapshots, non-RTSP sources and any browser or codec MSE cannot play.
 // go2rtc listens on 127.0.0.1 only; browsers reach it through /live, which checks the app's login.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';

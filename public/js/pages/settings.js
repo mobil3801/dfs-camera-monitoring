@@ -10,12 +10,12 @@ const SECTIONS = [
   ['updates', 'Updates', 'Version of this PC and automatic updates from GitHub', 'refresh'],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
   ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site'],
-  ['storage', 'Local storage', 'Folder for alert images, videos, recordings, logs and the database', 'folder'],
+  ['storage', 'Local storage', 'Folder for alert images, videos, logs and the database', 'folder'],
   ['security', 'Security', 'Login password for this console', 'shield'],
   ['appearance', 'Appearance', 'Theme and display preferences', 'palette'],
   ['audit', 'Audit log', 'Changes made in this console', 'log']
 ];
-// Each site has its own AI models, notifications, alert clips and recording settings (server: db.js siteSettings);
+// Each site has its own AI models, notifications and alert clip settings (server: db.js siteSettings);
 // those pages edit the selected site's and say so with its name. The other sections are the server's.
 const siteName = () => esc(siteOf(S.site)?.name || 'No site');
 const sitePill = () => `<span class="pill accent" title="These settings belong to this site only">${ic('site', 'sm')} ${siteName()}</span>`;
@@ -28,7 +28,7 @@ export default {
     if (sec === 'devices') { location.hash = '#devices'; return; }
     const meta = SECTIONS.find(s => s[0] === sec);
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
-    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip and recording settings under Local storage are those')}<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
+    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip settings under Local storage are those')}<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
     return ({ ai, install, updates, notifications, sites, storage, security, appearance, audit })[sec]($('#sec'));
   }
@@ -88,7 +88,7 @@ async function ai(el) {
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${a.enabled ? 'checked' : ''}><span></span></span> AI analysis running: master switch. Off stops every AI call on all cameras; live view keeps working.</label>
     <div class="formgrid"><label class="f">Default interval per camera (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: cameras without their own interval. Each camera\'s own value is under DVR / NVR &amp; Cameras → edit camera → Analyze at most every.')}</label>
       <label class="f">Frame width sent to AI (px)<input type="number" name="frameWidth" min="320" max="1920" step="64" value="${a.frameWidth}">${hint('Affects: picture size of every AI call. Wider shows more detail (faces, plates, labels) but costs more tokens and time.')}</label>
-      <label class="f">Keep frames and observations (days)<input type="number" name="retentionDays" min="1" max="90" value="${a.retentionDays}">${hint('Affects: AI Search, Playback timeline and storage space. Pictures that belong to alerts are kept.')}</label></div>
+      <label class="f">Keep frames and observations (days)<input type="number" name="retentionDays" min="1" max="90" value="${a.retentionDays}">${hint('Affects: AI Search and storage space. Pictures that belong to alerts are kept.')}</label></div>
     <label class="ck"><span class="sw"><input type="checkbox" name="motionGate" ${a.motionGate ? 'checked' : ''}><span></span></span> Motion gate: analyze a camera only when its picture changes. Saves most AI calls in quiet scenes.</label>
     <div class="formgrid"><label class="f">Motion threshold (% of image changed)<input type="number" name="motionThreshold" min="0.5" max="50" step="0.5" value="${a.motionThreshold}">${hint('Affects: the motion gate. Lower = more sensitive (more AI calls); higher = only big changes count.')}</label>
       <label class="f">Heartbeat: analyze at least every (s)<input type="number" name="heartbeatSec" min="30" value="${a.heartbeatSec}">${hint('Affects: quiet cameras. Even with no motion, each camera is analyzed at least this often.')}</label></div>
@@ -429,7 +429,7 @@ onForm('site-move', async (fd, f) => {
 // Deleting a site deletes everything of it (server: api.js, purge.js); "Move to…" first keeps it.
 onAct('site-del', async t => {
   const s = siteOf(t.dataset.id), cams = camsOfSite(s.id).length, recs = S.recorders.filter(r => r.siteId === s.id).length;
-  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history, faces and recordings on this PC? This cannot be undone. To keep them, use "Move to…" first.`)) return;
+  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history and faces? This cannot be undone. To keep them, use "Move to…" first.`)) return;
   const r = await siteCall(`/sites/${s.id}?everything=1`, { method: 'DELETE' });
   await reload(); drawShell(); window.dispatchEvent(new Event('hashchange'));
   toast(`${s.name} deleted with ${r.removed.alerts} alerts, ${r.removed.observations} AI observations and ${r.removed.faces} face sightings`);
@@ -447,7 +447,6 @@ async function storage(el, st) {
     ${j?.state === 'done' && !j.restart && j.finishedAt > Date.now() - 36e5 ? `<div class="note info">Moved from <span class="mono">${esc(j.from)}</span> ${fmt(j.finishedAt)} (${j.files} files, ${esc(j.totalText)}).${j.keepOld ? ' The old copy is still there; delete it when you no longer need it.' : ` ${j.removed ?? 0} old files were removed.`}${j.warning ? ` ${esc(j.warning)}` : ''}</div>` : ''}
     <div class="tablewrap"><table><thead><tr><th>Subfolder</th><th>Contents</th><th>Files</th><th>Size</th></tr></thead><tbody>${st.folders.map(f => `<tr><td><b>${esc(f.label)}</b><br><span class="mono muted small">${esc(f.name)}</span></td><td class="small">${esc(f.desc)}</td><td class="mono small">${f.files.toLocaleString()}</td><td class="mono small">${esc(f.sizeText)}</td></tr>`).join('')}</tbody></table></div></section>
   ${clipsCard()}
-  ${recordingCard()}
   <section class="card stack" style="margin-top:14px"><div class="hd"><h3>Change the storage folder</h3></div>
     ${moving ? `<div class="stack"><div class="row"><span class="spin"></span> ${MOVING[j.state]} to <span class="mono">${esc(j.to)}</span>: ${j.done} of ${j.files} files (${esc(j.copiedText)} of ${esc(j.totalText)})</div>
       <progress max="${j.total || 1}" value="${j.copied || 0}" style="width:100%"></progress><p class="muted small" style="margin:0">The cameras, AI and alerts keep running; new files are saved in the old folder until the switch and then in the new one.</p></div>`
@@ -473,21 +472,6 @@ function clipsCard() {
       <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}" ${c.retentionLocked ? 'readonly title="Fixed on this server (CLIP_DAYS)"' : ''}>${c.retentionLocked ? hint(`Fixed at ${c.retentionDays} days on this server`) : ''}</label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
-// Recording on this PC (server/recorder.js), saved in the recordings subfolder, played in Playback's Recorder mode.
-function recordingCard() {
-  const r = S.settings.recording;
-  if (r.locked) return `<section class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording</h3></div><div class="note info">This server saves alert video clips only. Around-the-clock recording is switched off here (RECORDING=off): Playback's Recorder mode plays from the DVR/NVR's own recording.</div></section>`;
-  return `<form data-form="set-recording" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording on this PC</h3><span class="sp"></span>${sitePill()}</div>
-    <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled ? 'checked' : ''}><span></span></span> Record cameras whose DVR/NVR cannot be played back here</label>
-    <p class="muted" style="margin:0">Cameras of a cloud (UID) recorder, plain RTSP and other cameras without DVR/NVR playback are recorded around the clock from the same picture as Live View (H.264, one file a minute), so Playback's Recorder mode can play any time you have. Roughly 20–40 GB a day for 13 cameras of a viewer window; more for HD cameras. Hikvision and Dahua family recorders play back from their own disk instead.</p>
-    <div class="formgrid"><label class="f">Keep recordings (days)<input type="number" name="retentionDays" min="1" max="365" value="${r.retentionDays}"></label>
-      <label class="f">Always keep free (GB)<input type="number" name="minFreeGB" min="1" max="10000" value="${r.minFreeGB}"></label></div>
-    <div class="row"><button class="btn primary">Save recording settings</button></div></form>`;
-}
-onForm('set-recording', async fd => {
-  await api('/settings', { method: 'PUT', body: { recording: { enabled: fd.get('enabled') === 'on', retentionDays: fd.get('retentionDays'), minFreeGB: fd.get('minFreeGB') } } });
-  await reload(); toast('Recording settings saved');
-});
 onForm('set-clips', async fd => {
   await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), seconds: fd.get('seconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
   await reload(); toast('Clip settings saved');

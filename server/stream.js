@@ -11,18 +11,16 @@ import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
 import { watchWindow, windowFrame } from './wincap.js';
-import { dvrPlayback, playbackSource } from './recorder.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
-// (faces.js), 'pb' playback (the DVR/NVR's recording, or the one on this PC: recorder.js).
+// (faces.js).
 // keyframes: decode only an RTSP stream's keyframes (keyframesOnly).
 // gray: [w, h] of a grayscale picture ffmpeg also makes of each frame (outputArgs): the AI's motion grid, the tracker's picture.
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub', gray: [TRACK_W, TRACK_H] },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
   ai: { fps: 1, width: 768, q: 4, stream: 'sub', keyframes: true, gray: [GW, GH] },
-  face: { fps: 1, width: 1280, q: 3, stream: 'main' },
-  pb: { fps: 15, width: 1280, q: 4, stream: 'playback' }
+  face: { fps: 1, width: 1280, q: 3, stream: 'main' }
 };
 // The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
 // sends one JPEG per channel per 5 s instead of a continuous stream.
@@ -39,26 +37,20 @@ export function snapshotUrl(cam) {
 }
 
 // ---------- source resolution ----------
-export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
+export function sourceFor(cam, stream = 'main') {
   if (stream === 'snapshot') {
     const url = snapshotUrl(cam);
     if (!url) throw new Error('This camera has no HTTP snapshot URL: set one on the recorder (or camera), or use the sub stream for AI.');
     return { type: 'snapshot', url };
-  }
-  // Playback of a camera its DVR/NVR cannot play back here: the recording on this PC (recorder.js).
-  if (stream === 'playback' && !dvrPlayback(cam)) {
-    const src = playbackSource(cam.id, pbStartMs);
-    if (!src) throw new Error('Nothing is recorded on this PC for this camera from this time on.');
-    return src;
   }
   switch (cam.sourceType) {
     case 'recorder': {
       const rec = db.recorders.find(r => r.id === cam.recorderId);
       if (!rec) throw new Error('Recorder not found for this camera');
       if (viewerOf(rec)) return viewerSource(rec, Number(cam.channel) || 1);
-      const url = recorderUrl(rec, Number(cam.channel) || 1, stream, pbStartMs)
+      const url = recorderUrl(rec, Number(cam.channel) || 1, stream)
         || (stream === 'sub' ? recorderUrl(rec, Number(cam.channel) || 1, 'main') : null);
-      if (!url) throw new Error(stream === 'playback' ? 'This recorder brand has no playback support here' : 'No stream URL');
+      if (!url) throw new Error('No stream URL');
       return { type: 'rtsp', url, transport: rec.transport || 'tcp' };
     }
     case 'rtsp':
@@ -83,7 +75,6 @@ function inputArgs(src, keyOnly = false) {
     case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', '10000000', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-i', src.url];
     case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
-    case 'recording': return ['-re', '-f', 'concat', '-safe', '0', '-i', src.url]; // an ffconcat list (recorder.js)
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
     // A window on this PC's desktop (Windows only), by its exact title: e.g. a vendor viewer such as TIGERSECU CMS
     // logged in to a DVR through the vendor's cloud. wincap.js captures the whole window (other windows may cover
@@ -227,10 +218,10 @@ async function fetchSnapshot(rawUrl, timeoutMs = 10000) {
 
 // ---------- long-running pipeline ----------
 class Pipeline extends EventEmitter {
-  constructor(key, cam, profileName, pbStartMs) {
+  constructor(key, cam, profileName) {
     super();
     this.setMaxListeners(0);
-    Object.assign(this, { key, camId: cam.id, profileName, pbStartMs, subs: 0, status: 'starting', error: '',
+    Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: 'starting', error: '',
       lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
     this.start();
   }
@@ -263,7 +254,7 @@ class Pipeline extends EventEmitter {
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
     let src;
-    try { src = { ...sourceFor(cam, prof.stream, this.pbStartMs), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
+    try { src = { ...sourceFor(cam, prof.stream), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     const keyOnly = keyframesOnly(prof, src), gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
@@ -364,30 +355,28 @@ const pipelines = new Map();
 const STALL_MS = 30000;
 setInterval(() => { for (const p of pipelines.values()) p.checkStall(); }, 5000).unref();
 
-export function pipelineKey(camId, profile = 'sub', pbStartMs = 0) {
-  return profile === 'pb' ? `${camId}:pb:${Math.floor(pbStartMs / 1000)}` : `${camId}:${profile}`;
-}
+export const pipelineKey = (camId, profile = 'sub') => `${camId}:${profile}`;
 
-export function getPipeline(camId, profile = 'sub', pbStartMs = 0) {
-  const key = pipelineKey(camId, profile, pbStartMs);
+export function getPipeline(camId, profile = 'sub') {
+  const key = pipelineKey(camId, profile);
   let p = pipelines.get(key);
   if (!p) {
     const cam = db.cameras.find(c => c.id === camId);
     if (!cam) throw new Error('Camera not found');
-    p = new Pipeline(key, cam, profile, pbStartMs);
+    p = new Pipeline(key, cam, profile);
     pipelines.set(key, p);
   }
   return p;
 }
 
 // Subscribe to a camera's frames and survive pipeline restarts (settings changes). Returns unsubscribe.
-export function follow(camId, profile, pbStartMs, onFrame, onStatus) {
+export function follow(camId, profile, onFrame, onStatus) {
   let unsub = null, closed = false, timer = null;
   const attach = () => {
     if (closed) return;
     let p;
-    try { p = getPipeline(camId, profile, pbStartMs); }
-    catch (e) { onStatus?.({ key: pipelineKey(camId, profile, pbStartMs), status: 'error', error: e.message }); return; }
+    try { p = getPipeline(camId, profile); }
+    catch (e) { onStatus?.({ key: pipelineKey(camId, profile), status: 'error', error: e.message }); return; }
     const onClosed = () => { unsub?.(); unsub = null; timer = setTimeout(attach, 500); };
     p.once('closed', onClosed);
     const u = p.subscribe(onFrame, onStatus);
@@ -412,7 +401,7 @@ export function restartProfile(profile) {
 // stream 'ai': grab from the stream the AI reads (a sub stream connects and decodes much faster than the main one).
 export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main' } = {}) {
   let best = null;
-  for (const p of pipelines.values()) if (p.camId === cam.id && p.profileName !== 'pb' && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) {
+  for (const p of pipelines.values()) if (p.camId === cam.id && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) {
     if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
   }
   if (best) return best.lastFrame;
@@ -422,7 +411,7 @@ export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream =
 }
 
 export function cameraStatus(camId) {
-  const list = [...pipelines.values()].filter(p => p.camId === camId && p.profileName !== 'pb');
+  const list = [...pipelines.values()].filter(p => p.camId === camId);
   if (!list.length) return { status: 'idle' };
   const live = list.find(p => p.status === 'live');
   if (live) return { status: 'live', lastFrameAt: live.lastFrameAt };

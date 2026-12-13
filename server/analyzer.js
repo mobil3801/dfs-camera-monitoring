@@ -350,7 +350,7 @@ export function reconcile() {
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
     const w = { lastRun: 0, busy: false, motion: 100, grid: null, runs: 0, skipped: 0, error: '', status: 'starting', lastFrameAt: 0 };
-    w.unsub = follow(id, 'ai', 0, (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
+    w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
     workers.set(id, w);
   }
 }

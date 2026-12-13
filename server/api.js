@@ -5,10 +5,9 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, siteSettings, siteUsage, initSite } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, RECORDING_ALLOWED, CLIP_DAYS_LOCK } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
-import { dvrPlayback, recordedRanges } from './recorder.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
@@ -60,7 +59,6 @@ function pubSettings(id) {
   for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
   s.security = { hasPassword: authEnabled(), fromEnv: !!process.env.APP_PASSWORD };
-  s.recording.locked = !RECORDING_ALLOWED;
   s.clips.retentionDays = clipDays(id); s.clips.retentionLocked = !!CLIP_DAYS_LOCK;
   return s;
 }
@@ -131,7 +129,7 @@ api.post('/sites/:id/move', (req, res) => {
   audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveFaces(); res.json({ ok: true, moved: n });
 });
 // Deletes the site with everything of it: its recorders and cameras, and (purge.js) its settings, rules, watchlist
-// plates, alerts, cases, AI observations, people and face sightings, and recordings, files included. ?everything=1 confirms it for a site that still
+// plates, alerts, cases, AI observations, people and face sightings, files included. ?everything=1 confirms it for a site that still
 // has recorders or cameras.
 api.delete('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
@@ -373,7 +371,7 @@ async function mapLimit(items, n, fn) {
 api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));
 
 // ---------- cameras ----------
-const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'crop', 'transport', 'enabled', 'recordHere', 'notes'];
+const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'crop', 'transport', 'enabled', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
     ai: { enabled: false, intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
@@ -509,8 +507,10 @@ api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !=
 
 // ---------- alerts ----------
 api.get('/alerts', (req, res) => {
-  const { siteId: site, status, severity, ruleId, camId, limit = 200, since } = req.query;
+  // marked=0: only alerts without a verdict (the Alerts page); marked=1: only marked ones (Playback). Newest first.
+  const { siteId: site, status, severity, ruleId, camId, limit = 200, since, marked } = req.query;
   const list = db.alerts.filter(a => (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
+    && (marked === undefined || !!a.verdict === (marked === '1'))
     && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
     && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
   res.json({ total: list.length, items: list.slice(0, Number(limit)) });
@@ -518,11 +518,11 @@ api.get('/alerts', (req, res) => {
 api.put('/alerts/:id', (req, res) => {
   const a = find(db.alerts, req.params.id); if (!a) return bad(res, 'Not found', 404);
   if (req.body.verdict) {
-    a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (it moves to Resolved)
+    a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (it moves from Alerts to Playback)
     a.log.push({ t: Date.now(), msg: `Marked ${req.body.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` });
     audit(`Alert marked ${req.body.verdict}: ${a.title}`);
   }
-  if (req.body.status) { a.status = req.body.status; a.log.push({ t: Date.now(), msg: `Status set to ${a.status}` }); }
+  if (req.body.status) { a.status = req.body.status; if (a.status === 'open') a.verdict = null; /* reopened: unmarked, back in Alerts */ a.log.push({ t: Date.now(), msg: `Status set to ${a.status}` }); }
   saveDb(); broadcast('alert-update', a); res.json(a);
 });
 api.post('/alerts/:id/comments', (req, res) => {
@@ -553,21 +553,12 @@ api.post('/alerts/:id/report', async (req, res) => {
   db.cases.unshift(c); a.log.push({ t: Date.now(), msg: 'Report created' }); audit(`Report created: ${c.title}`); res.json(c);
 });
 
-// ---------- observations, playback, search ----------
+// ---------- observations, search ----------
 const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags, rules: o.rules || [] });
 api.get('/observations', (req, res) => {
   const { camId, siteId: site, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
   const items = observations.items.filter(o => (!camId || o.camId === camId) && (!site || o.siteId === site) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
   res.json(items);
-});
-api.get('/playback', (req, res) => {
-  const cam = find(db.cameras, req.query.camId); if (!cam) return bad(res, 'Not found', 404);
-  const from = +req.query.from, to = +req.query.to;
-  const obs = observations.items.filter(o => o.camId === cam.id && o.t >= from && o.t <= to).map(obsView).reverse();
-  const alerts = db.alerts.filter(a => a.camId === cam.id && a.time >= from && a.time <= to);
-  // Recorder mode: the DVR/NVR's own recording, or the one on this PC (recorder.js) with its recorded ranges.
-  const dvr = dvrPlayback(cam), recorded = dvr ? [] : recordedRanges(cam.id, from, to);
-  res.json({ observations: obs, alerts, recorderPlayback: dvr || recorded.length > 0, playbackSource: dvr ? 'dvr' : 'pc', recorded });
 });
 
 const STOP = new Set('a an the in on at of with and or for to is are was were who that this person people show me find any some wearing'.split(' '));
@@ -813,12 +804,6 @@ api.put('/settings', (req, res) => {
     s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
     if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = DEFAULTS.clips.stream;
     if ('enabled' in b.clips) audit(`${site.name}: alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
-  }
-  if (b.recording) {
-    mergeSection(s.recording, DEFAULTS.recording, b.recording);
-    s.recording.retentionDays = Math.min(365, Math.max(1, s.recording.retentionDays));
-    s.recording.minFreeGB = Math.min(10000, Math.max(1, s.recording.minFreeGB));
-    if ('enabled' in b.recording) audit(`${site.name}: recording on this PC ${s.recording.enabled ? 'on' : 'off'}`);
   }
   if (b.notifications) {
     const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);

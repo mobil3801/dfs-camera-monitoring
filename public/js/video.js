@@ -17,12 +17,12 @@ const players = new Map();             // tile element -> relay player
 const RELAY_RETRY_MS = 120000;
 const RELAY_STALL_MS = 10000;          // a playing relay tile with no data this long reconnects
 
-export const keyOf = (camId, profile = 'sub', pb = 0) => `${camId}|${profile}|${pb || 0}`;
+export const keyOf = (camId, profile = 'sub') => `${camId}|${profile}`;
 
-export function vidTile(cam, { profile = 'sub', pb = 0, tools = true, overlay = true, label = true } = {}) {
+export function vidTile(cam, { profile = 'sub', tools = true, overlay = true, label = true } = {}) {
   if (!cam) return '<div class="vid"><div class="st">Camera not found</div></div>';
-  const k = keyOf(cam.id, profile, pb);
-  return `<div class="vid" data-key="${k}" data-cam="${cam.id}" data-profile="${profile}" data-pb="${pb || 0}" ${overlay ? 'data-ov="1"' : ''}>
+  const k = keyOf(cam.id, profile);
+  return `<div class="vid" data-key="${k}" data-cam="${cam.id}" data-profile="${profile}" ${overlay ? 'data-ov="1"' : ''}>
     <img alt="${esc(cam.name)} live">
     <video muted playsinline hidden aria-label="${esc(cam.name)} live"></video>
     <canvas class="ov"></canvas>
@@ -169,7 +169,7 @@ export function sync(force = false) {
       continue;
     }
     el.dataset.mode = 'jpeg';
-    if (!document.hidden) items.set(el.dataset.key, { camId: el.dataset.cam, profile: el.dataset.profile, pb: Number(el.dataset.pb) || 0, key: el.dataset.key });
+    if (!document.hidden) items.set(el.dataset.key, { camId: el.dataset.cam, profile: el.dataset.profile, key: el.dataset.key });
   }
   const msg = JSON.stringify({ op: 'sub', items: [...items.values()] });
   if (msg === wantMsg && !force) return paintOverlays();
@@ -184,7 +184,7 @@ export function sync(force = false) {
 const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
 function marksOf(el, o, show) {
-  const tr = lastTrack.get(el.dataset.cam), live = S.overlay && el.dataset.profile !== 'pb' && tr && Date.now() - tr.at < TRACK_FRESH_MS;
+  const tr = lastTrack.get(el.dataset.cam), live = S.overlay && tr && Date.now() - tr.at < TRACK_FRESH_MS;
   const base = show ? ruleMarks(o.objects, o.camId) : [];
   if (!live) return base;
   const labels = new Set(tr.objects.map(x => x.label));
@@ -195,7 +195,7 @@ export function paintOverlays(camId) {
   for (const el of $$(camId ? `.vid[data-ov="1"][data-cam="${CSS.escape(camId)}"]` : '.vid[data-ov="1"]')) {
     const cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam), cv = el.querySelector('canvas.ov'), tag = el.querySelector('.aitag');
     const fresh = o && cam && Date.now() - o.t < ((cam.ai?.intervalSec || 20) * 2 + 15) * 1000;
-    const show = S.overlay && fresh && el.dataset.profile !== 'pb';
+    const show = S.overlay && fresh;
     const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
     drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
     if (tag) { tag.hidden = !(S.overlay && o); if (o) tag.textContent = `AI · ${o.people} ppl · ${ago(o.t)}`; }

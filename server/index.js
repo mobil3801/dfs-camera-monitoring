@@ -15,7 +15,6 @@ import { startFaces } from './faces.js';
 import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
-import { startRecording } from './recorder.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
@@ -29,7 +28,7 @@ app.use((err, req, res, next) => { console.error(err); res.status(500).json({ er
 const server = http.createServer(app);
 
 // One WebSocket per browser carries every tile's JPEG frames (avoids the 6-connections-per-host limit
-// that breaks MJPEG grids). Client -> {op:'sub', items:[{camId, profile, pb}]}; server -> binary
+// that breaks MJPEG grids). Client -> {op:'sub', items:[{camId, profile}]}; server -> binary
 // [1 byte key length][key][jpeg] and JSON {type:'status', key, status, error}.
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 wss.on('connection', (ws, req) => {
@@ -47,14 +46,13 @@ wss.on('connection', (ws, req) => {
     const want = new Map();
     for (const it of m.items.slice(0, 64)) {
       if (!db.cameras.some(c => c.id === it.camId)) continue;
-      const profile = ['sub', 'main', 'pb'].includes(it.profile) ? it.profile : 'sub';
-      const pb = profile === 'pb' ? Number(it.pb) || 0 : 0;
-      want.set(`${it.camId}|${profile}|${pb}`, { ...it, profile, pb });
+      const profile = it.profile === 'main' ? 'main' : 'sub';
+      want.set(`${it.camId}|${profile}`, { ...it, profile });
     }
     for (const [k, un] of subs) if (!want.has(k)) { un(); subs.delete(k); }
     for (const [k, it] of want) if (!subs.has(k)) {
       const clientKey = it.key || k;
-      subs.set(k, follow(it.camId, it.profile, it.pb, jpeg => send(clientKey, jpeg), s => status({ ...s, key: clientKey })));
+      subs.set(k, follow(it.camId, it.profile, jpeg => send(clientKey, jpeg), s => status({ ...s, key: clientKey })));
     }
   });
   ws.on('close', () => { for (const un of subs.values()) un(); subs.clear(); });
@@ -84,7 +82,6 @@ server.listen(PORT, HOST, () => {
   purgeGoneSites(); // data of sites deleted before deleting took it along
   startAnalyzer();
   startClips();
-  startRecording();
   startRelay();
   startViewers();
   startFaces();

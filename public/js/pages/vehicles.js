@@ -55,8 +55,7 @@ onAct('veh-open', async t => {
   modal(`Plate ${v.plate}`, `<div class="vid"><img src="${frameUrl(s.frame)}" alt="" id="vmimg"><canvas class="ov" id="vmov"></canvas></div>
     <dl class="kv"><dt>Vehicle</dt><dd>${vehicle(s)}</dd><dt>Seen</dt><dd>${r.total} time${r.total === 1 ? '' : 's'} on ${v.cams.map(id => esc(camOf(id)?.name || 'Deleted camera')).join(', ')}</dd>
       <dt>Watchlist</dt><dd>${r.watch ? `Yes${r.watch.note ? ' · ' + esc(r.watch.note) : ''}` : `No <button class="btn sm" data-act="veh-watch" data-plate="${esc(v.plate)}">${ic('plus', 'sm')} Add to watchlist</button>`}</dd></dl>
-    <div class="tablewrap"><table><thead><tr><th>Time</th><th>Camera</th><th>Vehicle</th><th></th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmt(x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td>
-      <td><a class="btn sm" href="#playback/${x.camId}/${x.t}" data-act="modal-x-nav">${ic('playback', 'sm')} Playback</a></td></tr>`).join('')}</tbody></table></div>`, { wide: true });
+    <div class="tablewrap"><table><thead><tr><th>Time</th><th>Camera</th><th>Vehicle</th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmt(x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td></tr>`).join('')}</tbody></table></div>`, { wide: true });
   const img = $('#vmimg'); img.onload = () => drawBoxes($('#vmov'), s.box ? [{ label: v.plate, box: s.box }] : [], img.naturalWidth, img.naturalHeight);
 });
 onAct('veh-watch', async t => {

@@ -114,7 +114,7 @@ export function noteLook(camId, jpeg, t, objects) {
     const old = c.tracks.find(x => x.label === o.label && dist(center(x.box), center(o.box)) < 0.08 && t - x.t0 < 60e3);
     return { id: old?.id || ++seq, label: o.label, rules: o.rules, box: o.box.slice(), tp: template(g, o.box), from: old?.from || center(o.box), t0: old?.t0 || t, confirmedAt: t, lost: 0, moved: old?.moved || false };
   }) : [];
-  if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', 0, (jpeg, g) => onFrame(camId, c, jpeg, g));
+  if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', (jpeg, g) => onFrame(camId, c, jpeg, g));
   publish(camId, c, t);
   stopIfIdle(camId, c, t);
 }

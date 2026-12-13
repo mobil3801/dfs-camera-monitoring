@@ -1,6 +1,6 @@
 // DVR / NVR / camera stream URL templates. The one place stream URLs are built.
 // Placeholders: {auth} -> "user:pass@" (url-encoded) or "", {user} {pass}, {host}, {port} (RTSP port),
-// {ch} 1-based channel, {ch0} 0-based, {ch2} 2-digit 1-based, {start}/{end} playback times (format per brand),
+// {ch} 1-based channel, {ch0} 0-based, {ch2} 2-digit 1-based,
 // {http} the recorder's HTTP (web) port. `snapshot` is the recorder's HTTP JPEG snapshot of a channel: the AI can use
 // it instead of a video stream over remote or slow links (login by Basic or Digest auth, stream.js).
 
@@ -9,17 +9,13 @@ export const BRANDS = {
     label: 'Hikvision / ANNKE / LTS / HiLook', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/Streaming/Channels/{ch}01',
     sub: 'rtsp://{auth}{host}:{port}/Streaming/Channels/{ch}02',
-    playback: 'rtsp://{auth}{host}:{port}/Streaming/tracks/{ch}01?starttime={start}&endtime={end}',
-    snapshot: 'http://{auth}{host}:{http}/ISAPI/Streaming/channels/{ch}01/picture',
-    timeFmt: 'hik'
+    snapshot: 'http://{auth}{host}:{http}/ISAPI/Streaming/channels/{ch}01/picture'
   },
   dahua: {
     label: 'Dahua / Amcrest / Lorex', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype=0',
     sub: 'rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype=1',
-    playback: 'rtsp://{auth}{host}:{port}/cam/playback?channel={ch}&subtype=0&starttime={start}&endtime={end}',
-    snapshot: 'http://{auth}{host}:{http}/cgi-bin/snapshot.cgi?channel={ch}',
-    timeFmt: 'dahua'
+    snapshot: 'http://{auth}{host}:{http}/cgi-bin/snapshot.cgi?channel={ch}'
   },
   uniview: {
     label: 'Uniview (UNV)', rtspPort: 554, httpPort: 80, onvifPort: 80,
@@ -103,42 +99,28 @@ export const remoteSteps = brand => BRANDS[brand]?.remote || REMOTE_STEPS;
 // Brands tried, in order, by "Auto-detect".
 export const AUTODETECT_ORDER = ['hikvision', 'dahua', 'uniview', 'reolink', 'xmeye', 'generic_ch', 'tigersecu', 'axis', 'hanwha'];
 
-const pad2 = n => String(n).padStart(2, '0');
-function fmtTime(ms, kind) {
-  const d = new Date(ms);
-  // Both read the time as device-local (Hikvision too, despite its "Z" suffix); we assume the server and
-  // recorder share a time zone. Hikvision: "YYYYMMDDTHHMMSSZ", Dahua: "YYYY_MM_DD_HH_MM_SS".
-  if (kind === 'hik')
-    return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}T${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}Z`;
-  return `${d.getFullYear()}_${pad2(d.getMonth() + 1)}_${pad2(d.getDate())}_${pad2(d.getHours())}_${pad2(d.getMinutes())}_${pad2(d.getSeconds())}`;
-}
-
 // IPv6 literals need brackets inside URLs.
 export const urlHost = h => (String(h).includes(':') && !String(h).startsWith('[') ? `[${h}]` : String(h));
 
-export function fillTemplate(tpl, rec, ch, extra = {}) {
+const pad2 = n => String(n).padStart(2, '0');
+export function fillTemplate(tpl, rec, ch) {
   const user = rec.username || '', pass = rec.password || '';
   const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : '';
   const vals = {
     auth, user: encodeURIComponent(user), pass: encodeURIComponent(pass), host: urlHost(rec.host),
-    port: rec.rtspPort || 554, http: rec.httpPort || 80, ch, ch0: ch - 1, ch2: pad2(ch), ...extra
+    port: rec.rtspPort || 554, http: rec.httpPort || 80, ch, ch0: ch - 1, ch2: pad2(ch)
   };
   return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vals ? String(vals[k]) : m));
 }
 
-// Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'playback' | 'snapshot'.
+// Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'snapshot'.
 // A viewer brand (no URL: its channels are tiles of the viewer's window, viewer.js) gives null.
 // A recorder's own snapshot template (any brand) overrides the brand's; null when neither exists.
-export function recorderUrl(rec, ch, stream = 'main', playbackStartMs = 0) {
+export function recorderUrl(rec, ch, stream = 'main') {
   const b = BRANDS[rec.brand] || BRANDS.custom;
   if (stream === 'snapshot') {
     const tpl = rec.snapshotTemplate || b.snapshot;
     return tpl ? fillTemplate(tpl, rec, ch) : null;
-  }
-  if (stream === 'playback') {
-    if (!b.playback) return null;
-    const end = playbackStartMs + 6 * 3600 * 1000;
-    return fillTemplate(b.playback, rec, ch, { start: fmtTime(playbackStartMs, b.timeFmt), end: fmtTime(end, b.timeFmt) });
   }
   const tpl = b.custom ? (stream === 'sub' ? rec.subTemplate || rec.mainTemplate : rec.mainTemplate)
                        : (b[stream] || b.main);
@@ -169,5 +151,5 @@ export function retargetUrl(uri, { host, rtspPort, username, password }) {
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,
-  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, viewer: b.viewer || '', note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', remote: remoteSteps(k)
+  onvif: !!b.onvif, custom: !!b.custom, viewer: b.viewer || '', note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', remote: remoteSteps(k)
 }]));

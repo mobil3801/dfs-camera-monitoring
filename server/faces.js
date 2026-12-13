@@ -256,7 +256,7 @@ export function faceCameraIds() {
 export function reconcile() {
   const want = new Set(faceCameraIds());
   for (const [id, un] of follows) if (!want.has(id)) { un(); follows.delete(id); pendingFrames.delete(id); camInfo.delete(id); }
-  for (const id of want) if (!follows.has(id)) follows.set(id, follow(id, 'face', 0, jpeg => { pendingFrames.set(id, jpeg); pump(); }));
+  for (const id of want) if (!follows.has(id)) follows.set(id, follow(id, 'face', jpeg => { pendingFrames.set(id, jpeg); pump(); }));
   // After an error (failed download, crashed worker) it tries again every minute.
   if (want.size && !pool.length && (state.status !== 'error' || Date.now() - state.errorAt > 60000)) startEngine();
   // Off and idle for a minute: free the models' memory (an uploaded photo starts the engine again).
