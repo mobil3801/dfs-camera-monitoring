@@ -93,9 +93,16 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   Recorder playback is available for the Hikvision and Dahua families (times are sent in the recorder's local
   time, so the server and recorder must share a time zone). The host field also accepts `host:port`, which
   sets the RTSP port, and refuses a phone app's cloud (P2P) device ID such as `5XA75FDJ1TXB63P6111A`
-  (Tigersecu, XMeye, TUTK/Kalay apps): that closed cloud protocol is not supported, so the form explains how to
-  reach the recorder by IP instead (app on a store PC, or forwarded ports). Channel scans of Hikvision/ANNKE DVRs also look for IP cameras numbered after the
-  analog inputs (N+1…) or from 33, and list them when they have video.
+  (Tigersecu, XMeye, TUTK/Kalay apps): that closed cloud protocol is not supported, so the error lists the
+  brand's remote-access steps instead. Every brand has those steps (`remoteSteps` in `brands.js`), shown on the
+  recorder form under **Connecting from outside the store**: a fixed IP, DDNS, router port forwarding of RTSP 554
+  (and the HTTP port for AI snapshots), or this app on a store PC. Channel scans of Hikvision/ANNKE DVRs also look
+  for IP cameras numbered after the analog inputs (N+1…) or from 33, and list them when they have video.
+- **Tigersecu** (from the Tigersecu Super HD DVR manual): RTSP `rtsp://user:pass@host:554/main_N` and `/sub_N`
+  with N = channel − 1 (0–15), TCP only; no documented HTTP snapshot, so remote AI uses the sub stream. The phone
+  app's UID/QR login is Tigersecu's closed P2P cloud. For remote access the DVR enables DDNS with the free
+  SwiftConn.com service (Network → DDNS, user and password empty), which gives it a `*.swiftconn.com` hostname,
+  and the store router forwards TCP 554 to the DVR; that hostname is then the recorder's host here.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the

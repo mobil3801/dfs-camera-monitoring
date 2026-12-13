@@ -49,11 +49,20 @@ export const BRANDS = {
     main: 'rtsp://{host}:{port}/user={user}&password={pass}&channel={ch}&stream=0.sdp?',
     sub: 'rtsp://{host}:{port}/user={user}&password={pass}&channel={ch}&stream=1.sdp?'
   },
+  // Tigersecu Super HD DVR user manual, FAQ 8: rtsp://account:password@dvr_ip/stream_channel, stream main|sub,
+  // channel 0-15 = CH1-CH16, TCP only. Remote access: the UID (TIGERSECU HD Viewer / CMS) is a closed P2P cloud;
+  // the manual's other ways are IP or DDNS login (free SwiftConn.com hostname) with port forwarding.
   tigersecu: {
-    label: 'Tigersecu (verify with Auto-detect)', rtspPort: 554, httpPort: 80, onvifPort: 80,
-    main: 'rtsp://{auth}{host}:{port}/ch{ch2}/main',
-    sub: 'rtsp://{auth}{host}:{port}/ch{ch2}/sub',
-    note: 'Tigersecu does not publish one RTSP format. Use Auto-detect, ONVIF, or a custom template if this one fails. Enter the DVR\'s IP address: the cloud ID in the Tigersecu phone app cannot be used here.'
+    label: 'Tigersecu Super HD DVR', rtspPort: 554, httpPort: 80, onvifPort: 80,
+    main: 'rtsp://{auth}{host}:{port}/main_{ch0}',
+    sub: 'rtsp://{auth}{host}:{port}/sub_{ch0}',
+    note: 'RTSP works over TCP only. The UID / QR code of the TIGERSECU HD Viewer app is a cloud ID and cannot be used here: enter the DVR\'s IP address or its SwiftConn.com hostname.',
+    remote: [
+      'On the DVR: Main Menu → Network → Network: choose Static IP and note the DVR\'s IP address (port forwarding needs a fixed address).',
+      'Main Menu → Network → DDNS: choose SwiftConn.com, leave User and Password empty, check Enable and Apply. The DVR shows its own hostname ending in swiftconn.com (free, from Tigersecu).',
+      'On the store router: forward TCP port 554 (RTSP) to the DVR\'s IP. If 554 is already used, forward another outside port to the DVR\'s 554 and enter that port here as the RTSP port.',
+      'Here: Host = the swiftconn.com hostname (or the store\'s public IP), RTSP port = the forwarded port, user admin and the DVR password, then Test connection. The "Port 80" in the phone app is the app\'s port, not RTSP.'
+    ]
   },
   generic_ch: {
     label: 'Generic DVR (chNN/0 style, Swann and others)', rtspPort: 554, httpPort: 80, onvifPort: 80,
@@ -69,6 +78,16 @@ export const BRANDS = {
     sub: ''
   }
 };
+
+// How to reach a recorder from outside its network (brands with their own steps set `remote`). Shown on the recorder
+// form and in the error for a phone app's cloud ID (api.js).
+const REMOTE_STEPS = [
+  'Give the recorder a fixed (static) IP address on the store network.',
+  'Set up DDNS on the recorder or the store router (or use the store\'s public IP if it does not change).',
+  'On the store router, forward TCP port 554 (RTSP) to the recorder, and its HTTP port too if the AI should use recorder snapshots.',
+  'Here: Host = the DDNS name or public IP, the forwarded ports, the recorder\'s user and password, then Test connection.'
+];
+export const remoteSteps = brand => BRANDS[brand]?.remote || REMOTE_STEPS;
 
 // Brands tried, in order, by "Auto-detect".
 export const AUTODETECT_ORDER = ['hikvision', 'dahua', 'uniview', 'reolink', 'xmeye', 'generic_ch', 'tigersecu', 'axis', 'hanwha'];
@@ -138,5 +157,5 @@ export function retargetUrl(uri, { host, rtspPort, username, password }) {
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,
-  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || ''
+  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', remote: remoteSteps(k)
 }]));

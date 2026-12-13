@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
 import { FRAMES_DIR, SEVERITIES } from './config.js';
-import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands } from './brands.js';
+import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
 import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
@@ -108,26 +108,27 @@ function normRecorder(body, old = {}) {
   return r;
 }
 // Phone apps (Tigersecu, XMeye, TUTK/Kalay, Danale…) connect through the maker's cloud with a device ID such as
-// 5XA75FDJ1TXB63P6111A. That closed P2P protocol is not usable here: the server needs an address it can reach.
-function cloudIdProblem(host) {
+// 5XA75FDJ1TXB63P6111A. That closed P2P protocol is not usable here: the server needs an address it can reach,
+// so the error gives the brand's remote-access steps (brands.js remoteSteps).
+function cloudIdProblem(host, brand) {
   const h = String(host || '');
   if (!/^[A-Za-z0-9]{15,32}$/.test(h) || !/\d/.test(h) || !/[A-Za-z]/.test(h)) return '';
-  return `"${h}" looks like the recorder's cloud (P2P) ID from its phone app, not an address. This server connects to the recorder directly: `
-    + 'run this app on a PC on the store network and enter the recorder\'s local IP (for example 192.168.1.108, shown in the phone app\'s device info or on the recorder under Network), '
-    + 'or forward the RTSP (554) and HTTP ports on the store router and enter the public IP or DDNS name.';
+  return `"${h}" is the recorder's cloud (P2P) ID from its phone app. That cloud is closed to other software, so this server connects to the recorder directly. `
+    + 'From outside the store: ' + remoteSteps(brand).map((s, i) => `${i + 1}) ${s}`).join(' ')
+    + ' Or run this app on a PC at the store and enter the recorder\'s local IP (no port forwarding needed).';
 }
 api.get('/recorders', (req, res) => res.json(db.recorders.map(pubRecorder)));
 api.post('/recorders', (req, res) => {
   const r = normRecorder(req.body);
   if (!r.name || !r.host || !BRANDS[r.brand]) return bad(res, 'Name, brand and host are required');
-  if (cloudIdProblem(r.host)) return bad(res, cloudIdProblem(r.host));
+  if (cloudIdProblem(r.host, r.brand)) return bad(res, cloudIdProblem(r.host, r.brand));
   r.id = uid('d_'); r.siteId = r.siteId || db.sites[0].id; r.createdAt = Date.now();
   db.recorders.push(r); audit(`Recorder added: ${r.name} (${BRANDS[r.brand].label}, ${r.host})`); res.json(pubRecorder(r));
 });
 api.put('/recorders/:id', (req, res) => {
   const i = db.recorders.findIndex(r => r.id === req.params.id); if (i < 0) return bad(res, 'Not found', 404);
   const next = normRecorder(req.body, db.recorders[i]);
-  if (cloudIdProblem(next.host)) return bad(res, cloudIdProblem(next.host));
+  if (cloudIdProblem(next.host, next.brand)) return bad(res, cloudIdProblem(next.host, next.brand));
   const rec = db.recorders[i] = next;
   // ONVIF-imported cameras hold full stream and snapshot URIs: point them at the new host, ports and login
   // (snapshots go to the ONVIF/HTTP port).
@@ -178,7 +179,7 @@ api.post('/recorders/test', async (req, res) => {
   if (!rec.host) return bad(res, 'Host is required');
   const ch = Number(req.body.channel) || 1;
   const out = { host: rec.host, steps: [] };
-  if (cloudIdProblem(rec.host)) { out.error = cloudIdProblem(rec.host); out.steps.push({ ok: false, msg: 'Host is a cloud ID, not an address' }); return res.json(out); }
+  if (cloudIdProblem(rec.host, rec.brand)) { out.error = cloudIdProblem(rec.host, rec.brand); out.steps.push({ ok: false, msg: 'Host is a cloud ID, not an address' }); return res.json(out); }
   if (rec.brand === 'onvif') {
     try {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
@@ -199,7 +200,7 @@ api.post('/recorders/test', async (req, res) => {
     // A remote recorder may forward only its web port: its snapshots still give the AI something to analyze.
     const snap = await snapshotStep(rec, ch, out);
     if (snap) out.thumb = thumb(snap);
-    out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward).`
+    out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward). For a recorder at another site, follow "Connecting from outside the store" on this form.`
       + (snap ? ' Live video needs RTSP, but the AI can already analyze this recorder: import its channels with AI on "Recorder snapshots".' : '');
     return res.json(out);
   }
