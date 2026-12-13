@@ -10,6 +10,7 @@ import { db } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
+import { watchWindow, windowFrame } from './wincap.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js), 'pb' recorder playback.
@@ -74,11 +75,9 @@ function inputArgs(src) {
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
     // A window on this PC's desktop (Windows only), by its exact title: e.g. a vendor viewer such as TIGERSECU CMS
-    // logged in to a DVR through the vendor's cloud. The window must stay open and not minimized.
-    case 'window':
-      if (process.platform !== 'win32') throw new Error('Window capture works only when this server runs on Windows.');
-      // Grab only as often as the profile needs (the AI 1 fps, the grid 6): each capture copies the whole window.
-      return ['-f', 'gdigrab', '-framerate', String(Math.max(1, Math.min(15, Math.ceil(src.fps || 10)))), '-draw_mouse', '0', '-i', `title=${src.url}`];
+    // logged in to a DVR through the vendor's cloud. wincap.js captures the whole window (other windows may cover
+    // it, it must not be minimized) and the pipeline writes those JPEGs to ffmpeg's stdin, which crops the tile.
+    case 'window': return ['-f', 'image2pipe', '-use_wallclock_as_timestamps', '1', '-c:v', 'mjpeg', '-i', 'pipe:0'];
     default: throw new Error('Unsupported input ' + src.type);
   }
 }
@@ -108,8 +107,6 @@ export function explainError(stderr) {
   if (/No route to host|Network is unreachable|getaddrinfo|resolve/i.test(s)) return 'Network unreachable: check the host/IP.';
   if (/Invalid data found/i.test(s)) return 'The device answered but sent no playable video (check stream path).';
   if (/No such file/i.test(s)) return 'File not found on the server.';
-  // gdigrab cannot open a minimized, closed or renamed window.
-  if (/Error opening input.*title=/i.test(s)) return 'Window not found or minimized: open the viewer app, keep its window restored (not minimized) and check the exact window title.';
   const last = s.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
   return last ? maskUrl(last).slice(0, 300) : 'Stream failed with no error message.';
 }
@@ -140,6 +137,11 @@ class JpegSplitter {
 // One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
 export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => ({ jpeg: fitWidth(jpeg, width), info: null }));
+  if (src.type === 'window') return windowFrame(src.url, timeoutMs).then(full => ffmpegOnce(src, width, timeoutMs, full));
+  return ffmpegOnce(src, width, timeoutMs);
+}
+// input: the frame to feed on stdin (window sources).
+function ffmpegOnce(src, width, timeoutMs, input = null) {
   return new Promise((resolve, reject) => {
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src).filter(a => a !== '-re'),
       '-frames:v', '1', '-an', '-vf', `${cropFilter(src)}scale='min(${width},iw)':-2`, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'];
@@ -149,6 +151,7 @@ export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
     p.stdout.on('data', d => out.push(d));
     p.stderr.on('data', d => { err += d; if (err.length > 20000) err = err.slice(-10000); });
     p.on('error', e => { clearTimeout(timer); reject(e); });
+    if (input) { p.stdin.on('error', () => {}); p.stdin.end(input); }
     p.on('close', () => {
       clearTimeout(timer);
       const jpeg = Buffer.concat(out);
@@ -216,7 +219,7 @@ class Pipeline extends EventEmitter {
     this.emit('status', { key: this.key, status, error });
   }
   frame(buf) {
-    this.lastFrame = buf; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
+    this.lastFrame = buf; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0; this.srcError = '';
     if (this.status !== 'live') this.setStatus('live');
     this.emit('frame', buf);
   }
@@ -245,21 +248,32 @@ class Pipeline extends EventEmitter {
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true });
     const split = new JpegSplitter(b => this.frame(b));
     let err = '';
+    this.srcError = '';
+    if (src.type === 'window') {
+      // Whole-window frames from wincap.js into ffmpeg; a frame is dropped while ffmpeg is still busy with two.
+      p.stdin.on('error', () => {});
+      try {
+        this.unwatch = watchWindow(src.url, prof.fps, jpeg => { if (this.proc === p && p.stdin.writableLength < 2 * jpeg.length) p.stdin.write(jpeg); },
+          msg => { if (this.proc === p) { this.srcError = msg; this.setStatus('error', msg); } });
+      } catch (e) { p.kill('SIGKILL'); this.proc = null; return this.setStatus('error', e.message); }
+    }
     p.stdout.on('data', d => split.push(d));
     p.stderr.on('data', d => { err += d; if (err.length > 8000) err = err.slice(-4000); });
     p.on('error', e => this.setStatus('error', e.message));
     p.on('close', () => {
+      this.unwatch?.(); this.unwatch = null;
       if (this.proc !== p) return;
       this.proc = null;
       if (this.stopped) return;
-      this.setStatus('error', this.stalled ? `No video from the device for ${STALL_MS / 1000} s; reconnecting.` : explainError(err || 'stream ended'));
+      this.setStatus('error', this.srcError || (this.stalled ? `No video from the device for ${STALL_MS / 1000} s; reconnecting.` : explainError(err || 'stream ended')));
       this.scheduleRestart();
     });
   }
   // A device can keep the connection open and stop sending video (or ffmpeg can hang): ffmpeg's own timeout
   // does not always fire, so a pipeline without a frame for STALL_MS is killed and restarts with backoff.
+  // Not while a window source reports why it has no picture (minimized, closed): ffmpeg is only waiting for it.
   checkStall() {
-    if (!this.proc || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
+    if (!this.proc || this.srcError || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
     this.stalled = true; this.proc.kill('SIGKILL');
   }
   // Failed snapshots wait with the same backoff as ffmpeg restarts: polling a wrong password several times a
@@ -298,6 +312,7 @@ class Pipeline extends EventEmitter {
   }
   stop() {
     this.stopped = true;
+    this.unwatch?.(); this.unwatch = null;
     clearTimeout(this.restartTimer); clearTimeout(this.snapTimer); clearTimeout(this.idleTimer);
     if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGKILL'); }
     if (pipelines.get(this.key) === this) pipelines.delete(this.key);

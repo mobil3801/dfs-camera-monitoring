@@ -134,13 +134,16 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   local tunnel) is scrambled by the DVR's encryption chip, so window capture is the way in. No playback.
 - **Window capture** (`sourceType: 'window'`, Windows only): for a recorder that only its maker's app can reach,
   the camera captures the maker's PC viewer window on this PC (cloud recorders above build this source for
-  their channels; a camera can also use it directly with a window title and crop). Each camera captures the
-  viewer's window by its exact title (ffmpeg `gdigrab`, client area, no mouse) and keeps one channel's tile:
-  `camera.crop` = `{x, y, w, h}` in percent of the window (a 4×4 grid tile is 25 × 25). The window must stay open,
-  not minimized (the camera then shows "Window not found or minimized") and not covered, and the server must
-  run in the logged-in desktop session (not as a service).
-  Quality is the viewer's tile size (maximize the viewer for bigger tiles); each capture grabs only as often as its
-  profile needs (AI 1 fps, grid 6 fps). Live view, snapshots and the AI all use the capture.
+  their channels; a camera can also use it directly with a window title and crop). `server/wincap.js` runs one
+  capture helper per window title (`scripts/window-capture.ps1`: Win32 `PrintWindow` with `PW_RENDERFULLCONTENT`,
+  client area, JPEG frames on stdout) and every camera of that window shares it, so a 16-channel viewer is captured
+  once, at the highest rate any of its cameras' profiles needs (AI 1 fps, grid 6, HD 12; at most 15). Each camera's
+  ffmpeg gets the whole-window JPEGs on stdin and keeps one channel's tile: `camera.crop` = `{x, y, w, h}` in
+  percent of the window (a 4×4 grid tile is 25 × 25). Other windows may cover the viewer; it must stay open and not
+  minimized (the camera then shows "Window not found" or "The window is minimized"), and the server must run in
+  the logged-in desktop session (not as a service).
+  Quality is the viewer's tile size (maximize the viewer for bigger tiles). Live view, snapshots and the AI all use
+  the capture.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
@@ -453,6 +456,7 @@ server/
   openrouter.js     OpenRouter client, model list, usage tracking
   motion.js         JPEG decode/encode, motion gate, snapshot downscaling, near-black share (jpeg-js)
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
+  wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional PIN or password login, wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
@@ -470,6 +474,7 @@ scripts/
   run-tunnel.ps1    Cloudflare tunnel loop (named if data/tunnel.json is set, else quick); records the address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
+  window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing

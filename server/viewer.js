@@ -141,7 +141,7 @@ async function doConnect(rec, { launch, force }) {
     }
     if (w.minimized) await ps({ action: 'show', hwnd: w.hwnd });
     useWindow(rec, w.title);
-    return setStatus(rec, 'connected', `${v.label} is logged in. Keep its window open and not minimized (another window on top of it is fine only if it does not cover it).`, w.title);
+    return setStatus(rec, 'connected', `${v.label} is logged in. Keep its window open and not minimized; other windows may cover it.`, w.title);
   } catch (e) { return setStatus(rec, 'error', e.message); }
 }
 
