@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
+import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, siteSettings, siteUsage, initSite } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, RECORDING_ALLOWED, CLIP_DAYS_LOCK } from './config.js';
 import { clipDays } from './clips.js';
@@ -35,6 +35,10 @@ api.use(express.json({ limit: '2mb' }));
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const find = (list, id) => list.find(x => x.id === id);
+// The site a request is about: every call from the console carries the selected site as ?siteId= (public/js/core.js
+// api()). Each site is independent, so settings, rules, watchlists, cases, search and AI calls act on that site only.
+const siteId = req => String(req.query.siteId || '');
+const needSite = (req, res) => find(db.sites, siteId(req)) || (bad(res, 'Pick a site first (the site button in the sidebar).'), null);
 const keepSecret = (incoming, old) => (incoming === undefined || incoming === '' || incoming === '********' ? old : incoming);
 // A masked URL coming back from the browser keeps the stored password.
 
@@ -47,16 +51,17 @@ const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password
 // relay: which profiles the browser can play through go2rtc (relay.js); others use JPEG frames.
 const pubCamera = c => ({ ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', snapUrl: c.snapUrl ? maskUrl(c.snapUrl) : '', live: cameraStatus(c.id),
   relay: relayStatus().ready ? ['sub', 'main'].filter(p => relayName(c, p)) : [] });
-function pubSettings() {
-  const s = structuredClone(db.settings);
+// One site's settings as the browser gets them, plus the server's own (security, the server's locks).
+function pubSettings(id) {
+  const s = structuredClone(siteSettings(id));
   const k = s.openrouter.apiKey || process.env.OPENROUTER_API_KEY || '';
+  s.openrouter.keyFromEnv = !s.openrouter.apiKey && !!process.env.OPENROUTER_API_KEY;
   s.openrouter.apiKey = k ? '********' + k.slice(-4) : '';
-  s.openrouter.keyFromEnv = !db.settings.openrouter.apiKey && !!process.env.OPENROUTER_API_KEY;
   for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
   s.security = { hasPassword: authEnabled(), fromEnv: !!process.env.APP_PASSWORD };
   s.recording.locked = !RECORDING_ALLOWED;
-  s.clips.retentionDays = clipDays(); s.clips.retentionLocked = !!CLIP_DAYS_LOCK;
+  s.clips.retentionDays = clipDays(id); s.clips.retentionLocked = !!CLIP_DAYS_LOCK;
   return s;
 }
 
@@ -86,34 +91,47 @@ api.get('/setup/install.ps1', (req, res) => {
 api.use(requireAuth);
 api.get('/events', sseHandler);
 
-api.get('/bootstrap', (req, res) => res.json({
-  sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
-  rules: db.rules, ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(), ai: aiStatus(), aiProviders: PROVIDERS,
-  counts: { openAlerts: db.alerts.filter(a => a.status === 'open').length }, relay: relayStatus()
-}));
-api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), tracks: trackStatus(), usage: db.usage }));
+// siteId: the selected site (the first one when the browser's choice no longer exists); rules, settings, AI status
+// and counts are that site's.
+api.get('/bootstrap', (req, res) => {
+  const id = (find(db.sites, siteId(req)) || db.sites[0])?.id || '';
+  res.json({
+    siteId: id, sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
+    rules: db.rules.filter(r => r.siteId === id), ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id), ai: aiStatus(id), aiProviders: PROVIDERS,
+    counts: { openAlerts: db.alerts.filter(a => a.siteId === id && a.status === 'open').length }, relay: relayStatus()
+  });
+});
+api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(siteId(req)), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), tracks: trackStatus(), usage: siteUsage(siteId(req)) }));
 
 // ---------- sites ----------
 api.post('/sites', (req, res) => {
   if (!req.body.name) return bad(res, 'Name is required');
   const s = { id: uid('s_'), ...pick(req.body, ['name', 'address']) };
-  db.sites.push(s); audit(`Site added: ${s.name}`); res.json(s);
+  db.sites.push(s); initSite(s); audit(`Site added: ${s.name}`); res.json(s);
 });
 api.put('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
   Object.assign(s, pick(req.body, ['name', 'address'])); saveDb(); res.json(s);
 });
-// Moves everything of one site (recorders, cameras, alerts, cases, AI observations, face sightings) into another site.
+// Moves one site into another: its recorders, cameras, alerts, cases, AI observations, people and their face
+// sightings, and its alert rules, each limited to the moved cameras (a rule for "every camera" gets the moved
+// cameras ticked), so they keep watching what they watched and never the other site's cameras. The other site's own
+// rules, settings and watchlist plates apply to the moved cameras too from then on. The emptied site keeps its
+// settings and plates, and its rules when it had no camera to limit them to.
 api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to) return bad(res, 'Not found', 404);
   if (from.id === to.id) return bad(res, 'Pick a different site');
   let n = 0;
-  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
+  if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { if (!r.cameraIds?.length) r.cameraIds = [...camIds]; r.siteId = to.id; n++; }
+  unlinkCameras(camIds, false); // the old site's agents and face recognition forget them; the moved rules keep them
+  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  reconcile();
   audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveFaces(); res.json({ ok: true, moved: n });
 });
-// Deletes the site with everything of it: its recorders and cameras, and (purge.js) its alerts, cases, AI
-// observations, face sightings and recordings, files included. ?everything=1 confirms it for a site that still
+// Deletes the site with everything of it: its recorders and cameras, and (purge.js) its settings, rules, watchlist
+// plates, alerts, cases, AI observations, people and face sightings, and recordings, files included. ?everything=1 confirms it for a site that still
 // has recorders or cameras.
 api.delete('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
@@ -155,7 +173,7 @@ api.post('/recorders', (req, res) => {
   const r = normRecorder(req.body);
   if (!r.name || !r.host || !BRANDS[r.brand]) return bad(res, 'Name, brand and host are required');
   if (cloudIdProblem(r.host, r.brand)) return bad(res, cloudIdProblem(r.host, r.brand));
-  r.siteId = r.siteId || db.sites[0]?.id; if (!find(db.sites, r.siteId)) return bad(res, 'Add a site first (Settings > Sites)');
+  r.siteId = r.siteId || siteId(req) || db.sites[0]?.id; if (!find(db.sites, r.siteId)) return bad(res, 'Add a site first (Settings > Sites)');
   r.id = uid('d_'); r.createdAt = Date.now();
   db.recorders.push(r); audit(`Recorder added: ${r.name} (${BRANDS[r.brand].label}, ${r.host})`); res.json(pubRecorder(r));
 });
@@ -358,7 +376,7 @@ api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Nu
 const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'crop', 'transport', 'enabled', 'recordHere', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
-    ai: { enabled: false, intervalSec: db.settings.analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
+    ai: { enabled: false, intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
 }
 function applyCamera(cam, body) {
   const old = { url: cam.url, subUrl: cam.subUrl, snapUrl: cam.snapUrl };
@@ -375,7 +393,7 @@ const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam
 const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.map(pubCamera)));
 api.post('/cameras', (req, res) => {
-  const cam = applyCamera(newCamera({ siteId: db.sites[0]?.id }), req.body);
+  const cam = applyCamera(newCamera({ siteId: req.body.siteId || siteId(req) || db.sites[0]?.id }), req.body);
   if (!find(db.sites, cam.siteId)) return bad(res, 'Add a site first (Settings > Sites)');
   if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
   try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
@@ -387,6 +405,7 @@ api.put('/cameras/:id', (req, res) => {
   const next = applyCamera(structuredClone(cam), req.body);
   if (aiSourceProblem(next)) return bad(res, aiSourceProblem(next));
   const before = CAM_SOURCE(cam);
+  if (next.siteId !== cam.siteId) { if (!find(db.sites, next.siteId)) return bad(res, 'Not found', 404); unlinkCameras([cam.id]); } // its old site's rules, agents and faces forget it
   Object.assign(cam, next); saveDb();
   if (before !== CAM_SOURCE(cam)) restartCamera(cam.id);
   reconcile(); res.json(pubCamera(cam));
@@ -398,14 +417,21 @@ api.put('/cameras', (req, res) => { // bulk AI toggle etc.
   }
   saveDb(); reconcile(); res.json(db.cameras.map(pubCamera));
 });
-// Removes cameras: their pipelines stop, and rules, zones, AI agents and face recognition forget them.
-// The caller saves.
+// Rules and their zones (unless rules is false), AI agents and face recognition (of every site) forget these
+// cameras. The caller saves.
+function unlinkCameras(camIds, rules = true) {
+  const ids = new Set(camIds), keep = id => !ids.has(id);
+  if (rules) db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; });
+  for (const s of Object.values(db.siteSettings)) {
+    s.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(keep); });
+    s.faces.cameraIds = (s.faces.cameraIds || []).filter(keep);
+  }
+}
+// Removes cameras: their pipelines stop, and everything that named them forgets them. The caller saves.
 function dropCameras(cams) {
-  const ids = new Set(cams.map(c => c.id)), keep = id => !ids.has(id);
-  cams.forEach(c => restartCamera(c.id)); db.cameras = db.cameras.filter(c => keep(c.id));
-  db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; });
-  db.settings.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(keep); });
-  db.settings.faces.cameraIds = (db.settings.faces.cameraIds || []).filter(keep);
+  const ids = new Set(cams.map(c => c.id));
+  cams.forEach(c => restartCamera(c.id)); db.cameras = db.cameras.filter(c => !ids.has(c.id));
+  unlinkCameras(ids);
   reconcile();
 }
 api.delete('/cameras/:id', (req, res) => {
@@ -443,10 +469,11 @@ api.post('/cameras/:id/analyze', async (req, res) => {
 const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule', 'zones'];
 function applyRule(r, b) {
   Object.assign(r, pick(b, RULE_FIELDS));
-  r.zones = cleanZones(r.zones, id => find(db.cameras, id));
+  const own = id => find(db.cameras, id)?.siteId === r.siteId; // a rule watches cameras of its own site only
+  r.zones = cleanZones(r.zones, id => own(id) && find(db.cameras, id));
   if (!SEVERITIES.includes(r.severity)) r.severity = 'warning';
   r.cooldownSec = Math.max(0, Number(r.cooldownSec) || 0); r.minConfidence = Math.min(1, Math.max(0, Number(r.minConfidence) || 0.6));
-  r.cameraIds = (r.cameraIds || []).filter(id => find(db.cameras, id));
+  r.cameraIds = (r.cameraIds || []).filter(own);
   return r;
 }
 // Read what the rule's text asks for (analyzer.js readRuleText) in the background, so saving never waits on the
@@ -456,16 +483,17 @@ function applyRule(r, b) {
 function readRule(r) {
   const text = r.prompt;
   r.actions = { text, pending: true };
-  readRuleText(text).catch(e => ({ text, error: e.message })).then(actions => {
+  readRuleText(text, r.siteId).catch(e => ({ text, error: e.message })).then(actions => {
     const cur = find(db.rules, r.id); if (!cur || cur.prompt !== text) return;
     cur.actions = actions; saveDb(); broadcast('rule', cur);
   });
 }
 // Shortly after the start: enabled rules whose reading an older version made are read again, once.
-setTimeout(() => { if (hasKey()) db.rules.filter(r => r.enabled && staleReading(r)).forEach(readRule); }, 8000).unref();
-api.get('/rules', (req, res) => res.json(db.rules));
+setTimeout(() => db.rules.filter(r => r.enabled && staleReading(r) && hasKey(r.siteId)).forEach(readRule), 8000).unref();
+api.get('/rules', (req, res) => res.json(db.rules.filter(r => r.siteId === siteId(req))));
 api.post('/rules', (req, res) => {
-  const r = applyRule({ id: uid('r_'), group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
+  const site = needSite(req, res); if (!site) return;
+  const r = applyRule({ id: uid('r_'), siteId: site.id, group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
   if (!r.name || !r.prompt) return bad(res, 'Name and what to watch for are required');
   db.rules.push(r); readRule(r); audit(`Rule added: ${r.name}`); res.json(r);
 });
@@ -481,8 +509,8 @@ api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !=
 
 // ---------- alerts ----------
 api.get('/alerts', (req, res) => {
-  const { siteId, status, severity, ruleId, camId, limit = 200, since } = req.query;
-  const list = db.alerts.filter(a => (!siteId || a.siteId === siteId) && (!status || status === 'all' || a.status === status)
+  const { siteId: site, status, severity, ruleId, camId, limit = 200, since } = req.query;
+  const list = db.alerts.filter(a => (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
     && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
     && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
   res.json({ total: list.length, items: list.slice(0, Number(limit)) });
@@ -503,7 +531,7 @@ api.post('/alerts/:id/comments', (req, res) => {
   a.comments.push({ t: Date.now(), text }); a.log.push({ t: Date.now(), msg: 'Comment added' }); saveDb(); res.json(a);
 });
 api.post('/alerts/resolve-all', (req, res) => {
-  let n = 0; for (const a of db.alerts) if (a.status === 'open' && (!req.body.siteId || a.siteId === req.body.siteId)) { a.status = 'resolved'; a.log.push({ t: Date.now(), msg: 'Bulk resolved' }); n++; }
+  let n = 0; for (const a of db.alerts) if (a.status === 'open' && a.siteId === siteId(req)) { a.status = 'resolved'; a.log.push({ t: Date.now(), msg: 'Bulk resolved' }); n++; }
   audit(`Resolved ${n} alerts`); res.json({ resolved: n });
 });
 api.delete('/alerts/:id', (req, res) => { db.alerts = db.alerts.filter(a => a.id !== req.params.id); saveDb(); res.json({ ok: true }); });
@@ -514,10 +542,10 @@ api.post('/alerts/:id/report', async (req, res) => {
   const existing = db.cases.find(c => c.alertId === a.id); if (existing) return res.json(existing);
   const cam = find(db.cameras, a.camId), site = find(db.sites, a.siteId);
   let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${new Date(a.time).toLocaleString()}.\n${a.summary}`;
-  if (hasKey()) {
+  if (hasKey(a.siteId)) {
     try {
       const img = a.frame && fs.existsSync(path.join(FRAMES_DIR, a.frame)) ? [fs.readFileSync(path.join(FRAMES_DIR, a.frame))] : [];
-      const r = await chat({ messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${new Date(a.time).toLocaleString()}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, model: db.settings.openrouter.chatModel || undefined, maxTokens: 700, temperature: 0.2 });
+      const r = await chat({ siteId: a.siteId, messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${new Date(a.time).toLocaleString()}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, model: siteSettings(a.siteId).openrouter.chatModel || undefined, maxTokens: 700, temperature: 0.2 });
       notes = r.text.trim() || notes;
     } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
   }
@@ -528,8 +556,8 @@ api.post('/alerts/:id/report', async (req, res) => {
 // ---------- observations, playback, search ----------
 const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags, rules: o.rules || [] });
 api.get('/observations', (req, res) => {
-  const { camId, siteId, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
-  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!siteId || o.siteId === siteId) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
+  const { camId, siteId: site, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
+  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!site || o.siteId === site) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
   res.json(items);
 });
 api.get('/playback', (req, res) => {
@@ -546,20 +574,20 @@ const STOP = new Set('a an the in on at of with and or for to is are was were wh
 const SYN = { grey: 'gray', man: 'person', woman: 'person', guy: 'person', customer: 'person', suv: 'car', sedan: 'car', vehicle: 'car', hoodie: 'hoodie', coat: 'jacket', hat: 'cap', bag: 'backpack' };
 const toks = s => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !STOP.has(w)).map(w => SYN[w] || w.replace(/s$/, ''));
 api.post('/search', async (req, res) => {
-  const { q = '', siteId, camId, from = 0, to = Date.now() + 1, ai = false } = req.body;
+  const { q = '', camId, from = 0, to = Date.now() + 1, ai = false } = req.body, site = siteId(req);
   const want = [...new Set(toks(q))];
-  const pool = observations.items.filter(o => (!siteId || o.siteId === siteId) && (!camId || camId === 'all' || o.camId === camId) && o.t >= +from && o.t <= +to);
+  const pool = observations.items.filter(o => o.siteId === site && (!camId || camId === 'all' || o.camId === camId) && o.t >= +from && o.t <= +to);
   let scored = pool.map(o => {
     const hay = new Set(toks(`${o.description} ${o.tags.join(' ')} ${o.objects.map(x => x.label + ' ' + x.attributes).join(' ')}`));
     const hit = want.filter(w => hay.has(w)).length;
     return { o, score: want.length ? hit / want.length : 0 };
   }).filter(x => x.score >= 0.5).sort((a, b) => b.score - a.score || b.o.t - a.o.t).slice(0, 60);
   let aiUsed = false, aiError = '';
-  if (ai && hasKey() && q.trim()) {
+  if (ai && hasKey(site) && q.trim()) {
     const cands = (scored.length ? scored.map(x => x.o) : pool.slice(0, 80)).slice(0, 80);
     if (cands.length) {
       try {
-        const r = await chat({ json: true, model: db.settings.openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
+        const r = await chat({ siteId: site, json: true, model: siteSettings(site).openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
           messages: [{ role: 'user', content: `A security operator searches recorded camera frames for: "${q}".\nHere are frame descriptions (id: text). Return JSON {"matches":[{"id":"...","score":0-1}]} listing only frames that truly match, best first.\n` + cands.map(o => `${o.id}: ${o.description} [${o.tags.join(', ')}] ${o.objects.map(x => x.label + ' ' + x.attributes).join('; ')}`).join('\n') }] });
         const m = parseJson(r.text).matches || [];
         const ranked = m.map(x => ({ o: cands.find(c => c.id === x.id), score: Number(x.score) || 0.5 })).filter(x => x.o);
@@ -573,19 +601,19 @@ api.post('/search', async (req, res) => {
 
 // ---------- Ask AI (assistant) ----------
 api.post('/ask', async (req, res) => {
-  const { question = '', camId, siteId, history = [] } = req.body;
+  const { question = '', camId, history = [] } = req.body, site = siteId(req);
   if (!question.trim()) return bad(res, 'Ask a question');
-  const cam = camId && find(db.cameras, camId);
+  const cam = camId && db.cameras.find(c => c.id === camId && c.siteId === site);
   const since = Date.now() - 6 * 3600e3;
-  const scope = observations.items.filter(o => o.t >= since && (cam ? o.camId === cam.id : !siteId || o.siteId === siteId)).slice(0, 60);
+  const scope = observations.items.filter(o => o.t >= since && (cam ? o.camId === cam.id : o.siteId === site)).slice(0, 60);
   const camName = id => find(db.cameras, id)?.name || id;
-  const alerts = db.alerts.filter(a => (cam ? a.camId === cam.id : !siteId || a.siteId === siteId)).slice(0, 15);
-  const ctx = `Current time: ${new Date().toLocaleString()}.\nCameras: ${db.cameras.filter(c => !siteId || c.siteId === siteId).map(c => `${c.name} (${c.area}${c.ai?.enabled ? ', AI on' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${new Date(o.t).toLocaleTimeString()} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${new Date(a.time).toLocaleString()} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
+  const alerts = db.alerts.filter(a => (cam ? a.camId === cam.id : a.siteId === site)).slice(0, 15);
+  const ctx = `Current time: ${new Date().toLocaleString()}.\nCameras: ${db.cameras.filter(c => c.siteId === site).map(c => `${c.name} (${c.area}${c.ai?.enabled ? ', AI on' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${new Date(o.t).toLocaleTimeString()} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${new Date(a.time).toLocaleString()} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
   let images = [];
   if (cam) { try { images = [await latestFrame(cam, { width: 1024 })]; } catch (e) { return bad(res, `Could not get a frame from ${cam.name}: ${e.message}`, 502); } }
   try {
     const r = await chat({
-      model: cam ? undefined : (db.settings.openrouter.chatModel || undefined), maxTokens: 700, temperature: 0.2, images,
+      siteId: site, model: cam ? undefined : (siteSettings(site).openrouter.chatModel || undefined), maxTokens: 700, temperature: 0.2, images,
       messages: [
         { role: 'system', content: `You are the assistant of a video surveillance console. Answer the operator briefly and concretely using the context${cam ? ' and the attached live frame from camera "' + cam.name + '"' : ''}. If the context does not contain the answer, say so.\n\n${ctx}` },
         ...history.slice(-8).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content).slice(0, 2000) })),
@@ -597,47 +625,50 @@ api.post('/ask', async (req, res) => {
 });
 
 // ---------- faces (faces.js) ----------
+// The people of the selected site; a person of another site is not found.
+const sitePerson = req => { const p = findPerson(req.params.id); return p?.siteId === siteId(req) ? p : null; };
 api.get('/faces', (req, res) => {
-  const { filter = 'all', q = '' } = req.query, s = String(q).trim().toLowerCase();
-  const list = faceDb.people.filter(p => (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
+  const { filter = 'all', q = '' } = req.query, s = String(q).trim().toLowerCase(), site = siteId(req);
+  const list = faceDb.people.filter(p => p.siteId === site && (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
     && (!s || [displayName(p), p.list, p.note].some(x => String(x || '').toLowerCase().includes(s))))
     .sort((a, b) => (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt));
-  res.json({ status: facesStatus(), total: list.length, items: list.slice(0, Number(req.query.limit) || 300).map(p => personView(p)) });
+  res.json({ status: facesStatus(site), total: list.length, items: list.slice(0, Number(req.query.limit) || 300).map(p => personView(p)) });
 });
-api.get('/faces/:id', (req, res) => { const p = findPerson(req.params.id); p ? res.json(personView(p, true)) : bad(res, 'Not found', 404); });
+api.get('/faces/:id', (req, res) => { const p = sitePerson(req); p ? res.json(personView(p, true)) : bad(res, 'Not found', 404); });
 api.put('/faces/:id', (req, res) => {
-  const p = findPerson(req.params.id); if (!p) return bad(res, 'Not found', 404);
+  const p = sitePerson(req); if (!p) return bad(res, 'Not found', 404);
   const was = p.watch; updatePerson(p, req.body);
   if (was !== p.watch) audit(`${displayName(p)} ${p.watch ? 'added to' : 'removed from'} the face watchlist`);
   res.json(personView(p, true));
 });
 api.delete('/faces/:id', (req, res) => {
-  const p = findPerson(req.params.id); if (!p) return bad(res, 'Not found', 404);
+  const p = sitePerson(req); if (!p) return bad(res, 'Not found', 404);
   removePerson(p); audit(`Face deleted: ${displayName(p)}`); res.json({ ok: true });
 });
 api.delete('/faces/:id/sightings/:t', (req, res) => {
-  const p = findPerson(req.params.id); if (!p) return bad(res, 'Not found', 404);
+  const p = sitePerson(req); if (!p) return bad(res, 'Not found', 404);
   removeSighting(p, Number(req.params.t)) ? res.json(personView(p, true)) : bad(res, 'Not found', 404);
 });
 api.post('/faces/:id/merge', (req, res) => {
-  const src = findPerson(req.params.id), dst = findPerson(req.body.into);
-  if (!src || !dst || src === dst) return bad(res, 'Pick another person to merge with');
+  const src = sitePerson(req), dst = findPerson(req.body.into);
+  if (!src || !dst || src === dst || dst.siteId !== src.siteId) return bad(res, 'Pick another person to merge with');
   const label = displayName(src); mergePeople(src, dst); audit(`Face ${label} merged into ${displayName(dst)}`); res.json(personView(dst, true));
 });
 // Body: { image: JPEG as base64 or data URL, name, list, note, severity } adds a watchlist person, or
 // { image, personId } adds another reference photo to someone.
 api.post('/faces/enroll', async (req, res) => {
-  const b = req.body || {}, person = b.personId ? findPerson(b.personId) : null;
-  if (b.personId && !person) return bad(res, 'Not found', 404);
+  const b = req.body || {}, person = b.personId ? findPerson(b.personId) : null, site = needSite(req, res); if (!site) return;
+  if (b.personId && person?.siteId !== site.id) return bad(res, 'Not found', 404);
   const jpeg = Buffer.from(String(b.image || '').replace(/^data:image\/\w+;base64,/, ''), 'base64');
   if (jpeg.length < 100 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return bad(res, 'Upload a photo (JPEG, PNG or WebP).');
-  try { res.json(personView(await enroll(jpeg, b, person), true)); } catch (e) { bad(res, e.message, 422); }
+  try { res.json(personView(await enroll(jpeg, b, person, site.id), true)); } catch (e) { bad(res, e.message, 422); }
 });
 
 // ---------- cases & plates ----------
-api.get('/cases', (req, res) => res.json(db.cases));
+api.get('/cases', (req, res) => res.json(db.cases.filter(c => c.siteId === siteId(req))));
 api.post('/cases', (req, res) => {
-  const c = { id: uid('k_'), status: 'open', created: Date.now(), type: 'report', ...pick(req.body, ['type', 'title', 'notes', 'siteId', 'alertId']) };
+  const site = needSite(req, res); if (!site) return;
+  const c = { id: uid('k_'), status: 'open', created: Date.now(), type: 'report', ...pick(req.body, ['type', 'title', 'notes', 'alertId']), siteId: site.id };
   if (!c.title) return bad(res, 'Title is required');
   db.cases.unshift(c); audit(`Case created: ${c.title}`); res.json(c);
 });
@@ -646,10 +677,11 @@ api.put('/cases/:id', (req, res) => {
   Object.assign(c, pick(req.body, ['title', 'notes', 'status', 'type'])); saveDb(); res.json(c);
 });
 api.delete('/cases/:id', (req, res) => { db.cases = db.cases.filter(c => c.id !== req.params.id); saveDb(); res.json({ ok: true }); });
-api.get('/plates', (req, res) => res.json(db.plates));
+api.get('/plates', (req, res) => res.json(db.plates.filter(p => p.siteId === siteId(req))));
 api.post('/plates', (req, res) => {
+  const site = needSite(req, res); if (!site) return;
   const plate = String(req.body.plate || '').toUpperCase().trim(); if (!plate) return bad(res, 'Plate is required');
-  const p = { id: uid('p_'), plate, note: String(req.body.note || ''), t: Date.now() };
+  const p = { id: uid('p_'), siteId: site.id, plate, note: String(req.body.note || ''), t: Date.now() };
   db.plates.unshift(p); audit(`Plate added to watchlist: ${plate}`); res.json(p);
 });
 api.delete('/plates/:id', (req, res) => { db.plates = db.plates.filter(p => p.id !== req.params.id); saveDb(); res.json({ ok: true }); });
@@ -657,10 +689,10 @@ api.delete('/plates/:id', (req, res) => { db.plates = db.plates.filter(p => p.id
 // ---------- vehicles (plates the AI read) ----------
 // Every plate read on a vehicle is kept on its observation (objects[].plate, analyzer.js), so the plates seen are
 // the observations' plates: kept as long as the observations (AI retention), never a second store.
-function plateSightings({ siteId, camId, from = 0, to = Date.now() + 1 }) {
+function plateSightings({ siteId: site, camId, from = 0, to = Date.now() + 1 }) {
   const out = [];
   for (const o of observations.items) {
-    if ((siteId && o.siteId !== siteId) || (camId && camId !== 'all' && o.camId !== camId) || o.t < +from || o.t > +to) continue;
+    if (o.siteId !== site || (camId && camId !== 'all' && o.camId !== camId) || o.t < +from || o.t > +to) continue;
     for (const x of o.objects) if (x.plate) out.push({ id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box });
   }
   return out; // newest first, as observations are
@@ -673,20 +705,20 @@ api.get('/vehicles', (req, res) => {
     if (v) { v.count++; v.firstSeen = s.t; v.cams.add(s.camId); continue; }
     by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, cams: new Set([s.camId]) });
   }
-  const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate) || null }));
+  const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
   res.json({ total: items.length, items: items.slice(0, Math.min(+req.query.limit || 500, 2000)) });
 });
 api.get('/vehicles/:plate', (req, res) => {
   const items = plateSightings(req.query).filter(s => s.plate === req.params.plate);
-  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate) || null, total: items.length, items: items.slice(0, 300) });
+  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate, siteId(req)) || null, total: items.length, items: items.slice(0, 300) });
 });
 
 // ---------- analytics ----------
 api.get('/analytics', (req, res) => {
-  const days = Math.min(90, Number(req.query.days) || 7), siteId = req.query.siteId;
+  const days = Math.min(90, Number(req.query.days) || 7), site = siteId(req);
   const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - days + 1);
-  const obs = observations.items.filter(o => o.t >= +since && (!siteId || o.siteId === siteId));
-  const alerts = db.alerts.filter(a => a.time >= +since && (!siteId || a.siteId === siteId));
+  const obs = observations.items.filter(o => o.t >= +since && o.siteId === site);
+  const alerts = db.alerts.filter(a => a.time >= +since && a.siteId === site);
   const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const dayList = Array.from({ length: days }, (_, i) => dayKey(+since + i * 864e5 + 3600e3));
   const daily = Object.fromEntries(dayList.map(d => [d, { people: 0, vehicles: 0, frames: 0, alerts: 0, peak: 0 }]));
@@ -707,10 +739,12 @@ api.get('/analytics', (req, res) => {
     byRule[a.title] = (byRule[a.title] || 0) + 1;
     (perCam[a.camId] || (perCam[a.camId] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 })).alerts++;
   }
-  res.json({ days: dayList, daily, hourly, heat, perCam, byRule, totals: { frames: obs.length, alerts: alerts.length, suspicious: alerts.filter(a => a.verdict === 'suspicious').length }, usage: db.usage });
+  res.json({ days: dayList, daily, hourly, heat, perCam, byRule, totals: { frames: obs.length, alerts: alerts.length, suspicious: alerts.filter(a => a.verdict === 'suspicious').length }, usage: siteUsage(site) });
 });
 
 // ---------- settings ----------
+// Each site has its own settings (db.js siteSettings); GET and PUT act on the selected site. Only the login
+// (security) is the server's.
 // Copy the known keys of a settings section, typed like its defaults (a number that is 0 or not a number keeps the default).
 function mergeSection(target, defaults, input) {
   for (const [k, v] of Object.entries(input)) {
@@ -719,9 +753,18 @@ function mergeSection(target, defaults, input) {
     target[k] = typeof d === 'number' ? Number(v) || d : typeof d === 'boolean' ? !!v : Array.isArray(d) ? (Array.isArray(v) ? v.map(String) : d) : String(v);
   }
 }
-api.get('/settings', (req, res) => res.json(pubSettings()));
+api.get('/settings', (req, res) => res.json(pubSettings(siteId(req))));
 api.put('/settings', (req, res) => {
-  const b = req.body, s = db.settings;
+  const b = req.body, site = find(db.sites, siteId(req));
+  if (b.security && 'password' in b.security) {
+    if (process.env.APP_PASSWORD) return bad(res, 'Password is set by the APP_PASSWORD environment variable');
+    const pw = String(b.security.password || '');
+    const problem = pw && secretProblem(pw);
+    if (problem) return bad(res, problem);
+    setPassword(pw); audit(pw ? `Login ${/^\d+$/.test(pw) ? 'PIN' : 'password'} set` : 'Login password removed');
+  }
+  if (!site) return Object.keys(b).some(k => k !== 'security') ? bad(res, 'Pick a site first (the site button in the sidebar).') : res.json(pubSettings(''));
+  const s = siteSettings(site.id), ownCam = id => find(db.cameras, id)?.siteId === site.id;
   if (b.openrouter) {
     const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'referer']);
     if (typeof b.openrouter.apiKey === 'string' && !b.openrouter.apiKey.startsWith('********')) o.apiKey = b.openrouter.apiKey.trim();
@@ -735,30 +778,30 @@ api.put('/settings', (req, res) => {
     const t = s.providers[p];
     if (typeof v.apiKey === 'string' && !v.apiKey.startsWith('********')) t.apiKey = v.apiKey.trim();
     if (p === 'openai') { t.baseUrl = String(v.baseUrl || '').trim().replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl; t.label = String(v.label || '').trim().slice(0, 40); }
-    resetModels();
+    resetModels(site.id);
   }
   if (b.analysis) mergeSection(s.analysis, DEFAULTS.analysis, b.analysis);
   // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
   if (b.agents) {
     if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;
     if (b.agents.maxAgents !== undefined) s.agents.maxAgents = Math.min(AGENT_SLOTS, Math.max(1, Math.round(Number(b.agents.maxAgents)) || AGENT_SLOTS));
-    replan();
+    replan(site.id);
   }
   if (Array.isArray(b.agents?.slots)) for (const a of b.agents.slots) {
     const slot = s.agents.slots.find(x => x.id === a?.id); if (!slot) continue;
     slot.name = String(a.name || '').trim().slice(0, 40) || slot.name;
     slot.enabled = !!a.enabled;
     slot.model = String(a.model || '').trim();
-    slot.cameraIds = (Array.isArray(a.cameraIds) ? a.cameraIds : []).map(String).filter(id => find(db.cameras, id));
+    slot.cameraIds = (Array.isArray(a.cameraIds) ? a.cameraIds : []).map(String).filter(ownCam);
     slot.calls = Math.min(10, Math.max(1, Math.round(Number(a.calls)) || 1));
   }
   if (b.faces) {
     const before = JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]);
     mergeSection(s.faces, DEFAULTS.faces, b.faces);
     if (!['main', 'sub'].includes(s.faces.stream)) s.faces.stream = 'main';
-    s.faces.cameraIds = s.faces.cameraIds.filter(id => find(db.cameras, id));
+    s.faces.cameraIds = s.faces.cameraIds.filter(ownCam);
     s.faces.matchThreshold = Math.min(0.9, Math.max(0.25, s.faces.matchThreshold));
-    if ('enabled' in b.faces) audit(`Face recognition ${s.faces.enabled ? 'on' : 'off'}`);
+    if ('enabled' in b.faces) audit(`${site.name}: face recognition ${s.faces.enabled ? 'on' : 'off'}`);
     s.faces.workers = Math.min(8, Math.max(0, Math.round(s.faces.workers) || 0));
     if (JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]) !== before) restartProfile('face');
     restartFaces();
@@ -769,52 +812,47 @@ api.put('/settings', (req, res) => {
     s.clips.preSeconds = Math.min(30, Math.max(0, Number(b.clips.preSeconds ?? s.clips.preSeconds) || 0)); // 0 = no pre-roll (mergeSection would turn 0 into the default)
     s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
     if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = DEFAULTS.clips.stream;
-    if ('enabled' in b.clips) audit(`Alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
+    if ('enabled' in b.clips) audit(`${site.name}: alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
   }
   if (b.recording) {
     mergeSection(s.recording, DEFAULTS.recording, b.recording);
     s.recording.retentionDays = Math.min(365, Math.max(1, s.recording.retentionDays));
     s.recording.minFreeGB = Math.min(10000, Math.max(1, s.recording.minFreeGB));
-    if ('enabled' in b.recording) audit(`Recording on this PC ${s.recording.enabled ? 'on' : 'off'}`);
+    if ('enabled' in b.recording) audit(`${site.name}: recording on this PC ${s.recording.enabled ? 'on' : 'off'}`);
   }
   if (b.notifications) {
     const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);
     if (typeof b.notifications.telegramToken === 'string' && b.notifications.telegramToken !== '********') n.telegramToken = b.notifications.telegramToken.trim();
     Object.assign(s.notifications, n);
   }
-  if (b.security && 'password' in b.security) {
-    if (process.env.APP_PASSWORD) return bad(res, 'Password is set by the APP_PASSWORD environment variable');
-    const pw = String(b.security.password || '');
-    const problem = pw && secretProblem(pw);
-    if (problem) return bad(res, problem);
-    setPassword(pw); audit(pw ? `Login ${/^\d+$/.test(pw) ? 'PIN' : 'password'} set` : 'Login password removed');
-  }
-  audit('Settings updated'); reconcile(); res.json(pubSettings());
+  audit(`${site.name}: settings updated`); reconcile(); res.json(pubSettings(site.id));
 });
 // Check a direct provider's key (and base URL) from the form before saving: lists its models.
 api.post('/ai/providers/:p/test', async (req, res) => {
   if (!PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
   const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl };
-  if (!providerConfig(req.params.p, over).apiKey && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
-  try { const list = await providerModels(req.params.p, over); res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length, sample: list.slice(0, 5).map(m => m.id) }); }
+  if (!providerConfig(siteId(req), req.params.p, over).apiKey && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
+  try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length, sample: list.slice(0, 5).map(m => m.id) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
 });
-api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
+api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(siteId(req), req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
 api.post('/openrouter/test', async (req, res) => {
-  const key = req.body.apiKey && !req.body.apiKey.startsWith('********') ? req.body.apiKey : undefined;
+  const key = req.body.apiKey && !req.body.apiKey.startsWith('********') ? req.body.apiKey : undefined, site = siteId(req);
   try {
     // A model of a direct provider (providers.js) needs no OpenRouter key: only the model's own reply is tested.
-    const direct = splitModel(req.body.model || db.settings.openrouter.model).provider !== 'openrouter';
-    const info = direct ? null : await testKey(key);
-    const r = await chat({ key, model: req.body.model || undefined, maxTokens: 20, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] });
+    const direct = splitModel(req.body.model || siteSettings(site).openrouter.model).provider !== 'openrouter';
+    const info = direct ? null : await testKey(site, key);
+    const r = await chat({ siteId: site, key, model: req.body.model || undefined, maxTokens: 20, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] });
     res.json({ ok: true, key: info && { label: info.label, usage: info.usage, limit: info.limit, freeTier: info.is_free_tier }, reply: r.text, model: r.model });
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
 api.post('/notifications/test', async (req, res) => {
   const { notifyAlert } = await import('./events.js');
-  const fake = { id: 'test', time: Date.now(), severity: 'critical', title: 'Test alert', summary: 'This is a test notification from DFS Camera Monitoring.' };
-  const saved = db.settings.notifications.minSeverity; db.settings.notifications.minSeverity = 'info';
-  try { await notifyAlert(fake, { name: 'Test camera' }, db.sites[0], null); } finally { db.settings.notifications.minSeverity = saved; }
+  const site = needSite(req, res); if (!site) return;
+  const n = siteSettings(site.id).notifications;
+  const fake = { id: 'test', siteId: site.id, time: Date.now(), severity: 'critical', title: 'Test alert', summary: 'This is a test notification from DFS Camera Monitoring.' };
+  const saved = n.minSeverity; n.minSeverity = 'info';
+  try { await notifyAlert(fake, { name: 'Test camera' }, site, null); } finally { n.minSeverity = saved; }
   broadcast('alert-test', fake); res.json({ ok: true });
 });
 api.get('/audit', (req, res) => res.json(db.audit.slice(0, 300)));

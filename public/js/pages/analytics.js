@@ -1,6 +1,6 @@
 // Analytics computed from AI observations: people/vehicle trends, busiest hours, alerts by type,
 // per-camera table and OpenRouter usage.
-import { esc, ic, S, api, camOf, areaChart, onAct } from '../core.js';
+import { esc, ic, S, api, camOf, siteOf, areaChart, onAct } from '../core.js';
 import { setTop } from '../app.js';
 
 let days = 7, metric = 'people';
@@ -30,7 +30,7 @@ export default {
       <section class="card"><div class="hd"><h3>Alerts by type</h3><span class="muted small">${a.totals.alerts} total · ${a.totals.suspicious} suspicious</span></div><div class="bars">${rules.map(([n, v]) => `<div><span>${esc(n)}</span><span class="b" style="width:${v / maxR * 100}%"></span><span class="mono">${v}</span></div>`).join('') || '<div class="empty">No alerts in this period.</div>'}</div></section>
     </div>
     <section class="card" style="margin-top:14px"><div class="hd"><h3>Cameras</h3></div><div class="tablewrap"><table><thead><tr><th>Camera</th><th>AI frames</th><th>Avg people</th><th>Peak people</th><th>Vehicles seen</th><th>Alerts</th></tr></thead><tbody>${Object.entries(a.perCam).map(([id, c]) => `<tr><td>${esc(camOf(id)?.name || 'Deleted camera')}</td><td class="mono">${c.frames}</td><td class="mono">${c.frames ? (c.people / c.frames).toFixed(1) : 0}</td><td class="mono">${c.peak}</td><td class="mono">${c.vehicles}</td><td class="mono">${c.alerts}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">No data yet.</td></tr>'}</tbody></table></div></section>
-    <section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter usage</h3><span class="muted small">all sites</span></div><div class="kpis" style="margin:0">
+    <section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="muted small">${esc(siteOf(S.site)?.name || '')}: calls made with this site's AI keys</span></div><div class="kpis" style="margin:0">
       <div class="kpi"><div><small>AI calls today</small><b>${today.calls}</b><span>${today.errors || 0} errors</span></div></div>
       <div class="kpi"><div><small>Cost today</small><b>$${(today.cost || 0).toFixed(3)}</b><span>${(today.tokens || 0).toLocaleString()} tokens</span></div></div>
       <div class="kpi"><div><small>All-time calls</small><b>${u.calls.toLocaleString()}</b><span>${u.errors} errors</span></div></div>

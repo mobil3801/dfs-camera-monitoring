@@ -1,6 +1,6 @@
 // Alerts: filterable list + detail with AI snapshot, boxes, video clip, verdict, report, comments and activity.
 import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
-import { setTop, drawBell, drawNav } from '../app.js';
+import { setTop, drawBell, drawNav, setSite } from '../app.js';
 
 const AF = { status: 'open', severity: 'all', ruleId: 'all', camId: 'all', sel: null };
 let list = [];
@@ -12,7 +12,8 @@ export default {
     setTop({ title: 'Alerts', actions: `<a class="btn" href="#rules">${ic('rules', 'sm')} Manage rules</a>` });
     const q = new URLSearchParams({ siteId: S.site, status: AF.status, severity: AF.severity, ruleId: AF.ruleId, camId: AF.camId, limit: 300 });
     const r = await api('/alerts?' + q); list = r.items;
-    if (id && !list.find(a => a.id === id)) { const all = await api('/alerts?limit=2000&status=all'); const a = all.items.find(x => x.id === id); if (a) { list.unshift(a); if (a.siteId !== S.site) { S.site = a.siteId; localStorage.setItem('dfs.site', S.site); } } }
+    // A link to an alert of another site (siteId= : every site) opens that site.
+    if (id && !list.find(a => a.id === id)) { const all = await api('/alerts?siteId=&limit=2000&status=all'); const a = all.items.find(x => x.id === id); if (a && a.siteId !== S.site) { setSite(a.siteId); return; } if (a) list.unshift(a); }
     if (!list.find(a => a.id === AF.sel)) AF.sel = list[0]?.id || null;
     view.innerHTML = `<div class="toolbar">
       <span class="pill accent" id="alcount">${r.total} alerts</span>

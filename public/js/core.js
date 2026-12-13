@@ -56,6 +56,7 @@ const P = {
 export const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
 
 // ---------- state ----------
+// site: the selected site. rules, settings, ai and counts are that site's (reload() fetches them again on a switch).
 export const S = { sites: [], cameras: [], recorders: [], rules: [], ruleGroups: [], brands: {}, settings: {}, ai: {}, counts: {}, site: localStorage.getItem('dfs.site') || '' };
 export const siteOf = id => S.sites.find(s => s.id === id);
 export const camOf = id => S.cameras.find(c => c.id === id);
@@ -66,11 +67,14 @@ export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.s
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
 
 // ---------- API ----------
+// Every call carries the selected site (?siteId=): each site is independent, and the server answers and acts for that
+// site only (settings, rules, watchlists, cases, search, AI). A path that names a siteId itself keeps its own.
+const withSite = path => /[?&]siteId=/.test(path) ? path : `${path}${path.includes('?') ? '&' : '?'}siteId=${encodeURIComponent(S.site)}`;
 export async function api(path, opts = {}) {
   const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: {} };
   if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
   // A network failure (server stopped or restarting) gives the browser's bare "Failed to fetch": say what it means.
-  const res = await fetch('/api' + path, o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
+  const res = await fetch('/api' + withSite(path), o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
   if (res.status === 401 && !path.startsWith('/login')) { window.dispatchEvent(new Event('dfs:login')); throw new Error('Login required'); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   // A 404 without the API's own error text means the server is older than this page (its code changed on disk).
@@ -81,7 +85,7 @@ export async function api(path, opts = {}) {
 export async function reload() {
   const b = await api('/bootstrap');
   Object.assign(S, b);
-  if (!siteOf(S.site)) S.site = S.sites[0]?.id || '';
+  S.site = b.siteId; // the server's pick when the stored site no longer exists
   localStorage.setItem('dfs.site', S.site);
   return S;
 }
@@ -183,9 +187,9 @@ export function alertItem(a, sel = false) {
     <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict === 'suspicious' ? ' · suspicious' : ''}${a.clip?.status === 'saved' ? ' · video' : ''}</small></span>
     <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
 }
-// Camera checkboxes for "which cameras" choices (none checked = every camera). hint(cam) adds a note after a name.
+// Camera checkboxes for "which cameras" choices among the selected site's cameras (none checked = every camera). hint(cam) adds a note after a name.
 export const camChecks = (name, selected = [], legend = 'Cameras (none checked = every camera)', hint = () => '') =>
-  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${shownCams().map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
+  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${camsOfSite().map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 // AI marks on camera pictures: only objects the AI tied to an alert rule that is on for that camera (the rule's

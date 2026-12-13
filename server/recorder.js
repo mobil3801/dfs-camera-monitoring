@@ -3,15 +3,16 @@
 // 'main' pipeline of stream.js, the same picture as Live View) goes to one ffmpeg process that encodes H.264 and
 // writes one MPEG-TS file per SEGMENT_S: <storage>/recordings/<camId>/<YYYYMMDD-HHMMSS>.ts, named by the local time
 // it starts. TS segments stay playable when the app or the PC stops suddenly. Playback's Recorder mode reads them
-// back (playbackSource, used by stream.js sourceFor). Old files go hourly after settings.recording.retentionDays,
-// and the oldest first whenever the disk has less than minFreeGB free. With RECORDING=off (config.js, a rented
+// back (playbackSource, used by stream.js sourceFor). The recording settings are each site's own (db.js
+// siteSettings): a camera is recorded when its site has recording on, its files go hourly after its site's
+// retentionDays, and the oldest first whenever the disk has less free than their site's minFreeGB. With RECORDING=off (config.js, a rented
 // server) nothing is recorded; files brought from a PC still play and age out.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
-import { db } from './db.js';
+import { db, siteSettings } from './db.js';
 import { RECORDINGS_DIR, RECORDING_ALLOWED } from './config.js'; // RECORDINGS_DIR is a live binding: follows a storage move
 import { BRANDS } from './brands.js';
 import { follow } from './stream.js';
@@ -63,8 +64,7 @@ function startWriter(cam) {
 }
 
 export function reconcileRecording() {
-  const r = db.settings.recording;
-  const want = new Set(r.enabled && RECORDING_ALLOWED ? db.cameras.filter(recordedHere).map(c => c.id) : []);
+  const want = new Set(RECORDING_ALLOWED ? db.cameras.filter(c => recordedHere(c) && siteSettings(c.siteId).recording.enabled).map(c => c.id) : []);
   for (const [id, w] of writers) if (!want.has(id)) { w.stop(); writers.delete(id); }
   for (const id of want) if (!writers.has(id)) writers.set(id, startWriter(db.cameras.find(c => c.id === id)));
 }
@@ -108,15 +108,17 @@ export function playbackSource(camId, startMs) {
 
 // ---------- retention ----------
 export function cleanupRecordings() {
-  const r = db.settings.recording, cutoff = Date.now() - r.retentionDays * 864e5;
+  // A folder's settings are those of its camera's site (a deleted camera's leftovers: the defaults).
+  const cfg = new Map(), of = s => cfg.get(s.cam), now = Date.now();
   let dirs; try { dirs = fs.readdirSync(RECORDINGS_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return; }
-  const all = dirs.flatMap(segments).sort((a, b) => a.start - b.start);
-  for (const s of all.filter(s => s.end < cutoff)) fs.rmSync(s.file, { force: true });
+  for (const id of dirs) cfg.set(id, siteSettings(db.cameras.find(c => c.id === id)?.siteId).recording);
+  const all = dirs.flatMap(id => segments(id).map(s => ({ ...s, cam: id }))).sort((a, b) => a.start - b.start);
+  const old = s => s.end < now - of(s).retentionDays * 864e5;
+  for (const s of all.filter(old)) fs.rmSync(s.file, { force: true });
   // Low disk: the oldest segments go until minFreeGB is free (never the last 10 minutes).
   const free = () => { try { const st = fs.statfsSync(RECORDINGS_DIR); return st.bavail * st.bsize; } catch { return Infinity; } };
-  for (const s of all.filter(s => s.end >= cutoff && s.end < Date.now() - 600e3)) {
-    if (free() >= r.minFreeGB * 1e9) break;
-    fs.rmSync(s.file, { force: true });
+  for (const s of all.filter(s => !old(s) && s.end < now - 600e3)) {
+    if (free() < of(s).minFreeGB * 1e9) fs.rmSync(s.file, { force: true });
   }
 }
 

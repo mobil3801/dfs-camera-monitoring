@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, local storage, security,
 // appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, siteOf, shownCams, copyText, modal, closeModal } from '../core.js';
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, siteOf, copyText, modal, closeModal } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
@@ -9,13 +9,18 @@ const SECTIONS = [
   ['install', 'Install on a store PC', 'One-click installer for a Windows PC on the DVR/NVR network, with remote access', 'download'],
   ['updates', 'Updates', 'Version of this PC and automatic updates from GitHub', 'refresh'],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
-  ['sites', 'Sites', 'Locations, their recorders and cameras', 'site'],
+  ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site'],
   ['storage', 'Local storage', 'Folder for alert images, videos, recordings, logs and the database', 'folder'],
   ['security', 'Security', 'Login password for this console', 'shield'],
   ['appearance', 'Appearance', 'Theme and display preferences', 'palette'],
   ['audit', 'Audit log', 'Changes made in this console', 'log']
 ];
-let models = null;
+// Each site has its own AI models, notifications, alert clips and recording settings (server: db.js siteSettings);
+// those pages edit the selected site's and say so with its name. The other sections are the server's.
+const siteName = () => esc(siteOf(S.site)?.name || 'No site');
+const sitePill = () => `<span class="pill accent" title="These settings belong to this site only">${ic('site', 'sm')} ${siteName()}</span>`;
+const siteNote = what => `<div class="note info" style="margin-bottom:12px">${what} of <b>${siteName()}</b>. Every site has its own: a change here leaves the other sites as they are. Switch sites with the site button in the sidebar.</div>`;
+let models = null, modelsSite = ''; // the model list of modelsSite (each site lists its own providers' models)
 
 export default {
   title: 'Settings',
@@ -23,7 +28,7 @@ export default {
     if (sec === 'devices') { location.hash = '#devices'; return; }
     const meta = SECTIONS.find(s => s[0] === sec);
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
-    if (!meta) { view.innerHTML = `<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
+    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip and recording settings under Local storage are those')}<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
     return ({ ai, install, updates, notifications, sites, storage, security, appearance, audit })[sec]($('#sec'));
   }
@@ -36,8 +41,8 @@ const camSummary = n => n ? `${n} camera${n === 1 ? '' : 's'}` : 'All cameras';
 const ASSUMED_MS = 6000; // time per AI call for an agent that has not run yet
 async function ai(el) {
   const o = S.settings.openrouter, pv = S.settings.providers, a = S.settings.analysis, ag = S.settings.agents, slots = ag.slots;
-  const siteName = id => S.sites.find(s => s.id === id)?.name || '';
-  el.innerHTML = `<form data-form="set-ai" class="stack">
+  if (modelsSite !== S.site) { models = null; modelsSite = S.site; }
+  el.innerHTML = `${siteNote('AI keys, models, agents and analysis settings')}<form data-form="set-ai" class="stack">
   <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter connection</h3><span class="sp"></span><a class="btn sm" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get an API key ↗</a></div>
     <p class="muted" style="margin:0">One OpenRouter key gives access to hundreds of models (Google Gemini, OpenAI GPT, Anthropic Claude, Qwen-VL, Llama, Mistral…). Camera analysis needs a model that accepts <b>images</b>.</p>
     <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${hint(o.keyFromEnv ? 'Affects: every OpenRouter model. Now read from the OPENROUTER_API_KEY environment variable; a key saved here takes priority.' : 'Affects: every OpenRouter model (all agents, search, reports, Ask AI that use one). Stored on this server only (database/db.json in the storage folder); the browser only sees the last 4 characters.')}</label></section>
@@ -73,7 +78,7 @@ async function ai(el) {
       <td><label class="ck manual-only"><span class="sw"><input type="checkbox" name="${g.id}_on" ${g.enabled ? 'checked' : ''}><span></span></span></label><span class="auto-only" id="agin-${g.id}"></span></td>
       <td><input name="${g.id}_name" value="${esc(g.name)}" maxlength="40" style="width:110px"></td>
       <td><div class="row" style="gap:6px;flex-wrap:nowrap"><select name="${g.id}_model" class="agmodel">${agentModelOptions(g.model)}</select><button type="button" class="btn sm" data-act="ag-copy" data-id="${g.id}" title="Copy this agent's model to other agents">Copy to…</button></div></td>
-      <td><span class="auto-only small" id="agcam-${g.id}"></span><details class="agcams manual-only"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${shownCams().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${S.sites.length > 1 ? ` <span class="muted">· ${esc(siteName(c.siteId))}</span>` : ''}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
+      <td><span class="auto-only small" id="agcam-${g.id}"></span><details class="agcams manual-only"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${camsOfSite().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
       <td><input type="number" name="${g.id}_calls" min="1" max="10" value="${g.calls}" style="width:64px"></td>
       <td class="small" id="agst-${g.id}"></td></tr>`).join('')}</tbody></table></div>
     <div class="muted small"><b>On</b> (manual): the agent takes frames; in automatic mode it shows whether the system uses the agent. <b>Model</b>: which AI it uses, from OpenRouter's full live list (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: automatic mode shows the cameras the system gave the agent (it also helps with others when they are busy); manual mode lets you tick them, and agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
@@ -157,7 +162,7 @@ function drawAuto(f) {
 
 // Capacity (frames a minute the agents can analyze) against what the AI cameras ask for, plus cost.
 function drawCapacity(f) {
-  const slots = S.settings.agents.slots, aiCams = S.cameras.filter(c => c.ai?.enabled), master = f.enabled.checked;
+  const slots = S.settings.agents.slots, aiCams = camsOfSite().filter(c => c.ai?.enabled), master = f.enabled.checked;
   if (isAuto(f)) drawAutoCapacity(f, aiCams); else drawManualCapacity(f, slots, aiCams);
   drawCost(f, aiCams, master);
 }
@@ -181,7 +186,7 @@ function drawManualCapacity(f, slots, aiCams) {
       ${lost.length ? `<div style="margin-top:6px"><b>Not covered by any agent, so never analyzed:</b> ${lost.map(c => esc(c.name)).join(', ')}. Tick them on an agent or set one agent to all cameras.</div>` : ''}</div>`;
 }
 function drawCost(f, aiCams, master) {
-  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. Worst case (constant motion) that is up to <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day; with the motion gate, quiet scenes cost one call per heartbeat. Agents change who answers, not how many calls are made. Check real spend in Analytics → OpenRouter usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
+  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. Worst case (constant motion) that is up to <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day; with the motion gate, quiet scenes cost one call per heartbeat. Agents change who answers, not how many calls are made. Check real spend in Analytics → AI usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
 }
 
 // Quick setups for the agent table. They only fill the form: Save applies them.
@@ -230,7 +235,7 @@ onAct('agc-apply', t => {
   closeModal(); agChanged(`Model set on ${ids.length} agent${ids.length === 1 ? '' : 's'}.`);
 });
 onAct('ag-split', () => {
-  const f = agForm(), on = agRows().filter(r => f[`${r.dataset.agent}_on`].checked), cams = S.cameras.filter(c => c.ai?.enabled);
+  const f = agForm(), on = agRows().filter(r => f[`${r.dataset.agent}_on`].checked), cams = camsOfSite().filter(c => c.ai?.enabled);
   if (!on.length) return toast('Turn on at least one agent first');
   if (!cams.length) return toast('No camera has AI turned on');
   on.forEach((r, i) => agSet(r, { cams: cams.filter((_, j) => j % on.length === i).map(c => c.id) }));
@@ -375,7 +380,7 @@ onAct('update-apply', async t => {
 // ---------- notifications ----------
 function notifications(el) {
   const n = S.settings.notifications;
-  el.innerHTML = `<form data-form="set-notif" class="stack"><section class="card stack">
+  el.innerHTML = `${siteNote('Notification settings')}<form data-form="set-notif" class="stack"><section class="card stack">
     <div class="row"><b style="flex:1;font-weight:550">Browser notifications <span class="muted small">(desktop pop-ups while this tab is in the background)</span></b><button type="button" class="btn sm" data-act="notif-perm">${permLabel()}</button><label class="sw"><input type="checkbox" name="browser" ${n.browser ? 'checked' : ''} aria-label="Browser notifications"><span></span></label></div>
     <label class="f">Send alerts at or above<select name="minSeverity">${['info', 'warning', 'critical'].map(s => `<option ${n.minSeverity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
     <label class="f">Webhook URL <small>JSON POST for every alert (Slack/Discord bridges, Home Assistant, n8n, Zapier…)</small><input name="webhookUrl" type="url" value="${esc(n.webhookUrl)}" placeholder="https://example.com/hooks/cameras"></label>
@@ -415,7 +420,7 @@ onForm('site', async (fd, f) => {
 });
 onAct('site-move', t => {
   const from = siteOf(t.dataset.id);
-  modal(`Move ${from.name}`, `<form data-form="site-move" data-id="${from.id}" class="stack"><p class="muted small">Its DVR/NVRs, cameras, alerts, cases and AI history go to the site you pick. The empty site stays until you delete it.</p><label class="f">Move into<select name="to">${S.sites.filter(s => s.id !== from.id).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><div class="row"><button class="btn primary">Move</button></div></form>`);
+  modal(`Move ${from.name}`, `<form data-form="site-move" data-id="${from.id}" class="stack"><p class="muted small">Its DVR/NVRs, cameras, alerts, cases, AI history, faces and alert rules go to the site you pick. The moved rules keep watching the moved cameras only; that site's own rules, settings and watchlist apply to them too from then on, so switch off a rule you then have twice. The emptied site keeps its settings and watchlist plates until you delete it.</p><label class="f">Move into<select name="to">${S.sites.filter(s => s.id !== from.id).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><div class="row"><button class="btn primary">Move</button></div></form>`);
 });
 onForm('site-move', async (fd, f) => {
   const r = await siteCall(`/sites/${f.dataset.id}/move`, { body: { to: fd.get('to') } });
@@ -424,7 +429,7 @@ onForm('site-move', async (fd, f) => {
 // Deleting a site deletes everything of it (server: api.js, purge.js); "Move to…" first keeps it.
 onAct('site-del', async t => {
   const s = siteOf(t.dataset.id), cams = camsOfSite(s.id).length, recs = S.recorders.filter(r => r.siteId === s.id).length;
-  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, and all their alerts, clips, cases, AI history, faces seen there and recordings on this PC? This cannot be undone. To keep them, use "Move to…" first.`)) return;
+  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history, faces and recordings on this PC? This cannot be undone. To keep them, use "Move to…" first.`)) return;
   const r = await siteCall(`/sites/${s.id}?everything=1`, { method: 'DELETE' });
   await reload(); drawShell(); window.dispatchEvent(new Event('hashchange'));
   toast(`${s.name} deleted with ${r.removed.alerts} alerts, ${r.removed.observations} AI observations and ${r.removed.faces} face sightings`);
@@ -459,7 +464,7 @@ async function storage(el, st) {
 // Alert video clips (server/clips.js), saved in the videos subfolder.
 function clipsCard() {
   const c = S.settings.clips;
-  return `<form data-form="set-clips" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('playback', 'sm')} Alert video clips</h3></div>
+  return `<form data-form="set-clips" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('playback', 'sm')} Alert video clips</h3><span class="sp"></span>${sitePill()}</div>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}><span></span></span> Record a video clip of every alert</label>
     <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after the alert. It is saved as an MP4 on this PC's storage and plays on the alert's page and in Playback. Another alert on the same camera while it records joins that clip and extends it (up to 60 s). It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
     <div class="formgrid"><label class="f">Seconds before<input type="number" name="preSeconds" min="0" max="30" value="${c.preSeconds}"></label>
@@ -472,7 +477,7 @@ function clipsCard() {
 function recordingCard() {
   const r = S.settings.recording;
   if (r.locked) return `<section class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording</h3></div><div class="note info">This server saves alert video clips only. Around-the-clock recording is switched off here (RECORDING=off): Playback's Recorder mode plays from the DVR/NVR's own recording.</div></section>`;
-  return `<form data-form="set-recording" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording on this PC</h3></div>
+  return `<form data-form="set-recording" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording on this PC</h3><span class="sp"></span>${sitePill()}</div>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled ? 'checked' : ''}><span></span></span> Record cameras whose DVR/NVR cannot be played back here</label>
     <p class="muted" style="margin:0">Cameras of a cloud (UID) recorder, plain RTSP and other cameras without DVR/NVR playback are recorded around the clock from the same picture as Live View (H.264, one file a minute), so Playback's Recorder mode can play any time you have. Roughly 20–40 GB a day for 13 cameras of a viewer window; more for HD cameras. Hikvision and Dahua family recorders play back from their own disk instead.</p>
     <div class="formgrid"><label class="f">Keep recordings (days)<input type="number" name="retentionDays" min="1" max="365" value="${r.retentionDays}"></label>

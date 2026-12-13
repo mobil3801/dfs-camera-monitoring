@@ -49,7 +49,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `PORT` | `8080` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address (use `127.0.0.1` to keep it local) |
 | `DATA_DIR` | `./data` | The app folder (start lock, go2rtc, tunnel and update files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
-| `OPENROUTER_API_KEY` | | Used when no key is saved in Settings |
+| `OPENROUTER_API_KEY` | | Used by every site that has no key saved in its Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
 | `UPDATE_API_URL` | `https://api.github.com` | Where store PCs look for releases (a mirror or test server with GitHub's release routes) |
@@ -354,6 +354,43 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the server does not know (its code changed on disk but it was not restarted) says to restart the app instead of
   showing a bare "HTTP 404".
 
+## Sites are independent
+
+A site (the site button at the top of the sidebar, for example *MOBIL 24/26*) is a project of its own. Everything
+is kept per site, and every page shows and changes the selected site only:
+
+| Per site | Where it lives |
+|---|---|
+| DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Vehicles, Analytics, Playback timeline) | each record's `siteId` |
+| Alert rules and watchlist plates | `siteId` on each rule and plate in `db.json`; a rule watches cameras of its own site only |
+| People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
+| Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, recording, notifications | `siteSettings[<siteId>]` in `db.json` |
+| AI usage counters (calls, tokens, cost) | `siteUsage[<siteId>]` in `db.json` |
+
+- **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
+  site of the camera (analysis, agents, faces, clips, recording), of the alert (notifications) or of the request
+  (the API). `settings.x` elsewhere in this README means that site's `x` settings.
+- **One place adds the site to requests.** `api()` in `public/js/core.js` sends the selected site as `?siteId=` with
+  every call; `server/api.js` answers and acts for that site (`siteId(req)`). Switching sites reloads the site's rules,
+  settings, AI status and open-alert count. Live events (alerts, pop-ups, sounds) are shown for the selected site only;
+  webhook and Telegram notifications follow each site's own notification settings whatever site is on screen.
+- **A new site starts from the defaults** (`initSite` in `server/db.js`): default settings, no AI key, the 12
+  built-in rules, empty watchlists. **Deleting a site** deletes its settings, rules and watchlists with the rest of
+  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, people and their
+  sightings, and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
+  other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
+  alert twice until one is switched off. The emptied site keeps its settings and plates.
+- **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
+  subfolders, the login PIN or password (`settings.security`), the port, the tunnel and remote address, updates,
+  the audit log, the face worker threads (the largest *Worker threads* of any site), and the server locks
+  `RECORDING` and `CLIP_DAYS` (see *Run on a rented server*). `OPENROUTER_API_KEY` is the fallback key of every site
+  that has not saved its own.
+- **Upgrade.** A database from before sites were independent is converted when the app starts (`migrateToSites` in
+  `server/db.js`, `splitBySite` in `server/faces.js`), losing nothing: every existing site gets the settings as they
+  were and its own copy of each rule and watchlist plate (limited to its own cameras; a rule that only named cameras
+  of other sites is copied switched off), the site with the most cameras keeps the AI usage counters, and a person
+  seen in several sites becomes one person per site (a watchlist or named person is copied to every site).
+
 ## Features
 
 | Page | What it does |
@@ -365,12 +402,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
-| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
+| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting (with Playback links) and add it to the plate watchlist; refreshes as new plates are read |
-| Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
+| Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history and face sightings into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, face sightings (a person seen only there goes too, unless named, on the watchlist or added from a photo) and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips and Recording on this PC (on/off, days kept, space always kept free), login PIN or password, theme, audit log |
+| Settings | Per site (see *Sites are independent*): AI models, notifications, alert clips and recording; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips and Recording on this PC (on/off, days kept, space always kept free), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -412,7 +449,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 | Subfolder | Contents |
 |---|---|
-| `database/` | `db.json` (settings, sites, recorders, cameras, rules, alerts, cases, plates, audit log, usage), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
+| `database/` | `db.json` (sites, each site's settings and AI usage, the login, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
 | `recordings/` | Around-the-clock recording of cameras without DVR/NVR playback (`<camera>/<YYYYMMDD-HHMMSS>.ts`, see *Recording on this PC*) |
@@ -629,7 +666,7 @@ server/
   recorder.js       Recording on this PC for cameras without DVR/NVR playback: TS segments, Playback source, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
-  purge.js          Deleting a site deletes its data: alerts, clips, cases, observations, face sightings, recordings
+  purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people, recordings
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     AI client: chat() for every AI call, OpenRouter calls, merged model list, usage tracking
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)

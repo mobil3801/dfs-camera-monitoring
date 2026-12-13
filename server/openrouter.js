@@ -1,42 +1,43 @@
-// AI client for the whole app: chat() sends every AI call, to OpenRouter (one key, hundreds of models, through its
+// AI client for the whole app, with the keys and models of one site (siteId, db.js siteSettings): chat() sends every AI call, to OpenRouter (one key, hundreds of models, through its
 // OpenAI-compatible chat completions endpoint) or, for a model id "openai:…", "google:…" or "anthropic:…", straight
 // to that provider (providers.js). listModels() merges OpenRouter's live list with the set-up providers' models.
-import { db, saveDb } from './db.js';
+import { saveDb, siteSettings, siteUsage } from './db.js';
 import { APP_NAME } from './config.js';
 import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
-let modelCache = { at: 0, list: [] };
+const modelCache = new Map(); // siteId -> { at, list }: each site lists the models of its own providers
 
-function headers(key) {
-  const k = key || db.settings.openrouter.apiKey || process.env.OPENROUTER_API_KEY;
+function headers(siteId, key) {
+  const k = key || siteSettings(siteId).openrouter.apiKey || process.env.OPENROUTER_API_KEY;
   if (!k) throw Object.assign(new Error('the API key is not set. Add it in Settings → AI models, or pick a model of another AI provider.'), { status: 401 });
   return {
     Authorization: `Bearer ${k}`,
     'Content-Type': 'application/json',
-    'HTTP-Referer': db.settings.openrouter.referer || 'http://localhost',
+    'HTTP-Referer': siteSettings(siteId).openrouter.referer || 'http://localhost',
     'X-Title': APP_NAME
   };
 }
 
-const openRouterKey = () => !!(db.settings.openrouter.apiKey || process.env.OPENROUTER_API_KEY);
-// Any AI provider set up: OpenRouter or a direct one.
-export const hasKey = () => openRouterKey() || readyProviders().length > 0;
+const openRouterKey = siteId => !!(siteSettings(siteId).openrouter.apiKey || process.env.OPENROUTER_API_KEY);
+// Any AI provider set up for the site: OpenRouter or a direct one.
+export const hasKey = siteId => openRouterKey(siteId) || readyProviders(siteId).length > 0;
 
 // Every model the app can use: OpenRouter's live list (public, with prices) plus each set-up provider's models.
 // A provider that fails is left out of the list (and logged) instead of failing it.
-export async function listModels(force = false) {
-  if (!force && Date.now() - modelCache.at < 3600e3 && modelCache.list.length) return modelCache.list;
-  const jobs = [openRouterModels(), ...readyProviders().map(p => providerModels(p))];
+export async function listModels(siteId, force = false) {
+  const cached = modelCache.get(siteId);
+  if (!force && cached && Date.now() - cached.at < 3600e3 && cached.list.length) return cached.list;
+  const ready = readyProviders(siteId), jobs = [openRouterModels(), ...ready.map(p => providerModels(siteId, p))];
   const got = await Promise.allSettled(jobs), list = [];
-  got.forEach((r, i) => { if (r.status === 'fulfilled') list.push(...r.value); else console.warn('[ai] model list', i ? PROVIDERS[readyProviders()[i - 1]]?.label : 'OpenRouter', r.reason?.message); });
+  got.forEach((r, i) => { if (r.status === 'fulfilled') list.push(...r.value); else console.warn('[ai] model list', i ? PROVIDERS[ready[i - 1]]?.label : 'OpenRouter', r.reason?.message); });
   if (!list.length && got[0].status === 'rejected') throw got[0].reason;
   list.sort((a, b) => a.name.localeCompare(b.name));
-  modelCache = { at: Date.now(), list };
+  modelCache.set(siteId, { at: Date.now(), list });
   return list;
 }
 // After a provider's settings change, the next list is fetched again.
-export const resetModels = () => { modelCache = { at: 0, list: [] }; };
+export const resetModels = siteId => modelCache.delete(siteId);
 async function openRouterModels() {
   const res = await fetch(`${BASE}/models`, { signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`OpenRouter models: HTTP ${res.status}`);
@@ -50,8 +51,8 @@ async function openRouterModels() {
   }));
 }
 
-function track(usage, ok) {
-  const u = db.usage, day = new Date().toISOString().slice(0, 10);
+function track(siteId, usage, ok) {
+  const u = siteUsage(siteId), day = new Date().toISOString().slice(0, 10);
   u.calls++; if (!ok) u.errors++;
   const d = u.byDay[day] || (u.byDay[day] = { calls: 0, errors: 0, tokens: 0, cost: 0 });
   d.calls++; if (!ok) d.errors++;
@@ -65,16 +66,17 @@ function track(usage, ok) {
 }
 
 // messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. model: an OpenRouter id
-// or "<provider>:<model>" (providers.js); empty = the default vision model. key: an unsaved OpenRouter key (tests).
-export async function chat({ messages, model, json = false, maxTokens, temperature, images = [], key } = {}) {
-  const cfg = db.settings.openrouter;
+// or "<provider>:<model>" (providers.js); empty = the site's default vision model. key: an unsaved OpenRouter key
+// (tests). siteId: the site whose keys, models and usage counters the call uses.
+export async function chat({ siteId, messages, model, json = false, maxTokens, temperature, images = [], key } = {}) {
+  const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode };
   const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
   let out;
-  try { out = provider === 'openrouter' ? await sendOpenRouter(req, key) : await sendDirect(provider, req); }
-  catch (e) { track(null, false); e.message = `${label}: ${e.message}`; throw e; }
-  track(out.usage, true);
+  try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
+  catch (e) { track(siteId, null, false); e.message = `${label}: ${e.message}`; throw e; }
+  track(siteId, out.usage, true);
   // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
   if (!out.text.trim()) {
     const used = out.usage?.completion_tokens, thought = out.usage?.completion_tokens_details?.reasoning_tokens;
@@ -85,7 +87,7 @@ export async function chat({ messages, model, json = false, maxTokens, temperatu
   return { text: out.text, usage: out.usage, model: out.model };
 }
 
-async function sendOpenRouter({ id, messages, images, maxTokens, temperature, json }, key) {
+async function sendOpenRouter(siteId, { id, messages, images, maxTokens, temperature, json }, key) {
   const body = {
     model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens), temperature,
     // Reasoning ("thinking") models count their reasoning against max_tokens and can spend all of it before
@@ -94,7 +96,7 @@ async function sendOpenRouter({ id, messages, images, maxTokens, temperature, js
     usage: { include: true }
   };
   if (json) body.response_format = { type: 'json_object' };
-  const data = await sendOpenAI(`${BASE}/chat/completions`, headers(key), body);
+  const data = await sendOpenAI(`${BASE}/chat/completions`, headers(siteId, key), body);
   const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
   return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: data.model, finish: choice.finish_reason };
 }
@@ -107,8 +109,8 @@ export function parseJson(text) {
   return JSON.parse(t.slice(s, e + 1));
 }
 
-export async function testKey(key) {
-  const res = await fetch(`${BASE}/key`, { headers: headers(key), signal: AbortSignal.timeout(15000) });
+export async function testKey(siteId, key) {
+  const res = await fetch(`${BASE}/key`, { headers: headers(siteId, key), signal: AbortSignal.timeout(15000) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
   return data.data || data;

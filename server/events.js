@@ -1,5 +1,5 @@
 // Server-Sent Events bus to the browser, plus outbound alert notifications (webhook, Telegram).
-import { db } from './db.js';
+import { siteSettings } from './db.js';
 import { sevRank } from './config.js';
 
 const clients = new Set();
@@ -17,10 +17,10 @@ export function broadcast(type, data) {
   for (const c of clients) c.write(msg);
 }
 
-// Fan an alert out to the configured external channels. Never throws.
+// Fan an alert out to the external channels of its site's notification settings. Never throws.
 // only: the channels a rule's text asked for ({ telegram, webhook }); they are used whatever the minimum severity.
 export async function notifyAlert(alert, cam, site, jpeg, only = null) {
-  const n = db.settings.notifications;
+  const n = siteSettings(alert.siteId).notifications;
   if (!only && sevRank(alert.severity) < sevRank(n.minSeverity)) return;
   const text = `[${alert.severity.toUpperCase()}] ${alert.title}\n${site?.name || ''} · ${cam?.name || ''}\n${new Date(alert.time).toLocaleString()}\n${alert.summary || ''}`;
   const jobs = [];

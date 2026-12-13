@@ -1,4 +1,4 @@
-// Tiny JSON-file store. Three files: db.json (config, alerts, cases...), observations.json
+// Tiny JSON-file store. Three files: db.json (config, per-site settings, alerts, cases...), observations.json
 // (high-volume AI frame descriptions) and faces.json (face recognition), in the storage folder's database/
 // subfolder (storage.js). Writes are debounced, atomic and flushed to disk, and keep the previous version as .bak.
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
@@ -16,7 +16,9 @@ initStorage();
 export const AGENT_SLOTS = 20;
 export const uid = (p = '') => p + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
-const DEFAULT_SETTINGS = {
+// Settings each site has its own copy of (db.siteSettings, read through siteSettings() below): a site is an
+// independent project with its own AI keys, models and agents, analysis, faces, clips, recording and notifications.
+const SITE_DEFAULTS = {
   openrouter: {
     apiKey: '',
     model: 'google/gemini-3.1-flash-lite', // vision model used for camera analysis
@@ -49,7 +51,7 @@ const DEFAULT_SETTINGS = {
     stream: 'main',           // 'main' (sharper faces) or 'sub' (less CPU)
     fps: 1,                   // frames per second checked per camera
     frameWidth: 1280,
-    workers: 0,               // face worker threads; 0 = automatic (a quarter of the CPU cores, 1-4)
+    workers: 0,               // face worker threads; 0 = automatic (a quarter of the CPU cores, 1-4). One pool serves every site: the largest value wins
     minFacePx: 40,            // smaller faces are ignored: too few pixels to recognize reliably
     detectScore: 0.75,        // face detector confidence (0-1)
     matchThreshold: 0.4,      // cosine similarity that counts as the same person (SFace: 0.36 and up)
@@ -73,9 +75,11 @@ const DEFAULT_SETTINGS = {
   // mode 'auto': the analyzer picks how many agents (up to maxAgents) and splits the cameras between them;
   // 'manual': each agent's own on/off and camera ticks decide.
   agents: { mode: 'auto', maxAgents: 20, slots: [] },
-  notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' },
-  security: { passwordHash: '' }
+  notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' }
 };
+// One per server, whatever the site (db.settings): the login.
+const SERVER_DEFAULTS = { security: { passwordHash: '' } };
+const newUsage = () => ({ calls: 0, errors: 0, promptTokens: 0, completionTokens: 0, cost: 0, byDay: {} });
 
 class Store {
   constructor(name, defaults) {
@@ -109,27 +113,96 @@ class Store {
 
 const main = new Store('db.json', {
   sites: [], recorders: [], cameras: [], rules: [], alerts: [], cases: [], plates: [], audit: [],
-  settings: DEFAULT_SETTINGS, usage: { calls: 0, errors: 0, promptTokens: 0, completionTokens: 0, cost: 0, byDay: {} }
+  settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {}
 });
 const obs = new Store('observations.json', { items: [] });
 // Face recognition: people with their face signatures and sightings (faces.js). Kept apart from db.json because
 // the signatures are bulky and change with every recognized face.
 const fstore = new Store('faces.json', { people: [], seq: 0 });
 
-// Merge settings defaults so new keys appear after upgrades.
-const s = main.data.settings;
-for (const k of Object.keys(DEFAULT_SETTINGS)) s[k] = { ...DEFAULT_SETTINGS[k], ...(s[k] || {}) };
-// AI agents: always AGENT_SLOTS slots. On upgrade the first one takes over the old single-model setup
-// (default vision model, all cameras, the old "Max AI calls at the same time").
-const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
-const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];
-s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({
-  id: 'a' + (i + 1), name: 'Agent ' + (i + 1), enabled: false, model: '', cameraIds: [], calls: 1,
-  ...(i === 0 && !oldSlots.length ? { enabled: true, calls: oldCalls || 2 } : {}), ...(oldSlots[i] || {})
-}));
+// ---------- per-site data ----------
+// Everything a site owns carries its siteId: recorders, cameras, rules, alerts, cases, plates, observations and
+// people (faces.js); its settings and AI usage are db.siteSettings[siteId] and db.siteUsage[siteId].
+const data = main.data;
+// A site's settings made complete: defaults for keys an upgrade added, and always AGENT_SLOTS agent slots (a new
+// site's first agent is on; on upgrade it takes over the old single-model setup's "Max AI calls at the same time").
+function complete(s) {
+  for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
+  const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
+  const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];
+  s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({
+    id: 'a' + (i + 1), name: 'Agent ' + (i + 1), enabled: false, model: '', cameraIds: [], calls: 1,
+    ...(i === 0 && !oldSlots.length ? { enabled: true, calls: oldCalls || 2 } : {}), ...(oldSlots[i] || {})
+  }));
+  return s;
+}
+// The one place a site's settings are read: every module takes the settings of the camera's (or the request's)
+// site from here. An unknown site gets the defaults, never stored.
+export const siteSettings = siteId => data.siteSettings[siteId] || complete({});
+// A site's AI usage counters (openrouter.js track, Analytics).
+export const siteUsage = siteId => data.siteUsage[siteId] || (data.sites.some(s => s.id === siteId) ? (data.siteUsage[siteId] = newUsage()) : newUsage());
+// A new site starts from the defaults: default settings and the built-in rules. The first site made after every
+// site was deleted before the upgrade to per-site data adopts what that database held (db.orphan, loose records).
+export function initSite(site) {
+  const o = data.orphan; delete data.orphan;
+  data.siteSettings[site.id] = complete(o?.settings || {});
+  if (o?.usage) data.siteUsage[site.id] = o.usage;
+  const loose = data.rules.filter(r => !r.siteId);
+  if (loose.length) for (const r of loose) r.siteId = site.id;
+  else data.rules.push(...DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), siteId: site.id, cameraIds: [] })));
+  for (const x of [...data.plates, ...data.cases]) if (!x.siteId) x.siteId = site.id;
+}
+
+// Upgrade from one shared set of settings, rules and plates to per-site ones, losing nothing: every existing site
+// gets the settings as they were, and its own copy of each rule and watchlist plate. The site with the most cameras
+// keeps the records themselves (ids, AI usage); the other sites' alerts and observations are pointed at their copies.
+// A rule, an agent or face recognition limited to cameras keeps only its own site's cameras; one that was limited
+// to cameras of other sites (or deleted ones) only is switched off in that site, because an empty camera list means
+// "every camera": no site starts watching or alerting on something it did not before.
+function migrateToSites() {
+  const legacy = Object.keys(data.settings).some(k => k in SITE_DEFAULTS);
+  const usage = data.usage; delete data.usage;
+  const { security, ...shared } = data.settings;
+  data.settings = { security: { ...SERVER_DEFAULTS.security, ...security } };
+  if (!data.sites.length) { if (legacy) data.orphan = { settings: shared, usage }; return; }
+  const camIds = site => new Set(data.cameras.filter(c => c.siteId === site.id).map(c => c.id));
+  const primary = data.sites.reduce((a, b) => (camIds(b).size > camIds(a).size ? b : a));
+  const others = data.sites.filter(s => s !== primary);
+  if (legacy) for (const site of data.sites) {
+    const s = structuredClone(shared), mine = camIds(site);
+    const scope = x => { const had = x.cameraIds?.length; x.cameraIds = (x.cameraIds || []).filter(id => mine.has(id)); if (had && !x.cameraIds.length) x.enabled = false; };
+    for (const x of [s.faces, ...(s.agents?.slots || [])]) if (x) scope(x);
+    data.siteSettings[site.id] = s;
+  }
+  if (usage) data.siteUsage[primary.id] = usage;
+  const looseRules = data.rules.filter(r => !r.siteId), loosePlates = data.plates.filter(p => !p.siteId);
+  const scoped = (r, site, id) => {
+    const mine = camIds(site), ids = (r.cameraIds || []).filter(c => mine.has(c));
+    return { ...structuredClone(r), id, siteId: site.id, cameraIds: ids, enabled: !!r.enabled && (!r.cameraIds?.length || ids.length > 0),
+      ...(r.zones ? { zones: Object.fromEntries(Object.entries(r.zones).filter(([c]) => mine.has(c))) } : {}) };
+  };
+  for (const site of others) {
+    const map = new Map(looseRules.map(r => [r.id, uid('r_')]));
+    data.rules.push(...looseRules.map(r => scoped(r, site, map.get(r.id))));
+    data.plates.push(...loosePlates.map(p => ({ ...p, id: uid('p_'), siteId: site.id })));
+    if (!map.size) continue;
+    for (const a of data.alerts) if (a.siteId === site.id && map.has(a.ruleId)) a.ruleId = map.get(a.ruleId);
+    let touched = false;
+    for (const o of obs.data.items) {
+      if (o.siteId !== site.id) continue;
+      for (const x of o.rules || []) if (map.has(x.id)) { x.id = map.get(x.id); touched = true; }
+      for (const x of o.objects || []) if (x.rules?.length) x.rules = x.rules.map(id => map.get(id) || id);
+    }
+    if (touched) obs.save(0);
+  }
+  for (const r of looseRules) Object.assign(r, scoped(r, primary, r.id));
+  for (const p of loosePlates) p.siteId = primary.id;
+  for (const c of data.cases) if (!c.siteId) c.siteId = data.alerts.find(a => a.id === c.alertId)?.siteId || primary.id;
+}
+migrateToSites();
 // A new install starts with one site. After that the owner may delete every site, so it is never re-created.
-if (!main.data.sitesSeeded) { if (!main.data.sites.length) main.data.sites.push({ id: uid('s_'), name: 'Main site', address: '' }); main.data.sitesSeeded = true; }
-if (!main.data.rules.length) main.data.rules = DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), cameraIds: [] }));
+if (!data.sitesSeeded) { if (!data.sites.length) { const s = { id: uid('s_'), name: 'Main site', address: '' }; data.sites.push(s); initSite(s); } data.sitesSeeded = true; }
+for (const site of data.sites) data.siteSettings[site.id] = complete(data.siteSettings[site.id] || {});
 main.save(0);
 
 export const db = main.data;
@@ -138,7 +211,7 @@ export const saveDb = d => main.save(d);
 export const saveObs = () => obs.save(5000);
 export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
-export const DEFAULTS = DEFAULT_SETTINGS;
+export const DEFAULTS = SITE_DEFAULTS;
 
 export function audit(msg, user = 'admin') {
   db.audit.unshift({ t: Date.now(), msg, user });

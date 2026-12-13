@@ -5,7 +5,7 @@
 // Every sender takes the same request and returns { text, usage, model, finish } with OpenAI-style usage, so
 // openrouter.js tracks spend and reports errors the same way for all of them.
 import Anthropic from '@anthropic-ai/sdk';
-import { db } from './db.js';
+import { siteSettings } from './db.js';
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
@@ -21,15 +21,15 @@ export function splitModel(model) {
   return m ? { provider: m[1], id: m[2] } : { provider: 'openrouter', id: String(model || '') };
 }
 
-// A provider's saved settings, with an unsaved key or base URL from the form (tests) taking priority.
-export function providerConfig(p, over = {}) {
-  const c = db.settings.providers?.[p] || {};
+// A provider's saved settings in one site, with an unsaved key or base URL from the form (tests) taking priority.
+export function providerConfig(siteId, p, over = {}) {
+  const c = siteSettings(siteId).providers?.[p] || {};
   const key = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : c.apiKey || '';
   return { ...c, apiKey: key, baseUrl: String(over.baseUrl || c.baseUrl || '').trim().replace(/\/$/, '') };
 }
 // Configured = can be called: a key (an OpenAI-compatible server on this PC, such as Ollama, may need only an address).
-export const providerReady = p => { const c = providerConfig(p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey; };
-export const readyProviders = () => Object.keys(PROVIDERS).filter(providerReady);
+export const providerReady = (siteId, p) => { const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey; };
+export const readyProviders = siteId => Object.keys(PROVIDERS).filter(p => providerReady(siteId, p));
 
 const fail = (msg, status) => Object.assign(new Error(msg), { status });
 const b64 = img => img.toString('base64');
@@ -76,8 +76,7 @@ export function openAIMessages(messages, images) {
 const openaiHeaders = c => ({ 'Content-Type': 'application/json', ...(c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {}) });
 const openaiBase = c => c.baseUrl || 'https://api.openai.com/v1';
 
-async function sendCompatible({ id, messages, images, maxTokens, temperature, json }) {
-  const c = providerConfig('openai');
+async function sendCompatible({ id, messages, images, maxTokens, temperature, json }, c) {
   const body = { model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens), temperature };
   if (json) body.response_format = { type: 'json_object' };
   const data = await sendOpenAI(`${openaiBase(c)}/chat/completions`, openaiHeaders(c), body);
@@ -92,8 +91,8 @@ async function google(c, path, init = {}) {
   if (!res.ok || data.error) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
   return data;
 }
-async function sendGoogle({ id, messages, images, maxTokens, temperature, json }) {
-  const c = providerConfig('google'), { system, turns } = parts(messages, images);
+async function sendGoogle({ id, messages, images, maxTokens, temperature, json }, c) {
+  const { system, turns } = parts(messages, images);
   const body = {
     contents: turns.map(t => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.text }, ...t.images.map(img => ({ inlineData: { mimeType: 'image/jpeg', data: b64(img) } }))] })),
     // Gemini 2.5 and later think before answering, inside this limit (replyRoom).
@@ -114,8 +113,8 @@ async function sendGoogle({ id, messages, images, maxTokens, temperature, json }
 const anthropicClient = c => new Anthropic({ apiKey: c.apiKey, timeout: TIMEOUT, maxRetries: 1 });
 // Models that take the server-side fallback: when a safety check declines a frame, the API reruns it on another model.
 const FALLBACK_MODELS = new Set(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']);
-async function sendAnthropic({ id, messages, images, maxTokens, json }) {
-  const c = providerConfig('anthropic'), client = anthropicClient(c), { system, turns } = parts(messages, images);
+async function sendAnthropic({ id, messages, images, maxTokens, json }, c) {
+  const client = anthropicClient(c), { system, turns } = parts(messages, images);
   // Current Claude models reject temperature and always think; low effort keeps camera calls quick and cheap.
   // Older models without effort get the request again without it.
   const params = {
@@ -146,16 +145,16 @@ async function sendAnthropic({ id, messages, images, maxTokens, json }) {
 }
 
 const SENDERS = { openai: sendCompatible, google: sendGoogle, anthropic: sendAnthropic };
-// One call to a direct provider. req: { id, messages, images, maxTokens, temperature, json }.
-export function sendDirect(provider, req) {
-  if (!providerReady(provider)) throw fail(`${PROVIDERS[provider].label} is not set up. Add its API key in Settings → AI models → AI providers.`, 401);
-  return SENDERS[provider](req);
+// One call to a direct provider with the site's key. req: { id, messages, images, maxTokens, temperature, json }.
+export function sendDirect(siteId, provider, req) {
+  if (!providerReady(siteId, provider)) throw fail(`${PROVIDERS[provider].label} is not set up. Add its API key in Settings → AI models → AI providers.`, 401);
+  return SENDERS[provider](req, providerConfig(siteId, provider));
 }
 
 // A provider's models, in the shape of openrouter.js listModels (no prices: those depend on the provider's plan).
 // over: an unsaved key or base URL from the settings form, to test it.
-export async function providerModels(p, over) {
-  const c = providerConfig(p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
+export async function providerModels(siteId, p, over) {
+  const c = providerConfig(siteId, p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
   if (p === 'openai') {
     const res = await fetch(`${openaiBase(c)}/models`, { headers: openaiHeaders(c), signal: AbortSignal.timeout(20000) });
     const data = await res.json().catch(() => ({}));

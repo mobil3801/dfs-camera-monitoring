@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
-import { db } from './db.js';
+import { db, siteSettings } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
@@ -252,12 +252,12 @@ class Pipeline extends EventEmitter {
     if (!cam) return this.setStatus('error', 'Camera deleted');
     const prof = { ...PROFILES[this.profileName] };
     if (this.profileName === 'ai') {
-      prof.width = db.settings.analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub';
+      prof.width = siteSettings(cam.siteId).analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
     if (this.profileName === 'face') {
       // A camera whose AI uses recorder snapshots (remote link) gets its faces from snapshots too.
-      const f = db.settings.faces;
+      const f = siteSettings(cam.siteId).faces;
       prof.fps = f.fps || 1; prof.width = f.frameWidth || 1280;
       prof.stream = cam.ai?.stream === 'snapshot' ? 'snapshot' : f.stream || 'main';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;

@@ -5,9 +5,11 @@
 // at once. In automatic mode (the default) autoPlan picks how many agents to use and gives each camera a lead agent;
 // in manual mode each agent's on/off and camera ticks (none = all) decide. A due frame goes to a free agent for its
 // camera; an agent that hits a rate limit rests a minute and the frame goes to another one.
+// Every site is independent: a camera is analyzed with its own site's settings, agents, AI keys, rules and plate
+// watchlist (db.js siteSettings), and each site has its own agent plan and status.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, observations, saveObs, uid } from './db.js';
+import { db, observations, saveObs, uid, siteSettings } from './db.js';
 import { FRAMES_DIR, FACES_DIR } from './config.js';
 import { follow, latestFrame } from './stream.js';
 import { chat, parseJson, hasKey } from './openrouter.js';
@@ -19,12 +21,13 @@ import { noteLook, onMovement } from './track.js';
 import { zoneGroups, drawZones, zoneText } from './zones.js';
 
 const workers = new Map();   // camId -> worker state
-const agents = new Map();    // agent id -> { busy, runs, errors, avgMs, restUntil, lastError }
+const agents = new Map();    // "<siteId>:<agent id>" -> { busy, runs, errors, avgMs, restUntil, lastError }
 const RATE_LIMIT_REST = 60e3;
 const URGENT_GAP_MS = 8000;  // a movement the tracker reports gets a look at once, but at most one per 8 s per camera
 const ASSUMED_MS = 6000;     // time per call for an agent that has not run yet (sizing only)
 const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than the cameras ask for
-const stats = { lastError: '', lastErrorAt: 0, rejected: 0 }; // rejected: rule matches the second look turned down
+const siteStats = new Map(); // siteId -> { lastError, lastErrorAt, rejected }; rejected: rule matches the second look turned down
+const statsOf = siteId => siteStats.get(siteId) || siteStats.set(siteId, { lastError: '', lastErrorAt: 0, rejected: 0 }).get(siteId);
 
 const SYSTEM = `You are the AI analyst of a professional video surveillance system. You receive one still frame from a CCTV camera and report only what is visible. Be precise and conservative: never invent people, objects or events. Look at the whole frame, including the edges, small and partly hidden people and objects, hands and what they hold. CCTV images can be low resolution, grainy, wide-angle or night infrared (black and white): judge shapes and actions, and lower your confidence when the picture is unclear instead of guessing. Reply with a single JSON object and nothing else.`;
 
@@ -35,9 +38,10 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // mark on the video, which channels to notify, and whether to alert at all. Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
 const READ_V = 2; // raise when the prompt below changes what a reading means: enabled rules are then read again
-export async function readRuleText(text) {
+export async function readRuleText(text, siteId) {
+  const cfg = siteSettings(siteId).openrouter;
   const { text: out } = await chat({
-    json: true, model: db.settings.openrouter.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, db.settings.openrouter.maxTokens || 0),
+    siteId, json: true, model: cfg.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, cfg.maxTokens || 0),
     messages: [{ role: 'user', content: `An operator wrote this alert rule for the vision AI of a CCTV system. It may say what to detect, what to mark on the video, how to be notified, and whether to alert. Split it into parts, keeping the operator's meaning exactly: add nothing, drop nothing.
 Rule: "${text}"
 Reply with JSON only:
@@ -117,7 +121,7 @@ export function scheduleActive(rule, now = new Date()) {
 }
 
 export function rulesFor(cam) {
-  return db.rules.filter(r => r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
+  return db.rules.filter(r => r.siteId === cam.siteId && r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
 }
 
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
@@ -155,11 +159,11 @@ function findRule(rules, id) {
 async function verifyMatch(cam, jpeg, rule, evidence, model) {
   const groups = zoneGroups([rule], cam.id); // the rule's zones on this camera, outlined on the reviewer's frame too
   const { text } = await chat({
-    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
+    siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
 ${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at this frame flagged the alert rule below. You are the second reviewer: a false alarm sends a guard and costs trust, a missed event costs more. Look again carefully at this frame and decide on your own whether the rule is really met. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
 Reply with JSON only: {"evidence": "what you see for or against", "matched": true|false, "confidence": 0.0-1.0}. ${CONFIDENCE_SCALE}` }],
-    images: [await drawZones(jpeg, groups)], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, db.settings.openrouter.maxTokens || 0)
+    images: [await drawZones(jpeg, groups)], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, siteSettings(cam.siteId).openrouter.maxTokens || 0)
   });
   const v = parseJson(text);
   return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || '') };
@@ -167,21 +171,21 @@ Reply with JSON only: {"evidence": "what you see for or against", "matched": tru
 
 // A plate as stored and compared: capitals and digits only. readPlate keeps 4-10 of them; anything else is a misread.
 export const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-// The watchlist entry whose plate appears in this read text (a plate, or an object's attributes), or undefined.
-export const plateWatch = text => { const seen = normPlate(text); return seen ? db.plates.find(p => normPlate(p.plate).length >= 4 && seen.includes(normPlate(p.plate))) : undefined; };
+// The site's watchlist entry whose plate appears in this read text (a plate, or an object's attributes), or undefined.
+export const plateWatch = (text, siteId) => { const seen = normPlate(text); return seen ? db.plates.find(p => p.siteId === siteId && normPlate(p.plate).length >= 4 && seen.includes(normPlate(p.plate))) : undefined; };
 const readPlate = o => { const p = normPlate(o.plate); return p.length >= 4 && p.length <= 10 ? p : ''; };
 
 export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '' } = {}) {
-  const rules = rulesFor(cam);
+  const rules = rulesFor(cam), st = siteSettings(cam.siteId);
   const t = Date.now();
   const started = Date.now();
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
   const groups = zoneGroups(rules, cam.id);
   const { text, usage, model: used } = await chat({
-    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups) }],
+    siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups) }],
     images: [await drawZones(jpeg, groups)], json: true, model: model || undefined,
     // Each rule's evidence needs room: never let the reply be cut off before the last rule.
-    maxTokens: Math.max(db.settings.openrouter.maxTokens || 0, 500 + rules.length * 90)
+    maxTokens: Math.max(st.openrouter.maxTokens || 0, 500 + rules.length * 90)
   });
   let r;
   try { r = parseJson(text); } catch { r = { description: String(text).slice(0, 400), people: 0, vehicles: 0, objects: [], tags: [], rules: [] }; }
@@ -218,8 +222,9 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     rules: verdicts.filter(v => v.matched || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence }))
   };
   observations.items.unshift(obs);
-  const max = db.settings.analysis.maxObservations || 20000;
-  if (observations.items.length > max) observations.items.length = max;
+  // The site's cap: its oldest observations beyond it go (counted only once the whole store is past the cap).
+  const max = st.analysis.maxObservations || 20000;
+  if (observations.items.length > max) { let n = 0; observations.items = observations.items.filter(o => o.siteId !== cam.siteId || ++n <= max); }
   saveObs();
   broadcast('observation', obs);
   noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })));
@@ -232,11 +237,11 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     if (!v.matched || v.confidence < min || act?.alert === false) continue; // alert: false = the rule only marks
     const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === cam.id);
     if (last && t - last.time < (rule.cooldownSec ?? 180) * 1000) continue;
-    if (db.settings.analysis.verifyMatches) {
+    if (st.analysis.verifyMatches) {
       // A failed second look (network, rate limit) keeps the first look's verdict: never lose a real event to it.
       const check = await verifyMatch(cam, jpeg, rule, v.evidence, model).catch(e => { console.warn('[ai] verify', cam.name, rule.name, e.message); return null; });
       const ov = obs.rules.find(x => x.id === rule.id);
-      if (check && (!check.matched || check.confidence < min)) { stats.rejected++; if (ov) ov.verified = false; continue; }
+      if (check && (!check.matched || check.confidence < min)) { statsOf(cam.siteId).rejected++; if (ov) ov.verified = false; continue; }
       if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; if (ov) ov.verified = true; }
     }
     const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: v.evidence || obs.description, confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
@@ -244,8 +249,8 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     notifyAlert(a, cam, site, jpeg, act?.notify);
   }
   // License plate watchlist.
-  if (db.plates.length) for (const o of objects) {
-    const hit = plateWatch(o.plate || o.attributes); // older models put the plate in the attributes
+  if (db.plates.some(p => p.siteId === cam.siteId)) for (const o of objects) {
+    const hit = plateWatch(o.plate || o.attributes, cam.siteId); // older models put the plate in the attributes
     if (!hit) continue;
     const last = db.alerts.find(a => a.kind === 'plate' && a.camId === cam.id && a.title.includes(hit.plate));
     if (last && t - last.time < 600e3) continue;
@@ -257,13 +262,13 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
 
 // Manual "Analyze now" from the UI.
 export async function analyzeNow(cam) {
-  const jpeg = await latestFrame(cam, { width: db.settings.analysis.frameWidth || 768 });
+  const jpeg = await latestFrame(cam, { width: siteSettings(cam.siteId).analysis.frameWidth || 768 });
   return analyze(cam, jpeg, { manual: true });
 }
 
 // g: the frame's motion grid from ffmpeg (stream.js); without one (snapshots) the JPEG is decoded here.
 function onFrame(cam, w, jpeg, g) {
-  const a = db.settings.analysis;
+  const a = siteSettings(cam.siteId).analysis;
   try {
     g ||= grid(jpeg);
     w.motion = Math.max(w.motion, motionScore(w.grid, g));
@@ -272,11 +277,11 @@ function onFrame(cam, w, jpeg, g) {
   w.lastFrameAt = Date.now();
   const interval = (cam.ai?.intervalSec || a.defaultIntervalSec || 20) * 1000;
   const now = Date.now(), urgent = !!w.urgent && now - w.lastRun >= URGENT_GAP_MS;
-  if (w.busy || (!urgent && now - w.lastRun < interval) || !hasKey()) return;
+  if (w.busy || (!urgent && now - w.lastRun < interval) || !hasKey(cam.siteId)) return;
   const heartbeatDue = now - w.lastRun >= (a.heartbeatSec || 300) * 1000;
   if (!urgent && a.motionGate && w.motion < (a.motionThreshold ?? 4) && !heartbeatDue) { w.skipped++; return; }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
-  const st = agentState(slot.id);
+  const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
   const hint = w.urgent || '';
   w.busy = true; w.lastRun = now; w.motion = 0; w.agent = slot.name; w.urgent = ''; st.busy++;
   const started = Date.now();
@@ -291,40 +296,42 @@ function onFrame(cam, w, jpeg, g) {
     .finally(() => { w.busy = false; st.busy--; });
 }
 
-const agentState = id => agents.get(id) || agents.set(id, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(id);
+const agentState = (siteId, id) => { const k = `${siteId}:${id}`; return agents.get(k) || agents.set(k, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(k); };
 const covers = (slot, cam) => !slot.cameraIds.length || slot.cameraIds.includes(cam.id);
-const activeAgents = () => db.settings.agents.slots.filter(s => s.enabled);
-const aiCameras = () => db.cameras.filter(c => c.enabled !== false && c.ai?.enabled);
+const aiCameras = siteId => db.cameras.filter(c => c.siteId === siteId && c.enabled !== false && c.ai?.enabled);
 // Frames a minute: what one camera asks for at most, and what one agent can do at its measured speed.
-const camPerMin = c => 60 / (c.ai?.intervalSec || db.settings.analysis.defaultIntervalSec || 20);
-const agentPerMin = s => s.calls * 60000 / (agentState(s.id).avgMs || ASSUMED_MS);
+const camPerMin = c => 60 / (c.ai?.intervalSec || siteSettings(c.siteId).analysis.defaultIntervalSec || 20);
+const agentPerMin = (siteId, s) => s.calls * 60000 / (agentState(siteId, s.id).avgMs || ASSUMED_MS);
 
-// Automatic mode: agents 1, 2, 3… are added until they can analyze every AI camera at its interval with all of
+// Automatic mode, per site: agents 1, 2, 3… are added until they can analyze every AI camera of the site at its interval with all of
 // them in motion, plus headroom (at most maxAgents); the cameras are then dealt out to them in turn as their lead
 // agent. Recomputed every minute (agent speeds change) and after a settings save.
-let plan = { at: 0, ids: [], lead: {}, need: 0, capacity: 0 };
-export const replan = () => { plan.at = 0; };
-function autoPlan() {
-  if (Date.now() - plan.at < 60e3) return plan;
-  const cfg = db.settings.agents, cams = aiCameras();
+const plans = new Map(); // siteId -> { at, ids, lead, need, capacity }
+// siteId: that site's plan is made again; none: every site's.
+export const replan = siteId => { if (siteId) plans.delete(siteId); else plans.clear(); };
+function autoPlan(siteId) {
+  let plan = plans.get(siteId);
+  if (plan && Date.now() - plan.at < 60e3) return plan;
+  const cfg = siteSettings(siteId).agents, cams = aiCameras(siteId);
   const need = cams.reduce((n, c) => n + camPerMin(c), 0);
   const ids = []; let capacity = 0;
   for (const s of cfg.slots.slice(0, cfg.maxAgents)) {
     if (ids.length && capacity >= need * HEADROOM) break;
-    ids.push(s.id); capacity += agentPerMin(s);
+    ids.push(s.id); capacity += agentPerMin(siteId, s);
   }
   plan = { at: Date.now(), ids, lead: Object.fromEntries(cams.map((c, i) => [c.id, ids[i % ids.length]])), need: Math.round(need), capacity: Math.round(capacity) };
+  plans.set(siteId, plan);
   return plan;
 }
 
-// The free agent for this camera. Automatic: its lead agent first, then any other agent in the plan. Manual: agents
+// The free agent of the camera's site for this camera. Automatic: its lead agent first, then any other agent in the plan. Manual: agents
 // that tick it first, then agents set to all cameras. Then the least busy, then the fastest.
 function pickAgent(cam, now) {
-  const auto = db.settings.agents.mode === 'auto', p = auto && autoPlan();
-  const pool = auto ? db.settings.agents.slots.filter(s => p.ids.includes(s.id)) : activeAgents().filter(s => covers(s, cam));
+  const cfg = siteSettings(cam.siteId).agents, auto = cfg.mode === 'auto', p = auto && autoPlan(cam.siteId);
+  const pool = auto ? cfg.slots.filter(s => p.ids.includes(s.id)) : cfg.slots.filter(s => s.enabled && covers(s, cam));
   let best = null, bestKey = null;
   for (const slot of pool) {
-    const st = agentState(slot.id);
+    const st = agentState(cam.siteId, slot.id);
     if (st.busy >= slot.calls || st.restUntil > now) continue;
     const key = [(auto ? p.lead[cam.id] === slot.id : slot.cameraIds.length > 0) ? 0 : 1, st.busy / slot.calls, st.avgMs || 0];
     if (!best || compare(key, bestKey) < 0) { best = slot; bestKey = key; }
@@ -333,10 +340,11 @@ function pickAgent(cam, now) {
 }
 const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
 
-// Start/stop workers so they match the current settings. Called on a timer and after changes.
+// Start/stop workers so they match the current settings: a camera runs when its site has analysis on and an AI key.
+// Called on a timer and after changes.
 export function reconcile() {
-  const on = db.settings.analysis.enabled && hasKey();
-  const want = new Set(on ? db.cameras.filter(c => c.enabled !== false && c.ai?.enabled).map(c => c.id) : []);
+  const on = new Map(db.sites.map(s => [s.id, siteSettings(s.id).analysis.enabled && hasKey(s.id)]));
+  const want = new Set(db.cameras.filter(c => on.get(c.siteId) && c.enabled !== false && c.ai?.enabled).map(c => c.id));
   // A camera turned AI on or off: the automatic plan deals the cameras out again.
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
@@ -347,26 +355,32 @@ export function reconcile() {
   }
 }
 
-export function aiStatus() {
+// One site's AI status: its switch and key, its agents and plan, and the workers of its cameras.
+export function aiStatus(siteId) {
+  const cfg = siteSettings(siteId), stats = statsOf(siteId), states = cfg.agents.slots.map(s => [s.id, agentState(siteId, s.id)]);
+  const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId;
   return {
-    enabled: db.settings.analysis.enabled, hasKey: hasKey(), inFlight: [...agents.values()].reduce((n, a) => n + a.busy, 0),
+    enabled: cfg.analysis.enabled, hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected,
-    plan: db.settings.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan()) : null,
-    agents: Object.fromEntries(db.settings.agents.slots.map(s => { const a = agentState(s.id); return [s.id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
-    cameras: Object.fromEntries([...workers].map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy, agent: w.agent || '' }]))
+    plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
+    agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
+    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy, agent: w.agent || '' }]))
   };
 }
 
-// Delete old frames/observations, keeping frames that alerts point to.
+// Delete old frames/observations after their site's retention, keeping frames that alerts point to. A folder whose
+// camera is gone is kept as long as the longest retention of any site.
 export function cleanup() {
-  const days = db.settings.analysis.retentionDays || 7, cutoff = Date.now() - days * 864e5;
+  const cut = siteId => Date.now() - (siteSettings(siteId).analysis.retentionDays || 7) * 864e5;
+  const cuts = new Map(db.sites.map(s => [s.id, cut(s.id)])), oldest = cuts.size ? Math.min(...cuts.values()) : cut();
   const keep = new Set(db.alerts.map(a => a.frame));
-  observations.items = observations.items.filter(o => o.t >= cutoff || keep.has(o.frame));
+  observations.items = observations.items.filter(o => o.t >= (cuts.get(o.siteId) ?? oldest) || keep.has(o.frame));
   saveObs();
   if (!fs.existsSync(FRAMES_DIR)) return;
   for (const dir of fs.readdirSync(FRAMES_DIR)) {
     const full = path.join(FRAMES_DIR, dir);
     if (full === FACES_DIR) continue; // face crops have their own retention (faces.js)
+    const cutoff = cuts.get(db.cameras.find(c => c.id === dir)?.siteId) ?? oldest;
     for (const f of fs.readdirSync(full)) {
       const t = parseInt(f, 10);
       if (t < cutoff && !keep.has(`${dir}/${f}`)) fs.rmSync(path.join(full, f), { force: true });

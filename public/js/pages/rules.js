@@ -1,5 +1,5 @@
 // Alert rules: plain-language conditions the vision model checks on every analyzed frame.
-import { $, esc, ic, S, api, camOf, shownCams, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
+import { $, esc, ic, S, api, camOf, camsOfSite, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
 import { setTop } from '../app.js';
 
 const ICON = { shoplift: 'cases', grazing: 'cases', cash: 'zap', intrusion: 'shield', behavior: 'user', weapon: 'shield', fire: 'fire', abandoned: 'cases', crowd: 'watchlist', unattended: 'user', spill: 'zap', keyword: 'search' };
@@ -9,7 +9,7 @@ export default {
   title: 'Alert Rules',
   render(view) {
     setTop({ title: 'Manage Alerts', crumb: 'Alerts', actions: `<button class="btn primary" data-act="rule-new">${ic('plus', 'sm')} New rule</button>` });
-    const aiCams = S.cameras.filter(c => c.ai?.enabled).length;
+    const aiCams = camsOfSite().filter(c => c.ai?.enabled).length;
     const groups = [...new Set([...S.ruleGroups, ...S.rules.map(r => r.group)])];
     view.innerHTML = `${!S.ai.hasKey ? '<div class="note" style="margin-bottom:12px">Rules run only when an AI provider key is set (Settings → AI models).</div>' : ''}${!aiCams ? '<div class="note info" style="margin-bottom:12px">No camera has AI turned on yet. Turn it on per camera in <a href="#devices/cameras">DVR / NVR & Cameras → Cameras</a>.</div>' : ''}
     <p class="muted" style="margin-top:0">Each rule is a sentence the vision model checks on every analyzed frame of the cameras you pick (no cameras picked = every AI camera). A match above the confidence threshold creates an alert with a snapshot. More rules per frame do not cost more calls, only a little more text.</p>`
@@ -18,7 +18,7 @@ export default {
 };
 
 function card(r) {
-  const n = r.cameraIds?.length ? r.cameraIds.filter(id => camOf(id)).length : S.cameras.filter(c => c.ai?.enabled).length;
+  const n = r.cameraIds?.length ? r.cameraIds.filter(id => camOf(id)).length : camsOfSite().filter(c => c.ai?.enabled).length;
   return `<div class="card rule"><div class="ill">${ic(ICON[r.key] || 'ai')}</div><div class="row"><b style="flex:1">${esc(r.name)}</b><label class="sw"><input type="checkbox" data-chg="rule-toggle" data-id="${r.id}" ${r.enabled ? 'checked' : ''} aria-label="Enable ${esc(r.name)}"><span></span></label></div>
   <div class="muted small">${esc(r.description || r.prompt)}</div>
   <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}${Object.keys(r.zones || {}).length ? '<span class="pill">Zones</span>' : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
@@ -43,7 +43,7 @@ function understood(r) {
 // camera's picture, fetched once per open form (all the rule's cameras at once) so switching cameras is instant.
 let Z = { zones: {}, cam: '', draft: [], snaps: {} };
 // The cameras the rule runs on, given the form's ticks: the ticked ones, or every camera with AI on.
-const zoneCams = ids => shownCams().filter(c => ids.length ? ids.includes(c.id) : c.ai?.enabled);
+const zoneCams = ids => camsOfSite().filter(c => ids.length ? ids.includes(c.id) : c.ai?.enabled);
 const zoneLabel = c => { const n = Z.zones[c.id]?.length || 0; return c.name + (n ? ` · ${n} zone${n === 1 ? '' : 's'}` : ''); };
 const zoneSnap = id => Z.snaps[id] ||= fetch(`/api/cameras/${id}/snapshot?w=960&ai=1`)
   .then(r => r.ok ? r.blob() : Promise.reject()).then(b => URL.createObjectURL(b)).catch(() => { delete Z.snaps[id]; return ''; });

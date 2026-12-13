@@ -72,20 +72,23 @@ window.addEventListener('hashchange', () => { $('#view').scrollTop = 0; render()
 export const refresh = async () => { const top = $('#view').scrollTop; await render(); $('#view').scrollTop = top; };
 
 // ---------- live events ----------
+// The server sends every site's events; the console shows the selected site's only (a record without a siteId, such
+// as a camera's track, is drawn only where that camera is on screen).
+const mine = d => !d.siteId || d.siteId === S.site;
 function startEvents() {
   const es = new EventSource('/api/events');
-  es.addEventListener('alert', ev => {
-    const a = JSON.parse(ev.data);
+  const on = (type, fn) => es.addEventListener(type, ev => { const d = JSON.parse(ev.data); if (mine(d)) fn(d); });
+  on('alert', a => {
     S.counts.openAlerts = (S.counts.openAlerts || 0) + 1; drawBell(); drawNav();
     alertToast(a);
     window.dispatchEvent(new CustomEvent('dfs:alert', { detail: a }));
   });
-  es.addEventListener('rule', ev => window.dispatchEvent(new CustomEvent('dfs:rule', { detail: JSON.parse(ev.data) })));
-  es.addEventListener('alert-update', ev => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: JSON.parse(ev.data) })));
-  es.addEventListener('alert-test', ev => alertToast({ ...JSON.parse(ev.data), camId: '' }));
-  es.addEventListener('face', ev => window.dispatchEvent(new CustomEvent('dfs:face', { detail: JSON.parse(ev.data) })));
-  es.addEventListener('track', ev => noteTrack(JSON.parse(ev.data)));
-  es.addEventListener('observation', ev => { const o = JSON.parse(ev.data); noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
+  on('rule', d => window.dispatchEvent(new CustomEvent('dfs:rule', { detail: d })));
+  on('alert-update', d => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: d })));
+  on('alert-test', d => alertToast({ ...d, camId: '' }));
+  on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
+  on('track', noteTrack);
+  on('observation', o => { noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
 }
 function alertToast(a) {
   const cam = camOf(a.camId);
@@ -145,7 +148,9 @@ onAct('toast-open', t => { t.closest('.toast').remove(); location.hash = '#alert
 onAct('nav-toggle', () => document.body.classList.toggle('nav-open'));
 onAct('side-collapse', () => { document.body.classList.toggle('side-mini'); pref('mini', document.body.classList.contains('side-mini')); });
 onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>`));
-onAct('site-set', t => { S.site = t.dataset.id; localStorage.setItem('dfs.site', S.site); render(); });
+// Another site: its own rules, settings, AI status and counts are loaded before the page is drawn again.
+export async function setSite(id) { S.site = id; await reload(); drawShell(); return render(); }
+onAct('site-set', t => setSite(t.dataset.id));
 onAct('bell', async t => {
   const { items } = await api(`/alerts?status=open&limit=8`);
   popover(t, `<div class="row" style="padding:6px 8px"><b>Open alerts</b><span class="sp"></span>${items.length ? '<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div><div class="alist">${items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts</div>'}</div><a class="it" href="#alerts" style="justify-content:center">All alerts</a>`);
