@@ -101,6 +101,8 @@ export function explainError(stderr) {
   if (/No route to host|Network is unreachable|getaddrinfo|resolve/i.test(s)) return 'Network unreachable: check the host/IP.';
   if (/Invalid data found/i.test(s)) return 'The device answered but sent no playable video (check stream path).';
   if (/No such file/i.test(s)) return 'File not found on the server.';
+  // gdigrab cannot open a minimized, closed or renamed window.
+  if (/Error opening input.*title=/i.test(s)) return 'Window not found or minimized: open the viewer app, keep its window restored (not minimized) and check the exact window title.';
   const last = s.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
   return last ? maskUrl(last).slice(0, 300) : 'Stream failed with no error message.';
 }

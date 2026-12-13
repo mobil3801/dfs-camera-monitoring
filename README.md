@@ -108,7 +108,8 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   TIGERSECU CMS (`https://www.tigersecu.com/cms-win.zip`, host = the UID, port 80). Each camera captures the
   viewer's window by its exact title (ffmpeg `gdigrab`, client area, no mouse) and keeps one channel's tile:
   `camera.crop` = `{x, y, w, h}` in percent of the window (a 4×4 grid tile is 25 × 25). The window must stay open,
-  not minimized and not covered, and the server must run in the logged-in desktop session (not as a service).
+  not minimized (the camera then shows "Window not found or minimized") and not covered, and the server must
+  run in the logged-in desktop session (not as a service).
   Quality is the viewer's tile size (maximize the viewer for bigger tiles); each capture grabs only as often as its
   profile needs (AI 1 fps, grid 6 fps). Live view, snapshots and the AI all use the capture.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
