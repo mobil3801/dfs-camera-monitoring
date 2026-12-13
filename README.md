@@ -306,7 +306,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 60 s because an alert is raised
   only after the AI looked at its frame (at most 150 MB per camera). Every alert (AI rule, watchlist plate,
   watchlist face; `makeAlert` in `server/alerts.js`) takes the buffered video from *Seconds before* the alert's
-  frame, records *Seconds after* (10 s) more, and ffmpeg encodes it to H.264 MP4 (CRF 20; `videos/<camera>/<time>.mp4`
+  frame, records *Seconds after* (10 s) more, lays the frames on an even timeline at the stream's rate (`evenFrames`:
+  frames arrive in bursts or fewer than the rate from a busy DVR or PC, so a gap repeats the frame before it and the
+  clip plays at the speed things happened), and ffmpeg encodes it to H.264 MP4 (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file), so the clip shows the
   event from before it to after it. Another alert on the same camera while it records joins that clip and extends
   it (up to 60 s of recording); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,

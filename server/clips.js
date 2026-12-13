@@ -3,7 +3,8 @@
 // any source type works), plus LATENCY_MS because an alert is raised only after the AI looked at its frame. When an
 // alert is raised (makeAlert, for every kind of alert) the clip takes the buffered video from preSeconds before the
 // alert's frame, records settings.clips.seconds more, and ffmpeg encodes it to H.264 MP4, which plays in every
-// browser: <storage>/videos/<camId>/<t>.mp4, written through storage.js (temporary file, then renamed; never over a
+// browser. Frames reach the server unevenly (a busy DVR or PC sends them in bursts, or fewer than the stream's rate),
+// so the clip is laid on an even timeline first (evenFrames): it plays at the speed things happened. File: <storage>/videos/<camId>/<t>.mp4, written through storage.js (temporary file, then renamed; never over a
 // file). Another alert on the same camera while it records joins that clip and extends it (up to MAX_TOTAL_MS).
 // alert.clip = { status: recording | saved | failed | deleted, file (relative to the videos folder), seconds, error,
 // marks: [{ s, objects }] }: the camera's marks while it recorded (track.js: the AI's marks, tracked ones such as
@@ -14,7 +15,7 @@ import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 import { db, saveDb } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK } from './config.js';
-import { follow } from './stream.js';
+import { follow, PROFILES } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
 import { marksBetween } from './track.js';
@@ -68,14 +69,14 @@ export function recordClip(alert) {
       return update(alert, { status: 'recording' }, 'Recording video clip (joined the clip already recording)');
     }
     if (recording.size >= MAX_RECORDING) return update(alert, { status: 'failed', error: 'Too many clips were recording at once.' }, 'No video clip: too many clips recording at once');
-    const rec = { start: Date.now(), until: Date.now() + ms, alerts: [alert], frames: [], bytes: 0 };
+    const rec = { start: Date.now(), until: Date.now() + ms, alerts: [alert], frames: [], bytes: 0, stream: clipStream() };
     // Pre-roll: what the buffer holds from preSeconds before the alert's frame (its pipeline is the one followed below,
     // so the live frames continue where the buffer ends).
     const from = alert.time - c.preSeconds * 1000;
     for (const f of buffers.get(cam.id)?.frames || []) if (f.t >= from) { rec.frames.push(f); rec.bytes += f.jpeg.length; }
     recording.set(cam.id, rec);
     update(alert, { status: 'recording' }, `Recording a video clip (${rec.frames.length ? `from ${Math.round((Date.now() - rec.frames[0].t) / 1000)} s before, ` : ''}${c.seconds} s after)`);
-    const stop = follow(cam.id, clipStream(), 0, jpeg => {
+    const stop = follow(cam.id, rec.stream, 0, jpeg => {
       if (Date.now() > rec.until || rec.bytes + jpeg.length > MAX_BYTES) return;
       rec.frames.push({ t: Date.now(), jpeg }); rec.bytes += jpeg.length;
     });
@@ -92,8 +93,8 @@ async function finish(camId, rec) {
   let clip;
   try {
     if (frames.length < 2) throw new Error('No video came from the camera while recording.');
-    const secs = (frames.at(-1).t - frames[0].t) / 1000;
-    const file = await encode(frames, path.join(VIDEOS_DIR, camId, `${alerts[0].time}.mp4`), Math.min(30, Math.max(0.5, (frames.length - 1) / (secs || 1))));
+    const secs = (frames.at(-1).t - frames[0].t) / 1000, fps = PROFILES[rec.stream].fps;
+    const file = await encode(evenFrames(frames, fps), path.join(VIDEOS_DIR, camId, `${alerts[0].time}.mp4`), fps);
     const t0 = frames[0].t, marks = marksBetween(camId, t0, frames.at(-1).t).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - t0) / 10) / 100, objects: m.objects }));
     clip = { status: 'saved', file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds: Math.round(secs), error: '', marks };
   } catch (e) {
@@ -103,12 +104,25 @@ async function finish(camId, rec) {
   for (const a of alerts) update(a, clip, clip.status === 'saved' ? `Video clip saved (${clip.seconds} s)` : `No video clip: ${clip.error}`);
 }
 
-// JPEG frames -> H.264 MP4 at the rate they arrived. Returns the file written.
-function encode(frames, file, fps) {
+// The frames on an even timeline of fps pictures a second: for each moment the frame that had arrived by then (the
+// one before is repeated over a gap; of a burst only the last is kept). A second of the clip is then a second of
+// what happened, so motion does not speed up and slow down, and the marks (timed the same way) stay on their objects.
+export function evenFrames(frames, fps) {
+  const step = 1000 / fps, t0 = frames[0].t, n = Math.round((frames.at(-1).t - t0) / step) + 1, out = [];
+  for (let i = 0, k = 0; i < n; i++) {
+    while (k + 1 < frames.length && frames[k + 1].t <= t0 + (i + 0.5) * step) k++;
+    out.push(frames[k].jpeg);
+  }
+  return out;
+}
+
+// JPEGs (one per 1/fps seconds) -> H.264 MP4. A keyframe every 2 s, so seeking in the player is instant. Returns
+// the file written.
+function encode(jpegs, file, fps) {
   const tmp = tempPath(file);
   return new Promise((resolve, reject) => {
-    const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', fps.toFixed(3), '-i', 'pipe:0',
-      '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF),
+    const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(fps), '-i', 'pipe:0',
+      '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF), '-g', String(fps * 2),
       '-movflags', '+faststart', '-f', 'mp4', '-y', tmp], { windowsHide: true });
     let err = '';
     const timer = setTimeout(() => p.kill('SIGKILL'), ENCODE_TIMEOUT_MS);
@@ -120,7 +134,7 @@ function encode(frames, file, fps) {
       if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 1000) { fs.rmSync(tmp, { force: true }); return reject(new Error(`encoding failed (${err.trim().split(/\r?\n/).pop() || 'ffmpeg exit ' + code})`)); }
       try { resolve(commitTemp(tmp, file, { unique: true })); } catch (e) { reject(e); }
     });
-    for (const f of frames) p.stdin.write(f.jpeg);
+    for (const jpeg of jpegs) p.stdin.write(jpeg);
     p.stdin.end();
   });
 }
