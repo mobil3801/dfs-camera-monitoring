@@ -379,8 +379,6 @@ async function storage(el, st) {
   st ||= await api('/storage');
   const j = st.job, moving = !!(j && MOVING[j.state]);
   el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('folder', 'sm')} Storage folder</h3></div>
-    <div class="row" style="align-items:center"><code class="mono" style="flex:1;overflow-wrap:anywhere">${esc(st.dir)}</code>${st.isDefault ? '<span class="pill">default</span>' : ''}</div>
-    <p class="muted" style="margin:0">Everything the app records is saved here on this PC as soon as it happens, each kind in its own subfolder: ${st.totalText} in use${st.freeText ? `, ${st.freeText} free of ${st.diskText} on this drive` : ''}. Files are written to a temporary name and renamed when complete, and an existing file is never overwritten, so a crash or power cut cannot leave half a file.</p>
     ${st.pending ? `<div class="note info">The app switches to <span class="mono">${esc(st.pending)}</span> the next time it starts.</div>` : ''}
     ${j?.state === 'failed' ? `<div class="note err"><b>The last move to <span class="mono">${esc(j.to)}</span> failed</b> and nothing changed: ${esc(j.error)}</div>` : ''}
     ${j?.state === 'done' && !j.restart && j.finishedAt > Date.now() - 36e5 ? `<div class="note info">Moved from <span class="mono">${esc(j.from)}</span> ${fmt(j.finishedAt)} (${j.files} files, ${esc(j.totalText)}).${j.keepOld ? ' The old copy is still there; delete it when you no longer need it.' : ` ${j.removed ?? 0} old files were removed.`}${j.warning ? ` ${esc(j.warning)}` : ''}</div>` : ''}
