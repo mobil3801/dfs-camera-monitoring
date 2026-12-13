@@ -62,6 +62,9 @@ export async function chat({ messages, model, json = false, maxTokens, temperatu
   const body = {
     model: model || cfg.model, messages: msgs,
     max_tokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature,
+    // Reasoning ("thinking") models count their reasoning against max_tokens and can spend all of it before
+    // answering: keep reasoning short and out of the reply. Models without reasoning ignore this.
+    reasoning: { effort: 'low', exclude: true },
     usage: { include: true }
   };
   if (json && cfg.jsonMode) body.response_format = { type: 'json_object' };
@@ -84,8 +87,16 @@ export async function chat({ messages, model, json = false, maxTokens, temperatu
     }
   } catch (e) { track(null, false); throw e; }
   track(data.usage, true);
-  const text = data.choices?.[0]?.message?.content ?? '';
-  return { text: Array.isArray(text) ? text.map(p => p.text || '').join('') : text, usage: data.usage, model: data.model };
+  const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
+  const text = Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw);
+  // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
+  if (!text.trim()) {
+    const used = data.usage?.completion_tokens, thought = data.usage?.completion_tokens_details?.reasoning_tokens;
+    throw new Error(`OpenRouter: ${data.model || body.model} returned an empty answer` + (choice.finish_reason === 'length'
+      ? ` (it used the whole ${body.max_tokens}-token reply limit${thought ? `, ${thought} of ${used} tokens on reasoning` : ''}). Raise "Max output tokens" in Settings → AI models or pick a model without reasoning.`
+      : ` (finish reason: ${choice.finish_reason || 'none'}). Try again or pick another vision model.`));
+  }
+  return { text, usage: data.usage, model: data.model };
 }
 
 // Pull the first JSON object out of a model reply (handles ``` fences and chatter).

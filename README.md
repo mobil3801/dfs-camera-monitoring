@@ -130,7 +130,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   scans also try the snapshot, so a recorder whose RTSP port is unreachable still lists its channels
   ("Snapshot only"); Analyze now and Ask AI then take their frame from the snapshot too.
 - **OpenRouter** (`server/openrouter.js`): chat completions with `image_url` data URLs, optional
-  `response_format: json_object` (retried without it if a provider rejects it), usage and cost tracking,
+  `response_format: json_object` (retried without it if a provider rejects it), `reasoning: {effort: low,
+  exclude: true}` so reasoning ("thinking") models do not spend the whole reply limit before answering, an error
+  (not an empty observation) when a reply has no text, with the reason (reply limit used up), usage and cost tracking,
   live model list with vision filter and prices.
 - **Storage** (`server/db.js`): JSON files with debounced atomic writes. Frames and observations older than
   the retention period are deleted hourly; frames referenced by alerts are kept.
