@@ -12,6 +12,7 @@ import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
 import { startViewers } from './viewer.js';
 import { startFaces } from './faces.js';
+import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
 import { startRecording } from './recorder.js';
@@ -80,6 +81,7 @@ server.on('error', err => {
 });
 server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}, storage in ${STORAGE_DIR}`);
+  purgeGoneSites(); // data of sites deleted before deleting took it along
   startAnalyzer();
   startClips();
   startRecording();

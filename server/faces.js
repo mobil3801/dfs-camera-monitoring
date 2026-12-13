@@ -259,6 +259,21 @@ export function reconcile() {
   if (!want.size && pool.length && !pool.some(s => s.busy) && !jobs.length && Date.now() - lastWork > 60000) stopEngine();
 }
 
+// A deleted site's sightings go (purge.js), with their crops; a person left with none goes too, unless named, on the
+// watchlist or added from a photo. Returns how many sightings went.
+export function forgetSites(gone) {
+  let n = 0;
+  for (const p of [...faceDb.people]) {
+    const old = p.sightings.filter(s => gone(s.siteId));
+    if (!old.length) continue;
+    for (const s of old) removeFile(s.thumb);
+    p.sightings = p.sightings.filter(s => !old.includes(s)); p.count = Math.max(0, p.count - old.length); n += old.length;
+    if (!p.sightings.length && !p.watch && !p.name && p.source !== 'photo') removePerson(p);
+  }
+  if (n) saveFaces();
+  return n;
+}
+
 // Retention: sightings of people who are neither named nor on the watchlist go after retentionDays, and such a
 // person goes with their last sighting.
 export function cleanup() {

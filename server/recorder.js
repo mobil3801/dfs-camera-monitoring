@@ -30,6 +30,8 @@ export function dvrPlayback(cam) {
 }
 const recordedHere = cam => cam.enabled !== false && cam.recordHere !== false && cam.sourceType !== 'demo' && !dvrPlayback(cam);
 const camDir = id => path.join(RECORDINGS_DIR, id);
+// A camera's whole recording on this PC (its site was deleted: purge.js).
+export const removeRecordings = camId => fs.rmSync(camDir(camId), { recursive: true, force: true });
 
 // ---------- writing ----------
 function startWriter(cam) {

@@ -421,7 +421,14 @@ onForm('site-move', async (fd, f) => {
   const r = await siteCall(`/sites/${f.dataset.id}/move`, { body: { to: fd.get('to') } });
   closeModal(); await reload(); drawShell(); toast(`Moved ${r.moved} items`); window.dispatchEvent(new Event('hashchange'));
 });
-onAct('site-del', async t => { if (!confirm('Delete this site?')) return; await siteCall('/sites/' + t.dataset.id, { method: 'DELETE' }); await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); });
+// Deleting a site deletes everything of it (server: api.js, purge.js); "Move to…" first keeps it.
+onAct('site-del', async t => {
+  const s = siteOf(t.dataset.id), cams = camsOfSite(s.id).length, recs = S.recorders.filter(r => r.siteId === s.id).length;
+  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, and all their alerts, clips, cases, AI history, faces seen there and recordings on this PC? This cannot be undone. To keep them, use "Move to…" first.`)) return;
+  const r = await siteCall(`/sites/${s.id}?everything=1`, { method: 'DELETE' });
+  await reload(); drawShell(); window.dispatchEvent(new Event('hashchange'));
+  toast(`${s.name} deleted with ${r.removed.alerts} alerts, ${r.removed.observations} AI observations and ${r.removed.faces} face sightings`);
+});
 
 // ---------- local storage (server/storage.js) ----------
 const MOVING = { copying: 'Copying files', switching: 'Switching to the new folder' };

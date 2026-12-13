@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, faceDb, saveDb, saveObs, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
+import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
@@ -23,6 +23,7 @@ import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
+import { purgeGoneSites } from './purge.js';
 import { viewerOf, viewerStatus, viewerSource, connect as connectViewer } from './viewer.js';
 import { darkShare } from './motion.js';
 import { facesStatus, restartFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
@@ -99,18 +100,27 @@ api.put('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
   Object.assign(s, pick(req.body, ['name', 'address'])); saveDb(); res.json(s);
 });
-// Moves everything of one site (recorders, cameras, alerts, cases, AI observations) into another site.
+// Moves everything of one site (recorders, cameras, alerts, cases, AI observations, face sightings) into another site.
 api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to) return bad(res, 'Not found', 404);
   if (from.id === to.id) return bad(res, 'Pick a different site');
   let n = 0;
-  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
-  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); res.json({ ok: true, moved: n });
+  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveFaces(); res.json({ ok: true, moved: n });
 });
+// Deletes the site with everything of it: its recorders and cameras, and (purge.js) its alerts, cases, AI
+// observations, face sightings and recordings, files included. ?everything=1 confirms it for a site that still
+// has recorders or cameras.
 api.delete('/sites/:id', (req, res) => {
-  if (db.cameras.some(c => c.siteId === req.params.id) || db.recorders.some(r => r.siteId === req.params.id)) return bad(res, 'Move this site into another site, or delete its cameras and recorders first');
-  db.sites = db.sites.filter(s => s.id !== req.params.id); audit('Site deleted'); saveDb(); res.json({ ok: true });
+  const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
+  const cams = db.cameras.filter(c => c.siteId === s.id), recs = db.recorders.filter(r => r.siteId === s.id);
+  if ((cams.length || recs.length) && req.query.everything !== '1') return bad(res, `${s.name} has ${cams.length} cameras and ${recs.length} recorders. Delete them and all of the site's data too?`, 409);
+  dropCameras(cams); db.recorders = db.recorders.filter(r => r.siteId !== s.id);
+  db.sites = db.sites.filter(x => x !== s);
+  const n = purgeGoneSites();
+  audit(`Site deleted: ${s.name} (${cams.length} cameras, ${recs.length} recorders, ${n.alerts} alerts, ${n.observations} AI observations, ${n.faces} face sightings, ${n.cases} cases)`);
+  saveDb(); res.json({ ok: true, removed: { cameras: cams.length, recorders: recs.length, ...n } });
 });
 
 // ---------- recorders (DVR / NVR / multi-channel devices) ----------
@@ -165,7 +175,7 @@ api.put('/recorders/:id', (req, res) => {
 api.delete('/recorders/:id', (req, res) => {
   const r = find(db.recorders, req.params.id); if (!r) return bad(res, 'Not found', 404);
   const cams = db.cameras.filter(c => c.recorderId === r.id);
-  if (req.query.cameras === 'delete') { cams.forEach(c => restartCamera(c.id)); db.cameras = db.cameras.filter(c => c.recorderId !== r.id); }
+  if (req.query.cameras === 'delete') dropCameras(cams);
   else if (cams.length) return bad(res, `${cams.length} cameras use this recorder. Delete them too?`, 409);
   db.recorders = db.recorders.filter(x => x.id !== r.id); audit(`Recorder deleted: ${r.name}`); saveDb(); res.json({ ok: true });
 });
@@ -385,12 +395,19 @@ api.put('/cameras', (req, res) => { // bulk AI toggle etc.
   }
   saveDb(); reconcile(); res.json(db.cameras.map(pubCamera));
 });
+// Removes cameras: their pipelines stop, and rules, zones, AI agents and face recognition forget them.
+// The caller saves.
+function dropCameras(cams) {
+  const ids = new Set(cams.map(c => c.id)), keep = id => !ids.has(id);
+  cams.forEach(c => restartCamera(c.id)); db.cameras = db.cameras.filter(c => keep(c.id));
+  db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; });
+  db.settings.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(keep); });
+  db.settings.faces.cameraIds = (db.settings.faces.cameraIds || []).filter(keep);
+  reconcile();
+}
 api.delete('/cameras/:id', (req, res) => {
   const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
-  restartCamera(cam.id); db.cameras = db.cameras.filter(c => c.id !== cam.id);
-  db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(id => id !== cam.id); delete r.zones?.[cam.id]; });
-  db.settings.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(id => id !== cam.id); });
-  audit(`Camera deleted: ${cam.name}`); reconcile(); saveDb(); res.json({ ok: true });
+  dropCameras([cam]); audit(`Camera deleted: ${cam.name}`); saveDb(); res.json({ ok: true });
 });
 api.post('/cameras/test', async (req, res) => {
   const old = req.body.id ? find(db.cameras, req.body.id) : null;
