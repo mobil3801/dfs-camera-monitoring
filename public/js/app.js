@@ -9,15 +9,16 @@ import search from './pages/search.js';
 import cases from './pages/cases.js';
 import watchlist from './pages/watchlist.js';
 import faces from './pages/faces.js';
+import vehicles from './pages/vehicles.js';
 import analytics from './pages/analytics.js';
 import rules from './pages/rules.js';
 import devices from './pages/devices.js';
 import settings from './pages/settings.js';
 
-const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, analytics, rules, devices, settings };
+const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, vehicles, analytics, rules, devices, settings };
 const NAV = [
   ['Monitor', [['dashboard', 'Dashboard', 'dashboard'], ['live', 'Live View', 'live'], ['playback', 'Playback', 'playback'], ['alerts', 'Alerts', 'alerts']]],
-  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['faces', 'Faces', 'user'], ['analytics', 'Analytics', 'analytics']]],
+  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['faces', 'Faces', 'user'], ['vehicles', 'Vehicles', 'vehicles'], ['analytics', 'Analytics', 'analytics']]],
   ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings']]]
 ];
 S.overlay = pref('overlay') ?? true;

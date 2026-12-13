@@ -17,7 +17,7 @@ import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpd
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
@@ -615,6 +615,33 @@ api.post('/plates', (req, res) => {
   db.plates.unshift(p); audit(`Plate added to watchlist: ${plate}`); res.json(p);
 });
 api.delete('/plates/:id', (req, res) => { db.plates = db.plates.filter(p => p.id !== req.params.id); saveDb(); res.json({ ok: true }); });
+
+// ---------- vehicles (plates the AI read) ----------
+// Every plate read on a vehicle is kept on its observation (objects[].plate, analyzer.js), so the plates seen are
+// the observations' plates: kept as long as the observations (AI retention), never a second store.
+function plateSightings({ siteId, camId, from = 0, to = Date.now() + 1 }) {
+  const out = [];
+  for (const o of observations.items) {
+    if ((siteId && o.siteId !== siteId) || (camId && camId !== 'all' && o.camId !== camId) || o.t < +from || o.t > +to) continue;
+    for (const x of o.objects) if (x.plate) out.push({ id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box });
+  }
+  return out; // newest first, as observations are
+}
+api.get('/vehicles', (req, res) => {
+  const q = normPlate(req.query.q), by = new Map();
+  for (const s of plateSightings(req.query)) {
+    if (q && !s.plate.includes(q)) continue;
+    const v = by.get(s.plate);
+    if (v) { v.count++; v.firstSeen = s.t; v.cams.add(s.camId); continue; }
+    by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, cams: new Set([s.camId]) });
+  }
+  const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate) || null }));
+  res.json({ total: items.length, items: items.slice(0, Math.min(+req.query.limit || 500, 2000)) });
+});
+api.get('/vehicles/:plate', (req, res) => {
+  const items = plateSightings(req.query).filter(s => s.plate === req.params.plate);
+  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate) || null, total: items.length, items: items.slice(0, 300) });
+});
 
 // ---------- analytics ----------
 api.get('/analytics', (req, res) => {

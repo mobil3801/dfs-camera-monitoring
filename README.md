@@ -9,7 +9,7 @@ locally on the server PC: it lists everyone the cameras see and alerts on a face
 
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
 dashboard, live view, playback with an event timeline, alerts with snapshot and verdict, AI search, case
-management, watchlist, faces, analytics, alert rules and settings.
+management, watchlist, faces, vehicles, analytics, alert rules and settings.
 
 ## Quick start
 
@@ -178,7 +178,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`settings.analysis.verifyMatches`, on by default) is set: the same frame and that one rule go to the same model
   as a skeptical reviewer, and only a confirmed match becomes an alert (a failed second-look call keeps the first
   verdict). `/api/status` counts rejected matches (`verifyRejected`).
-  License plates read by the model are matched against the watchlist.
+  For every vehicle the model is asked for its license plate (`objects[].plate`); a reading of 4-10 letters and
+  digits is kept, normalized (`normPlate`), on the observation's object. That is the one record of plates seen:
+  the **Vehicles** page (`/api/vehicles`, `/api/vehicles/:plate`) groups the observations' plates, so plates last
+  as long as the observations (AI retention). Each read plate (or, from older models, the object's attributes) is
+  also matched against the plate watchlist (`plateWatch`). Plates are read on every AI camera's look, whatever its
+  rules say.
 - **Tracked marks** (`server/track.js`, rules whose guide has `track` in `server/rules-catalog.js`; today
   *Suspicious cash movement*): the AI is asked to mark every visible piece of cash (US dollar bills, single or in a
   stack, roll or fan) as its own object labeled `cash`, tied to the rule, whatever the rule's verdict (unless the
@@ -311,6 +316,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | License plates matched from AI plate reading, recent sightings |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
+| Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting (with Playback links) and add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
@@ -513,11 +519,11 @@ server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
   installer.js      Store PC installer (DFS-Camera-Setup.cmd), app zip writer/reader, one-line install tokens
-  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, faces, analytics, settings, storage)
+  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate watchlist, retention cleanup
+  analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
   clips.js          Alert video clips: record the live stream after an alert, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips

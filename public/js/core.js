@@ -120,6 +120,8 @@ export function modal(title, body, { wide = false } = {}) {
 }
 export const closeModal = () => { $('#modalroot').innerHTML = ''; window.dispatchEvent(new Event('dfs:dom')); };
 onAct('modal-x', closeModal);
+// A link inside a modal (e.g. to playback): close the modal, then go there.
+onAct('modal-x-nav', t => { closeModal(); location.hash = t.getAttribute('href'); });
 // The backdrop is not a [data-act]: the action dispatcher cancels the click's default action, and as an
 // ancestor of every modal control it would undo each checkbox, switch, label and time-picker click inside it.
 document.addEventListener('click', e => { if (e.target.classList?.contains('modalbg')) closeModal(); });

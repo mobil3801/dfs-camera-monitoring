@@ -1,0 +1,65 @@
+// Vehicles: every license plate the vision model has read on AI cameras (objects[].plate on the observations,
+// /api/vehicles), with how often and where each was seen, search, camera and date filters, and a link to the
+// plate watchlist.
+import { $, esc, ic, S, api, camOf, frameUrl, fmt, ago, localDate, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
+import { setTop } from '../app.js';
+
+const V = { q: '', camId: 'all', from: localDate(Date.now() - 6 * 864e5), to: localDate(Date.now()), items: [] };
+const range = () => `siteId=${S.site}&camId=${V.camId}&from=${new Date(V.from + 'T00:00').getTime()}&to=${new Date(V.to + 'T23:59:59').getTime()}`;
+const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
+
+export default {
+  title: 'Vehicles',
+  async render(view) {
+    setTop({ title: 'Vehicles', crumb: 'Investigate' });
+    view.innerHTML = `<div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles seen by AI-enabled cameras, kept as long as the AI's observations (${S.settings.analysis?.retentionDays || 7} days). Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
+    <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
+      <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
+      <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
+      <label class="f">From<input type="date" name="from" value="${V.from}"></label><label class="f">To<input type="date" name="to" value="${V.to}"></label>
+    </form></section>
+    <div class="toolbar"><span class="muted small" id="vcount"></span></div><div id="vlist"><div class="empty"><span class="spin"></span> Loading…</div></div>`;
+    const form = $('form[data-form="veh"]');
+    form.addEventListener('change', () => form.requestSubmit());
+    $('#vq').addEventListener('input', debounce(() => form.requestSubmit(), 300));
+    await load();
+    // New plates arrive with the AI's observations; reload at most every few seconds.
+    const onObs = debounce(() => { if ($('#vlist')) load(); }, 3000);
+    const seen = e => { if (e.detail.objects?.some(o => o.plate)) onObs(); };
+    window.addEventListener('dfs:obs', seen);
+    return () => window.removeEventListener('dfs:obs', seen);
+  }
+};
+
+async function load() {
+  const r = await api(`/vehicles?${range()}&q=${encodeURIComponent(V.q)}`);
+  V.items = r.items;
+  if (!$('#vlist')) return;
+  $('#vcount').textContent = `${r.total} ${r.total === 1 ? 'plate' : 'plates'}`;
+  $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
+      <td style="width:120px"><img class="snap" src="${frameUrl(v.frame)}" alt="" loading="lazy" style="width:112px"></td>
+      <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>
+      <td>${vehicle(v)}</td>
+      <td>${esc(camOf(v.camId)?.name || 'Deleted camera')}${v.cams.length > 1 ? `<br><small class="muted">+${v.cams.length - 1} more</small>` : ''}</td>
+      <td>${fmt(v.lastSeen)}<br><small class="muted">${ago(v.lastSeen)}</small></td><td>${fmt(v.firstSeen)}</td>
+      <td class="mono">${v.count}×</td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="card empty">${V.q ? 'No plates match this search.' : 'No plates read in this period. Turn on AI for a camera that sees vehicles; plates the AI can read appear here.'}</div>`;
+}
+
+onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')) }); await load(); });
+
+onAct('veh-open', async t => {
+  const v = V.items[+t.dataset.i]; if (!v) return;
+  let r; try { r = await api(`/vehicles/${encodeURIComponent(v.plate)}?${range()}`); } catch (e) { return toast(e.message, 'error'); }
+  const s = r.items[0] || v;
+  modal(`Plate ${v.plate}`, `<div class="vid"><img src="${frameUrl(s.frame)}" alt="" id="vmimg"><canvas class="ov" id="vmov"></canvas></div>
+    <dl class="kv"><dt>Vehicle</dt><dd>${vehicle(s)}</dd><dt>Seen</dt><dd>${r.total} time${r.total === 1 ? '' : 's'} on ${v.cams.map(id => esc(camOf(id)?.name || 'Deleted camera')).join(', ')}</dd>
+      <dt>Watchlist</dt><dd>${r.watch ? `Yes${r.watch.note ? ' · ' + esc(r.watch.note) : ''}` : `No <button class="btn sm" data-act="veh-watch" data-plate="${esc(v.plate)}">${ic('plus', 'sm')} Add to watchlist</button>`}</dd></dl>
+    <div class="tablewrap"><table><thead><tr><th>Time</th><th>Camera</th><th>Vehicle</th><th></th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmt(x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td>
+      <td><a class="btn sm" href="#playback/${x.camId}/${x.t}" data-act="modal-x-nav">${ic('playback', 'sm')} Playback</a></td></tr>`).join('')}</tbody></table></div>`, { wide: true });
+  const img = $('#vmimg'); img.onload = () => drawBoxes($('#vmov'), s.box ? [{ label: v.plate, box: s.box }] : [], img.naturalWidth, img.naturalHeight);
+});
+onAct('veh-watch', async t => {
+  try { await api('/plates', { body: { plate: t.dataset.plate, note: 'Added from Vehicles' } }); } catch (e) { return toast(e.message, 'error'); }
+  t.parentElement.textContent = 'Yes'; toast(`${t.dataset.plate} added to the watchlist`); load();
+});

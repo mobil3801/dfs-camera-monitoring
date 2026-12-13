@@ -106,7 +106,6 @@ export function rulesFor(cam) {
 
 function buildPrompt(cam, rules, history, hint = '') {
   const site = db.sites.find(s => s.id === cam.siteId);
-  const plates = db.plates.length > 0;
   const names = new Map(rules.map(r => [r.id, r.name]));
   const hist = history.map(o => {
     const seen = (o.rules || []).filter(x => x.confidence >= 0.3 && names.has(x.id)).map(x => `${names.get(x.id)} ${x.matched && x.verified !== false ? 'matched' : 'possible'} ${Math.round(x.confidence * 100)}%`);
@@ -119,7 +118,7 @@ Return JSON with exactly these keys:
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
  "people": <integer count of people visible>,
  "vehicles": <integer count of vehicles visible>,
- "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action${plates ? ', readable license plate text' : ''}"${rules.length ? ', "rules": ["R1"]' : ''}}],
+ "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action", "plate": "vehicles only: the license plate text exactly as you can read it, \"\" when there is none or it is unreadable"${rules.length ? ', "rules": ["R1"]' : ''}}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0}]
 }
@@ -148,7 +147,11 @@ Reply with JSON only: {"evidence": "what you see for or against", "matched": tru
   return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || '') };
 }
 
-const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// A plate as stored and compared: capitals and digits only. readPlate keeps 4-10 of them; anything else is a misread.
+export const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// The watchlist entry whose plate appears in this read text (a plate, or an object's attributes), or undefined.
+export const plateWatch = text => { const seen = normPlate(text); return seen ? db.plates.find(p => normPlate(p.plate).length >= 4 && seen.includes(normPlate(p.plate))) : undefined; };
+const readPlate = o => { const p = normPlate(o.plate); return p.length >= 4 && p.length <= 10 ? p : ''; };
 
 export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '' } = {}) {
   const rules = rulesFor(cam);
@@ -178,6 +181,8 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => {
     const obj = {
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
+      // The plate the model read on a vehicle: kept on the observation, the one record of plates seen (Vehicles page, /api/vehicles).
+      ...(readPlate(o) && { plate: readPlate(o) }),
       box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null,
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
     };
@@ -220,8 +225,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   }
   // License plate watchlist.
   if (db.plates.length) for (const o of objects) {
-    const seen = normPlate(o.attributes);
-    const hit = seen && db.plates.find(p => normPlate(p.plate).length >= 4 && seen.includes(normPlate(p.plate)));
+    const hit = plateWatch(o.plate || o.attributes); // older models put the plate in the attributes
     if (!hit) continue;
     const last = db.alerts.find(a => a.kind === 'plate' && a.camId === cam.id && a.title.includes(hit.plate));
     if (last && t - last.time < 600e3) continue;
