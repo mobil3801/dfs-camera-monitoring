@@ -402,9 +402,15 @@ function sites(el) {
   el.innerHTML = `<section class="card"><div class="hd"><h3>${S.sites.length} ${S.sites.length === 1 ? 'site' : 'sites'}</h3></div><div class="stack">${S.sites.map(s => `<form data-form="site" data-id="${s.id}" class="row"><span class="kpi" style="padding:0;border:0"><i>${ic('site', 'sm')}</i></span><input name="name" value="${esc(s.name)}" required style="flex:1" aria-label="Site name"><input name="address" value="${esc(s.address || '')}" placeholder="Address" style="flex:2" aria-label="Address"><span class="muted small">${camsOfSite(s.id).length} cameras · ${S.recorders.filter(r => r.siteId === s.id).length} recorders</span><button class="btn sm">Save</button>${S.sites.length > 1 ? `<button type="button" class="btn sm" data-act="site-move" data-id="${s.id}">Move to…</button>` : ''}<button type="button" class="iconbtn sm" data-act="site-del" data-id="${s.id}" aria-label="Delete">${ic('trash', 'sm')}</button></form>`).join('')}</div>
   <form data-form="site" class="row" style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px"><input name="name" required placeholder="New site name" style="flex:1" aria-label="New site name"><input name="address" placeholder="Address" style="flex:2" aria-label="Address"><button class="btn primary">${ic('plus', 'sm')} Add site</button></form></section>`;
 }
+// A site deleted in another tab or window: refresh the list instead of leaving a row that cannot be saved.
+const siteCall = (path, opts) => api(path, opts).catch(async e => {
+  if (e.status !== 404) throw e;
+  closeModal(); await reload(); drawShell(); window.dispatchEvent(new Event('hashchange'));
+  throw new Error('That site was deleted elsewhere. The list is refreshed: add it again if you still need it.');
+});
 onForm('site', async (fd, f) => {
   const body = { name: fd.get('name'), address: fd.get('address') };
-  if (f.dataset.id) await api('/sites/' + f.dataset.id, { method: 'PUT', body }); else await api('/sites', { body });
+  if (f.dataset.id) await siteCall('/sites/' + f.dataset.id, { method: 'PUT', body }); else await api('/sites', { body });
   await reload(); drawShell(); toast('Site saved'); window.dispatchEvent(new Event('hashchange'));
 });
 onAct('site-move', t => {
@@ -412,10 +418,10 @@ onAct('site-move', t => {
   modal(`Move ${from.name}`, `<form data-form="site-move" data-id="${from.id}" class="stack"><p class="muted small">Its DVR/NVRs, cameras, alerts, cases and AI history go to the site you pick. The empty site stays until you delete it.</p><label class="f">Move into<select name="to">${S.sites.filter(s => s.id !== from.id).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><div class="row"><button class="btn primary">Move</button></div></form>`);
 });
 onForm('site-move', async (fd, f) => {
-  const r = await api(`/sites/${f.dataset.id}/move`, { body: { to: fd.get('to') } });
+  const r = await siteCall(`/sites/${f.dataset.id}/move`, { body: { to: fd.get('to') } });
   closeModal(); await reload(); drawShell(); toast(`Moved ${r.moved} items`); window.dispatchEvent(new Event('hashchange'));
 });
-onAct('site-del', async t => { if (!confirm('Delete this site?')) return; await api('/sites/' + t.dataset.id, { method: 'DELETE' }); await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); });
+onAct('site-del', async t => { if (!confirm('Delete this site?')) return; await siteCall('/sites/' + t.dataset.id, { method: 'DELETE' }); await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); });
 
 // ---------- local storage (server/storage.js) ----------
 const MOVING = { copying: 'Copying files', switching: 'Switching to the new folder' };
