@@ -380,15 +380,17 @@ export function restartProfile(profile) {
   for (const p of [...pipelines.values()]) if (p.profileName === profile) { p.stop(); p.emit('closed'); }
 }
 
-// Latest frame for a camera: reuse a running pipeline when fresh, otherwise grab one (from the recorder's
-// snapshot when the AI uses snapshots: over a remote link that is often the only part that works).
-export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280 } = {}) {
+// Latest frame for a camera: reuse a running pipeline's frame when no older than maxAgeMs, otherwise grab one (from
+// the recorder's snapshot when the AI uses snapshots: over a remote link that is often the only part that works).
+// stream 'ai': grab from the stream the AI reads (a sub stream connects and decodes much faster than the main one).
+export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main' } = {}) {
   let best = null;
   for (const p of pipelines.values()) if (p.camId === cam.id && p.profileName !== 'pb' && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) {
     if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
   }
   if (best) return best.lastFrame;
-  const { jpeg } = await grabOnce(sourceFor(cam, cam.ai?.stream === 'snapshot' ? 'snapshot' : 'main'), { width });
+  const from = cam.ai?.stream === 'snapshot' ? 'snapshot' : stream === 'ai' ? cam.ai?.stream || 'sub' : 'main';
+  const { jpeg } = await grabOnce(sourceFor(cam, from), { width });
   return jpeg;
 }
 

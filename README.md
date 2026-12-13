@@ -195,7 +195,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   of absence and that earlier verdicts in the recent frames are context, not evidence.
   **Zones** (`server/zones.js`): a rule can carry, per camera, one or more areas of the picture to look at
   (`rule.zones`: `{ camId: [[[x, y], ...], ...] }`, polygons with corners as fractions of the picture, up to 8 per
-  camera), drawn on the camera's current picture in the rule form. For a camera with zones the model gets a copy
+  camera), drawn on the camera's current picture in the rule form (the picture the AI sees: its pipeline's last
+  frame up to a minute old, else a quick grab from the AI's stream; every camera of the rule is fetched once when
+  the form opens, so switching cameras is instant). For a camera with zones the model gets a copy
   of the frame with them outlined (each distinct set of zones in its own color; stored frames and clips stay
   unmarked) and the rule's text says to judge it only by what is inside that outline; the second look gets the
   same. A camera without zones is judged on its whole picture. The description, counts, objects, tags and plates

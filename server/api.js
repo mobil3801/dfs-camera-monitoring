@@ -406,9 +406,12 @@ api.post('/cameras/test', async (req, res) => {
     res.json({ ok: true, thumb: thumb(jpeg), stream: info, snapshot });
   } catch (e) { res.json({ ok: false, error: e.message, snapshot }); }
 });
+// ?w: width; ?ai=1 (the zone editor): the picture the AI sees, where a frame up to a minute old will do (the AI's
+// keyframe-only pipeline may hand one out only every few seconds), else a quick grab from the AI's stream.
 api.get('/cameras/:id/snapshot', async (req, res) => {
   const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
-  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280 }); res.type('image/jpeg').set('Cache-Control', 'no-store').send(jpeg); }
+  const ai = req.query.ai === '1';
+  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280, ...(ai && { maxAgeMs: 60000, stream: 'ai' }) }); res.type('image/jpeg').set('Cache-Control', 'no-store').send(jpeg); }
   catch (e) { bad(res, e.message, 502); }
 });
 api.post('/cameras/:id/analyze', async (req, res) => {

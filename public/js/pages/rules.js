@@ -39,19 +39,26 @@ function understood(r) {
 // ---------- zones ----------
 // Per camera, the areas of the picture the rule looks at (rule.zones: { camId: [[[x, y], ...], ...] }, corners as
 // fractions of the picture; server: zones.js). No zone on a camera = its whole picture. Z is the open form's copy
-// (cam: the camera being marked, draft: the corners of the zone being drawn), saved with the form.
-let Z = { zones: {}, cam: '', draft: [] };
+// (cam: the camera being marked, draft: the corners of the zone being drawn), saved with the form; snaps: each
+// camera's picture, fetched once per open form (all the rule's cameras at once) so switching cameras is instant.
+let Z = { zones: {}, cam: '', draft: [], snaps: {} };
 // The cameras the rule runs on, given the form's ticks: the ticked ones, or every camera with AI on.
 const zoneCams = ids => shownCams().filter(c => ids.length ? ids.includes(c.id) : c.ai?.enabled);
 const zoneLabel = c => { const n = Z.zones[c.id]?.length || 0; return c.name + (n ? ` · ${n} zone${n === 1 ? '' : 's'}` : ''); };
-const zoneSnap = () => `/api/cameras/${Z.cam}/snapshot?w=960&t=${Date.now()}`;
+const zoneSnap = id => Z.snaps[id] ||= fetch(`/api/cameras/${id}/snapshot?w=960&ai=1`)
+  .then(r => r.ok ? r.blob() : Promise.reject()).then(b => URL.createObjectURL(b)).catch(() => { delete Z.snaps[id]; return ''; });
+// Show the marked camera's picture (and start fetching the other cameras' pictures meanwhile).
+function zonePic(ids) {
+  if (Z.cam) zoneSnap(Z.cam).then(url => { const img = $('#zonefs img'); if (url && img && img.dataset.cam === Z.cam) img.src = url; });
+  ids.forEach(zoneSnap);
+}
 function zoneField(ids) {
   const cams = zoneCams(ids);
   if (!cams.some(c => c.id === Z.cam)) { Z.cam = cams[0]?.id || ''; Z.draft = []; }
   return `<fieldset id="zonefs"><legend>Zones (no zone on a camera = the AI watches its whole picture)</legend>${cams.length ? `<div class="stack">
     <div class="row"><select data-chg="zone-cam" aria-label="Camera to mark zones on" style="flex:1;min-width:0">${cams.map(c => `<option value="${c.id}" ${c.id === Z.cam ? 'selected' : ''}>${esc(zoneLabel(c))}</option>`).join('')}</select>
       <button type="button" class="btn sm" data-act="zone-close">Close zone</button><button type="button" class="btn sm" data-act="zone-undo">Undo</button><button type="button" class="btn sm" data-act="zone-clear">Clear</button></div>
-    <div class="zoneed"><img src="${zoneSnap()}" alt="Current picture of the camera"><canvas data-act="zone-pt"></canvas></div>
+    <div class="zoneed"><img data-cam="${Z.cam}" alt="Current picture of the camera"><canvas data-act="zone-pt"></canvas></div>
     <small class="muted">Pick a camera, then click its picture to place the corners of a zone; click the first corner (or Close zone) to finish it. A camera can have several zones. On that camera the AI judges this rule only by what is inside them.</small></div>`
     : '<span class="muted">Tick a camera above, or turn AI on for a camera, to mark zones.</span>'}</fieldset>`;
 }
@@ -87,13 +94,18 @@ onAct('zone-pt', (t, e) => {
 onAct('zone-close', () => { if (Z.draft.length && Z.draft.length < 3) return toast('A zone needs at least 3 corners.'); closeZone(); });
 onAct('zone-undo', () => { if (Z.draft.length) Z.draft.pop(); else { Z.zones[Z.cam]?.pop(); if (!Z.zones[Z.cam]?.length) delete Z.zones[Z.cam]; } zoneShow(); });
 onAct('zone-clear', () => { Z.draft = []; delete Z.zones[Z.cam]; zoneShow(); });
-onChange('zone-cam', t => { Z.cam = t.value; Z.draft = []; $('#zonefs img').src = zoneSnap(); zoneShow(); });
+onChange('zone-cam', t => { Z.cam = t.value; Z.draft = []; const img = $('#zonefs img'); img.dataset.cam = Z.cam; img.removeAttribute('src'); zonePic([]); zoneShow(); });
 // A camera ticked or unticked in the rule form: the zone picker lists the cameras the rule now runs on.
 document.addEventListener('change', e => {
   const f = e.target.form; if (e.target.name !== 'cam' || f?.dataset.form !== 'rule') return;
-  $('#zonefs').outerHTML = zoneField(new FormData(f).getAll('cam')); zoneShow();
+  const ids = new FormData(f).getAll('cam');
+  $('#zonefs').outerHTML = zoneField(ids); zonePic(zoneCams(ids).map(c => c.id)); zoneShow();
 });
-function openRule(title, r) { Z = { zones: structuredClone(r.zones || {}), cam: '', draft: [] }; modal(title, ruleForm(r)); zoneShow(); }
+function openRule(title, r) {
+  Object.values(Z.snaps).forEach(p => p.then(u => u && URL.revokeObjectURL(u)));
+  Z = { zones: structuredClone(r.zones || {}), cam: '', draft: [], snaps: {} }; modal(title, ruleForm(r));
+  zonePic(zoneCams(r.cameraIds || []).map(c => c.id)); zoneShow();
+}
 
 function ruleForm(r) {
   const hrs = r.schedule?.mode === 'hours'; // From/To apply only to "Only between"; hidden for "Always"
