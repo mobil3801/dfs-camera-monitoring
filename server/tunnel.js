@@ -3,17 +3,13 @@
 // this app. Both live only in data/tunnel.json: the token never reaches the browser or the installer.
 // Saving or removing it stops cloudflared (PID in data/cloudflared.pid); run-tunnel.ps1 starts it again with the
 // new setup within seconds, and falls back to a quick tunnel (and writes data/tunnel-error.txt) if it fails.
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, PORT } from './config.js';
-import { processName } from './instance.js';
+import { processName, INSTANCE_ID } from './instance.js';
 
 const FILE = path.join(DATA_DIR, 'tunnel.json');
 const read = name => { try { return fs.readFileSync(path.join(DATA_DIR, name), 'utf8').trim(); } catch { return ''; } };
-
-// Random per process: an address that answers with it reaches this very server (see checkAddress).
-export const INSTANCE_ID = crypto.randomBytes(12).toString('hex');
 
 function load() { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { return null; } }
 

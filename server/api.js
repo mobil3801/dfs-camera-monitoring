@@ -9,7 +9,8 @@ import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl,
 import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
 import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
-import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress, INSTANCE_ID } from './tunnel.js';
+import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress } from './tunnel.js';
+import { INSTANCE_ID } from './instance.js';
 import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpdate, requestRun, taskExists, UPDATE_TASK } from './updater.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
@@ -48,7 +49,8 @@ api.post('/login', login);
 api.post('/logout', logout);
 
 // ---------- store PC setup: downloads ----------
-// Answers with this process's random id, so checkAddress (tunnel.js) can tell a permanent address reaches this app.
+// Answers with this process's random id (instance.js), so the start lock and checkAddress (tunnel.js) can tell
+// an address reaches this very app.
 api.get('/setup/whoami', (req, res) => res.set('Cache-Control', 'no-store').json({ id: INSTANCE_ID }));
 // A signed-in browser, or a one-line install token from GET /setup (server/installer.js), may fetch these.
 const sendInstaller = (req, res) => {

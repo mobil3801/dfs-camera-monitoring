@@ -57,18 +57,24 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (grid, 640 px, 6 fps),
   `main` (focus/HD, 1280 px, 12 fps), `ai` (1 fps), `pb` (recorder playback). Idle pipelines stop after 15 s;
-  failed ones restart with backoff. ffmpeg errors are translated into plain advice (wrong password, wrong
-  path, unreachable host).
+  failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
+  the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
+  off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
+  ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
   the store PC installer does this), the server starts it on a random 127.0.0.1 port with only its API
-  enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded), and restarts
-  it within 5 s when stream URLs change. A go2rtc left over from a hard-killed server is stopped on start
-  (`data/go2rtc.pid`). `/live?cam=…&profile=…` checks the login and bridges the tile to go2rtc's MSE
+  enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded). Within 5 s of a
+  camera change it adds, removes or replaces only the changed streams through go2rtc's API, so viewers of other
+  cameras keep playing (an API failure restarts go2rtc). If go2rtc exits it starts again after 5 s (30 s after a
+  failed start); one that is slow to answer is checked again every 5 s. A go2rtc left over from a hard-killed
+  server is stopped on start (`data/go2rtc.pid`). `/live?cam=…&profile=…` checks the login and bridges the tile to go2rtc's MSE
   WebSocket. go2rtc only connects to the recorder while someone watches. Without go2rtc everything uses JPEG.
 - **Browser video** (`public/js/video.js`): a tile plays the relay with Media Source Extensions when the server
   offers it for that camera (`camera.relay` in the API) and the browser decodes the codec. It falls back to
   JPEG frames on any failure (H.265 in a browser without HEVC support, recorder unreachable: the JPEG path then
-  shows the plain-language error) and retries the relay after 2 minutes. JPEG tiles share one WebSocket, so a
+  shows the plain-language error) and retries the relay after 2 minutes. A playing tile that loses its relay
+  (go2rtc restarted, network blip, no video for 10 s) reconnects; it falls back to JPEG only after 6 reconnects in a
+  row that never play. JPEG tiles share one WebSocket, so a
   16-camera grid does not hit the 6-connections-per-host limit. A hidden browser tab streams nothing.
   Playback, MJPEG, snapshot, file and test-pattern sources always use JPEG.
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
@@ -92,9 +98,13 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   live model list with vision filter and prices.
 - **Storage** (`server/db.js`): JSON files with debounced atomic writes. Frames and observations older than
   the retention period are deleted hourly; frames referenced by alerts are kept.
-- **One copy per data folder** (`server/instance.js`): the server records itself in `data/server.pid` and a
-  second copy started on the same `DATA_DIR` exits with the address of the running one, before it loads or
-  writes any data (two copies would overwrite each other's `db.json` and stop each other's go2rtc). A port
+- **One copy per data folder** (`server/instance.js`): the server records its PID, port and a random id in
+  `data/server.pid`, and a second copy started on the same `DATA_DIR` exits with the address of the running one,
+  before it loads or writes any data (two copies would overwrite each other's `db.json` and stop each other's
+  go2rtc). The lock counts only if that PID is a node process whose server answers `/api/setup/whoami` with the
+  same id (it gets about 15 s to start listening), so a lock left by a force-killed server never blocks the
+  start, even when Windows has given its PID to another program. The updater also deletes the lock after it
+  stops the app. A port
   already in use also stops the start with a plain message. If the browser loses the server (stopped or
   restarting), requests say "Cannot reach the DFS server" instead of the browser's bare "Failed to fetch". A request
   the server does not know (its code changed on disk but it was not restarted) says to restart the app instead of

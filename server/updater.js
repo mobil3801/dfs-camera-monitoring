@@ -98,8 +98,10 @@ export const taskExists = name => win && run('schtasks', ['/Query', '/TN', name]
 
 function stopApp() {
   run('schtasks', ['/End', '/TN', APP_TASK]);
-  const pid = Number(readJson(path.join(DATA_DIR, 'server.pid'), {}).pid);
+  const lock = path.join(DATA_DIR, 'server.pid');
+  const pid = Number(readJson(lock, {}).pid);
   if (pid) run('taskkill', ['/T', '/F', '/PID', String(pid)]); // the server and its ffmpeg/go2rtc children
+  fs.rmSync(lock, { force: true }); // a forced kill skips the server's own cleanup (server/instance.js)
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); // let Windows release the files
 }
 function startApp() { if (run('schtasks', ['/Run', '/TN', APP_TASK]).status !== 0) throw new Error('The app task could not be started.'); }

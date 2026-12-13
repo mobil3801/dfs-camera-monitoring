@@ -17,7 +17,7 @@ import { processName } from './instance.js';
 const EXE = process.platform === 'win32' ? 'go2rtc.exe' : 'go2rtc';
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
 const PID_FILE = path.join(DATA_DIR, 'go2rtc.pid');
-let bin = null, proc = null, port = 0, streamsJson = '', ready = false, restartTimer = null, stopped = false, lastError = '';
+let bin = null, proc = null, port = 0, streams = {}, ready = false, restartTimer = null, stopped = false, lastError = '', syncing = false;
 
 function findBinary() {
   const candidates = [process.env.GO2RTC_BIN, path.join(ROOT, 'bin', EXE)];
@@ -57,8 +57,7 @@ function killStale() {
 
 async function start() {
   if (stopped) return;
-  const streams = desiredStreams();
-  streamsJson = JSON.stringify(streams);
+  streams = desiredStreams();
   port = await freePort();
   // JSON is valid YAML. Only the local API is enabled: no RTSP/WebRTC listeners, nothing exposed on the network.
   fs.writeFileSync(CONFIG, JSON.stringify({
@@ -67,7 +66,7 @@ async function start() {
   }, null, 1));
   ready = false;
   const p = proc = spawn(bin, ['-config', CONFIG], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-  fs.writeFileSync(PID_FILE, String(p.pid || ''));
+  try { fs.writeFileSync(PID_FILE, String(p.pid || '')); } catch { /* only used to stop a leftover go2rtc */ }
   let err = '';
   p.stderr.on('data', d => { err = (err + d).slice(-2000); });
   p.on('error', e => { lastError = e.message; });
@@ -77,30 +76,66 @@ async function start() {
     if (stopped) return;
     lastError = err.trim().split(/\r?\n/).pop() || `go2rtc exited (${code})`;
     console.warn('go2rtc stopped:', lastError);
-    clearTimeout(restartTimer); restartTimer = setTimeout(start, 5000);
+    clearTimeout(restartTimer); restartTimer = setTimeout(launch, 5000);
   });
-  for (let i = 0; i < 40 && proc === p && !ready; i++) {
-    await new Promise(r => setTimeout(r, 250));
-    try { ready = (await fetch(`http://127.0.0.1:${port}/api`, { signal: AbortSignal.timeout(1000) })).ok; } catch { /* starting */ }
-  }
-  if (ready) lastError = '';
+  // Wait up to 10 s for its API; a slow start (busy PC, antivirus scan at logon) keeps being checked every 5 s.
+  const pingOk = async () => { try { return (await fetch(`http://127.0.0.1:${port}/api`, { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; } };
+  for (let i = 0; i < 40 && proc === p && !ready; i++) { await new Promise(r => setTimeout(r, 250)); ready = await pingOk(); }
+  if (ready) { lastError = ''; return; }
+  lastError ||= 'go2rtc is starting slowly';
+  (async () => {
+    while (proc === p && !ready && !stopped) {
+      await new Promise(r => setTimeout(r, 5000));
+      if (proc === p && await pingOk()) { ready = true; lastError = ''; console.log(`Live relay (go2rtc) ready on 127.0.0.1:${port}`); }
+    }
+  })();
+}
+
+// start() with its errors kept (a failed write of go2rtc.yaml must not crash the server): try again in 30 s.
+function launch() {
+  clearTimeout(restartTimer);
+  return start().catch(e => {
+    lastError = e.message; console.warn('go2rtc failed:', e.message);
+    if (!stopped) restartTimer = setTimeout(launch, 30000);
+  });
 }
 
 function restart() {
   const p = proc; proc = null; ready = false;
   if (p) p.kill();
-  clearTimeout(restartTimer);
-  start().catch(e => { lastError = e.message; });
+  launch();
 }
 
-// Start go2rtc if it is installed, and restart it whenever the cameras' stream URLs change.
+// Apply camera changes through go2rtc's API, one stream at a time, so viewers of other cameras keep playing.
+// A stream whose URL changed is removed and added again (its viewers reconnect). Any API failure restarts go2rtc.
+async function syncStreams() {
+  const want = desiredStreams();
+  const names = new Set([...Object.keys(streams), ...Object.keys(want)]);
+  const changed = [...names].filter(n => JSON.stringify(streams[n]) !== JSON.stringify(want[n]));
+  if (!changed.length || !ready) return; // not ready yet: applied once its API answers
+  const call = async (method, q) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/streams?${new URLSearchParams(q)}`, { method, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`go2rtc ${method} ${r.status}`);
+  };
+  try {
+    for (const name of changed) {
+      if (streams[name]) { await call('DELETE', { src: name }); delete streams[name]; }
+      if (want[name]) { await call('PUT', { name, src: want[name][0] }); streams[name] = want[name]; }
+    }
+  } catch (e) { lastError = e.message; restart(); }
+}
+
+// Start go2rtc if it is installed, and bring its streams in line with the cameras every 5 s.
 export function startRelay() {
   bin = findBinary();
   if (!bin) { console.log('go2rtc not found: live view uses JPEG frames (see README, "Smooth live video").'); return; }
   killStale();
-  start().then(() => console.log(ready ? `Live relay (go2rtc) ready on 127.0.0.1:${port}` : `go2rtc did not start: ${lastError}`))
-    .catch(e => { lastError = e.message; console.warn('go2rtc failed:', e.message); });
-  setInterval(() => { if (!stopped && JSON.stringify(desiredStreams()) !== streamsJson) restart(); }, 5000).unref();
+  launch().then(() => console.log(ready ? `Live relay (go2rtc) ready on 127.0.0.1:${port}` : `go2rtc not ready yet: ${lastError}`));
+  setInterval(() => {
+    if (stopped || syncing || !proc) return;
+    syncing = true;
+    syncStreams().catch(e => { lastError = e.message; }).finally(() => { syncing = false; });
+  }, 5000).unref();
 }
 
 export function stopRelay() {

@@ -1,5 +1,8 @@
 // Tiny JSON-file store. Two files: db.json (config, alerts, cases...) and observations.json
 // (high-volume AI frame descriptions). Writes are debounced and atomic (tmp file + rename).
+// First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
+// that check. This store writes db.json on load and on exit, so it must never load in a second copy.
+import './instance.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';

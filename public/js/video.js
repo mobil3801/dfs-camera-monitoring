@@ -15,6 +15,7 @@ const status = new Map();              // key -> {status, error}
 const relayFailed = new Map();         // key -> time the relay last failed for it
 const players = new Map();             // tile element -> relay player
 const RELAY_RETRY_MS = 120000;
+const RELAY_STALL_MS = 10000;          // a playing relay tile with no data this long reconnects
 
 export const keyOf = (camId, profile = 'sub', pb = 0) => `${camId}|${profile}|${pb || 0}`;
 
@@ -110,7 +111,7 @@ class RelayPlayer {
       sock.onopen = () => sock.send(JSON.stringify({ type: 'mse', value: codecList() }));
       sock.onmessage = ev => {
         if (typeof ev.data !== 'string') { if (queue.length > 120) return this.reconnect(); // too far behind; a gap would corrupt playback
-          queue.push(ev.data); pump(); return; }
+          this.lastData = Date.now(); queue.push(ev.data); pump(); return; }
         const m = JSON.parse(ev.data);
         if (m.type === 'mse') {
           try { sb = ms.addSourceBuffer(m.value); sb.mode = 'segments'; } catch { return this.fail(); }
@@ -122,15 +123,19 @@ class RelayPlayer {
     if (window.ManagedMediaSource) { video.disableRemotePlayback = true; video.srcObject = ms; } else video.src = URL.createObjectURL(ms);
     video.onplaying = () => {
       if (this.closed) return;
-      this.playing = true; clearTimeout(this.timer);
+      // Playing again: earlier drops are over (drops counts only reconnects in a row that never played).
+      this.playing = true; this.drops = 0; clearTimeout(this.timer);
       video.hidden = false; el.querySelector('img').hidden = true; markLive(el); paintOverlays();
+      // The relay can keep the socket open while the recorder stops sending: no video for 10 s means reconnect.
+      clearInterval(this.stallTimer);
+      this.stallTimer = setInterval(() => { if (Date.now() - (this.lastData || 0) > RELAY_STALL_MS) this.reconnect(); }, 2000);
     };
     video.play().catch(() => { /* starts when data arrives */ });
     clearTimeout(this.timer);
     this.timer = setTimeout(() => { if (!this.playing) this.fail(); }, 15000);
   }
   teardown() {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); clearInterval(this.stallTimer);
     if (this.sock) { this.sock.onclose = null; this.sock.close(); this.sock = null; }
     const v = this.video; v.onplaying = null; v.pause(); v.removeAttribute('src'); v.srcObject = null; v.load();
   }

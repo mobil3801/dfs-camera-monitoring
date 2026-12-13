@@ -127,7 +127,7 @@ class Pipeline extends EventEmitter {
     super();
     this.setMaxListeners(0);
     Object.assign(this, { key, camId: cam.id, profileName, pbStartMs, subs: 0, status: 'starting', error: '',
-      lastFrame: null, lastFrameAt: 0, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
+      lastFrame: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
@@ -152,6 +152,7 @@ class Pipeline extends EventEmitter {
     this.setStatus('starting');
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src), ...outputArgs(prof.fps, prof.width, prof.q)];
+    this.startedAt = Date.now(); this.stalled = false;
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true });
     const split = new JpegSplitter(b => this.frame(b));
     let err = '';
@@ -162,22 +163,32 @@ class Pipeline extends EventEmitter {
       if (this.proc !== p) return;
       this.proc = null;
       if (this.stopped) return;
-      this.setStatus('error', explainError(err || 'stream ended'));
+      this.setStatus('error', this.stalled ? `No video from the device for ${STALL_MS / 1000} s; reconnecting.` : explainError(err || 'stream ended'));
       this.scheduleRestart();
     });
   }
+  // A device can keep the connection open and stop sending video (or ffmpeg can hang): ffmpeg's own timeout
+  // does not always fire, so a pipeline without a frame for STALL_MS is killed and restarts with backoff.
+  checkStall() {
+    if (!this.proc || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
+    this.stalled = true; this.proc.kill('SIGKILL');
+  }
+  // Failed snapshots wait with the same backoff as ffmpeg restarts: polling a wrong password several times a
+  // second makes many DVRs/NVRs lock the account, which takes every channel of that recorder offline.
   pollSnapshots(src, prof) {
     const tick = async () => {
       if (this.stopped) return;
-      try { this.frame(await fetchSnapshot(src.url)); } catch (e) { this.setStatus('error', e.message); }
-      this.snapTimer = setTimeout(tick, Math.max(250, 1000 / prof.fps));
+      let delay = Math.max(250, 1000 / prof.fps);
+      try { this.frame(await fetchSnapshot(src.url)); } catch (e) { this.setStatus('error', e.message); delay = this.backoff(); }
+      if (!this.stopped) this.snapTimer = setTimeout(tick, delay);
     };
     tick();
   }
+  // Next retry delay: 2 s, 4 s, 8 s … up to 30 s. A frame resets it (frame()).
+  backoff() { return Math.min(30000, 2000 * 2 ** this.retry++); }
   scheduleRestart() {
-    const delay = Math.min(30000, 2000 * 2 ** this.retry++);
     clearTimeout(this.restartTimer);
-    this.restartTimer = setTimeout(() => this.start(), delay);
+    this.restartTimer = setTimeout(() => this.start(), this.backoff());
   }
   subscribe(onFrame, onStatus) {
     this.subs++;
@@ -201,6 +212,8 @@ class Pipeline extends EventEmitter {
 }
 
 const pipelines = new Map();
+const STALL_MS = 30000;
+setInterval(() => { for (const p of pipelines.values()) p.checkStall(); }, 5000).unref();
 
 export function pipelineKey(camId, profile = 'sub', pbStartMs = 0) {
   return profile === 'pb' ? `${camId}:pb:${Math.floor(pbStartMs / 1000)}` : `${camId}:${profile}`;
