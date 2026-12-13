@@ -15,10 +15,11 @@ import { dvrPlayback, playbackSource } from './recorder.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js), 'pb' playback (the DVR/NVR's recording, or the one on this PC: recorder.js).
+// keyframes: decode only an RTSP stream's keyframes (keyframesOnly).
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub' },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
-  ai: { fps: 1, width: 768, q: 4, stream: 'sub' },
+  ai: { fps: 1, width: 768, q: 4, stream: 'sub', keyframes: true },
   face: { fps: 1, width: 1280, q: 3, stream: 'main' },
   pb: { fps: 15, width: 1280, q: 4, stream: 'playback' }
 };
@@ -70,10 +71,15 @@ export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
   }
 }
 
-function inputArgs(src) {
+// A profile that needs about one frame a second (the AI) decodes only the keyframes of an RTSP stream (the full
+// pictures a camera sends every 1–4 s) instead of every frame: far less CPU, so the main stream costs the AI less
+// than the sub stream did with every frame decoded. The download is the same; a frame is up to one keyframe gap old.
+const keyframesOnly = (prof, src) => !!prof.keyframes && src.type === 'rtsp';
+
+function inputArgs(src, keyOnly = false) {
   const lowLatency = ['-fflags', 'nobuffer', '-flags', 'low_delay'];
   switch (src.type) {
-    case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', '10000000', '-i', src.url];
+    case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', '10000000', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-i', src.url];
     case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'recording': return ['-re', '-f', 'concat', '-safe', '0', '-i', src.url]; // an ffconcat list (recorder.js)
@@ -92,8 +98,11 @@ function cropFilter(src) {
   const f = v => Math.max(0, Math.min(100, +v || 0)) / 100;
   return `crop=trunc(iw*${f(c.w)}/2)*2:trunc(ih*${f(c.h)}/2)*2:iw*${f(c.x)}:ih*${f(c.y)},`;
 }
-const outputArgs = (fps, width, q, src) =>
-  ['-an', '-sn', '-dn', '-vf', `${cropFilter(src)}fps=${fps},scale='min(${width},iw)':-2`, '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
+// keyOnly: keyframes arrive unevenly, so instead of fps= (which repeats a frame to fill the gaps) keep at most one
+// frame per 1/fps seconds and pass them on as they come.
+const outputArgs = (fps, width, q, src, keyOnly = false) =>
+  ['-an', '-sn', '-dn', '-vf', `${cropFilter(src)}${keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`},scale='min(${width},iw)':-2`,
+    ...(keyOnly ? ['-fps_mode', 'vfr'] : []), '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
 
 // Windows builds of ffmpeg print socket errors only as numbers ("Error number -138 occurred"): these are the
 // Windows C runtime's errno values, named here so the checks below can match them.
@@ -247,7 +256,8 @@ class Pipeline extends EventEmitter {
     try { src = { ...sourceFor(cam, prof.stream, this.pbStartMs), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
-    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src), ...outputArgs(prof.fps, prof.width, prof.q, src)];
+    const keyOnly = keyframesOnly(prof, src);
+    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src, keyOnly), ...outputArgs(prof.fps, prof.width, prof.q, src, keyOnly)];
     this.startedAt = Date.now(); this.stalled = false;
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true });
     const split = new JpegSplitter(b => this.frame(b));

@@ -69,7 +69,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: cash tracking),
-  `main` (the main stream: every live grid tile, the focused view and alert clips, 1280 px, 15 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
+  `main` (the main stream: every live grid tile, the focused view and alert clips, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
   Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (playback: the DVR/NVR's recording, or the recording on this PC, 15 fps). Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
