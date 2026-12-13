@@ -1,11 +1,14 @@
 // Video pipelines. Each (camera, profile) pair gets at most one ffmpeg process that turns any source
 // (RTSP H.264/H.265 from a DVR/NVR, HTTP MJPEG, a video file, a test pattern) into a stream of JPEG
-// frames. Browsers, the AI analyzer and snapshot requests all share those frames.
+// frames. Browsers, the AI analyzer and snapshot requests all share those frames. HTTP snapshot sources are
+// polled instead (no ffmpeg); the AI can use a DVR/NVR's snapshots over remote or slow links (ai.stream 'snapshot').
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
 import { db } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
+import { fitWidth } from './motion.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'pb' recorder playback.
 export const PROFILES = {
@@ -14,9 +17,27 @@ export const PROFILES = {
   ai: { fps: 1, width: 768, q: 4, stream: 'sub' },
   pb: { fps: 10, width: 1280, q: 5, stream: 'playback' }
 };
+// The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
+// sends one JPEG per channel per 5 s instead of a continuous stream.
+const AI_SNAPSHOT_FPS = 0.2;
+
+// The HTTP JPEG snapshot URL of a camera, or null: a DVR/NVR channel's brand (or custom) snapshot template,
+// the snapshot URI an ONVIF import stored (or one typed in) for an RTSP camera, or a snapshot camera's own URL.
+export function snapshotUrl(cam) {
+  if (cam.sourceType === 'snapshot') return cam.url || null;
+  if (cam.sourceType === 'rtsp') return cam.snapUrl || null;
+  if (cam.sourceType !== 'recorder') return null;
+  const rec = db.recorders.find(r => r.id === cam.recorderId);
+  return rec ? recorderUrl(rec, Number(cam.channel) || 1, 'snapshot') : null;
+}
 
 // ---------- source resolution ----------
 export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
+  if (stream === 'snapshot') {
+    const url = snapshotUrl(cam);
+    if (!url) throw new Error('This camera has no HTTP snapshot URL: set one on the recorder (or camera), or use the sub stream for AI.');
+    return { type: 'snapshot', url };
+  }
   switch (cam.sourceType) {
     case 'recorder': {
       const rec = db.recorders.find(r => r.id === cam.recorderId);
@@ -95,7 +116,7 @@ class JpegSplitter {
 
 // One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
 export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
-  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => ({ jpeg, info: null }));
+  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => ({ jpeg: fitWidth(jpeg, width), info: null }));
   return new Promise((resolve, reject) => {
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src).filter(a => a !== '-re'),
       '-frames:v', '1', '-an', '-vf', `scale='min(${width},iw)':-2`, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'];
@@ -114,16 +135,46 @@ export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
   });
 }
 
+// HTTP login for snapshot URLs with user:pass@: Basic or Digest (MD5 / SHA-256, qop=auth), whichever the device
+// asks for. The last challenge per device and user is kept, so a poll normally takes one request; the first
+// request goes without credentials, so learning the scheme never counts as a failed login on the recorder.
+const challenges = new Map(); // origin|user -> { challenge, nc }
+
+function authHeader(entry, user, pass, uri) {
+  const c = entry.challenge;
+  if (!/^\s*digest/i.test(c)) return 'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64');
+  const p = Object.fromEntries([...c.matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g)].map(m => [m[1].toLowerCase(), m[2] ?? m[3]]));
+  const h = s => crypto.createHash(/sha-256/i.test(p.algorithm || '') ? 'sha256' : 'md5').update(s).digest('hex');
+  const qop = (p.qop || '').split(',').map(x => x.trim()).includes('auth') ? 'auth' : '';
+  const nc = (++entry.nc).toString(16).padStart(8, '0'), cnonce = crypto.randomBytes(8).toString('hex');
+  const ha1 = h(`${user}:${p.realm}:${pass}`), ha2 = h(`GET:${uri}`);
+  const response = h(qop ? `${ha1}:${p.nonce}:${nc}:${cnonce}:${qop}:${ha2}` : `${ha1}:${p.nonce}:${ha2}`);
+  return `Digest username="${user}", realm="${p.realm}", nonce="${p.nonce}", uri="${uri}", response="${response}"`
+    + (p.algorithm ? `, algorithm=${p.algorithm}` : '') + (p.opaque !== undefined ? `, opaque="${p.opaque}"` : '')
+    + (qop ? `, qop=${qop}, nc=${nc}, cnonce="${cnonce}"` : '');
+}
+
 async function fetchSnapshot(rawUrl, timeoutMs = 10000) {
   const u = new URL(rawUrl);
-  const headers = {};
-  if (u.username) {
-    headers.Authorization = 'Basic ' + Buffer.from(decodeURIComponent(u.username) + ':' + decodeURIComponent(u.password)).toString('base64');
-    u.username = ''; u.password = '';
+  const user = decodeURIComponent(u.username), pass = decodeURIComponent(u.password);
+  u.username = ''; u.password = '';
+  const key = `${u.origin}|${user}`, uri = u.pathname + u.search, signal = AbortSignal.timeout(timeoutMs);
+  const send = entry => fetch(u, { headers: entry ? { Authorization: authHeader(entry, user, pass, uri) } : {}, signal });
+  let entry = user ? challenges.get(key) : null;
+  let res = await send(entry);
+  const fresh = res.status === 401 && user && res.headers.get('www-authenticate');
+  // Answer the device's challenge once: on the first request, or when it changed (a new nonce). The same challenge
+  // refused again means a wrong password: no second try, so a poll costs at most one failed login.
+  if (fresh && fresh !== entry?.challenge) {
+    await res.body?.cancel();
+    challenges.set(key, entry = { challenge: fresh, nc: 0 });
+    res = await send(entry);
   }
-  const res = await fetch(u, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error(res.status === 401 ? 'Login failed (401). Snapshot URLs support basic auth only.' : `HTTP ${res.status} from snapshot URL`);
-  return Buffer.from(await res.arrayBuffer());
+  if (res.status === 401) { challenges.delete(key); throw new Error('Login failed (401): check the username and password.'); }
+  if (!res.ok) throw new Error(res.status === 404 ? 'Snapshot URL not found (404): wrong path, channel number or HTTP port.' : `HTTP ${res.status} from snapshot URL`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf[0] !== 0xff || buf[1] !== 0xd8) throw new Error('The device answered without a JPEG image: check the snapshot URL and HTTP port.');
+  return buf;
 }
 
 // ---------- long-running pipeline ----------
@@ -151,7 +202,10 @@ class Pipeline extends EventEmitter {
     const cam = this.cam;
     if (!cam) return this.setStatus('error', 'Camera deleted');
     const prof = { ...PROFILES[this.profileName] };
-    if (this.profileName === 'ai') { prof.width = db.settings.analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub'; }
+    if (this.profileName === 'ai') {
+      prof.width = db.settings.analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub';
+      if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
+    }
     let src;
     try { src = sourceFor(cam, prof.stream, this.pbStartMs); } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
@@ -184,7 +238,11 @@ class Pipeline extends EventEmitter {
     const tick = async () => {
       if (this.stopped) return;
       let delay = Math.max(250, 1000 / prof.fps);
-      try { this.frame(await fetchSnapshot(src.url)); } catch (e) { this.setStatus('error', e.message); delay = this.backoff(); }
+      try {
+        const jpeg = await fetchSnapshot(src.url);
+        // Recorder snapshots come at full resolution: the AI gets them at its frame width (fewer tokens).
+        this.frame(this.profileName === 'ai' ? fitWidth(jpeg, prof.width) : jpeg);
+      } catch (e) { this.setStatus('error', e.message); delay = this.backoff(); }
       if (!this.stopped) this.snapTimer = setTimeout(tick, delay);
     };
     tick();
@@ -258,14 +316,15 @@ export function restartCamera(camId) {
   for (const p of [...pipelines.values()]) if (p.camId === camId) { p.stop(); p.emit('closed'); }
 }
 
-// Latest frame for a camera: reuse a running pipeline when fresh, otherwise grab one.
+// Latest frame for a camera: reuse a running pipeline when fresh, otherwise grab one (from the recorder's
+// snapshot when the AI uses snapshots: over a remote link that is often the only part that works).
 export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280 } = {}) {
   let best = null;
   for (const p of pipelines.values()) if (p.camId === cam.id && p.profileName !== 'pb' && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) {
     if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
   }
   if (best) return best.lastFrame;
-  const { jpeg } = await grabOnce(sourceFor(cam, 'main'), { width });
+  const { jpeg } = await grabOnce(sourceFor(cam, cam.ai?.stream === 'snapshot' ? 'snapshot' : 'main'), { width });
   return jpeg;
 }
 

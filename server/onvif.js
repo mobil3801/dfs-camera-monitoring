@@ -1,4 +1,4 @@
-// Minimal ONVIF support: WS-Discovery on the LAN, and stream URI resolution (Media service)
+// Minimal ONVIF support: WS-Discovery on the LAN, and stream and snapshot URI resolution (Media service)
 // using WS-Security UsernameToken digest auth. Works with most cameras, DVRs and NVRs that enable ONVIF.
 import dgram from 'node:dgram';
 import crypto from 'node:crypto';
@@ -74,13 +74,17 @@ export async function probe({ host, port = 80, rtspPort, xaddr, username = '', p
     const uri = tag(tag(x, 'MediaUri'), 'Uri').replace(/&amp;/g, '&');
     // Devices report their internal address; use the host (and forwarded RTSP port, if set) the user configured.
     p.uri = uri && retargetUrl(uri, { host, rtspPort, username, password });
+    // HTTP JPEG snapshot of the profile (optional in ONVIF): lets the AI work over remote or slow links.
+    const sx = await soap(mediaUrl, `<trt:GetSnapshotUri><trt:ProfileToken>${esc(p.token)}</trt:ProfileToken></trt:GetSnapshotUri>`, username, password).catch(() => '');
+    const snap = tag(tag(sx, 'MediaUri'), 'Uri').replace(/&amp;/g, '&');
+    p.snap = snap && retargetUrl(snap, { host, rtspPort: port, username, password });
   }
   // Group by video source: biggest resolution = main, smallest = sub.
   const bySource = new Map();
   for (const p of profiles.filter(p => p.uri)) { const k = p.source || p.token; (bySource.get(k) || bySource.set(k, []).get(k)).push(p); }
   const channels = [...bySource.entries()].map(([source, ps], i) => {
     ps.sort((a, b) => b.width * b.height - a.width * a.height);
-    return { channel: i + 1, source, name: ps[0].name || `Channel ${i + 1}`, main: ps[0], sub: ps[ps.length - 1] };
+    return { channel: i + 1, source, name: ps[0].name || `Channel ${i + 1}`, main: ps[0], sub: ps[ps.length - 1], snap: ps[ps.length - 1].snap || ps[0].snap || '' };
   });
   return { manufacturer: tag(info, 'Manufacturer'), model: tag(info, 'Model'), firmware: tag(info, 'FirmwareVersion'), serial: tag(info, 'SerialNumber'), channels };
 }

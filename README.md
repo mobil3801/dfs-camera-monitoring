@@ -25,10 +25,13 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 
 1. **DVR / NVR & Cameras → Add DVR / NVR**: pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
-   channels that show video. No hardware yet? Use **Add a test-pattern camera**.
+   channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). No hardware
+   yet? Use **Add a test-pattern camera**. For a recorder reached over the internet (port forward, DDNS), also
+   enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
+   DVR/NVR links* below).
 2. **Settings → AI models**: paste your OpenRouter API key, press **Browse models** to pick a vision model
    (prices shown live), **Test key and model**, save.
-3. **DVR / NVR & Cameras → Cameras**: turn **AI analysis** on for the cameras to watch.
+3. **DVR / NVR & Cameras → Cameras**: turn **AI analysis** on for the cameras to watch (if not done on import).
 4. **Alert Rules**: enable rules or write your own ("A person is carrying a gas can away from the pumps").
 
 ## Environment variables
@@ -51,6 +54,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──► WebSocket /live (one per tile) ─► browser <video> (MSE)
                       ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
                                                                                 └─► AI worker (1 fps, motion gate)
+DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (remote/slow links)
 AI worker ──frame + active rules──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE, webhook, Telegram
 ```
 
@@ -60,6 +64,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
+  HTTP snapshots log in with Basic or Digest auth (MD5/SHA-256), whichever the device asks for; the first request
+  goes without credentials, so learning the scheme never counts as a failed login. Full-size snapshots for the
+  AI are scaled to the AI frame width (`server/motion.js`).
   ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host), including the
   bare error numbers Windows builds of ffmpeg print for network failures ("Error number -107" = refused).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
@@ -80,20 +87,31 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   Playback, MJPEG, snapshot, file and test-pattern sources always use JPEG.
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
   Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
-  (`{auth} {user} {pass} {host} {port} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
+  (`{auth} {user} {pass} {host} {port} {http} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
+  HTTP snapshot templates (for the AI over remote links) exist for Hikvision, Dahua, Reolink, Hanwha and Axis;
+  any recorder can set its own **Snapshot URL template**, which replaces the brand's.
   Recorder playback is available for the Hikvision and Dahua families (times are sent in the recorder's local
   time, so the server and recorder must share a time zone). The host field also accepts `host:port`, which
   sets the RTSP port. Channel scans of Hikvision/ANNKE DVRs also look for IP cameras numbered after the
   analog inputs (N+1…) or from 33, and list them when they have video.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
-  pointed at the configured host and, if set, a forwarded RTSP port; editing the recorder updates the login
-  and address of its imported cameras.
-- **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream, measures motion
+  pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
+  device has them) at the host and ONVIF/HTTP port. Editing the recorder updates the login and address of its
+  imported cameras.
+- **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream (or polls a snapshot every 5 s), measures motion
   (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
   heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes, search tags
   and a verdict per active rule. Matches above the rule's confidence create alerts (with per-rule cooldown).
   License plates read by the model are matched against the watchlist.
+- **AI over remote DVR/NVR links**: a camera's *AI frames from* setting (`camera.ai.stream`) is `sub`, `main` or
+  `snapshot`. With `snapshot` the AI polls the recorder's HTTP JPEG snapshot every 5 s (no ffmpeg, no RTSP
+  session) and the motion gate compares consecutive snapshots: one JPEG per channel per 5 s instead of a
+  continuous stream, and it works when only the recorder's web port is forwarded. The snapshot URL comes from
+  the recorder's brand or own template (DVR/NVR channels), the ONVIF snapshot URI or a typed-in *HTTP snapshot
+  URL* (RTSP cameras); a camera without one cannot be saved with `snapshot`. **Test connection** and channel
+  scans also try the snapshot, so a recorder whose RTSP port is unreachable still lists its channels
+  ("Snapshot only"); Analyze now and Ask AI then take their frame from the snapshot too.
 - **OpenRouter** (`server/openrouter.js`): chat completions with `image_url` data URLs, optional
   `response_format: json_object` (retried without it if a provider rejects it), usage and cost tracking,
   live model list with vision filter and prices.
@@ -124,7 +142,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Watchlist | License plates matched from AI plate reading, recent sightings |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status and AI toggle, ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
@@ -138,6 +156,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 - Remote viewing uses the store's upload. With go2rtc a tile costs about the recorder's own bitrate (sub-stream
   typically 0.3–1 Mbps, main 2–6 Mbps); JPEG tiles cost about 1.5–2.5 Mbps (grid) or 4–6 Mbps (HD view).
   Set the recorder's sub-streams to H.264 so every browser can use the relay.
+- AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
+  second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
+  50–300 KB, so roughly 0.1–0.5 Mbps per channel).
 - Face recognition is intentionally not included (biometric laws such as NYC Admin. Code 22-1201 and Illinois BIPA).
 
 ## Security
@@ -271,12 +292,12 @@ server/
   relay.js          go2rtc manager and /live bridge (smooth live video)
   installer.js      Store PC installer (DFS-Camera-Setup.cmd), app zip writer/reader, one-line install tokens
   api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings)
-  stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs
-  brands.js         DVR/NVR stream URL templates (single source of truth for URLs)
-  onvif.js          WS-Discovery and ONVIF media profiles / stream URIs
+  stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
+  brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
+  onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker, prompt, observations, alerts, plate watchlist, retention cleanup
   openrouter.js     OpenRouter client, model list, usage tracking
-  motion.js         Motion gate (jpeg-js)
+  motion.js         Motion gate and snapshot downscaling (jpeg-js)
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional PIN or password login, wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup

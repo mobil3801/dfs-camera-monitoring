@@ -1,6 +1,8 @@
 // DVR / NVR / camera stream URL templates. The one place stream URLs are built.
 // Placeholders: {auth} -> "user:pass@" (url-encoded) or "", {user} {pass}, {host}, {port} (RTSP port),
-// {ch} 1-based channel, {ch0} 0-based, {ch2} 2-digit 1-based, {start}/{end} playback times (format per brand).
+// {ch} 1-based channel, {ch0} 0-based, {ch2} 2-digit 1-based, {start}/{end} playback times (format per brand),
+// {http} the recorder's HTTP (web) port. `snapshot` is the recorder's HTTP JPEG snapshot of a channel: the AI can use
+// it instead of a video stream over remote or slow links (login by Basic or Digest auth, stream.js).
 
 export const BRANDS = {
   hikvision: {
@@ -8,6 +10,7 @@ export const BRANDS = {
     main: 'rtsp://{auth}{host}:{port}/Streaming/Channels/{ch}01',
     sub: 'rtsp://{auth}{host}:{port}/Streaming/Channels/{ch}02',
     playback: 'rtsp://{auth}{host}:{port}/Streaming/tracks/{ch}01?starttime={start}&endtime={end}',
+    snapshot: 'http://{auth}{host}:{http}/ISAPI/Streaming/channels/{ch}01/picture',
     timeFmt: 'hik'
   },
   dahua: {
@@ -15,6 +18,7 @@ export const BRANDS = {
     main: 'rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype=0',
     sub: 'rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype=1',
     playback: 'rtsp://{auth}{host}:{port}/cam/playback?channel={ch}&subtype=0&starttime={start}&endtime={end}',
+    snapshot: 'http://{auth}{host}:{http}/cgi-bin/snapshot.cgi?channel={ch}',
     timeFmt: 'dahua'
   },
   uniview: {
@@ -25,17 +29,20 @@ export const BRANDS = {
   reolink: {
     label: 'Reolink NVR / camera', rtspPort: 554, httpPort: 80, onvifPort: 8000,
     main: 'rtsp://{auth}{host}:{port}/h264Preview_{ch2}_main',
-    sub: 'rtsp://{auth}{host}:{port}/h264Preview_{ch2}_sub'
+    sub: 'rtsp://{auth}{host}:{port}/h264Preview_{ch2}_sub',
+    snapshot: 'http://{host}:{http}/cgi-bin/api.cgi?cmd=Snap&channel={ch0}&rs=dfs&user={user}&password={pass}'
   },
   hanwha: {
     label: 'Hanwha Vision / Wisenet NVR', rtspPort: 558, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/LiveChannel/{ch0}/media.smp',
-    sub: 'rtsp://{auth}{host}:{port}/LiveChannel/{ch0}/media.smp/profile=2'
+    sub: 'rtsp://{auth}{host}:{port}/LiveChannel/{ch0}/media.smp/profile=2',
+    snapshot: 'http://{auth}{host}:{http}/stw-cgi/video.cgi?msubmenu=snapshot&action=view&Channel={ch0}'
   },
   axis: {
     label: 'Axis', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/axis-media/media.amp?camera={ch}',
-    sub: 'rtsp://{auth}{host}:{port}/axis-media/media.amp?camera={ch}&resolution=640x360'
+    sub: 'rtsp://{auth}{host}:{port}/axis-media/media.amp?camera={ch}&resolution=640x360',
+    snapshot: 'http://{auth}{host}:{http}/axis-cgi/jpg/image.cgi?camera={ch}'
   },
   xmeye: {
     label: 'XMeye / Xiongmai (many generic DVRs)', rtspPort: 554, httpPort: 80, onvifPort: 8899,
@@ -84,14 +91,19 @@ export function fillTemplate(tpl, rec, ch, extra = {}) {
   const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : '';
   const vals = {
     auth, user: encodeURIComponent(user), pass: encodeURIComponent(pass), host: urlHost(rec.host),
-    port: rec.rtspPort || 554, ch, ch0: ch - 1, ch2: pad2(ch), ...extra
+    port: rec.rtspPort || 554, http: rec.httpPort || 80, ch, ch0: ch - 1, ch2: pad2(ch), ...extra
   };
   return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vals ? String(vals[k]) : m));
 }
 
-// Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'playback'.
+// Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'playback' | 'snapshot'.
+// A recorder's own snapshot template (any brand) overrides the brand's; null when neither exists.
 export function recorderUrl(rec, ch, stream = 'main', playbackStartMs = 0) {
   const b = BRANDS[rec.brand] || BRANDS.custom;
+  if (stream === 'snapshot') {
+    const tpl = rec.snapshotTemplate || b.snapshot;
+    return tpl ? fillTemplate(tpl, rec, ch) : null;
+  }
   if (stream === 'playback') {
     if (!b.playback) return null;
     const end = playbackStartMs + 6 * 3600 * 1000;
@@ -111,7 +123,8 @@ export const unmaskUrl = (incoming, old) => {
   return String(incoming).replace(':***@', `:${pw}@`).replace(/password=\*\*\*/i, `password=${pw}`);
 };
 
-// Point a device-reported stream URI (ONVIF) at the address, RTSP port and login the user configured.
+// Point a device-reported stream or snapshot URI (ONVIF) at the address, port and login the user configured.
+// rtspPort is the port to put in the URI (for an HTTP snapshot URI: the HTTP/ONVIF port).
 export function retargetUrl(uri, { host, rtspPort, username, password }) {
   try {
     const u = new URL(uri);
@@ -125,5 +138,5 @@ export function retargetUrl(uri, { host, rtspPort, username, password }) {
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,
-  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || ''
+  playback: !!b.playback, onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || ''
 }]));

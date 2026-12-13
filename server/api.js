@@ -6,7 +6,7 @@ import express from 'express';
 import { db, observations, saveDb, uid, audit, DEFAULTS } from './db.js';
 import { FRAMES_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands } from './brands.js';
-import { grabOnce, sourceFor, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
+import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
 import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
 import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress } from './tunnel.js';
@@ -29,9 +29,11 @@ const keepSecret = (incoming, old) => (incoming === undefined || incoming === ''
 // A masked URL coming back from the browser keeps the stored password.
 
 // ---------- public views ----------
-const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined });
+// snapshot: the recorder has an HTTP snapshot URL, so its cameras can use "Recorder snapshots" for AI.
+const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined,
+  snapshot: r.brand === 'onvif' ? !!r.onvifChannels?.some(c => c.snap) : !!recorderUrl(r, 1, 'snapshot') });
 // relay: which profiles the browser can play through go2rtc (relay.js); others use JPEG frames.
-const pubCamera = c => ({ ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', live: cameraStatus(c.id),
+const pubCamera = c => ({ ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', snapUrl: c.snapUrl ? maskUrl(c.snapUrl) : '', live: cameraStatus(c.id),
   relay: relayStatus().ready ? ['sub', 'main'].filter(p => relayName(c, p)) : [] });
 function pubSettings() {
   const s = structuredClone(db.settings);
@@ -93,7 +95,7 @@ api.delete('/sites/:id', (req, res) => {
 });
 
 // ---------- recorders (DVR / NVR / multi-channel devices) ----------
-const REC_FIELDS = ['name', 'siteId', 'kind', 'brand', 'host', 'rtspPort', 'httpPort', 'onvifPort', 'username', 'channels', 'transport', 'mainTemplate', 'subTemplate', 'notes'];
+const REC_FIELDS = ['name', 'siteId', 'kind', 'brand', 'host', 'rtspPort', 'httpPort', 'onvifPort', 'username', 'channels', 'transport', 'mainTemplate', 'subTemplate', 'snapshotTemplate', 'notes'];
 function normRecorder(body, old = {}) {
   const r = { ...old, ...pick(body, REC_FIELDS) };
   r.password = keepSecret(body.password, old.password) || '';
@@ -115,10 +117,12 @@ api.post('/recorders', (req, res) => {
 api.put('/recorders/:id', (req, res) => {
   const i = db.recorders.findIndex(r => r.id === req.params.id); if (i < 0) return bad(res, 'Not found', 404);
   const rec = db.recorders[i] = normRecorder(req.body, db.recorders[i]);
-  // ONVIF-imported cameras hold full stream URIs: point them at the new host, port and login.
+  // ONVIF-imported cameras hold full stream and snapshot URIs: point them at the new host, ports and login
+  // (snapshots go to the ONVIF/HTTP port).
   if (rec.brand === 'onvif') {
-    rec.onvifChannels?.forEach(c => { c.main = retargetUrl(c.main, rec); c.sub = retargetUrl(c.sub, rec); });
-    db.cameras.filter(c => c.recorderId === rec.id && c.sourceType === 'rtsp').forEach(c => { c.url = retargetUrl(c.url, rec); if (c.subUrl) c.subUrl = retargetUrl(c.subUrl, rec); });
+    const web = { ...rec, rtspPort: rec.onvifPort };
+    rec.onvifChannels?.forEach(c => { c.main = retargetUrl(c.main, rec); c.sub = retargetUrl(c.sub, rec); if (c.snap) c.snap = retargetUrl(c.snap, web); });
+    db.cameras.filter(c => c.recorderId === rec.id && c.sourceType === 'rtsp').forEach(c => { c.url = retargetUrl(c.url, rec); if (c.subUrl) c.subUrl = retargetUrl(c.subUrl, rec); if (c.snapUrl) c.snapUrl = retargetUrl(c.snapUrl, web); });
   }
   saveDb();
   db.cameras.filter(c => c.recorderId === req.params.id).forEach(c => restartCamera(c.id));
@@ -141,6 +145,20 @@ function tcpCheck(host, port, timeout = 3000) {
 }
 const thumb = jpeg => 'data:image/jpeg;base64,' + jpeg.toString('base64');
 
+// Check a recorder channel's HTTP snapshot (used by the AI over remote or slow links). Adds a step to `out`;
+// returns the JPEG, or null when it failed or the recorder has no snapshot URL.
+async function snapshotStep(rec, ch, out, width = 640) {
+  const url = recorderUrl(rec, ch, 'snapshot');
+  if (!url) return null;
+  const where = `HTTP snapshot (port ${rec.httpPort || 80})`;
+  try {
+    const { jpeg } = await grabOnce({ type: 'snapshot', url }, { width, timeoutMs: 10000 });
+    out.steps.push({ ok: true, msg: `${where}: works, so AI can use "Recorder snapshots" (low bandwidth, for remote links)` });
+    out.snapshot = true;
+    return jpeg;
+  } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (needed only for AI "Recorder snapshots")` }); return null; }
+}
+
 // Test a recorder config (saved or unsaved). Optional auto-detect of the brand's URL format.
 api.post('/recorders/test', async (req, res) => {
   const old = req.body.id ? find(db.recorders, req.body.id) : {};
@@ -152,7 +170,8 @@ api.post('/recorders/test', async (req, res) => {
     try {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
       out.steps.push({ ok: true, msg: `ONVIF: ${info.manufacturer} ${info.model}, ${info.channels.length} channels` });
-      out.onvif = { ...info, channels: info.channels.map(c => ({ channel: c.channel, name: c.name, main: { width: c.main.width, height: c.main.height, codec: c.main.codec }, sub: { width: c.sub.width, height: c.sub.height } })) };
+      out.onvif = { ...info, channels: info.channels.map(c => ({ channel: c.channel, name: c.name, main: { width: c.main.width, height: c.main.height, codec: c.main.codec }, sub: { width: c.sub.width, height: c.sub.height }, snapshot: !!c.snap })) };
+      if (info.channels.some(c => c.snap)) out.steps.push({ ok: true, msg: 'ONVIF snapshots available: AI can use "Recorder snapshots" (low bandwidth, for remote links)' });
       if (info.channels[0]) {
         const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: info.channels[0].sub.uri, transport: rec.transport }, { width: 640, timeoutMs: 12000 });
         out.thumb = thumb(jpeg); out.stream = si; out.ok = true;
@@ -163,7 +182,14 @@ api.post('/recorders/test', async (req, res) => {
   const port = rec.rtspPort || 554;
   const reach = await tcpCheck(rec.host, port);
   out.steps.push({ ok: reach, msg: reach ? `Port ${port} on ${rec.host} is reachable` : `Cannot reach ${rec.host}:${port} from this server` });
-  if (!reach) { out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward).`; return res.json(out); }
+  if (!reach) {
+    // A remote recorder may forward only its web port: its snapshots still give the AI something to analyze.
+    const snap = await snapshotStep(rec, ch, out);
+    if (snap) out.thumb = thumb(snap);
+    out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward).`
+      + (snap ? ' Live video needs RTSP, but the AI can already analyze this recorder: import its channels with AI on "Recorder snapshots".' : '');
+    return res.json(out);
+  }
   const order = req.body.autodetect ? AUTODETECT_ORDER : [rec.brand];
   for (const brand of order) {
     const url = recorderUrl({ ...rec, brand }, ch, req.body.autodetect ? 'sub' : 'main');
@@ -178,7 +204,7 @@ api.post('/recorders/test', async (req, res) => {
       if (/Login failed/.test(e.message) && !req.body.autodetect) break;
     }
   }
-  if (out.ok) delete out.error;
+  if (out.ok) { delete out.error; await snapshotStep({ ...rec, brand: out.brand }, ch, out); }
   res.json(out);
 });
 
@@ -189,10 +215,10 @@ api.post('/recorders/:id/scan', async (req, res) => {
   if (rec.brand === 'onvif') {
     try {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
-      rec.onvifChannels = info.channels.map(c => ({ channel: c.channel, name: c.name, main: c.main.uri, sub: c.sub.uri }));
+      rec.onvifChannels = info.channels.map(c => ({ channel: c.channel, name: c.name, main: c.main.uri, sub: c.sub.uri, snap: c.snap }));
       rec.channels = info.channels.length; saveDb();
       const results = await mapLimit(info.channels, 4, async c => {
-        try { const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: c.sub.uri, transport: rec.transport }, { width: 320, timeoutMs: 10000 }); return { channel: c.channel, name: c.name, ok: true, thumb: thumb(jpeg), stream: si, imported: imported.has(c.channel) }; }
+        try { const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: c.sub.uri, transport: rec.transport }, { width: 320, timeoutMs: 10000 }); return { channel: c.channel, name: c.name, ok: true, thumb: thumb(jpeg), stream: si, snapshot: !!c.snap, imported: imported.has(c.channel) }; }
         catch (e) { return { channel: c.channel, name: c.name, ok: false, error: e.message, imported: imported.has(c.channel) }; }
       });
       return res.json({ channels: results });
@@ -204,28 +230,36 @@ api.post('/recorders/:id/scan', async (req, res) => {
   const extra = rec.brand === 'hikvision' && rec.kind === 'dvr'
     ? [...new Set([...Array.from({ length: 8 }, (_, i) => rec.channels + 1 + i), ...Array.from({ length: 8 }, (_, i) => 33 + i)])].filter(ch => ch > rec.channels)
     : [];
+  // A channel whose RTSP stream fails (remote recorder with only its web port forwarded) is tried by HTTP snapshot.
   const results = await mapLimit([...list, ...extra], 4, async ch => {
     try {
       const { jpeg, info } = await grabOnce({ type: 'rtsp', url: recorderUrl(rec, ch, 'sub') || recorderUrl(rec, ch, 'main'), transport: rec.transport }, { width: 320, timeoutMs: 10000 });
       return { channel: ch, ok: true, thumb: thumb(jpeg), stream: info, imported: imported.has(ch) };
-    } catch (e) { return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) }; }
+    } catch (e) {
+      const url = recorderUrl(rec, ch, 'snapshot');
+      if (url) try { const { jpeg } = await grabOnce({ type: 'snapshot', url }, { width: 320, timeoutMs: 10000 }); return { channel: ch, ok: true, snapshotOnly: true, thumb: thumb(jpeg), error: e.message, imported: imported.has(ch) }; } catch { /* report the RTSP error */ }
+      return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) };
+    }
   });
   res.json({ channels: results.filter(r => r.ok || r.channel <= rec.channels) });
 });
 
-// Create cameras from recorder channels.
+// Create cameras from recorder channels. body.ai ({ enabled, stream }) turns AI on for them right away;
+// stream 'snapshot' falls back to the sub stream for a channel without a snapshot URL.
 api.post('/recorders/:id/import', (req, res) => {
   const rec = find(db.recorders, req.params.id); if (!rec) return bad(res, 'Not found', 404);
+  const ai = pick(req.body.ai || {}, ['enabled', 'stream']);
   const made = [];
   for (const c of req.body.channels || []) {
     const ch = Number(c.channel); if (!ch) continue;
     if (db.cameras.some(x => x.recorderId === rec.id && Number(x.channel) === ch)) continue;
-    const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch });
+    const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch, ai: { ...ai, enabled: !!ai.enabled } });
     if (rec.brand === 'onvif') {
       const oc = rec.onvifChannels?.find(x => x.channel === ch);
       if (!oc) continue;
-      Object.assign(cam, { sourceType: 'rtsp', url: oc.main, subUrl: oc.sub, transport: rec.transport || 'tcp' });
+      Object.assign(cam, { sourceType: 'rtsp', url: oc.main, subUrl: oc.sub, snapUrl: oc.snap || '', transport: rec.transport || 'tcp' });
     }
+    if (!['sub', 'main', 'snapshot'].includes(cam.ai.stream) || (cam.ai.stream === 'snapshot' && !snapshotUrl(cam))) cam.ai.stream = 'sub';
     db.cameras.push(cam); made.push(pubCamera(cam));
   }
   audit(`Imported ${made.length} cameras from ${rec.name}`); reconcile(); res.json(made);
@@ -241,35 +275,46 @@ async function mapLimit(items, n, fn) {
 api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));
 
 // ---------- cameras ----------
-const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'transport', 'enabled', 'notes'];
+const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'transport', 'enabled', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
     ai: { enabled: false, intervalSec: db.settings.analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
 }
 function applyCamera(cam, body) {
-  const old = { url: cam.url, subUrl: cam.subUrl };
+  const old = { url: cam.url, subUrl: cam.subUrl, snapUrl: cam.snapUrl };
   Object.assign(cam, pick(body, CAM_FIELDS));
-  cam.url = unmaskUrl(cam.url, old.url); cam.subUrl = unmaskUrl(cam.subUrl, old.subUrl);
+  cam.url = unmaskUrl(cam.url, old.url); cam.subUrl = unmaskUrl(cam.subUrl, old.subUrl); cam.snapUrl = unmaskUrl(cam.snapUrl, old.snapUrl);
   if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['enabled', 'intervalSec', 'stream', 'context']) };
   cam.ai.intervalSec = Math.max(5, Number(cam.ai.intervalSec) || 20);
+  if (!['sub', 'main', 'snapshot'].includes(cam.ai.stream)) cam.ai.stream = 'sub';
   return cam;
 }
+// The AI's frame source must exist: "Recorder snapshots" needs an HTTP snapshot URL (stream.js snapshotUrl).
+const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam)
+  ? 'AI is set to "Recorder snapshots" but this camera has no snapshot URL: pick the sub or main stream, or set a snapshot URL.' : '');
+const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.map(pubCamera)));
 api.post('/cameras', (req, res) => {
   const cam = applyCamera(newCamera({ siteId: db.sites[0].id }), req.body);
   if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
   try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
+  if (aiSourceProblem(cam)) return bad(res, aiSourceProblem(cam));
   db.cameras.push(cam); audit(`Camera added: ${cam.name}`); reconcile(); res.json(pubCamera(cam));
 });
 api.put('/cameras/:id', (req, res) => {
   const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
-  const before = JSON.stringify([cam.sourceType, cam.url, cam.subUrl, cam.recorderId, cam.channel, cam.transport, cam.ai?.stream, cam.enabled]);
-  applyCamera(cam, req.body); saveDb();
-  if (before !== JSON.stringify([cam.sourceType, cam.url, cam.subUrl, cam.recorderId, cam.channel, cam.transport, cam.ai?.stream, cam.enabled])) restartCamera(cam.id);
+  const next = applyCamera(structuredClone(cam), req.body);
+  if (aiSourceProblem(next)) return bad(res, aiSourceProblem(next));
+  const before = CAM_SOURCE(cam);
+  Object.assign(cam, next); saveDb();
+  if (before !== CAM_SOURCE(cam)) restartCamera(cam.id);
   reconcile(); res.json(pubCamera(cam));
 });
 api.put('/cameras', (req, res) => { // bulk AI toggle etc.
-  for (const u of req.body.updates || []) { const cam = find(db.cameras, u.id); if (cam) applyCamera(cam, u); }
+  for (const u of req.body.updates || []) {
+    const cam = find(db.cameras, u.id), next = cam && applyCamera(structuredClone(cam), u);
+    if (next && !aiSourceProblem(next)) Object.assign(cam, next);
+  }
   saveDb(); reconcile(); res.json(db.cameras.map(pubCamera));
 });
 api.delete('/cameras/:id', (req, res) => {
@@ -281,10 +326,16 @@ api.delete('/cameras/:id', (req, res) => {
 api.post('/cameras/test', async (req, res) => {
   const old = req.body.id ? find(db.cameras, req.body.id) : null;
   const cam = applyCamera(newCamera(old ? structuredClone(old) : {}), req.body);
+  // With AI on "Recorder snapshots" the snapshot is checked too (over a remote link it may be all that works).
+  let snapshot = null;
+  if (cam.ai.stream === 'snapshot') {
+    try { snapshot = { ok: true, thumb: thumb((await grabOnce(sourceFor(cam, 'snapshot'), { width: 640, timeoutMs: 10000 })).jpeg) }; }
+    catch (e) { snapshot = { ok: false, error: e.message }; }
+  }
   try {
     const { jpeg, info } = await grabOnce(sourceFor(cam, 'main'), { width: 640, timeoutMs: 15000 });
-    res.json({ ok: true, thumb: thumb(jpeg), stream: info });
-  } catch (e) { res.json({ ok: false, error: e.message }); }
+    res.json({ ok: true, thumb: thumb(jpeg), stream: info, snapshot });
+  } catch (e) { res.json({ ok: false, error: e.message, snapshot }); }
 });
 api.get('/cameras/:id/snapshot', async (req, res) => {
   const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
