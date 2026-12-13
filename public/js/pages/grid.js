@@ -1,5 +1,5 @@
 // Camera grid shared by the dashboard widget and the Live View page: layouts 1/4/9/16, paging,
-// per-slot camera pickers, SD/HD switch (HD = main stream, the default), AI overlay, focus on double click.
+// per-slot camera pickers, AI overlay, focus on double click. Every tile plays the camera's main (high-quality) stream.
 import { esc, ic, S, camOf, camsOfSite, pref, onAct, onChange } from '../core.js';
 import { vidTile, sync } from '../video.js';
 
@@ -8,7 +8,7 @@ const grids = new Map(); // id -> { el, opts }
 
 function state(id) {
   const st = pref('grid.' + id) || {};
-  st.n ??= id === 'dash' ? 4 : 9; st.page ??= 0; if (st.q !== 'sub') st.q = 'main'; // HD (main stream) unless SD was picked; old 'auto' prefs become HD st.group ??= 'all'; st.slots ??= {};
+  st.n ??= id === 'dash' ? 4 : 9; st.page ??= 0; st.group ??= 'all'; st.slots ??= {}; delete st.q; // q: the old SD/HD switch
   return st;
 }
 const save = (id, st) => pref('grid.' + id, st);
@@ -26,8 +26,7 @@ function slotsFor(id, st) {
 
 export function gridToolbar(id) {
   const st = state(id);
-  return `<select data-chg="grid-q" data-id="${id}" aria-label="Quality">${[['main', 'HD'], ['sub', 'SD']].map(([v, l]) => `<option value="${v}" ${st.q === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <button class="iconbtn sm" data-act="grid-refresh" data-id="${id}" title="Reconnect">${ic('refresh', 'sm')}</button>
+  return `<button class="iconbtn sm" data-act="grid-refresh" data-id="${id}" title="Reconnect">${ic('refresh', 'sm')}</button>
     <div class="seg">${LAYOUTS.map(([n, icn]) => `<button class="${st.n === n ? 'on' : ''}" data-act="grid-n" data-id="${id}" data-v="${n}" title="${n} cameras" aria-label="${n} cameras">${ic(icn, 'sm')}</button>`).join('')}</div>
     <button class="iconbtn sm ${S.overlay ? 'on' : ''}" data-act="overlay" title="AI overlay (boxes from the last AI analysis)">${ic('ai', 'sm')}</button>
     <span id="pager-${id}"></span>`;
@@ -42,11 +41,10 @@ export function renderGrid(el, id, { selectors = true } = {}) {
   const focus = st.focus && camOf(st.focus) ? st.focus : null;
   const show = focus ? [focus] : slots.slice(st.page * st.n, st.page * st.n + st.n);
   const cols = focus ? 1 : Math.sqrt(st.n);
-  const prof = () => focus ? 'main' : st.q;
   const cams = camsOfSite();
   el.innerHTML = `<div class="camgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${show.map((cid, i) => {
     const cam = camOf(cid), idx = st.page * st.n + i;
-    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: prof() }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
+    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: 'main' }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
       ${selectors && !focus ? `<select data-chg="grid-slot" data-id="${id}" data-i="${idx}" aria-label="Camera for slot ${idx + 1}"><option value="">Select camera</option>${cams.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}</div>`;
   }).join('')}</div>${focus ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="grid-unfocus" data-id="${id}">${ic('prev', 'sm')} Back to grid</button><span class="muted small">Double-click a tile to focus it in HD.</span></div>` : ''}`;
   const pg = document.getElementById('pager-' + id);
@@ -61,7 +59,6 @@ onAct('grid-page', t => { const st = state(t.dataset.id); st.page = Math.max(0, 
 onAct('grid-unfocus', t => { const st = state(t.dataset.id); st.focus = null; save(t.dataset.id, st); redraw(t.dataset.id); });
 onAct('grid-refresh', t => { const g = grids.get(t.dataset.id); if (g) { g.el.innerHTML = ''; sync(); setTimeout(() => redraw(t.dataset.id), 300); } });
 onAct('overlay', t => { S.overlay = !S.overlay; pref('overlay', S.overlay); t.classList.toggle('on', S.overlay); sync(); });
-onChange('grid-q', t => { const st = state(t.dataset.id); st.q = t.value; save(t.dataset.id, st); redraw(t.dataset.id); });
 onChange('grid-slot', t => {
   const id = t.dataset.id, st = state(id), slots = slotsFor(id, st), i = +t.dataset.i;
   const prev = slots.indexOf(t.value); if (t.value && prev >= 0) slots[prev] = slots[i];
