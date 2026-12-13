@@ -3,7 +3,7 @@
 // to that provider (providers.js). listModels() merges OpenRouter's live list with the set-up providers' models.
 import { db, saveDb } from './db.js';
 import { APP_NAME } from './config.js';
-import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, providerModels, readyProviders } from './providers.js';
+import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 let modelCache = { at: 0, list: [] };
@@ -87,7 +87,7 @@ export async function chat({ messages, model, json = false, maxTokens, temperatu
 
 async function sendOpenRouter({ id, messages, images, maxTokens, temperature, json }, key) {
   const body = {
-    model: id, messages: openAIMessages(messages, images), max_tokens: maxTokens, temperature,
+    model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens), temperature,
     // Reasoning ("thinking") models count their reasoning against max_tokens and can spend all of it before
     // answering: keep reasoning short and out of the reply. Models without reasoning ignore this.
     reasoning: { effort: 'low', exclude: true },

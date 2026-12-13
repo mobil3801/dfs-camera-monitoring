@@ -41,6 +41,12 @@ function parts(messages, images) {
   return { system, turns };
 }
 
+// The output limit to send: models that think count their thinking against it and can spend the whole limit before
+// answering, which cuts the answer off (a frame's objects, boxes and rule verdicts). So the limit is at least
+// MIN_REPLY_ROOM; a model stops when its answer ends, so this costs nothing extra for models that do not think.
+const MIN_REPLY_ROOM = 4096;
+export const replyRoom = maxTokens => Math.max(maxTokens || 0, MIN_REPLY_ROOM);
+
 // ---------- OpenAI-compatible (also used for OpenRouter by openrouter.js) ----------
 // Chat Completions with the request adapted when a server refuses a field: response_format (no JSON mode),
 // max_tokens (newer OpenAI models want max_completion_tokens) and temperature (reasoning models). Each is retried once.
@@ -72,7 +78,7 @@ const openaiBase = c => c.baseUrl || 'https://api.openai.com/v1';
 
 async function sendCompatible({ id, messages, images, maxTokens, temperature, json }) {
   const c = providerConfig('openai');
-  const body = { model: id, messages: openAIMessages(messages, images), max_tokens: maxTokens, temperature };
+  const body = { model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens), temperature };
   if (json) body.response_format = { type: 'json_object' };
   const data = await sendOpenAI(`${openaiBase(c)}/chat/completions`, openaiHeaders(c), body);
   const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
@@ -90,8 +96,8 @@ async function sendGoogle({ id, messages, images, maxTokens, temperature, json }
   const c = providerConfig('google'), { system, turns } = parts(messages, images);
   const body = {
     contents: turns.map(t => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.text }, ...t.images.map(img => ({ inlineData: { mimeType: 'image/jpeg', data: b64(img) } }))] })),
-    // Gemini 2.5 and later think before answering, inside this limit: leave room so the answer is not cut off.
-    generationConfig: { maxOutputTokens: Math.max(maxTokens, 4096), temperature, ...(json ? { responseMimeType: 'application/json' } : {}) }
+    // Gemini 2.5 and later think before answering, inside this limit (replyRoom).
+    generationConfig: { maxOutputTokens: replyRoom(maxTokens), temperature, ...(json ? { responseMimeType: 'application/json' } : {}) }
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   const data = await google(c, `models/${encodeURIComponent(id)}:generateContent`, { method: 'POST', body: JSON.stringify(body) });
@@ -113,7 +119,7 @@ async function sendAnthropic({ id, messages, images, maxTokens, json }) {
   // Current Claude models reject temperature and always think; low effort keeps camera calls quick and cheap.
   // Older models without effort get the request again without it.
   const params = {
-    model: id, max_tokens: Math.max(maxTokens, 4096), output_config: { effort: 'low' },
+    model: id, max_tokens: replyRoom(maxTokens), output_config: { effort: 'low' },
     ...(system || json ? { system: `${system}${json ? '\n\nReply with the JSON object only.' : ''}`.trim() } : {}),
     messages: turns.map(t => ({ role: t.role, content: [...t.images.map(img => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64(img) } })), { type: 'text', text: t.text }] }))
   };

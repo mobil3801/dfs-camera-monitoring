@@ -3,7 +3,9 @@
 // settings.clips.seconds and encoded by ffmpeg to H.264 MP4, which plays in every browser:
 // <storage>/videos/<camId>/<t>.mp4, written through storage.js (temporary file, then renamed; never over a file).
 // Another alert on the same camera while it records joins that clip and extends it (up to MAX_TOTAL_MS).
-// alert.clip = { status: recording | saved | failed | deleted, file (relative to the videos folder), seconds, error }.
+// alert.clip = { status: recording | saved | failed | deleted, file (relative to the videos folder), seconds, error,
+// marks: [{ s, objects }] }: the camera's marks while it recorded (track.js: the AI's marks, tracked ones such as
+// cash where they were at that moment), s = seconds into the clip; the alert page draws them as the clip plays.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -13,6 +15,9 @@ import { VIDEOS_DIR } from './config.js';
 import { follow } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
+import { marksBetween } from './track.js';
+
+const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a second for two minutes)
 
 const MAX_RECORDING = 4;             // cameras recording at the same time (CPU and memory guard)
 const MAX_TOTAL_MS = 60000;          // a clip extended by further alerts stops at this length
@@ -60,7 +65,8 @@ async function finish(camId, rec) {
     if (frames.length < 2) throw new Error('No video came from the camera while recording.');
     const secs = (frames.at(-1).t - frames[0].t) / 1000;
     const file = await encode(frames, path.join(VIDEOS_DIR, camId, `${alerts[0].time}.mp4`), Math.min(30, Math.max(0.5, (frames.length - 1) / (secs || 1))));
-    clip = { status: 'saved', file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds: Math.round(secs), error: '' };
+    const t0 = frames[0].t, marks = marksBetween(camId, t0, frames.at(-1).t).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - t0) / 10) / 100, objects: m.objects }));
+    clip = { status: 'saved', file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds: Math.round(secs), error: '', marks };
   } catch (e) {
     clip = { status: 'failed', error: e.message };
     console.error(`Alert clip for camera ${camId} failed: ${e.message}`);

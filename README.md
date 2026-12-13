@@ -118,7 +118,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   ID (UID), through TIGERSECU CMS on this PC*. Host = the phone app's UID, Port = the app's port (80). The app
   runs Tigersecu's own PC viewer, TIGERSECU CMS, which logs in by the UID through Tigersecu's cloud and shows the
   channels in a grid; each channel's camera captures its tile (the window source below, tile =
-  `ceil(√channels)` columns, 16 channels = 4 × 4). `viewer.js`:
+  `ceil(√channels)` columns, 16 channels = 4 × 4), with the bar CMS draws across the bottom of each tile (the
+  channel's name and its record, search and sound icons): CMS paints it into the picture and has no setting to hide
+  it. For pictures without it, stream the DVR directly instead ("Tigersecu Super HD DVR" over RTSP, below).
+  `viewer.js`:
   - installs CMS once into `bin/viewers/tigersecu/` from `https://download.tigersecu.com/cms-win.zip` and keeps it
     only when its exe has a valid code signature from its maker (Definitely Win Corp.);
   - finds the window (processes `TIGERSECU CMS*`; logged in = title `<alias> - TIGERSECU_CMS …`, matched by the
@@ -129,7 +132,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     password goes over stdin, never a command line); a failed automatic login is retried at most every 10
     minutes, *Reconnect* retries now;
   - every 20 s, for recorders with enabled cameras: starts CMS when it is closed, logs in, restores the window
-    when minimized (`SW_SHOWNOACTIVATE`, the focus stays where it is).
+    when minimized (`SW_SHOWNOACTIVATE`, the focus stays where it is), and on the next round grows a window
+    smaller than its screen to the screen (`fill`: top left on the screen's corner, as big as Windows allows, no
+    focus or z-order change) and restarts that recorder's cameras so they crop the bigger tiles (16 channels on
+    1920 × 1080: about 480 × 265 px a tile instead of 340 × 192 at CMS's own size).
   *Test connection* starts and logs in the viewer and captures the window; *Scan channels* captures each tile and
   marks tiles that are about 80 % near black (CMS's logo placeholder for a channel without a camera,
   `motion.js darkShare` > 60 %) as "No camera". The recorder card shows the viewer's state and a *Reconnect*
@@ -145,7 +151,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   percent of the window (a 4×4 grid tile is 25 × 25). Other windows may cover the viewer; it must stay open and not
   minimized (the camera then shows "Window not found" or "The window is minimized"), and the server must run in
   the logged-in desktop session (not as a service).
-  Quality is the viewer's tile size (maximize the viewer for bigger tiles). Live view, snapshots and the AI all use
+  Quality is the viewer's tile size (cloud recorders keep the viewer as big as the screen, above). Live view, snapshots and the AI all use
   the capture.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
@@ -172,6 +178,20 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   as a skeptical reviewer, and only a confirmed match becomes an alert (a failed second-look call keeps the first
   verdict). `/api/status` counts rejected matches (`verifyRejected`).
   License plates read by the model are matched against the watchlist.
+- **Tracked marks** (`server/track.js`, rules whose guide has `track` in `server/rules-catalog.js`; today
+  *Suspicious cash movement*): the AI is asked to mark every visible piece of cash (US dollar bills, single or in a
+  stack, roll or fan) as its own object labeled `cash`, tied to the rule, whatever the rule's verdict (unless the
+  rule's text says to mark nothing or names other things to mark; other labels the model uses for it, such as
+  money or banknote, are renamed `cash`). After each look the server follows those marks on the camera's `sub` frames
+  (5 a second, 480 px wide gray, normalized cross-correlation of the mark's template within 48 px of its last
+  place; at most 4 marks per camera, dropped after 4 frames without a match or 90 s without the AI seeing them
+  again) and broadcasts their positions (`track` event); the live view draws them in place of that label's last
+  AI marks (`marksOf` in `public/js/video.js`), so the mark moves with the cash. A mark that moves 12 % of the
+  frame width from where the AI saw it, or disappears after moving 4 %, makes the camera's next frame a look at
+  once (at most one per 8 s, past the interval and the motion gate), with the movement in the prompt ("the cash
+  marked at the middle left ... moved to ..."): the AI judges whether it is suspicious, and a match is an alert
+  with the usual second look, cooldown and notifications. The AI only sees the cash as well as the picture shows
+  it: on a recorder viewer's grid tile a bill is a few pixels, so marks and tracking are rough there.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
@@ -216,8 +236,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     the reason.
   - Both OpenAI-compatible calls (OpenRouter and the direct server) send `response_format: json_object` and
     `max_tokens`, and are retried without JSON mode, with `max_completion_tokens`, or without `temperature` when a
-    model refuses one of them (`sendOpenAI`). Gemini and Claude get at least 4096 output tokens, as they think
-    inside that limit. Direct providers have no price list: the model lists show "your plan" and the usage page
+    model refuses one of them (`sendOpenAI`). Every provider gets at least 4096 output tokens (`replyRoom` in
+    `providers.js`, whatever **Max output tokens** says), as thinking models think inside that limit and would
+    otherwise cut the answer off: a frame's cash box or rule verdicts missing. Models that do not think stop at the
+    end of their answer, so the extra room costs nothing. Direct providers have no price list: the model lists show "your plan" and the usage page
     counts their tokens and calls, not dollars.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
@@ -240,8 +262,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   face of an uploaded photo. On a person's page you name them, set the list (Banned, Shoplifter...) and note,
   merge two entries of the same person, or remove a sighting that is someone else (its signatures go too).
   After an error (a failed model download, a crashed worker) it tries again every minute.
-  The Faces page warns when a camera's frames are under 640 px wide: a recorder viewer's grid tiles (cloud
-  recorders) are too small for faces.
+  The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
+  a recorder viewer's grid tiles (cloud recorders) show faces only at about 15-30 px, so set *Smallest face* to 20
+  for such cameras (faces then
+  come mostly from cameras at head height; overhead cameras rarely see one).
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every alert (AI rule, watchlist plate, watchlist face; `makeAlert` in `server/alerts.js`) records the camera's
   live video from that moment for *Clip length* (10 s) from the shared `sub` (default) or `main` pipeline, so any
@@ -251,7 +275,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   reason, deleted) and an `alert-update` event refreshes the alert page, which plays the clip (served at `/clips/`
   with seeking) and offers a download. Clips older than *Keep clips* (30 days) are deleted hourly, as are clip
   files no alert points to (a deleted alert's) after an hour. A clip starts when the alert is raised, so it shows
-  what happened after the analyzed frame, not before it.
+  what happened after the analyzed frame, not before it. The clip keeps the camera's marks while it recorded
+  (`clip.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to 600
+  snapshots, from `marksBetween` in `server/track.js`); the alert page draws them over the clip as it plays, each
+  for at most 2 s.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
@@ -275,14 +302,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity, 7-day trend |
-| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity (only the AI's looks that found an alert rule met, with the rule's name; `/api/observations?matched=1`), 7-day trend |
+| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
-| Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with the marks of the alert's rule, video clip (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with the marks of the alert's rule, video clip with its marks drawn as it plays (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | License plates matched from AI plate reading, recent sightings |
-| Faces | Everyone face recognition has seen (cover, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
+| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
@@ -491,7 +518,8 @@ server/
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
-  clips.js          Alert video clips: record the live stream after an alert, encode to MP4, retention
+  clips.js          Alert video clips: record the live stream after an alert, encode to MP4, marks timeline, retention
+  track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     AI client: chat() for every AI call, OpenRouter calls, merged model list, usage tracking
@@ -505,7 +533,7 @@ server/
   tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
   updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
   release-key.pub.pem  Public key that update packages must be signed with
-  rules-catalog.js  Default alert rules and their visual criteria (RULE_GUIDES)
+  rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/

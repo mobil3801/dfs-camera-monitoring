@@ -42,8 +42,9 @@ const jobs = [];                  // uploaded photos, processed before camera fr
 const inFlight = new Map();       // job id -> { camId, jpeg, t, resolve, reject }
 const follows = new Map();        // camId -> unsubscribe
 const camInfo = new Map();        // camId -> { w, h, faces, at }: frame size and faces found, for the Faces page
-// Narrower frames rarely show a face big enough to recognize (minFacePx): the Faces page warns about them.
-const MIN_USEFUL_WIDTH = 640;
+// Frames narrower than this many smallest faces (minFacePx) rarely show a face big enough to recognize: the Faces
+// page warns about them (640 px at the default 40 px; 320 px at 20 px, which still lets a viewer's grid tile through).
+const MIN_USEFUL_FACES = 16;
 
 const toB64 = e => Buffer.from(e.buffer, e.byteOffset, e.byteLength).toString('base64');
 const vecCache = new Map();       // personId -> { ref: templates array, vecs: Float32Array[] }
@@ -279,7 +280,7 @@ export function startFaces() {
 export function facesStatus() {
   const f = db.settings.faces;
   return { enabled: f.enabled, status: f.enabled ? state.status : 'off', workers: pool.length, error: state.error, frames: state.frames, skipped: state.skipped, detections: state.detections,
-    lastFaceAt: state.lastFaceAt, cameras: [...follows.keys()].map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_WIDTH })),
+    lastFaceAt: state.lastFaceAt, cameras: [...follows.keys()].map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_FACES * (db.settings.faces.minFacePx || 40) })),
     queue: pendingFrames.size + jobs.length,
     people: faceDb.people.length, watched: faceDb.people.filter(p => p.watch).length };
 }

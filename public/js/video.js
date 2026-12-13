@@ -179,15 +179,32 @@ export function sync(force = false) {
   paintOverlays();
 }
 
-export function paintOverlays() {
-  for (const el of $$('.vid[data-ov="1"]')) {
+// Marks the server follows between AI looks (server/track.js, e.g. cash): camId -> { at (received), objects }.
+// While fresh they replace the last look's marks of the same label, so the mark moves with the object.
+const lastTrack = new Map();
+const TRACK_FRESH_MS = 2500;
+function marksOf(el, o, show) {
+  const tr = lastTrack.get(el.dataset.cam), live = S.overlay && el.dataset.profile !== 'pb' && tr && Date.now() - tr.at < TRACK_FRESH_MS;
+  const base = show ? ruleMarks(o.objects, o.camId) : [];
+  if (!live) return base;
+  const labels = new Set(tr.objects.map(x => x.label));
+  return [...base.filter(x => !labels.has(x.label)), ...ruleMarks(tr.objects, el.dataset.cam)];
+}
+
+export function paintOverlays(camId) {
+  for (const el of $$(camId ? `.vid[data-ov="1"][data-cam="${CSS.escape(camId)}"]` : '.vid[data-ov="1"]')) {
     const cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam), cv = el.querySelector('canvas.ov'), tag = el.querySelector('.aitag');
     const fresh = o && cam && Date.now() - o.t < ((cam.ai?.intervalSec || 20) * 2 + 15) * 1000;
     const show = S.overlay && fresh && el.dataset.profile !== 'pb';
     const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
-    drawBoxes(cv, show ? ruleMarks(o.objects, o.camId) : [], (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
+    drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
     if (tag) { tag.hidden = !(S.overlay && o); if (o) tag.textContent = `AI · ${o.people} ppl · ${ago(o.t)}`; }
   }
+}
+
+export function noteTrack(m) {
+  lastTrack.set(m.camId, { at: Date.now(), objects: m.objects || [] });
+  paintOverlays(m.camId);
 }
 
 export function noteObservation(o) {

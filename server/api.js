@@ -8,6 +8,7 @@ import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
+import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
 import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
 import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress } from './tunnel.js';
@@ -84,7 +85,7 @@ api.get('/bootstrap', (req, res) => res.json({
   rules: db.rules, ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(), ai: aiStatus(), aiProviders: PROVIDERS,
   counts: { openAlerts: db.alerts.filter(a => a.status === 'open').length }, relay: relayStatus()
 }));
-api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), usage: db.usage }));
+api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), tracks: trackStatus(), usage: db.usage }));
 
 // ---------- sites ----------
 api.post('/sites', (req, res) => {
@@ -479,10 +480,12 @@ api.post('/alerts/:id/report', async (req, res) => {
 });
 
 // ---------- observations, playback, search ----------
-const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags });
+const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags, rules: o.rules || [] });
+// An observation in which the AI found an alert rule met (matched=1 on /observations; the dashboard's AI activity).
+const ruleMet = o => (o.rules || []).some(r => r.matched);
 api.get('/observations', (req, res) => {
-  const { camId, siteId, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
-  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!siteId || o.siteId === siteId) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
+  const { camId, siteId, from = 0, to = Date.now() + 1, limit = 500, matched } = req.query;
+  const items = observations.items.filter(o => (!camId || o.camId === camId) && (!siteId || o.siteId === siteId) && o.t >= +from && o.t <= +to && (!matched || ruleMet(o))).slice(0, +limit).map(obsView);
   res.json(items);
 });
 api.get('/playback', (req, res) => {

@@ -42,7 +42,9 @@ export const DEFAULT_RULES = [
     'A person carrying a gas can away from the pumps.', 'info')
 ];
 
-// key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter }
+// key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter,
+//          track: { label, what, match } objects the AI always marks (label, as "what" says) and the server then
+//          follows between AI looks (track.js); `match` catches the labels models use for them instead }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a hand putting an item into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; items hidden under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
@@ -57,7 +59,8 @@ export const RULE_GUIDES = {
   cash: {
     yes: 'an open cash drawer or register with a hand removing banknotes while no customer is at the counter or no sale is happening; banknotes going into a pocket, bag or clothing instead of a customer\'s hand',
     no: 'a normal sale with a customer at the counter paying or receiving change; counting the till with the drawer on the counter at opening or closing; a closed drawer',
-    history: true
+    history: true,
+    track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b/ }
   },
   intrusion: {
     yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames without shopping or working',
@@ -102,3 +105,5 @@ export const RULE_GUIDES = {
 };
 
 export const ruleGuide = rule => RULE_GUIDES[rule?.key] || null;
+// What a rule's marks follow between AI looks (track.js), or null.
+export const trackOf = rule => ruleGuide(rule)?.track || null;

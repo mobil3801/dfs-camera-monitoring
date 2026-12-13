@@ -14,11 +14,13 @@ import { chat, parseJson, hasKey } from './openrouter.js';
 import { grid, motionScore } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
-import { ruleGuide } from './rules-catalog.js';
+import { ruleGuide, trackOf } from './rules-catalog.js';
+import { noteLook, onMovement } from './track.js';
 
 const workers = new Map();   // camId -> worker state
 const agents = new Map();    // agent id -> { busy, runs, errors, avgMs, restUntil, lastError }
 const RATE_LIMIT_REST = 60e3;
+const URGENT_GAP_MS = 8000;  // a movement the tracker reports gets a look at once, but at most one per 8 s per camera
 const ASSUMED_MS = 6000;     // time per call for an agent that has not run yet (sizing only)
 const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than the cameras ask for
 const stats = { lastError: '', lastErrorAt: 0, rejected: 0 }; // rejected: rule matches the second look turned down
@@ -53,10 +55,18 @@ Reply with JSON only:
 // The reading of a rule's current text, or null (none yet, failed, or the text changed since).
 export const ruleActions = rule => rule.actions && !rule.actions.error && rule.actions.text === rule.prompt ? rule.actions : null;
 
+// Whether a rule's tracked objects (rules-catalog.js `track`, e.g. cash) are marked and followed: not when its text
+// says to mark nothing, or names other things to mark.
+function tracks(rule) {
+  const tr = trackOf(rule), m = ruleActions(rule)?.mark;
+  return !!tr && m !== 'none' && (!m || m === 'auto' || tr.match.test(m));
+}
 // What to mark for a rule, as the frame prompt says it.
 function markText(rule) {
-  const m = ruleActions(rule)?.mark;
-  return m === 'none' ? '\n    Marks: tie no object to this rule.' : m && m !== 'auto' ? `\n    Marks: tie to this rule only: ${m}.` : '';
+  const m = ruleActions(rule)?.mark, tr = tracks(rule) && trackOf(rule);
+  if (m === 'none') return '\n    Marks: tie no object to this rule.';
+  return (m && m !== 'auto' ? `\n    Marks: tie to this rule only: ${m}.` : '') +
+    (tr ? `\n    Always mark ${tr.what} as its own object, label "${tr.label}", with a tight box around the cash itself, tied to this rule, even when the rule is not met.` : '');
 }
 
 // A rule as the model reads it: the operator's own instruction (what to detect), first and binding, plus, for
@@ -94,7 +104,7 @@ export function rulesFor(cam) {
   return db.rules.filter(r => r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
 }
 
-function buildPrompt(cam, rules, history) {
+function buildPrompt(cam, rules, history, hint = '') {
   const site = db.sites.find(s => s.id === cam.siteId);
   const plates = db.plates.length > 0;
   const names = new Map(rules.map(r => [r.id, r.name]));
@@ -103,7 +113,7 @@ function buildPrompt(cam, rules, history) {
     return `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}${seen.length ? ' [' + seen.join('; ') + ']' : ''}`;
   }).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${new Date().toLocaleString()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. Judge whether that movement is suspicious under the rules below.\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -140,12 +150,12 @@ Reply with JSON only: {"evidence": "what you see for or against", "matched": tru
 
 const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) {
+export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '' } = {}) {
   const rules = rulesFor(cam);
   const t = Date.now();
   const started = Date.now();
   const { text, usage, model: used } = await chat({
-    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id)) }],
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint) }],
     images: [jpeg], json: true, model: model || undefined,
     // Each rule's evidence needs room: never let the reply be cut off before the last rule.
     maxTokens: Math.max(db.settings.openrouter.maxTokens || 0, 500 + rules.length * 90)
@@ -162,11 +172,19 @@ export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) 
   // o.rules: ids of the rules the object is evidence for, kept only for rules the model did not clearly rule out.
   // The screens mark only such objects, and only while their rule is on (ruleMarks in public/js/core.js).
   const likely = new Set(verdicts.filter(v => v.matched || v.confidence >= 0.3).map(v => v.rule.id));
-  const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => ({
-    label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
-    box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null,
-    rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
-  }));
+  // Tracked objects (cash for the cash rule) are marked whenever they are visible, whatever the verdict, under the
+  // rule's label, and followed between looks (track.js).
+  const trackRules = rules.filter(tracks), followed = new Set();
+  const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => {
+    const obj = {
+      label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
+      box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null,
+      rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
+    };
+    const tr = obj.box && trackRules.find(x => trackOf(x).match.test(obj.label));
+    if (tr) { obj.label = trackOf(tr).label; if (!obj.rules.includes(tr.id)) obj.rules.push(tr.id); followed.add(obj); }
+    return obj;
+  });
   const obs = {
     id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual,
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
@@ -179,6 +197,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) 
   if (observations.items.length > max) observations.items.length = max;
   saveObs();
   broadcast('observation', obs);
+  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })));
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown).
   const alerts = [];
@@ -227,15 +246,16 @@ function onFrame(cam, w, jpeg) {
   } catch { w.motion = 100; }
   w.lastFrameAt = Date.now();
   const interval = (cam.ai?.intervalSec || a.defaultIntervalSec || 20) * 1000;
-  const now = Date.now();
-  if (w.busy || now - w.lastRun < interval || !hasKey()) return;
+  const now = Date.now(), urgent = !!w.urgent && now - w.lastRun >= URGENT_GAP_MS;
+  if (w.busy || (!urgent && now - w.lastRun < interval) || !hasKey()) return;
   const heartbeatDue = now - w.lastRun >= (a.heartbeatSec || 300) * 1000;
-  if (a.motionGate && w.motion < (a.motionThreshold ?? 4) && !heartbeatDue) { w.skipped++; return; }
+  if (!urgent && a.motionGate && w.motion < (a.motionThreshold ?? 4) && !heartbeatDue) { w.skipped++; return; }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
   const st = agentState(slot.id);
-  w.busy = true; w.lastRun = now; w.motion = 0; w.agent = slot.name; st.busy++;
+  const hint = w.urgent || '';
+  w.busy = true; w.lastRun = now; w.motion = 0; w.agent = slot.name; w.urgent = ''; st.busy++;
   const started = Date.now();
-  analyze(cam, jpeg, { model: slot.model, agent: slot.name })
+  analyze(cam, jpeg, { model: slot.model, agent: slot.name, hint })
     .then(() => { w.error = ''; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms; })
     .catch(e => {
       w.error = e.message; st.errors++; st.lastError = e.message;
@@ -328,6 +348,16 @@ export function cleanup() {
     }
   }
 }
+
+// The tracker saw a marked object (cash) move far or disappear after moving: the camera's next frame gets a look at
+// once (onFrame), with what moved in the prompt, so the AI decides whether it is suspicious and alerts.
+const where = ([x, y]) => `${y < 0.33 ? 'top' : y < 0.67 ? 'middle' : 'bottom'} ${x < 0.33 ? 'left' : x < 0.67 ? 'center' : 'right'} (${Math.round(x * 100)}%, ${Math.round(y * 100)}%)`;
+onMovement((camId, m) => {
+  const w = workers.get(camId); if (!w) return;
+  const secs = Math.max(1, Math.round(m.ms / 1000));
+  w.urgent = m.to ? `the ${m.label} marked at the ${where(m.from)} of the picture move to the ${where(m.to)} within ${secs} s`
+    : `the ${m.label} marked at the ${where(m.from)} of the picture move and then disappear from view (hidden, put away or carried off) within ${secs} s`;
+});
 
 export function startAnalyzer() {
   reconcile();

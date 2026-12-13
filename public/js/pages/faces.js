@@ -59,7 +59,7 @@ function card(p) {
     ${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
     <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : ''}
     <small class="muted">${p.lastSeen ? `${ago(p.lastSeen)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
-    <small class="muted">${p.count} sighting${p.count === 1 ? '' : 's'}</small></div></button>`;
+    <small class="muted">${fmt(p.lastSeen || p.createdAt)}</small></div></button>`;
 }
 
 async function openPerson(id) {

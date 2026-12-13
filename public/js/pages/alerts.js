@@ -52,12 +52,30 @@ function detail() {
     <h4 style="margin:18px 0 6px">Activity</h4>${a.log.map(l => `<div class="muted small">${fmt(l.t)} · ${esc(l.msg)}</div>`).join('')}</section>`;
   const img = $('#alimg');
   if (img) img.onload = () => drawBoxes($('#alov'), alertMarks(a), img.naturalWidth, img.naturalHeight);
+  clipMarks(a.clip);
+}
+
+// The clip's marks as it plays (clip.marks from server/clips.js: [{ s, objects }]): at each moment the last
+// snapshot at or before it, for at most MARK_HOLD_S (a mark the tracker lost is not left hanging).
+const MARK_HOLD_S = 2;
+function clipMarks(c) {
+  const v = $('#alclip'), cv = $('#alclipov'), marks = c?.marks || [];
+  if (!v || !cv || !marks.length) return;
+  let raf = 0;
+  const paint = () => {
+    const t = v.currentTime; let m = null;
+    for (const x of marks) { if (x.s > t + 0.05) break; m = x; }
+    drawBoxes(cv, m && t - m.s <= MARK_HOLD_S ? m.objects : [], v.videoWidth || 16, v.videoHeight || 9);
+  };
+  const loop = () => { paint(); raf = v.paused || v.ended || !v.isConnected ? 0 : requestAnimationFrame(loop); };
+  v.addEventListener('play', () => { if (!raf) loop(); });
+  ['loadeddata', 'seeked', 'pause', 'timeupdate'].forEach(e => v.addEventListener(e, paint));
 }
 
 // The alert's video clip (server/clips.js): player, recording, or why there is none.
 function clipView(c) {
   if (!c) return '';
-  if (c.status === 'saved') return `<video class="clip" src="${clipUrl(c.file)}" controls preload="metadata" playsinline style="width:100%;margin-top:10px;border-radius:10px;background:#000"></video>
+  if (c.status === 'saved') return `<div class="vid" style="margin-top:10px"><video class="clip" id="alclip" src="${clipUrl(c.file)}" controls preload="metadata" playsinline></video>${c.marks?.length ? '<canvas class="ov" id="alclipov"></canvas>' : ''}</div>
     <div class="row muted small" style="margin-top:4px">Video clip · ${c.seconds} s<span class="sp"></span><a href="${clipUrl(c.file)}" download>${ic('download', 'sm')} Download</a></div>`;
   if (c.status === 'recording') return '<div class="note info" style="margin-top:10px"><span class="spin"></span> Recording the video clip…</div>';
   return `<div class="muted small" style="margin-top:8px">No video clip${c.error ? `: ${esc(c.error)}` : ''}</div>`;

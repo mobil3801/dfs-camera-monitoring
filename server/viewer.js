@@ -2,7 +2,9 @@
 // such as a Tigersecu DVR by its UID, cannot be reached by RTSP, but the maker's PC viewer logs in by the cloud ID
 // and shows every channel in a grid. Each camera of such a recorder captures its tile of that window (stream.js
 // 'window' source). This module installs the viewer (download checked by its code signature), starts it, logs in
-// with the recorder's saved login, restores the window when it gets minimized and keeps the window title current.
+// with the recorder's saved login, restores the window when it gets minimized, keeps it as big as its screen (each
+// channel's tile, and so its picture for live view, the AI and faces, grows with the window: about 480 x 265 px on
+// a 1920 x 1080 screen instead of 340 x 192 at the viewer's own size) and keeps the window title current.
 // Windows only: the window helpers are scripts/viewer-window.ps1.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -139,9 +141,12 @@ async function doConnect(rec, { launch, force }) {
       for (let i = 0; i < 30 && !w; i++) { await sleep(1000); w = windowFor(rec, v, await windows(v)); }
       if (!w) return setStatus(rec, 'login', `${v.label} did not finish logging in to ${rec.host}: check the cloud ID, user and password, then press Reconnect.`);
     }
+    // A just-restored window grows on the next round: resizing it while it comes back from minimized can leave the
+    // viewer drawing nothing. Its cameras restart after it grows, so their pipelines crop the new, bigger tiles.
     if (w.minimized) await ps({ action: 'show', hwnd: w.hwnd });
+    else if (!w.full && (await ps({ action: 'fill', hwnd: w.hwnd }))?.full) db.cameras.filter(c => c.recorderId === rec.id).forEach(c => restartCamera(c.id));
     useWindow(rec, w.title);
-    return setStatus(rec, 'connected', `${v.label} is logged in. Keep its window open and not minimized; other windows may cover it.`, w.title);
+    return setStatus(rec, 'connected', `${v.label} is logged in. Keep its window open and not minimized; other windows may cover it, and the app keeps it as big as the screen.`, w.title);
   } catch (e) { return setStatus(rec, 'error', e.message); }
 }
 

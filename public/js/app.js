@@ -1,6 +1,6 @@
 // App shell: login, sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications.
 import { $, $$, esc, ic, S, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions } from './core.js';
-import { sync, noteObservation } from './video.js';
+import { sync, noteObservation, noteTrack } from './video.js';
 import dashboard from './pages/dashboard.js';
 import live from './pages/live.js';
 import playback from './pages/playback.js';
@@ -82,6 +82,7 @@ function startEvents() {
   es.addEventListener('alert-update', ev => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: JSON.parse(ev.data) })));
   es.addEventListener('alert-test', ev => alertToast({ ...JSON.parse(ev.data), camId: '' }));
   es.addEventListener('face', ev => window.dispatchEvent(new CustomEvent('dfs:face', { detail: JSON.parse(ev.data) })));
+  es.addEventListener('track', ev => noteTrack(JSON.parse(ev.data)));
   es.addEventListener('observation', ev => { const o = JSON.parse(ev.data); noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
 }
 function alertToast(a) {
