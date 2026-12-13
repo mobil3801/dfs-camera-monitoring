@@ -36,6 +36,7 @@ function understood(r) {
 }
 
 function ruleForm(r) {
+  const hrs = r.schedule?.mode === 'hours'; // From/To apply only to "Only between"; hidden for "Always"
   return `<form data-form="rule" data-id="${r.id || ''}" class="stack">
     <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}"></label><label class="f">Group<input name="group" list="rgroups" value="${esc(r.group || 'Custom')}"><datalist id="rgroups">${S.ruleGroups.map(g => `<option value="${esc(g)}">`).join('')}</datalist></label></div>
     <label class="f">What should the AI watch for? <small>Describe what is visible when this happens. You can also say what to mark on the video and how to notify, e.g. "Mark only the hand. Send to Telegram only." The AI follows these words exactly.</small><textarea name="prompt" rows="3" required placeholder="A person is carrying a gas can away from the pumps. Mark the person and the can. Notify by Telegram.">${esc(r.prompt || '')}</textarea></label>
@@ -44,7 +45,7 @@ function ruleForm(r) {
     <div class="formgrid"><label class="f">Severity<select name="severity">${['info', 'warning', 'critical'].map(s => `<option ${r.severity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
       <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
       <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" min="0" value="${r.cooldownSec ?? 180}"></label></div>
-    <div class="formgrid"><label class="f">Schedule<select name="mode"><option value="always" ${r.schedule?.mode !== 'hours' ? 'selected' : ''}>Always</option><option value="hours" ${r.schedule?.mode === 'hours' ? 'selected' : ''}>Only between</option></select></label><label class="f">From<input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f">To<input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
+    <div class="formgrid"><label class="f">Schedule<select name="mode" data-chg="rule-mode"><option value="always" ${hrs ? '' : 'selected'}>Always (24 hours)</option><option value="hours" ${hrs ? 'selected' : ''}>Only between</option></select></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>From<input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>To<input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
     ${camChecks('cam', r.cameraIds || [], 'Cameras (none checked = every camera with AI on)', c => c.ai?.enabled ? '' : ' <span class="muted small">(AI off)</span>')}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled !== false ? 'checked' : ''}><span></span></span> Enabled</label>
     <div class="row"><button class="btn primary">Save rule</button><span class="sp"></span>${r.id ? `<button type="button" class="btn" data-act="rule-del" data-id="${r.id}">${ic('trash', 'sm')} Delete</button>` : ''}</div></form>`;
@@ -58,5 +59,6 @@ onForm('rule', async (fd, f) => {
   const i = S.rules.findIndex(x => x.id === r.id); if (i >= 0) S.rules[i] = r; else S.rules.push(r);
   closeModal(); toast(r.actions?.error ? 'Rule saved, but the AI could not read its instructions' : r.actions?.understood ? 'Rule saved. The AI understood: ' + r.actions.understood : 'Rule saved'); again();
 });
+onChange('rule-mode', t => t.form.querySelectorAll('[data-hours]').forEach(l => { l.hidden = t.value !== 'hours'; }));
 onChange('rule-toggle', async t => { const r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); Object.assign(S.rules.find(x => x.id === r.id), r); again(); });
 onAct('rule-del', async t => { if (!confirm('Delete this rule?')) return; await api('/rules/' + t.dataset.id, { method: 'DELETE' }); S.rules = S.rules.filter(r => r.id !== t.dataset.id); closeModal(); again(); });
