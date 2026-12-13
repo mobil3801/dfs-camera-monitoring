@@ -11,8 +11,8 @@ export default {
     const [al, an, obs] = await Promise.all([
       api(`/alerts?siteId=${S.site}&limit=8`), api(`/analytics?siteId=${S.site}&days=7`), api(`/observations?siteId=${S.site}&limit=6`)
     ]);
-    const setup = !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add your OpenRouter key in <a href="#settings/ai">Settings → AI models</a> and turn AI on for the cameras you want watched.</div>`
-      : !S.ai.hasKey ? `<div class="note" style="margin-bottom:14px">AI analysis is off until you add an OpenRouter API key in <a href="#settings/ai">Settings → AI models</a>.</div>` : '';
+    const setup = !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a> and turn AI on for the cameras you want watched.</div>`
+      : !S.ai.hasKey ? `<div class="note" style="margin-bottom:14px">AI analysis is off until you add an AI provider key in <a href="#settings/ai">Settings → AI models</a>.</div>` : '';
     const aiOn = cams.filter(c => c.ai?.enabled).length;
     view.innerHTML = `${setup}
     <section class="card" style="margin-bottom:14px"><div class="hd"><h3>${ic('zap', 'sm')} Shortcuts <span class="pill">${SHORTCUTS.length}</span></h3></div>

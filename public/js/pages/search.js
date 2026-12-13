@@ -22,7 +22,7 @@ export default {
 
 function results() {
   const r = SQ.res;
-  if (!r) return `<div class="empty">Search runs over the scene descriptions, objects and tags the AI wrote for every analyzed frame${S.ai.hasKey ? '' : ' (none yet: AI needs an OpenRouter key)'}.</div>`;
+  if (!r) return `<div class="empty">Search runs over the scene descriptions, objects and tags the AI wrote for every analyzed frame${S.ai.hasKey ? '' : ' (none yet: AI needs an AI provider key)'}.</div>`;
   if (!r.items.length) return `<div class="card empty">No matches.${r.aiError ? ' AI re-rank failed: ' + esc(r.aiError) : ''} Try other words or a wider date range.</div>`;
   return `<p class="muted">${r.items.length} matches${r.aiUsed ? ' · re-ranked by AI' : ''}${r.aiError ? ' · ' + esc(r.aiError) : ''}</p><div class="results">${r.items.map((o, i) => `<button class="res" data-act="search-open" data-i="${i}"><img class="snap" src="${frameUrl(o.frame)}" alt="" loading="lazy" style="border-radius:0"><div><b>${esc(camOf(o.camId)?.name || '')}</b> <span class="pill ok">${Math.round(o.score * 100)}%</span><br><small class="muted">${fmt(o.t)}</small><br><small>${esc(o.description).slice(0, 110)}</small></div></button>`).join('')}</div>`;
 }

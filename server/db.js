@@ -26,6 +26,12 @@ const DEFAULT_SETTINGS = {
     jsonMode: true,
     referer: 'http://localhost'
   },
+  // Direct AI providers (providers.js), used by models named "<provider>:<model>"; OpenRouter is openrouter above.
+  providers: {
+    openai: { apiKey: '', baseUrl: 'https://api.openai.com/v1', label: '' }, // any OpenAI-compatible server
+    google: { apiKey: '' },
+    anthropic: { apiKey: '' }
+  },
   analysis: {
     enabled: true,
     defaultIntervalSec: 20,

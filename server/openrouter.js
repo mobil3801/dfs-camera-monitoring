@@ -1,14 +1,16 @@
-// OpenRouter client: one API key gives access to any model (Gemini, GPT, Claude, Qwen-VL, Llama...).
-// Uses the OpenAI-compatible chat completions endpoint with image_url data URLs for camera frames.
+// AI client for the whole app: chat() sends every AI call, to OpenRouter (one key, hundreds of models, through its
+// OpenAI-compatible chat completions endpoint) or, for a model id "openai:…", "google:…" or "anthropic:…", straight
+// to that provider (providers.js). listModels() merges OpenRouter's live list with the set-up providers' models.
 import { db, saveDb } from './db.js';
 import { APP_NAME } from './config.js';
+import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, providerModels, readyProviders } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 let modelCache = { at: 0, list: [] };
 
 function headers(key) {
   const k = key || db.settings.openrouter.apiKey || process.env.OPENROUTER_API_KEY;
-  if (!k) throw new Error('OpenRouter API key is not set. Add it in Settings → AI models.');
+  if (!k) throw Object.assign(new Error('the API key is not set. Add it in Settings → AI models, or pick a model of another AI provider.'), { status: 401 });
   return {
     Authorization: `Bearer ${k}`,
     'Content-Type': 'application/json',
@@ -17,22 +19,35 @@ function headers(key) {
   };
 }
 
-export const hasKey = () => !!(db.settings.openrouter.apiKey || process.env.OPENROUTER_API_KEY);
+const openRouterKey = () => !!(db.settings.openrouter.apiKey || process.env.OPENROUTER_API_KEY);
+// Any AI provider set up: OpenRouter or a direct one.
+export const hasKey = () => openRouterKey() || readyProviders().length > 0;
 
+// Every model the app can use: OpenRouter's live list (public, with prices) plus each set-up provider's models.
+// A provider that fails is left out of the list (and logged) instead of failing it.
 export async function listModels(force = false) {
   if (!force && Date.now() - modelCache.at < 3600e3 && modelCache.list.length) return modelCache.list;
+  const jobs = [openRouterModels(), ...readyProviders().map(p => providerModels(p))];
+  const got = await Promise.allSettled(jobs), list = [];
+  got.forEach((r, i) => { if (r.status === 'fulfilled') list.push(...r.value); else console.warn('[ai] model list', i ? PROVIDERS[readyProviders()[i - 1]]?.label : 'OpenRouter', r.reason?.message); });
+  if (!list.length && got[0].status === 'rejected') throw got[0].reason;
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  modelCache = { at: Date.now(), list };
+  return list;
+}
+// After a provider's settings change, the next list is fetched again.
+export const resetModels = () => { modelCache = { at: 0, list: [] }; };
+async function openRouterModels() {
   const res = await fetch(`${BASE}/models`, { signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`OpenRouter models: HTTP ${res.status}`);
   const { data } = await res.json();
-  const list = data.map(m => ({
-    id: m.id, name: m.name, context: m.context_length,
+  return data.map(m => ({
+    id: m.id, name: m.name, context: m.context_length, provider: 'openrouter', priced: true,
     vision: (m.architecture?.input_modalities || []).includes('image') || /image/.test(m.architecture?.modality || ''),
     promptPrice: Number(m.pricing?.prompt || 0) * 1e6,       // USD per 1M input tokens
     completionPrice: Number(m.pricing?.completion || 0) * 1e6,
     imagePrice: Number(m.pricing?.image || 0)
-  })).sort((a, b) => a.name.localeCompare(b.name));
-  modelCache = { at: Date.now(), list };
-  return list;
+  }));
 }
 
 function track(usage, ok) {
@@ -49,54 +64,39 @@ function track(usage, ok) {
   saveDb(2000);
 }
 
-// messages: OpenAI-style. images: optional JPEG buffers attached to the last user message.
+// messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. model: an OpenRouter id
+// or "<provider>:<model>" (providers.js); empty = the default vision model. key: an unsaved OpenRouter key (tests).
 export async function chat({ messages, model, json = false, maxTokens, temperature, images = [], key } = {}) {
   const cfg = db.settings.openrouter;
-  const msgs = structuredClone(messages);
-  if (images.length) {
-    const last = msgs[msgs.length - 1];
-    const parts = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
-    for (const img of images) parts.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + img.toString('base64') } });
-    last.content = parts;
+  const { provider, id } = splitModel(model || cfg.model);
+  const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode };
+  const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
+  let out;
+  try { out = provider === 'openrouter' ? await sendOpenRouter(req, key) : await sendDirect(provider, req); }
+  catch (e) { track(null, false); e.message = `${label}: ${e.message}`; throw e; }
+  track(out.usage, true);
+  // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
+  if (!out.text.trim()) {
+    const used = out.usage?.completion_tokens, thought = out.usage?.completion_tokens_details?.reasoning_tokens;
+    throw new Error(`${label}: ${out.model || id} returned an empty answer` + (out.finish === 'length'
+      ? ` (it used the whole reply limit${thought ? `, ${thought} of ${used} tokens on reasoning` : ''}). Raise "Max output tokens" in Settings → AI models or pick a model without reasoning.`
+      : ` (finish reason: ${out.finish || 'none'}). Try again or pick another vision model.`));
   }
+  return { text: out.text, usage: out.usage, model: out.model };
+}
+
+async function sendOpenRouter({ id, messages, images, maxTokens, temperature, json }, key) {
   const body = {
-    model: model || cfg.model, messages: msgs,
-    max_tokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature,
+    model: id, messages: openAIMessages(messages, images), max_tokens: maxTokens, temperature,
     // Reasoning ("thinking") models count their reasoning against max_tokens and can spend all of it before
     // answering: keep reasoning short and out of the reply. Models without reasoning ignore this.
     reasoning: { effort: 'low', exclude: true },
     usage: { include: true }
   };
-  if (json && cfg.jsonMode) body.response_format = { type: 'json_object' };
-  const send = async b => {
-    const res = await fetch(`${BASE}/chat/completions`, { method: 'POST', headers: headers(key), body: JSON.stringify(b), signal: AbortSignal.timeout(90000) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.error) {
-      const msg = data.error?.message || `HTTP ${res.status}`;
-      const err = new Error(`OpenRouter: ${msg}`); err.status = res.status || data.error?.code; throw err;
-    }
-    return data;
-  };
-  let data;
-  try {
-    try { data = await send(body); }
-    catch (e) {
-      // Some providers reject response_format; retry once without it.
-      if (body.response_format && (e.status === 400 || /response_format|json/i.test(e.message))) { delete body.response_format; data = await send(body); }
-      else throw e;
-    }
-  } catch (e) { track(null, false); throw e; }
-  track(data.usage, true);
+  if (json) body.response_format = { type: 'json_object' };
+  const data = await sendOpenAI(`${BASE}/chat/completions`, headers(key), body);
   const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
-  const text = Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw);
-  // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
-  if (!text.trim()) {
-    const used = data.usage?.completion_tokens, thought = data.usage?.completion_tokens_details?.reasoning_tokens;
-    throw new Error(`OpenRouter: ${data.model || body.model} returned an empty answer` + (choice.finish_reason === 'length'
-      ? ` (it used the whole ${body.max_tokens}-token reply limit${thought ? `, ${thought} of ${used} tokens on reasoning` : ''}). Raise "Max output tokens" in Settings → AI models or pick a model without reasoning.`
-      : ` (finish reason: ${choice.finish_reason || 'none'}). Try again or pick another vision model.`));
-  }
-  return { text, usage: data.usage, model: data.model };
+  return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: data.model, finish: choice.finish_reason };
 }
 
 // Pull the first JSON object out of a model reply (handles ``` fences and chatter).

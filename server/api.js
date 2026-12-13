@@ -14,7 +14,8 @@ import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress } from '
 import { INSTANCE_ID } from './instance.js';
 import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpdate, requestRun, taskExists, UPDATE_TASK } from './updater.js';
 import * as onvif from './onvif.js';
-import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
+import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
+import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
@@ -46,6 +47,7 @@ function pubSettings() {
   const k = s.openrouter.apiKey || process.env.OPENROUTER_API_KEY || '';
   s.openrouter.apiKey = k ? '********' + k.slice(-4) : '';
   s.openrouter.keyFromEnv = !db.settings.openrouter.apiKey && !!process.env.OPENROUTER_API_KEY;
+  for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
   s.security = { hasPassword: authEnabled(), fromEnv: !!process.env.APP_PASSWORD };
   return s;
@@ -79,7 +81,7 @@ api.get('/events', sseHandler);
 
 api.get('/bootstrap', (req, res) => res.json({
   sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
-  rules: db.rules, ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(), ai: aiStatus(),
+  rules: db.rules, ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(), ai: aiStatus(), aiProviders: PROVIDERS,
   counts: { openAlerts: db.alerts.filter(a => a.status === 'open').length }, relay: relayStatus()
 }));
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(), cameras: Object.fromEntries(db.cameras.map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), usage: db.usage }));
@@ -652,6 +654,14 @@ api.put('/settings', (req, res) => {
     s.openrouter.maxTokens = Number(s.openrouter.maxTokens) || DEFAULTS.openrouter.maxTokens;
     s.openrouter.temperature = Number(s.openrouter.temperature) || 0;
   }
+  // Direct providers: a masked key (********1234) means "keep the saved one".
+  if (b.providers) for (const p of Object.keys(PROVIDERS)) {
+    const v = b.providers[p]; if (!v) continue;
+    const t = s.providers[p];
+    if (typeof v.apiKey === 'string' && !v.apiKey.startsWith('********')) t.apiKey = v.apiKey.trim();
+    if (p === 'openai') { t.baseUrl = String(v.baseUrl || '').trim().replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl; t.label = String(v.label || '').trim().slice(0, 40); }
+    resetModels();
+  }
   if (b.analysis) mergeSection(s.analysis, DEFAULTS.analysis, b.analysis);
   // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
   if (b.agents) {
@@ -699,13 +709,23 @@ api.put('/settings', (req, res) => {
   }
   audit('Settings updated'); reconcile(); res.json(pubSettings());
 });
+// Check a direct provider's key (and base URL) from the form before saving: lists its models.
+api.post('/ai/providers/:p/test', async (req, res) => {
+  if (!PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
+  const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl };
+  if (!providerConfig(req.params.p, over).apiKey && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
+  try { const list = await providerModels(req.params.p, over); res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length, sample: list.slice(0, 5).map(m => m.id) }); }
+  catch (e) { res.json({ ok: false, error: e.message }); }
+});
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
 api.post('/openrouter/test', async (req, res) => {
   const key = req.body.apiKey && !req.body.apiKey.startsWith('********') ? req.body.apiKey : undefined;
   try {
-    const info = await testKey(key);
+    // A model of a direct provider (providers.js) needs no OpenRouter key: only the model's own reply is tested.
+    const direct = splitModel(req.body.model || db.settings.openrouter.model).provider !== 'openrouter';
+    const info = direct ? null : await testKey(key);
     const r = await chat({ key, model: req.body.model || undefined, maxTokens: 20, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] });
-    res.json({ ok: true, key: { label: info.label, usage: info.usage, limit: info.limit, freeTier: info.is_free_tier }, reply: r.text, model: r.model });
+    res.json({ ok: true, key: info && { label: info.label, usage: info.usage, limit: info.limit, freeTier: info.is_free_tier }, reply: r.text, model: r.model });
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
 api.post('/notifications/test', async (req, res) => {

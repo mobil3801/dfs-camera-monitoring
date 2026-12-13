@@ -1,0 +1,173 @@
+// AI providers besides OpenRouter, called directly with their own keys (Settings → AI models → AI providers):
+// any OpenAI-compatible server (OpenAI, Azure-style gateways, Groq, Ollama, LM Studio, vLLM…), Google Gemini and
+// Anthropic Claude. A model id "<provider>:<model>" (openai:gpt-4.1, google:gemini-2.5-flash,
+// anthropic:claude-opus-5-5) goes to that provider; any other id is an OpenRouter model (openrouter.js chat()).
+// Every sender takes the same request and returns { text, usage, model, finish } with OpenAI-style usage, so
+// openrouter.js tracks spend and reports errors the same way for all of them.
+import Anthropic from '@anthropic-ai/sdk';
+import { db } from './db.js';
+
+export const PROVIDERS = {
+  openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
+  google: { label: 'Google Gemini', keyUrl: 'https://aistudio.google.com/apikey' },
+  anthropic: { label: 'Anthropic Claude', keyUrl: 'https://platform.claude.com/settings/keys' }
+};
+const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const TIMEOUT = 90000;
+
+// "anthropic:claude-opus-5-5" -> { provider: 'anthropic', id: 'claude-opus-5-5' }; OpenRouter ids have no such prefix.
+export function splitModel(model) {
+  const m = /^(openai|google|anthropic):(.+)$/.exec(String(model || ''));
+  return m ? { provider: m[1], id: m[2] } : { provider: 'openrouter', id: String(model || '') };
+}
+
+// A provider's saved settings, with an unsaved key or base URL from the form (tests) taking priority.
+export function providerConfig(p, over = {}) {
+  const c = db.settings.providers?.[p] || {};
+  const key = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : c.apiKey || '';
+  return { ...c, apiKey: key, baseUrl: String(over.baseUrl || c.baseUrl || '').trim().replace(/\/$/, '') };
+}
+// Configured = can be called: a key (an OpenAI-compatible server on this PC, such as Ollama, may need only an address).
+export const providerReady = p => { const c = providerConfig(p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey; };
+export const readyProviders = () => Object.keys(PROVIDERS).filter(providerReady);
+
+const fail = (msg, status) => Object.assign(new Error(msg), { status });
+const b64 = img => img.toString('base64');
+// The request as plain parts: system text, and the conversation with the images on the last user message.
+function parts(messages, images) {
+  const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
+  const turns = messages.filter(m => m.role !== 'system').map(m => ({ role: m.role, text: String(m.content), images: [] }));
+  if (images.length && turns.length) turns[turns.length - 1].images = images;
+  return { system, turns };
+}
+
+// ---------- OpenAI-compatible (also used for OpenRouter by openrouter.js) ----------
+// Chat Completions with the request adapted when a server refuses a field: response_format (no JSON mode),
+// max_tokens (newer OpenAI models want max_completion_tokens) and temperature (reasoning models). Each is retried once.
+export async function sendOpenAI(url, headers, body) {
+  for (let tries = 0; ; tries++) {
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data.error) return data;
+    const msg = data.error?.message || (typeof data.error === 'string' ? data.error : '') || `HTTP ${res.status}`, status = res.status || data.error?.code;
+    if (tries < 3 && (status === 400 || status === 422)) {
+      if (body.response_format && /response_format|json/i.test(msg)) { delete body.response_format; continue; }
+      if (body.max_tokens && /max_tokens|max_completion_tokens/i.test(msg)) { body.max_completion_tokens = body.max_tokens; delete body.max_tokens; continue; }
+      if (body.temperature !== undefined && /temperature/i.test(msg)) { delete body.temperature; continue; }
+    }
+    throw fail(msg, status);
+  }
+}
+// OpenAI-format messages: images as data URLs in the last user message.
+export function openAIMessages(messages, images) {
+  const msgs = structuredClone(messages);
+  if (images.length) {
+    const last = msgs[msgs.length - 1];
+    last.content = [{ type: 'text', text: String(last.content) }, ...images.map(img => ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64(img) } }))];
+  }
+  return msgs;
+}
+const openaiHeaders = c => ({ 'Content-Type': 'application/json', ...(c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {}) });
+const openaiBase = c => c.baseUrl || 'https://api.openai.com/v1';
+
+async function sendCompatible({ id, messages, images, maxTokens, temperature, json }) {
+  const c = providerConfig('openai');
+  const body = { model: id, messages: openAIMessages(messages, images), max_tokens: maxTokens, temperature };
+  if (json) body.response_format = { type: 'json_object' };
+  const data = await sendOpenAI(`${openaiBase(c)}/chat/completions`, openaiHeaders(c), body);
+  const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
+  return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: 'openai:' + (data.model || id), finish: choice.finish_reason };
+}
+
+// ---------- Google Gemini (generateContent) ----------
+async function google(c, path, init = {}) {
+  const res = await fetch(`${GOOGLE_BASE}/${path}`, { ...init, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.apiKey }, signal: AbortSignal.timeout(TIMEOUT) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
+  return data;
+}
+async function sendGoogle({ id, messages, images, maxTokens, temperature, json }) {
+  const c = providerConfig('google'), { system, turns } = parts(messages, images);
+  const body = {
+    contents: turns.map(t => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.text }, ...t.images.map(img => ({ inlineData: { mimeType: 'image/jpeg', data: b64(img) } }))] })),
+    // Gemini 2.5 and later think before answering, inside this limit: leave room so the answer is not cut off.
+    generationConfig: { maxOutputTokens: Math.max(maxTokens, 4096), temperature, ...(json ? { responseMimeType: 'application/json' } : {}) }
+  };
+  if (system) body.systemInstruction = { parts: [{ text: system }] };
+  const data = await google(c, `models/${encodeURIComponent(id)}:generateContent`, { method: 'POST', body: JSON.stringify(body) });
+  if (data.promptFeedback?.blockReason) throw fail(`Google blocked the request (${data.promptFeedback.blockReason})`, 400);
+  const cand = data.candidates?.[0] || {}, u = data.usageMetadata || {};
+  return {
+    text: (cand.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join(''), model: 'google:' + (data.modelVersion || id),
+    finish: cand.finishReason === 'MAX_TOKENS' ? 'length' : String(cand.finishReason || '').toLowerCase(),
+    usage: { prompt_tokens: u.promptTokenCount || 0, completion_tokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0), total_tokens: u.totalTokenCount || 0, completion_tokens_details: { reasoning_tokens: u.thoughtsTokenCount || 0 } }
+  };
+}
+
+// ---------- Anthropic Claude (official SDK, Messages API) ----------
+const anthropicClient = c => new Anthropic({ apiKey: c.apiKey, timeout: TIMEOUT, maxRetries: 1 });
+// Models that take the server-side fallback: when a safety check declines a frame, the API reruns it on another model.
+const FALLBACK_MODELS = new Set(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']);
+async function sendAnthropic({ id, messages, images, maxTokens, json }) {
+  const c = providerConfig('anthropic'), client = anthropicClient(c), { system, turns } = parts(messages, images);
+  // Current Claude models reject temperature and always think; low effort keeps camera calls quick and cheap.
+  // Older models without effort get the request again without it.
+  const params = {
+    model: id, max_tokens: Math.max(maxTokens, 4096), output_config: { effort: 'low' },
+    ...(system || json ? { system: `${system}${json ? '\n\nReply with the JSON object only.' : ''}`.trim() } : {}),
+    messages: turns.map(t => ({ role: t.role, content: [...t.images.map(img => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64(img) } })), { type: 'text', text: t.text }] }))
+  };
+  const create = p => FALLBACK_MODELS.has(id)
+    ? client.beta.messages.create({ ...p, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' })
+    : client.messages.create(p);
+  let r;
+  try {
+    try { r = await create(params); }
+    catch (e) {
+      if (!(e instanceof Anthropic.BadRequestError) || !/effort|output_config/i.test(e.message)) throw e;
+      delete params.output_config; r = await create(params);
+    }
+  } catch (e) {
+    if (e instanceof Anthropic.APIError) throw fail(e.error?.error?.message || e.message, e.status);
+    throw e;
+  }
+  if (r.stop_reason === 'refusal') throw fail(`Claude declined this request${r.stop_details?.category ? ` (${r.stop_details.category})` : ''}${r.stop_details?.explanation ? ': ' + r.stop_details.explanation : ''}`, 400);
+  return {
+    text: r.content.filter(b => b.type === 'text').map(b => b.text).join(''), model: 'anthropic:' + r.model,
+    finish: r.stop_reason === 'max_tokens' ? 'length' : r.stop_reason,
+    usage: { prompt_tokens: r.usage.input_tokens + (r.usage.cache_read_input_tokens || 0) + (r.usage.cache_creation_input_tokens || 0), completion_tokens: r.usage.output_tokens, total_tokens: r.usage.input_tokens + r.usage.output_tokens }
+  };
+}
+
+const SENDERS = { openai: sendCompatible, google: sendGoogle, anthropic: sendAnthropic };
+// One call to a direct provider. req: { id, messages, images, maxTokens, temperature, json }.
+export function sendDirect(provider, req) {
+  if (!providerReady(provider)) throw fail(`${PROVIDERS[provider].label} is not set up. Add its API key in Settings → AI models → AI providers.`, 401);
+  return SENDERS[provider](req);
+}
+
+// A provider's models, in the shape of openrouter.js listModels (no prices: those depend on the provider's plan).
+// over: an unsaved key or base URL from the settings form, to test it.
+export async function providerModels(p, over) {
+  const c = providerConfig(p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
+  if (p === 'openai') {
+    const res = await fetch(`${openaiBase(c)}/models`, { headers: openaiHeaders(c), signal: AbortSignal.timeout(20000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
+    // The list does not say which models see images: mark the usual vision families, keep the rest selectable.
+    return (data.data || data.models || []).map(m => m.id || m.name).filter(Boolean)
+      .filter(id => !/embed|whisper|tts|dall-e|moderation|transcribe|audio|realtime|search|image-|davinci|babbage/i.test(id))
+      .map(id => tag({ id, name: id, vision: /gpt-4o|gpt-4\.1|gpt-5|o[34]\b|o[34]-|vision|vl\b|-vl|llava|gemma-?3|pixtral|llama-?4|minicpm-v|qwen.*vl|moondream|bakllava/i.test(id) }));
+  }
+  if (p === 'google') {
+    const data = await google(c, 'models?pageSize=1000');
+    return (data.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => tag({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, context: m.inputTokenLimit, vision: /gemini/i.test(m.name) }));
+  }
+  if (p === 'anthropic') {
+    const out = [];
+    for await (const m of anthropicClient(c).models.list()) out.push(tag({ id: m.id, name: m.display_name || m.id, context: m.max_input_tokens, vision: true }));
+    return out;
+  }
+  return [];
+}

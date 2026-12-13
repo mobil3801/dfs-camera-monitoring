@@ -20,6 +20,7 @@
     "repo": "mobil3801/dfs-camera-monitoring"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "express": "^5.1.0",
     "ffmpeg-static": "^5.2.0",
     "jpeg-js": "^0.4.4",

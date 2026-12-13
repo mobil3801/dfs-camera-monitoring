@@ -59,7 +59,7 @@ function setPh(t) { const from = new Date(PB.date + 'T00:00').getTime(); const p
 function showAi() {
   const l = visible(), o = l[PB.idx];
   const v = $('#pbv'); if (!v) return;
-  if (!o) { v.innerHTML = `<div class="empty">No AI frames for this camera on ${esc(PB.date)}${S.ai.hasKey ? '' : '. Add an OpenRouter key and turn AI on for this camera to build a timeline'}.</div>`; $('#pbctl').innerHTML = ''; return; }
+  if (!o) { v.innerHTML = `<div class="empty">No AI frames for this camera on ${esc(PB.date)}${S.ai.hasKey ? '' : '. Add an AI provider key and turn AI on for this camera to build a timeline'}.</div>`; $('#pbctl').innerHTML = ''; return; }
   const al = PB.data.alerts.filter(a => a.frame === o.frame);
   v.innerHTML = `<div class="vid" style="aspect-ratio:16/9"><img src="${frameUrl(o.frame)}" alt="Frame at ${fmtT(o.t)}" id="pbimg"><canvas class="ov" id="pbov"></canvas><span class="cap">${esc(camOf(o.camId)?.name || '')} · ${fmtT(o.t)}</span></div>
     <p style="margin:10px 0 4px">${al.map(a => sevPill(a.severity) + ' <a href="#alerts/' + a.id + '">' + esc(a.title) + '</a> ').join('')}${esc(o.description)}</p>

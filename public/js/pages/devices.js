@@ -116,7 +116,7 @@ onForm('rec-import', async (fd, f) => {
   if (!channels.length) return toast('Select at least one channel', 'error');
   const aiOn = fd.get('aiOn') === 'on';
   const made = await api(`/recorders/${f.dataset.id}/import`, { body: { channels, ai: { enabled: aiOn, stream: fd.get('aiStream') } } });
-  if (aiOn && !S.ai.hasKey) toast('AI will start once an OpenRouter key is set in Settings → AI models');
+  if (aiOn && !S.ai.hasKey) toast('AI will start once an AI provider key is set in Settings → AI models');
   closeModal(); toast(`${made.length} cameras imported${aiOn ? ' with AI on' : '. Turn on AI for them in the Cameras tab'}.`); await reload(); drawShell(); location.hash = '#devices/cameras';
 });
 
@@ -185,7 +185,7 @@ onForm('cam', async (fd, f) => {
 onAct('cam-del', async t => { const c = camOf(t.dataset.id); if (!confirm(`Delete camera ${c.name}? Its alerts stay.`)) return; await api('/cameras/' + c.id, { method: 'DELETE' }); again(); });
 onAct('cam-demo', async () => { await api('/cameras', { body: { name: 'Test pattern ' + (S.cameras.filter(c => c.sourceType === 'demo').length + 1), siteId: S.site, sourceType: 'demo', area: 'Inside' } }); toast('Test camera added'); await reload(); drawShell(); location.hash = '#live'; });
 onChange('cam-ai', async t => {
-  if (t.checked && !S.ai.hasKey) toast('AI will start once an OpenRouter key is set in Settings → AI models');
+  if (t.checked && !S.ai.hasKey) toast('AI will start once an AI provider key is set in Settings → AI models');
   await api('/cameras/' + t.dataset.id, { method: 'PUT', body: { ai: { enabled: t.checked } } }); await reload();
 });
 onAct('ai-all', async t => {

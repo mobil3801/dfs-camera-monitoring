@@ -11,7 +11,7 @@ export default {
     setTop({ title: 'Manage Alerts', crumb: 'Alerts', actions: `<button class="btn primary" data-act="rule-new">${ic('plus', 'sm')} New rule</button>` });
     const aiCams = S.cameras.filter(c => c.ai?.enabled).length;
     const groups = [...new Set([...S.ruleGroups, ...S.rules.map(r => r.group)])];
-    view.innerHTML = `${!S.ai.hasKey ? '<div class="note" style="margin-bottom:12px">Rules run only when an OpenRouter key is set (Settings → AI models).</div>' : ''}${!aiCams ? '<div class="note info" style="margin-bottom:12px">No camera has AI turned on yet. Turn it on per camera in <a href="#devices/cameras">DVR / NVR & Cameras → Cameras</a>.</div>' : ''}
+    view.innerHTML = `${!S.ai.hasKey ? '<div class="note" style="margin-bottom:12px">Rules run only when an AI provider key is set (Settings → AI models).</div>' : ''}${!aiCams ? '<div class="note info" style="margin-bottom:12px">No camera has AI turned on yet. Turn it on per camera in <a href="#devices/cameras">DVR / NVR & Cameras → Cameras</a>.</div>' : ''}
     <p class="muted" style="margin-top:0">Each rule is a sentence the vision model checks on every analyzed frame of the cameras you pick (no cameras picked = every AI camera). A match above the confidence threshold creates an alert with a snapshot. More rules per frame do not cost more calls, only a little more text.</p>`
     + groups.map(g => { const rs = S.rules.filter(r => r.group === g); return rs.length ? `<h3 style="font-size:16px;margin:20px 0 2px">${esc(g)}</h3><p class="muted small" style="margin:0 0 10px">${esc(DESC[g] || '')}</p><div class="cards3">${rs.map(card).join('')}</div>` : ''; }).join('');
   }

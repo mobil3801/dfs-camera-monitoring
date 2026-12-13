@@ -2,7 +2,8 @@
 
 An AI security camera monitoring console for one or more sites. It connects to DVRs, NVRs and IP cameras
 (RTSP, ONVIF, brand URL templates, HTTP MJPEG/snapshot), shows live grids in the browser, and uses any
-vision model on [OpenRouter](https://openrouter.ai) to describe scenes, raise alerts from plain-language
+vision model on [OpenRouter](https://openrouter.ai), or straight from an OpenAI-compatible server, Google Gemini
+or Anthropic Claude with their own keys, to describe scenes, raise alerts from plain-language
 rules, search past footage by description, and answer questions about the cameras. Face recognition runs
 locally on the server PC: it lists everyone the cameras see and alerts on a face watchlist.
 
@@ -198,11 +199,26 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   URL* (RTSP cameras); a camera without one cannot be saved with `snapshot`. **Test connection** and channel
   scans also try the snapshot, so a recorder whose RTSP port is unreachable still lists its channels
   ("Snapshot only"); Analyze now and Ask AI then take their frame from the snapshot too.
-- **OpenRouter** (`server/openrouter.js`): chat completions with `image_url` data URLs, optional
-  `response_format: json_object` (retried without it if a provider rejects it), `reasoning: {effort: low,
-  exclude: true}` so reasoning ("thinking") models do not spend the whole reply limit before answering, an error
-  (not an empty observation) when a reply has no text, with the reason (reply limit used up), usage and cost tracking,
-  live model list with vision filter and prices.
+- **AI client** (`server/openrouter.js` `chat()`, every AI call goes through it): an error (not an empty
+  observation) when a reply has no text, with the reason (reply limit used up), usage tracking, and one model list
+  (`listModels`) for every dropdown. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
+  provider with its own key (**Settings → AI models → Other AI providers**, `settings.providers`, `server/providers.js`,
+  each with a **Test** button that lists its models); any other id is an OpenRouter model.
+  - **OpenRouter**: chat completions with `image_url` data URLs, `reasoning: {effort: low, exclude: true}` so
+    reasoning ("thinking") models do not spend the whole reply limit before answering, cost from OpenRouter, live
+    model list with vision filter and prices.
+  - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
+    completions with `image_url` data URLs; the server's `/models` list, vision guessed from the model name.
+  - **Google Gemini**: native `generateContent` with inline JPEG data and `responseMimeType: application/json`.
+  - **Anthropic Claude**: the official `@anthropic-ai/sdk` Messages API with base64 images, `effort: low` (retried
+    without it on models that lack it), no temperature (current Claude models reject it), and the server-side
+    refusal fallback (`fallbacks: "default"`) on the models that take it; a declined frame is an error that names
+    the reason.
+  - Both OpenAI-compatible calls (OpenRouter and the direct server) send `response_format: json_object` and
+    `max_tokens`, and are retried without JSON mode, with `max_completion_tokens`, or without `temperature` when a
+    model refuses one of them (`sendOpenAI`). Gemini and Claude get at least 4096 output tokens, as they think
+    inside that limit. Direct providers have no price list: the model lists show "your plan" and the usage page
+    counts their tokens and calls, not dollars.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
   about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256. Each watched camera
@@ -477,7 +493,8 @@ server/
   clips.js          Alert video clips: record the live stream after an alert, encode to MP4, retention
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
-  openrouter.js     OpenRouter client, model list, usage tracking
+  openrouter.js     AI client: chat() for every AI call, OpenRouter calls, merged model list, usage tracking
+  providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, motion gate, snapshot downscaling, near-black share (jpeg-js)
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
