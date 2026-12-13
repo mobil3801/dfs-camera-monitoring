@@ -3,6 +3,7 @@
 // (AI frames from the sub/main stream, or the recorder's HTTP snapshots for remote or slow links).
 import { $, esc, ic, S, api, reload, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy } from '../core.js';
 import { setTop, drawShell } from '../app.js';
+import { vidTile, sync } from '../video.js';
 
 const TABS = [['', 'DVR / NVR', 'recorder'], ['cameras', 'Cameras', 'cameras'], ['discover', 'Discover (ONVIF)', 'search']];
 const SOURCES = { rtsp: 'RTSP URL (IP camera or any NVR/DVR stream)', recorder: 'DVR / NVR channel', mjpeg: 'HTTP MJPEG stream URL', snapshot: 'HTTP JPEG snapshot URL (polled)', file: 'Video file on this server (loops)', window: 'Window on the server PC (vendor viewer app, e.g. TIGERSECU CMS; Windows)', demo: 'Test pattern (no hardware, for trying the app)' };
@@ -138,7 +139,9 @@ function camerasTab(view) {
 function camForm(c = {}) {
   const t = c.sourceType || 'rtsp';
   return `<form data-form="cam" data-id="${c.id || ''}" class="stack" id="camform">
-  <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(c.name || '')}" placeholder="Front door"></label><label class="f">Site<select name="siteId">${siteOpts(c.siteId)}</select></label><label class="f">Area<select name="area">${['Inside', 'Outside'].map(a => `<option ${c.area === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label></div>
+  ${(() => { const id = `<label class="f">Name<input name="name" required value="${esc(c.name || '')}" placeholder="Front door"></label><label class="f">Site<select name="siteId">${siteOpts(c.siteId)}</select></label><label class="f">Area<select name="area">${['Inside', 'Outside'].map(a => `<option ${c.area === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>`;
+    // A saved camera shows its live view (main stream) next to its name, so you can see what it looks at while naming it.
+    return camOf(c.id) ? `<div class="campreview">${vidTile(camOf(c.id), { profile: 'main', tools: false, overlay: false, label: false })}<div class="stack">${id}</div></div>` : `<div class="formgrid">${id}</div>`; })()}
   <label class="f">Source<select name="sourceType" data-chg="cam-src">${Object.entries(SOURCES).map(([k, l]) => `<option value="${k}" ${t === k ? 'selected' : ''} ${k === 'recorder' && !S.recorders.length ? 'disabled' : ''}>${l}</option>`).join('')}</select></label>
   ${t === 'recorder' ? `<div class="formgrid"><label class="f">Recorder<select name="recorderId" data-chg="cam-rerender">${S.recorders.map(r => `<option value="${r.id}" ${c.recorderId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label><label class="f">Channel<input type="number" name="channel" min="1" value="${c.channel || 1}"></label></div>`
     : t === 'demo' ? '<p class="muted small" style="margin:0">A moving ffmpeg test pattern. Useful to try the grid, playback and the AI pipeline without hardware.</p>'
@@ -168,8 +171,8 @@ function aiStreams(c, t) {
 const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', recordHere: fd.get('recordHere') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
 onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
 onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
-onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); });
-onChange('cam-rerender', t => { const f = t.form; $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...camBody(f) }); });
+onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); sync(); });
+onChange('cam-rerender', t => { const f = t.form; $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...camBody(f) }); sync(); });
 onAct('cam-test', async t => {
   const out = $('#camtest'); out.innerHTML = '<div class="note info"><span class="spin"></span> Connecting…</div>';
   await runTest(t, out, async () => {
