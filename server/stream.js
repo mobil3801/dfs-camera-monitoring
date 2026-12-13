@@ -50,14 +50,19 @@ function inputArgs(src) {
 const outputArgs = (fps, width, q) =>
   ['-an', '-sn', '-dn', '-vf', `fps=${fps},scale='min(${width},iw)':-2`, '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
 
+// Windows builds of ffmpeg print socket errors only as numbers ("Error number -138 occurred"): these are the
+// Windows C runtime's errno values, named here so the checks below can match them.
+const WIN_NET_ERRORS = { 107: 'Connection refused', 108: 'Connection reset', 110: 'No route to host', 118: 'Network is unreachable', 138: 'Connection timed out' };
+
 // Translate ffmpeg's stderr into something a person can act on.
 export function explainError(stderr) {
-  const s = String(stderr || '');
+  const s = String(stderr || '').replace(/Error number -(\d+) occurred/g, (m, n) => WIN_NET_ERRORS[n] || m);
   // Match RTSP status text only: ffmpeg also prints the URL, and paths like /Streaming/Channels/401 contain the digits.
   if (/\b401 Unauthorized|Server returned 401|authorization failed/i.test(s)) return 'Login failed: check the username and password (401 Unauthorized).';
   if (/\b404 Not Found|Server returned 404/i.test(s)) return 'Stream path not found (404): wrong brand template, channel number or URL path.';
   if (/Connection refused/i.test(s)) return 'Connection refused: wrong IP or port, or RTSP is disabled on the device.';
-  if (/timed out|Operation timed out|timeout/i.test(s)) return 'Timed out: the device is unreachable from this server (IP, port, firewall, VPN).';
+  // Not a bare "timeout": ffmpeg echoes the input URL, and RTSP URLs carry "?timeout=…".
+  if (/timed out/i.test(s)) return 'Timed out: the device is unreachable from this server (IP, port, firewall, VPN).';
   if (/No route to host|Network is unreachable|getaddrinfo|resolve/i.test(s)) return 'Network unreachable: check the host/IP.';
   if (/Invalid data found/i.test(s)) return 'The device answered but sent no playable video (check stream path).';
   if (/No such file/i.test(s)) return 'File not found on the server.';

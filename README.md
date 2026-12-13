@@ -60,7 +60,8 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
-  ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host).
+  ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host), including the
+  bare error numbers Windows builds of ffmpeg print for network failures ("Error number -107" = refused).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
   the store PC installer does this), the server starts it on a random 127.0.0.1 port with only its API
   enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded). Within 5 s of a
