@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import ffmpegPath from 'ffmpeg-static';
+import { FFMPEG as ffmpegPath } from './config.js';
 import { WebSocket } from 'ws';
 import { db } from './db.js';
 import { ROOT, DATA_DIR } from './config.js';

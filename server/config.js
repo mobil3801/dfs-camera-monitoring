@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ffmpegStatic from 'ffmpeg-static';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The app's own folder: the start lock, go2rtc, tunnel and update files, and app.log, which the installer's tasks
@@ -42,6 +43,10 @@ export const pauseSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer
 
 export const PUBLIC_DIR = path.join(ROOT, 'public');
 export const PORT = Number(process.env.PORT) || 8080;
+// The one ffmpeg every module runs (stream.js, clips.js, relay.js): FFMPEG_PATH when set, else the ffmpeg-static
+// package's own binary. The Dockerfile sets it to Debian's ffmpeg: the static Linux build crashes when it looks up
+// a hostname (statically linked glibc), so a camera addressed by name never connected there.
+export const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic;
 export const HOST = process.env.HOST || '0.0.0.0';
 export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever

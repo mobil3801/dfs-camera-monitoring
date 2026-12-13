@@ -54,6 +54,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
 | `UPDATE_API_URL` | `https://api.github.com` | Where store PCs look for releases (a mirror or test server with GitHub's release routes) |
 | `DFS_RELEASE_KEY` | `~/.dfs-camera/release-key.pem` | Private release key used by `npm run release` (publisher's PC only) |
+| `FFMPEG_PATH` | the `ffmpeg-static` package's binary | The ffmpeg every module runs (`FFMPEG` in `server/config.js`); the Docker image sets Debian's `/usr/bin/ffmpeg` |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
 
 ## How it works
@@ -578,7 +579,7 @@ storage folder and the login PIN or password, writes them to `.env` (readable by
 443 in `ufw` when it is on, and runs `docker compose up -d --build`. Point the domain's DNS A record at the
 server first; without a domain the script offers `<server-ip>.sslip.io`.
 
-- `Dockerfile`: Node.js, the app with its own ffmpeg (`ffmpeg-static`) and go2rtc for Linux in `bin/`. Everything
+- `Dockerfile`: Node.js, the app, Debian's ffmpeg (`FFMPEG_PATH=/usr/bin/ffmpeg`: the `ffmpeg-static` Linux build crashes when it looks up a hostname, so a recorder addressed by name never connected) and go2rtc for Linux in `bin/`. Everything
   the app keeps is in `/data` (`DATA_DIR`), mounted from `STORAGE_PATH` on the server (default `/srv/dfs-camera`).
 - `docker-compose.yml`: the app and Caddy (`Caddyfile`), which serves `https://<DOMAIN>` with a certificate it
   gets and renews itself and passes requests (WebSockets included) to the app. A second name can lead to it:

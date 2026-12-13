@@ -1,9 +1,10 @@
 # DFS Camera Monitoring on a Linux server (see README, "Run on a rented server").
-# One image: the app, its own ffmpeg (the ffmpeg-static package) and go2rtc for smooth live video.
+# One image: the app, Debian's ffmpeg (FFMPEG_PATH below) and go2rtc for smooth live video.
 FROM node:24-bookworm-slim
 
-# tzdata: alert times use local time (TZ in .env). ca-certificates: HTTPS to AI providers and GitHub.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
+# tzdata: alert times use local time (TZ in .env). ca-certificates: HTTPS to AI providers and GitHub. ffmpeg: the
+# ffmpeg-static package's Linux build crashes on a hostname lookup, so cameras addressed by name need the system one.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata ffmpeg \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -25,7 +26,7 @@ COPY scripts scripts
 # Everything the app keeps (database, images, alert clips, models, logs) lives in /data: mount a volume there.
 # The server saves alert clips only. CLIP_DAYS=30: each clip is kept
 # 30 days from its alert, not changeable in Settings (server/config.js).
-ENV NODE_ENV=production DATA_DIR=/data PORT=8080 CLIP_DAYS=30
+ENV NODE_ENV=production DATA_DIR=/data PORT=8080 CLIP_DAYS=30 FFMPEG_PATH=/usr/bin/ffmpeg
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \

@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import ffmpegPath from 'ffmpeg-static';
+import { FFMPEG as ffmpegPath } from './config.js';
 import { db, siteSettings } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';

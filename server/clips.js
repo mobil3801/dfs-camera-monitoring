@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import ffmpegPath from 'ffmpeg-static';
+import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK } from './config.js';
 import { follow, PROFILES } from './stream.js';
