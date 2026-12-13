@@ -16,7 +16,7 @@ import { watchWindow, windowFrame } from './wincap.js';
 // (faces.js), 'pb' recorder playback.
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub' },
-  main: { fps: 12, width: 1280, q: 5, stream: 'main' },
+  main: { fps: 15, width: 1280, q: 4, stream: 'main' },
   ai: { fps: 1, width: 768, q: 4, stream: 'sub' },
   face: { fps: 1, width: 1280, q: 3, stream: 'main' },
   pb: { fps: 10, width: 1280, q: 5, stream: 'playback' }

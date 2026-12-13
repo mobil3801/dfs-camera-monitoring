@@ -149,6 +149,33 @@ export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;
 const storedUrl = (base, f) => f ? base + f.split('/').map(encodeURIComponent).join('/') : '';
 export const frameUrl = f => storedUrl('/frames/', f);
 export const clipUrl = f => storedUrl('/clips/', f);
+
+// An alert's video clip (server/clips.js): player, recording, or why there is none. Shared by Alerts and Playback;
+// clipMarks(root, clip) then draws the clip's marks inside root as it plays. poster: the alert's frame, shown as the
+// player's thumbnail until it plays (the page then needs no separate snapshot); caption: the camera and time.
+export function clipView(c, poster = '', caption = '') {
+  if (!c) return '';
+  if (c.status === 'saved') return `<div class="vid"><video class="clip" src="${clipUrl(c.file)}" ${poster ? `poster="${frameUrl(poster)}"` : ''} controls preload="auto" playsinline></video>${c.marks?.length ? '<canvas class="ov clipov"></canvas>' : ''}${caption ? `<span class="cap" style="top:8px;bottom:auto">${esc(caption)}</span>` : ''}</div>
+    <div class="row muted small" style="margin-top:4px">Video clip · ${c.seconds} s<span class="sp"></span><a href="${clipUrl(c.file)}" download>${ic('download', 'sm')} Download</a></div>`;
+  if (c.status === 'recording') return '<div class="note info" style="margin-top:10px"><span class="spin"></span> Recording the video clip…</div>';
+  return `<div class="muted small" style="margin-top:8px">No video clip${c.error ? `: ${esc(c.error)}` : ''}</div>`;
+}
+// The clip's marks as it plays (clip.marks: [{ s, objects }]): at each moment the last snapshot at or before it, for
+// at most MARK_HOLD_S (a mark the tracker lost is not left hanging).
+const MARK_HOLD_S = 2;
+export function clipMarks(root, c) {
+  const v = root?.querySelector('video.clip'), cv = root?.querySelector('canvas.clipov'), marks = c?.marks || [];
+  if (!v || !cv || !marks.length) return;
+  let raf = 0;
+  const paint = () => {
+    const t = v.currentTime; let m = null;
+    for (const x of marks) { if (x.s > t + 0.05) break; m = x; }
+    drawBoxes(cv, m && t - m.s <= MARK_HOLD_S ? m.objects : [], v.videoWidth || 16, v.videoHeight || 9);
+  };
+  const loop = () => { paint(); raf = v.paused || v.ended || !v.isConnected ? 0 : requestAnimationFrame(loop); };
+  v.addEventListener('play', () => { if (!raf) loop(); });
+  ['loadeddata', 'seeked', 'pause', 'timeupdate'].forEach(e => v.addEventListener(e, paint));
+}
 export function alertItem(a, sel = false) {
   const cam = camOf(a.camId);
   return `<button class="aitem ${a.severity} ${sel ? 'on' : ''}" data-act="alert-open" data-id="${a.id}">

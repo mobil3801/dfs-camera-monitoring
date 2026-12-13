@@ -69,7 +69,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (SD grid, 640 px, 6 fps),
-  `main` (HD: the grids' default and the focused view, 1280 px, 12 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
+  `main` (HD: the grids' default, the focused view and alert clips, 1280 px, 15 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
   Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (recorder playback). Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
@@ -146,7 +146,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   their channels; a camera can also use it directly with a window title and crop). `server/wincap.js` runs one
   capture helper per window title (`scripts/window-capture.ps1`: Win32 `PrintWindow` with `PW_RENDERFULLCONTENT`,
   client area, JPEG frames on stdout) and every camera of that window shares it, so a 16-channel viewer is captured
-  once, at the highest rate any of its cameras' profiles needs (AI 1 fps, grid 6, HD 12; at most 15). Each camera's
+  once, at the highest rate any of its cameras' profiles needs (AI 1 fps, grid 6, HD 15; at most 15). Each camera's
   ffmpeg gets the whole-window JPEGs on stdin and keeps one channel's tile: `camera.crop` = `{x, y, w, h}` in
   percent of the window (a 4×4 grid tile is 25 × 25). Other windows may cover the viewer; it must stay open and not
   minimized (the camera then shows "Window not found" or "The window is minimized"), and the server must run in
@@ -273,17 +273,23 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   for such cameras (faces then
   come mostly from cameras at head height; overhead cameras rarely see one).
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
-  every alert (AI rule, watchlist plate, watchlist face; `makeAlert` in `server/alerts.js`) records the camera's
-  live video from that moment for *Clip length* (10 s) from the shared `sub` (default) or `main` pipeline, so any
-  source type works, and ffmpeg encodes it to H.264 MP4 (`videos/<camera>/<time>.mp4`, written to a temporary file
-  and renamed, never over a file). Another alert on the same camera while it records joins that clip and extends it
-  (up to 60 s); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved, failed with the
-  reason, deleted) and an `alert-update` event refreshes the alert page, which plays the clip (served at `/clips/`
-  with seeking) and offers a download. Clips older than *Keep clips* (30 days) are deleted hourly, as are clip
-  files no alert points to (a deleted alert's) after an hour. A clip starts when the alert is raised, so it shows
-  what happened after the analyzed frame, not before it. The clip keeps the camera's marks while it recorded
-  (`clip.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to 600
-  snapshots, from `marksBetween` in `server/track.js`); the alert page draws them over the clip as it plays, each
+  every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
+  `server/faces.js`) keeps a pre-roll buffer in memory: its last *Seconds before* (10 s) of the shared `main`
+  (default: HD, 15 fps) or `sub` (6 fps) pipeline, so any source type works, plus 60 s because an alert is raised
+  only after the AI looked at its frame (at most 150 MB per camera). Every alert (AI rule, watchlist plate,
+  watchlist face; `makeAlert` in `server/alerts.js`) takes the buffered video from *Seconds before* the alert's
+  frame, records *Seconds after* (10 s) more, and ffmpeg encodes it to H.264 MP4 (CRF 20; `videos/<camera>/<time>.mp4`
+  on the local storage folder, written to a temporary file and renamed, never over a file), so the clip shows the
+  event from before it to after it. Another alert on the same camera while it records joins that clip and extends
+  it (up to 60 s of recording); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
+  failed with the reason, deleted; a clip cut off by a restart is marked failed on start) and an `alert-update`
+  event refreshes the alert page, which shows one player: the clip with the alert's snapshot as its thumbnail
+  (the snapshot alone while it records or when there is none; served at `/clips/` with seeking) and a download;
+  Playback shows the clip in place of an alert's frame (`clipView` / `clipMarks` in `public/js/core.js`, shared by
+  both pages) and starts it when opened from an alert. Clips older than *Keep clips* (30 days) are deleted hourly,
+  as are clip files no alert points to (a deleted alert's) after an hour. The clip keeps the camera's marks while it
+  recorded (`clip.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
+  600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the clip as it plays, each
   for at most 2 s.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
@@ -310,8 +316,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, HD (main stream, default) / SD (sub-stream) switch), recent alerts, AI activity (only the AI's looks that found an alert rule met, with the rule's name; `/api/observations?matched=1`), 7-day trend |
 | Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
-| Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
-| Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with the marks of the alert's rule, video clip with its marks drawn as it plays (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step; an alert's frame shows its video clip, started by itself when opened from the alert) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
+| Alerts | Filters (rules, watchlist plate, watchlist face), one player: the video clip with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | License plates matched from AI plate reading, recent sightings |
@@ -340,8 +346,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
-- Alert video clips cost CPU for a few seconds per alert (H.264 encoding of the sub-stream) and about 0.5–2 MB
-  per 10 s clip; for a remote recorder, the stream's bandwidth while recording.
+- Alert video clips keep each alert-capable camera's main-stream pipeline running for the pre-roll buffer (one
+  ffmpeg process and up to 150 MB of memory per camera, and for a remote recorder the main stream's bandwidth all
+  the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s HD clip on the
+  local storage folder. Choose *Sub-stream* or *Seconds before* 0 on a small PC or a slow link.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small PC. It needs faces of 40+ pixels:
@@ -525,7 +533,7 @@ server/
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
-  clips.js          Alert video clips: record the live stream after an alert, encode to MP4, marks timeline, retention
+  clips.js          Alert video clips: pre-roll buffers, record around an alert, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)

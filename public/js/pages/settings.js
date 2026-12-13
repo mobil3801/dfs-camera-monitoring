@@ -429,14 +429,15 @@ function clipsCard() {
   const c = S.settings.clips;
   return `<form data-form="set-clips" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('playback', 'sm')} Alert video clips</h3></div>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}><span></span></span> Record a video clip of every alert</label>
-    <p class="muted" style="margin:0">From the moment the alert is raised, the camera's live video is recorded and saved as an MP4 that plays on the alert's page. Another alert on the same camera while it records joins that clip and extends it (up to 60 s). It costs CPU while encoding and, for a remote recorder, the stream's bandwidth while recording.</p>
-    <div class="formgrid"><label class="f">Clip length (seconds)<input type="number" name="seconds" min="5" max="60" value="${c.seconds}"></label>
-      <label class="f">Video from<select name="stream"><option value="sub" ${c.stream === 'sub' ? 'selected' : ''}>Sub-stream (smaller files)</option><option value="main" ${c.stream === 'main' ? 'selected' : ''}>Main stream (sharper)</option></select></label>
+    <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after the alert. It is saved as an MP4 on this PC's storage and plays on the alert's page and in Playback. Another alert on the same camera while it records joins that clip and extends it (up to 60 s). It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
+    <div class="formgrid"><label class="f">Seconds before<input type="number" name="preSeconds" min="0" max="30" value="${c.preSeconds}"></label>
+      <label class="f">Seconds after<input type="number" name="seconds" min="5" max="60" value="${c.seconds}"></label>
+      <label class="f">Video from<select name="stream"><option value="main" ${c.stream !== 'sub' ? 'selected' : ''}>Main stream (HD, 15 fps, smooth)</option><option value="sub" ${c.stream === 'sub' ? 'selected' : ''}>Sub-stream (smaller, 6 fps)</option></select></label>
       <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}"></label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
 onForm('set-clips', async fd => {
-  await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', seconds: fd.get('seconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
+  await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), seconds: fd.get('seconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
   await reload(); toast('Clip settings saved');
 });
 

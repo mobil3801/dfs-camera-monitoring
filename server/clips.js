@@ -1,8 +1,10 @@
-// Alert video clips. When an alert is raised (makeAlert, for every kind of alert), the camera's
-// live stream (the shared 'sub' or 'main' pipeline of stream.js, so any source type works) is recorded for
-// settings.clips.seconds and encoded by ffmpeg to H.264 MP4, which plays in every browser:
-// <storage>/videos/<camId>/<t>.mp4, written through storage.js (temporary file, then renamed; never over a file).
-// Another alert on the same camera while it records joins that clip and extends it (up to MAX_TOTAL_MS).
+// Alert video clips. Every camera that can raise an alert (AI on, or watched by face recognition) keeps a pre-roll
+// buffer: the last settings.clips.preSeconds of its live stream (the shared 'main' or 'sub' pipeline of stream.js, so
+// any source type works), plus LATENCY_MS because an alert is raised only after the AI looked at its frame. When an
+// alert is raised (makeAlert, for every kind of alert) the clip takes the buffered video from preSeconds before the
+// alert's frame, records settings.clips.seconds more, and ffmpeg encodes it to H.264 MP4, which plays in every
+// browser: <storage>/videos/<camId>/<t>.mp4, written through storage.js (temporary file, then renamed; never over a
+// file). Another alert on the same camera while it records joins that clip and extends it (up to MAX_TOTAL_MS).
 // alert.clip = { status: recording | saved | failed | deleted, file (relative to the videos folder), seconds, error,
 // marks: [{ s, objects }] }: the camera's marks while it recorded (track.js: the AI's marks, tracked ones such as
 // cash where they were at that moment), s = seconds into the clip; the alert page draws them as the clip plays.
@@ -16,14 +18,37 @@ import { follow } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
 import { marksBetween } from './track.js';
+import { faceCameraIds } from './faces.js';
 
 const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a second for two minutes)
 
 const MAX_RECORDING = 4;             // cameras recording at the same time (CPU and memory guard)
-const MAX_TOTAL_MS = 60000;          // a clip extended by further alerts stops at this length
-const MAX_BYTES = 200e6;             // frames kept in memory for one clip
+const MAX_TOTAL_MS = 60000;          // a clip extended by further alerts stops recording this long after it began
+const MAX_BYTES = 400e6;             // frames kept in memory for one clip
+const LATENCY_MS = 60000;            // an alert can be raised this long after its frame (AI call, second look)
+const MAX_BUFFER_BYTES = 150e6;      // pre-roll kept in memory per camera
+const CRF = 20;                      // H.264 quality (lower = sharper and bigger; clips are kept on local storage)
 const ENCODE_TIMEOUT_MS = 120000;
 const recording = new Map();         // camId -> { start, until, alerts, frames, bytes }
+const buffers = new Map();           // camId -> { stream, stop, frames: [{ t, jpeg }], bytes }
+
+const clipStream = () => db.settings.clips.stream === 'sub' ? 'sub' : 'main';
+// Keep a pre-roll buffer for every camera that can raise an alert; stop the others. Runs every 5 s.
+function reconcileBuffers() {
+  const c = db.settings.clips, stream = clipStream();
+  const want = new Set(c.enabled && c.preSeconds > 0
+    ? [...db.cameras.filter(x => x.enabled !== false && x.ai?.enabled).map(x => x.id), ...faceCameraIds()] : []);
+  for (const [id, b] of buffers) if (!want.has(id) || b.stream !== stream) { b.stop(); buffers.delete(id); }
+  for (const id of want) if (!buffers.has(id)) {
+    const b = { stream, frames: [], bytes: 0 };
+    b.stop = follow(id, stream, 0, jpeg => {
+      const now = Date.now(), keepFrom = now - db.settings.clips.preSeconds * 1000 - LATENCY_MS;
+      b.frames.push({ t: now, jpeg }); b.bytes += jpeg.length;
+      while (b.frames.length && (b.frames[0].t < keepFrom || b.bytes > MAX_BUFFER_BYTES)) b.bytes -= b.frames.shift().jpeg.length;
+    });
+    buffers.set(id, b);
+  }
+}
 
 const update = (alert, clip, msg) => {
   alert.clip = { ...alert.clip, ...clip };
@@ -44,9 +69,13 @@ export function recordClip(alert) {
     }
     if (recording.size >= MAX_RECORDING) return update(alert, { status: 'failed', error: 'Too many clips were recording at once.' }, 'No video clip: too many clips recording at once');
     const rec = { start: Date.now(), until: Date.now() + ms, alerts: [alert], frames: [], bytes: 0 };
+    // Pre-roll: what the buffer holds from preSeconds before the alert's frame (its pipeline is the one followed below,
+    // so the live frames continue where the buffer ends).
+    const from = alert.time - c.preSeconds * 1000;
+    for (const f of buffers.get(cam.id)?.frames || []) if (f.t >= from) { rec.frames.push(f); rec.bytes += f.jpeg.length; }
     recording.set(cam.id, rec);
-    update(alert, { status: 'recording' }, `Recording a ${c.seconds} s video clip`);
-    const stop = follow(cam.id, c.stream === 'main' ? 'main' : 'sub', 0, jpeg => {
+    update(alert, { status: 'recording' }, `Recording a video clip (${rec.frames.length ? `from ${Math.round((Date.now() - rec.frames[0].t) / 1000)} s before, ` : ''}${c.seconds} s after)`);
+    const stop = follow(cam.id, clipStream(), 0, jpeg => {
       if (Date.now() > rec.until || rec.bytes + jpeg.length > MAX_BYTES) return;
       rec.frames.push({ t: Date.now(), jpeg }); rec.bytes += jpeg.length;
     });
@@ -79,7 +108,7 @@ function encode(frames, file, fps) {
   const tmp = tempPath(file);
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', fps.toFixed(3), '-i', 'pipe:0',
-      '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26',
+      '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF),
       '-movflags', '+faststart', '-f', 'mp4', '-y', tmp], { windowsHide: true });
     let err = '';
     const timer = setTimeout(() => p.kill('SIGKILL'), ENCODE_TIMEOUT_MS);
@@ -115,6 +144,12 @@ export function cleanupClips() {
 }
 
 export function startClips() {
+  // A clip still 'recording' was cut off by a restart: its frames were only in memory.
+  let cut = false;
+  for (const a of db.alerts) if (a.clip?.status === 'recording') { a.clip = { status: 'failed', error: 'The app restarted while recording.' }; cut = true; }
+  if (cut) saveDb();
+  reconcileBuffers();
+  setInterval(reconcileBuffers, 5000).unref();
   setInterval(cleanupClips, 3600e3).unref();
   setTimeout(cleanupClips, 120e3).unref();
 }

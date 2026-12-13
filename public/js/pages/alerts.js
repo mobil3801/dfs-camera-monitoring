@@ -1,5 +1,5 @@
 // Alerts: filterable list + detail with AI snapshot, boxes, video clip, verdict, report, comments and activity.
-import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipUrl, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
+import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
 import { setTop, drawBell, drawNav } from '../app.js';
 
 const AF = { status: 'open', severity: 'all', ruleId: 'all', camId: 'all', sel: null };
@@ -38,8 +38,8 @@ function detail() {
   const cam = camOf(a.camId), rule = S.rules.find(r => r.id === a.ruleId);
   el.innerHTML = `<section class="card">
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
-    <div class="vid">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="Alert snapshot" id="alimg">` : ''}<canvas class="ov" id="alov"></canvas><span class="cap">${esc(cam?.name || '')} · ${fmtT(a.time)}</span></div>
-    ${clipView(a.clip)}
+    ${a.clip?.status === 'saved' ? clipView(a.clip, a.frame, `${cam?.name || ''} · ${fmtT(a.time)}`) // one player: the snapshot is its thumbnail
+      : `<div class="vid">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="Alert snapshot" id="alimg">` : ''}<canvas class="ov" id="alov"></canvas><span class="cap">${esc(cam?.name || '')} · ${fmtT(a.time)}</span></div>${clipView(a.clip)}`}
     <p style="margin:12px 0 4px"><b>AI finding:</b> ${esc(a.summary)}</p>
     <dl class="kv"><dt>Severity</dt><dd>${sevPill(a.severity)}</dd><dt>Status</dt><dd>${cap(a.status)}${a.verdict ? ` · marked ${a.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` : ''}</dd>
       <dt>Camera</dt><dd>${esc(cam?.name || 'Deleted camera')}</dd><dt>Site</dt><dd>${esc(siteOf(a.siteId)?.name || '')}</dd>
@@ -52,33 +52,7 @@ function detail() {
     <h4 style="margin:18px 0 6px">Activity</h4>${a.log.map(l => `<div class="muted small">${fmt(l.t)} · ${esc(l.msg)}</div>`).join('')}</section>`;
   const img = $('#alimg');
   if (img) img.onload = () => drawBoxes($('#alov'), alertMarks(a), img.naturalWidth, img.naturalHeight);
-  clipMarks(a.clip);
-}
-
-// The clip's marks as it plays (clip.marks from server/clips.js: [{ s, objects }]): at each moment the last
-// snapshot at or before it, for at most MARK_HOLD_S (a mark the tracker lost is not left hanging).
-const MARK_HOLD_S = 2;
-function clipMarks(c) {
-  const v = $('#alclip'), cv = $('#alclipov'), marks = c?.marks || [];
-  if (!v || !cv || !marks.length) return;
-  let raf = 0;
-  const paint = () => {
-    const t = v.currentTime; let m = null;
-    for (const x of marks) { if (x.s > t + 0.05) break; m = x; }
-    drawBoxes(cv, m && t - m.s <= MARK_HOLD_S ? m.objects : [], v.videoWidth || 16, v.videoHeight || 9);
-  };
-  const loop = () => { paint(); raf = v.paused || v.ended || !v.isConnected ? 0 : requestAnimationFrame(loop); };
-  v.addEventListener('play', () => { if (!raf) loop(); });
-  ['loadeddata', 'seeked', 'pause', 'timeupdate'].forEach(e => v.addEventListener(e, paint));
-}
-
-// The alert's video clip (server/clips.js): player, recording, or why there is none.
-function clipView(c) {
-  if (!c) return '';
-  if (c.status === 'saved') return `<div class="vid" style="margin-top:10px"><video class="clip" id="alclip" src="${clipUrl(c.file)}" controls preload="metadata" playsinline></video>${c.marks?.length ? '<canvas class="ov" id="alclipov"></canvas>' : ''}</div>
-    <div class="row muted small" style="margin-top:4px">Video clip · ${c.seconds} s<span class="sp"></span><a href="${clipUrl(c.file)}" download>${ic('download', 'sm')} Download</a></div>`;
-  if (c.status === 'recording') return '<div class="note info" style="margin-top:10px"><span class="spin"></span> Recording the video clip…</div>';
-  return `<div class="muted small" style="margin-top:8px">No video clip${c.error ? `: ${esc(c.error)}` : ''}</div>`;
+  clipMarks(el, a.clip);
 }
 
 const cur = () => list.find(x => x.id === AF.sel);

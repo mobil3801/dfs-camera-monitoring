@@ -1,6 +1,7 @@
-// Playback: (1) AI timeline of stored analysis frames for any camera, (2) recorder playback straight
+// Playback: (1) AI timeline of stored analysis frames for any camera; a frame with an alert that has a video clip
+// shows the clip (it starts by itself when Playback was opened from an alert), (2) recorder playback straight
 // from the DVR/NVR's own recording (Hikvision/Dahua families) streamed through the server.
-import { $, esc, ic, S, api, camOf, camsOfSite, camOptions, frameUrl, fmtT, localDate, drawBoxes, ruleMarks, onAct, onChange, sevPill } from '../core.js';
+import { $, esc, ic, S, api, camOf, camsOfSite, camOptions, frameUrl, fmtT, localDate, drawBoxes, ruleMarks, clipView, clipMarks, onAct, onChange, sevPill } from '../core.js';
 import { vidTile, sync } from '../video.js';
 import { setTop } from '../app.js';
 
@@ -11,7 +12,7 @@ export default {
   title: 'Playback',
   async render(view, [camId, t]) {
     const cams = camsOfSite();
-    if (camId && camOf(camId)) { PB.camId = camId; if (t) { PB.date = localDate(+t); PB.jump = +t; } }
+    if (camId && camOf(camId)) { PB.camId = camId; if (t) { PB.date = localDate(+t); PB.jump = +t; PB.autoplay = true; } }
     if (!camOf(PB.camId) || camOf(PB.camId).siteId !== S.site) PB.camId = cams[0]?.id || '';
     setTop({ title: 'Playback' });
     if (!PB.camId) { view.innerHTML = '<div class="card empty">No cameras at this site. <a href="#devices">Add one</a>.</div>'; return; }
@@ -61,11 +62,14 @@ function showAi() {
   const v = $('#pbv'); if (!v) return;
   if (!o) { v.innerHTML = `<div class="empty">No AI frames for this camera on ${esc(PB.date)}${S.ai.hasKey ? '' : '. Add an AI provider key and turn AI on for this camera to build a timeline'}.</div>`; $('#pbctl').innerHTML = ''; return; }
   const al = PB.data.alerts.filter(a => a.frame === o.frame);
-  v.innerHTML = `<div class="vid" style="aspect-ratio:16/9"><img src="${frameUrl(o.frame)}" alt="Frame at ${fmtT(o.t)}" id="pbimg"><canvas class="ov" id="pbov"></canvas><span class="cap">${esc(camOf(o.camId)?.name || '')} · ${fmtT(o.t)}</span></div>
+  const clipA = !PB.playing && al.find(a => a.clip?.status === 'saved'); // the frame slideshow shows stills only
+  v.innerHTML = `${clipA ? clipView(clipA.clip, o.frame, `${camOf(o.camId)?.name || ''} · ${fmtT(o.t)}`) : `<div class="vid" style="aspect-ratio:16/9"><img src="${frameUrl(o.frame)}" alt="Frame at ${fmtT(o.t)}" id="pbimg"><canvas class="ov" id="pbov"></canvas><span class="cap">${esc(camOf(o.camId)?.name || '')} · ${fmtT(o.t)}</span></div>`}
     <p style="margin:10px 0 4px">${al.map(a => sevPill(a.severity) + ' <a href="#alerts/' + a.id + '">' + esc(a.title) + '</a> ').join('')}${esc(o.description)}</p>
     <div class="muted small">People ${o.people} · Vehicles ${o.vehicles}${o.tags.length ? ' · ' + esc(o.tags.join(', ')) : ''}</div>`;
   const img = $('#pbimg');
-  img.onload = () => drawBoxes($('#pbov'), S.overlay ? ruleMarks(o.objects, o.camId) : [], img.naturalWidth, img.naturalHeight);
+  if (img) img.onload = () => drawBoxes($('#pbov'), S.overlay ? ruleMarks(o.objects, o.camId) : [], img.naturalWidth, img.naturalHeight);
+  if (clipA) { clipMarks(v, clipA.clip); if (PB.autoplay) v.querySelector('video.clip').play().catch(() => {}); }
+  PB.autoplay = false;
   $('#pbctl').innerHTML = `<button class="btn" data-act="pb-step" data-v="-1" ${PB.idx <= 0 ? 'disabled' : ''}>${ic('prev', 'sm')} Prev</button><button class="btn primary" data-act="pb-play">${PB.playing ? 'Pause' : 'Play'}</button><button class="btn" data-act="pb-step" data-v="1" ${PB.idx >= l.length - 1 ? 'disabled' : ''}>Next ${ic('next', 'sm')}</button><div class="seg">${[1, 2, 4].map(s => `<button class="${PB.speed === s ? 'on' : ''}" data-act="pb-speed" data-v="${s}">${s}×</button>`).join('')}</div><button class="btn" data-act="pb-latest">Latest</button><span class="mono small">${PB.idx + 1} / ${l.length}</span>`;
   setPh(o.t);
 }

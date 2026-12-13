@@ -244,9 +244,13 @@ function alertFor(p, cam, job, r, face, sim) {
 }
 
 // ---------- camera feeds ----------
-export function reconcile() {
+// The cameras face recognition watches (none ticked = every camera); also used by clips.js for its pre-roll buffers.
+export function faceCameraIds() {
   const f = db.settings.faces;
-  const want = new Set(f.enabled ? db.cameras.filter(c => c.enabled !== false && (!f.cameraIds?.length || f.cameraIds.includes(c.id))).map(c => c.id) : []);
+  return f.enabled ? db.cameras.filter(c => c.enabled !== false && (!f.cameraIds?.length || f.cameraIds.includes(c.id))).map(c => c.id) : [];
+}
+export function reconcile() {
+  const want = new Set(faceCameraIds());
   for (const [id, un] of follows) if (!want.has(id)) { un(); follows.delete(id); pendingFrames.delete(id); camInfo.delete(id); }
   for (const id of want) if (!follows.has(id)) follows.set(id, follow(id, 'face', 0, jpeg => { pendingFrames.set(id, jpeg); pump(); }));
   // After an error (failed download, crashed worker) it tries again every minute.

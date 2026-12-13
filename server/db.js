@@ -59,8 +59,9 @@ const DEFAULT_SETTINGS = {
   },
   clips: {
     enabled: true,            // record a video clip for every alert (clips.js)
-    seconds: 10,              // clip length from the alert on (5-60)
-    stream: 'sub',            // 'sub' (smaller files, less CPU) or 'main' (sharper)
+    preSeconds: 10,           // video kept from before the analyzed frame (0-30; clips.js pre-roll buffer)
+    seconds: 10,              // video recorded after the alert is raised (5-60)
+    stream: 'main',           // 'main' (HD, 15 fps, smooth) or 'sub' (smaller files, 6 fps)
     retentionDays: 30         // clips older than this are deleted
   },
   // AI agents (analyzer.js): AGENT_SLOTS slots, each a model that takes camera frames; filled in below.
