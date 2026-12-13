@@ -54,6 +54,7 @@ export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
     case 'snapshot': return { type: 'snapshot', url: cam.url };
     case 'file': return { type: 'file', url: cam.url };
     case 'demo': return { type: 'demo', url: 'testsrc2' };
+    case 'window': return { type: 'window', url: cam.url, crop: cam.crop };
     default: throw new Error('Unknown source type ' + cam.sourceType);
   }
 }
@@ -65,11 +66,24 @@ function inputArgs(src) {
     case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
+    // A window on this PC's desktop (Windows only), by its exact title: e.g. a vendor viewer such as TIGERSECU CMS
+    // logged in to a DVR through the vendor's cloud. The window must stay open and not minimized.
+    case 'window':
+      if (process.platform !== 'win32') throw new Error('Window capture works only when this server runs on Windows.');
+      // Grab only as often as the profile needs (the AI 1 fps, the grid 6): each capture copies the whole window.
+      return ['-f', 'gdigrab', '-framerate', String(Math.max(1, Math.min(15, Math.ceil(src.fps || 10)))), '-draw_mouse', '0', '-i', `title=${src.url}`];
     default: throw new Error('Unsupported input ' + src.type);
   }
 }
-const outputArgs = (fps, width, q) =>
-  ['-an', '-sn', '-dn', '-vf', `fps=${fps},scale='min(${width},iw)':-2`, '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
+// The part of a captured window to keep (crop in percent of the window: x, y, w, h), as an ffmpeg filter prefix.
+function cropFilter(src) {
+  const c = src?.type === 'window' && src.crop;
+  if (!c || !(+c.w > 0 && +c.h > 0) || (+c.w >= 100 && +c.h >= 100)) return '';
+  const f = v => Math.max(0, Math.min(100, +v || 0)) / 100;
+  return `crop=trunc(iw*${f(c.w)}/2)*2:trunc(ih*${f(c.h)}/2)*2:iw*${f(c.x)}:ih*${f(c.y)},`;
+}
+const outputArgs = (fps, width, q, src) =>
+  ['-an', '-sn', '-dn', '-vf', `${cropFilter(src)}fps=${fps},scale='min(${width},iw)':-2`, '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
 
 // Windows builds of ffmpeg print socket errors only as numbers ("Error number -138 occurred"): these are the
 // Windows C runtime's errno values, named here so the checks below can match them.
@@ -119,7 +133,7 @@ export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => ({ jpeg: fitWidth(jpeg, width), info: null }));
   return new Promise((resolve, reject) => {
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src).filter(a => a !== '-re'),
-      '-frames:v', '1', '-an', '-vf', `scale='min(${width},iw)':-2`, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'];
+      '-frames:v', '1', '-an', '-vf', `${cropFilter(src)}scale='min(${width},iw)':-2`, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const out = []; let err = '';
     const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);
@@ -207,10 +221,10 @@ class Pipeline extends EventEmitter {
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
     let src;
-    try { src = sourceFor(cam, prof.stream, this.pbStartMs); } catch (e) { return this.setStatus('error', e.message); }
+    try { src = { ...sourceFor(cam, prof.stream, this.pbStartMs), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
-    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src), ...outputArgs(prof.fps, prof.width, prof.q)];
+    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src), ...outputArgs(prof.fps, prof.width, prof.q, src)];
     this.startedAt = Date.now(); this.stalled = false;
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true });
     const split = new JpegSplitter(b => this.frame(b));

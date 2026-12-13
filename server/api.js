@@ -289,7 +289,7 @@ async function mapLimit(items, n, fn) {
 api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));
 
 // ---------- cameras ----------
-const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'transport', 'enabled', 'notes'];
+const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'crop', 'transport', 'enabled', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
     ai: { enabled: false, intervalSec: db.settings.analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
@@ -306,7 +306,7 @@ function applyCamera(cam, body) {
 // The AI's frame source must exist: "Recorder snapshots" needs an HTTP snapshot URL (stream.js snapshotUrl).
 const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam)
   ? 'AI is set to "Recorder snapshots" but this camera has no snapshot URL: pick the sub or main stream, or set a snapshot URL.' : '');
-const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.enabled]);
+const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.map(pubCamera)));
 api.post('/cameras', (req, res) => {
   const cam = applyCamera(newCamera({ siteId: db.sites[0].id }), req.body);

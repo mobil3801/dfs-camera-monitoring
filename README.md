@@ -84,7 +84,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   (go2rtc restarted, network blip, no video for 10 s) reconnects; it falls back to JPEG only after 6 reconnects in a
   row that never play. JPEG tiles share one WebSocket, so a
   16-camera grid does not hit the 6-connections-per-host limit. A hidden browser tab streams nothing.
-  Playback, MJPEG, snapshot, file and test-pattern sources always use JPEG.
+  Playback, MJPEG, snapshot, window, file and test-pattern sources always use JPEG.
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
   Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
   (`{auth} {user} {pass} {host} {port} {http} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
@@ -103,6 +103,14 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   app's UID/QR login is Tigersecu's closed P2P cloud. For remote access the DVR enables DDNS with the free
   SwiftConn.com service (Network → DDNS, user and password empty), which gives it a `*.swiftconn.com` hostname,
   and the store router forwards TCP 554 to the DVR; that hostname is then the recorder's host here.
+- **Window capture** (`sourceType: 'window'`, Windows only): for a recorder that only its maker's app can reach
+  (phone-app cloud ID, no port forwarding), run the maker's PC viewer on the server PC and log in, e.g.
+  TIGERSECU CMS (`https://www.tigersecu.com/cms-win.zip`, host = the UID, port 80). Each camera captures the
+  viewer's window by its exact title (ffmpeg `gdigrab`, client area, no mouse) and keeps one channel's tile:
+  `camera.crop` = `{x, y, w, h}` in percent of the window (a 4×4 grid tile is 25 × 25). The window must stay open,
+  not minimized and not covered, and the server must run in the logged-in desktop session (not as a service).
+  Quality is the viewer's tile size (maximize the viewer for bigger tiles); each capture grabs only as often as its
+  profile needs (AI 1 fps, grid 6 fps). Live view, snapshots and the AI all use the capture.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
@@ -151,7 +159,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Watchlist | License plates matched from AI plate reading, recent sightings |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
 | Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 

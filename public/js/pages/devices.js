@@ -5,7 +5,7 @@ import { $, esc, ic, S, api, reload, siteOf, camOf, onAct, onChange, onForm, mod
 import { setTop, drawShell } from '../app.js';
 
 const TABS = [['', 'DVR / NVR', 'recorder'], ['cameras', 'Cameras', 'cameras'], ['discover', 'Discover (ONVIF)', 'search']];
-const SOURCES = { rtsp: 'RTSP URL (IP camera or any NVR/DVR stream)', recorder: 'DVR / NVR channel', mjpeg: 'HTTP MJPEG stream URL', snapshot: 'HTTP JPEG snapshot URL (polled)', file: 'Video file on this server (loops)', demo: 'Test pattern (no hardware, for trying the app)' };
+const SOURCES = { rtsp: 'RTSP URL (IP camera or any NVR/DVR stream)', recorder: 'DVR / NVR channel', mjpeg: 'HTTP MJPEG stream URL', snapshot: 'HTTP JPEG snapshot URL (polled)', file: 'Video file on this server (loops)', window: 'Window on the server PC (vendor viewer app, e.g. TIGERSECU CMS; Windows)', demo: 'Test pattern (no hardware, for trying the app)' };
 const siteOpts = sel => S.sites.map(s => `<option value="${s.id}" ${s.id === (sel || S.site) ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
 const again = async () => { await reload(); drawShell(); window.dispatchEvent(new Event('hashchange')); };
 
@@ -138,6 +138,10 @@ function camForm(c = {}) {
   <label class="f">Source<select name="sourceType" data-chg="cam-src">${Object.entries(SOURCES).map(([k, l]) => `<option value="${k}" ${t === k ? 'selected' : ''} ${k === 'recorder' && !S.recorders.length ? 'disabled' : ''}>${l}</option>`).join('')}</select></label>
   ${t === 'recorder' ? `<div class="formgrid"><label class="f">Recorder<select name="recorderId" data-chg="cam-rerender">${S.recorders.map(r => `<option value="${r.id}" ${c.recorderId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label><label class="f">Channel<input type="number" name="channel" min="1" value="${c.channel || 1}"></label></div>`
     : t === 'demo' ? '<p class="muted small" style="margin:0">A moving ffmpeg test pattern. Useful to try the grid, playback and the AI pipeline without hardware.</p>'
+    : t === 'window' ? `<p class="muted small" style="margin:0">For a recorder only its maker's app can reach (phone-app cloud ID): run the maker's PC viewer on the server PC, log in, and capture one channel's tile from its window. Keep the window open, not minimized and not covered (a spare monitor works well).</p>
+      <label class="f">Window title (exact)<input name="url" required value="${esc(c.url || '')}" class="mono" placeholder="TIGERSECU_CMS for Windows 1.4.0.2"></label>
+      <div class="formgrid">${[['x', 'Left %', 0], ['y', 'Top %', 0], ['w', 'Width %', 100], ['h', 'Height %', 100]].map(([k, l, d]) => `<label class="f">Tile ${l}<input type="number" name="crop_${k}" min="0" max="100" step="0.1" value="${c.crop?.[k] ?? d}"></label>`).join('')}</div>
+      <small class="muted">The part of the window that shows this channel, in percent of the window. Use Test to check it.</small>`
     : `<label class="f">${t === 'file' ? 'File path on the server' : 'URL'}<input name="url" required value="${esc(c.url || '')}" class="mono" placeholder="${t === 'rtsp' ? 'rtsp://user:pass@192.168.1.20:554/stream1' : t === 'mjpeg' ? 'http://user:pass@192.168.1.20/video.mjpg' : t === 'snapshot' ? 'http://user:pass@192.168.1.20/snapshot.jpg' : 'C:/videos/lobby.mp4'}"></label>
       ${t === 'rtsp' ? `<div class="formgrid"><label class="f">Sub stream URL (optional, for the grid)<input name="subUrl" value="${esc(c.subUrl || '')}" class="mono"></label><label class="f">RTSP transport<select name="transport">${['tcp', 'udp'].map(v => `<option ${c.transport === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
       <label class="f">HTTP snapshot URL (optional, lets the AI use snapshots over a remote or slow link)<input name="snapUrl" value="${esc(c.snapUrl || '')}" class="mono" placeholder="http://user:pass@203.0.113.7:8080/ISAPI/Streaming/channels/101/picture"></label>` : ''}`}
@@ -156,7 +160,7 @@ function aiStreams(c, t) {
     list.push(['snapshot', 'Recorder snapshots (low bandwidth, remote links)']);
   return list;
 }
-const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
 onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
 onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
 onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); });
