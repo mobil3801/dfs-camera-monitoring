@@ -68,8 +68,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 ```
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
-  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (grid, 640 px, 6 fps),
-  `main` (focus/HD, 1280 px, 12 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
+  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (SD grid, 640 px, 6 fps),
+  `main` (HD: the grids' default and the focused view, 1280 px, 12 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
   Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (recorder playback). Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
@@ -302,7 +302,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity (only the AI's looks that found an alert rule met, with the rule's name; `/api/observations?matched=1`), 7-day trend |
+| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, HD (main stream, default) / SD (sub-stream) switch), recent alerts, AI activity (only the AI's looks that found an alert rule met, with the rule's name; `/api/observations?matched=1`), 7-day trend |
 | Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
 | Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with the marks of the alert's rule, video clip with its marks drawn as it plays (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
@@ -328,8 +328,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   trends, not exact visitor numbers.
 - Vision-model boxes are approximate; detection quality depends on the model you pick.
 - Remote viewing uses the store's upload. With go2rtc a tile costs about the recorder's own bitrate (sub-stream
-  typically 0.3–1 Mbps, main 2–6 Mbps); JPEG tiles cost about 1.5–2.5 Mbps (grid) or 4–6 Mbps (HD view).
-  Set the recorder's sub-streams to H.264 so every browser can use the relay.
+  typically 0.3–1 Mbps, main 2–6 Mbps); JPEG tiles cost about 1.5–2.5 Mbps (SD) or 4–6 Mbps (HD). Grids play HD (main stream) by default;
+  switch a grid to SD on slow links or a small PC. Set the recorder's streams to H.264 so every browser can use the relay.
 - AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
