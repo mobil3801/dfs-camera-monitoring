@@ -52,8 +52,8 @@ Reply with JSON only:
     notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), understood: String(j.understood || '').trim().slice(0, 300)
   };
 }
-// The reading of a rule's current text, or null (none yet, failed, or the text changed since).
-export const ruleActions = rule => rule.actions && !rule.actions.error && rule.actions.text === rule.prompt ? rule.actions : null;
+// The reading of a rule's current text, or null (none yet, still pending, failed, or the text changed since).
+export const ruleActions = rule => rule.actions && !rule.actions.error && !rule.actions.pending && rule.actions.text === rule.prompt ? rule.actions : null;
 
 // Whether a rule's tracked objects (rules-catalog.js `track`, e.g. cash) are marked and followed: not when its text
 // says to mark nothing, or names other things to mark.

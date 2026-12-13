@@ -162,8 +162,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
   heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes (each tied to the
   rules it is evidence for), search tags
-  and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once
-  (`readRuleText` in `server/analyzer.js`, the chat model) into what to detect, what to mark on the video, which
+  and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once in
+  the background, so saving never waits on the model (`readRuleText` in `server/analyzer.js`, the chat model; the
+  result reaches the browser as a `rule` event, and until then the rule is pending and its whole text is the condition) into what to detect, what to mark on the video, which
   channels to notify and whether to alert at all (`rule.actions`, kept with the text it was read from and shown in
   the rule form as "The AI understood"). Channels named in a rule replace the notification settings for its
   alerts and ignore their minimum severity; "no alert" rules only mark. Without a key or on a failed reading the

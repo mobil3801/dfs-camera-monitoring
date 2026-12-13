@@ -29,6 +29,7 @@ const CH = { browser: 'browser pop-up', telegram: 'Telegram', webhook: 'webhook'
 function understood(r) {
   const a = r.actions;
   if (!a || a.text !== r.prompt) return '';
+  if (a.pending) return '<div class="note info small">The AI is reading the instructions. Until it finishes, the whole text is used as what to watch for.</div>';
   if (a.error) return `<div class="note err small">The AI could not read the instructions (${esc(a.error)}). The whole text is used as what to watch for; marks and notifications follow the defaults. Save again to retry.</div>`;
   const notify = !a.notify ? 'the notification settings' : Object.keys(CH).filter(k => a.notify[k]).map(k => CH[k]).join(', ') || 'nobody';
   const mark = a.mark === 'none' ? 'nothing' : a.mark === 'auto' ? 'what shows the event' : a.mark;
@@ -57,7 +58,13 @@ onForm('rule', async (fd, f) => {
   const body = { name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
   const r = f.dataset.id ? await api('/rules/' + f.dataset.id, { method: 'PUT', body }) : await api('/rules', { body });
   const i = S.rules.findIndex(x => x.id === r.id); if (i >= 0) S.rules[i] = r; else S.rules.push(r);
-  closeModal(); toast(r.actions?.error ? 'Rule saved, but the AI could not read its instructions' : r.actions?.understood ? 'Rule saved. The AI understood: ' + r.actions.understood : 'Rule saved'); again();
+  closeModal(); toast(r.actions?.pending ? 'Rule saved. The AI is reading its instructions.' : 'Rule saved'); again();
+});
+// The AI finished reading a saved rule's text in the background (server: api.js readRule).
+window.addEventListener('dfs:rule', ({ detail: r }) => {
+  const i = S.rules.findIndex(x => x.id === r.id); if (i < 0) return; S.rules[i] = r;
+  toast(r.actions?.error ? `"${r.name}": the AI could not read its instructions` : r.actions?.understood ? `"${r.name}": the AI understood: ${r.actions.understood}` : `"${r.name}": instructions read`);
+  if (location.hash.startsWith('#rules')) again();
 });
 onChange('rule-mode', t => t.form.querySelectorAll('[data-hours]').forEach(l => { l.hidden = t.value !== 'hours'; }));
 onChange('rule-toggle', async t => { const r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); Object.assign(S.rules.find(x => x.id === r.id), r); again(); });

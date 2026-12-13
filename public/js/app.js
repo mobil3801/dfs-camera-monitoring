@@ -79,6 +79,7 @@ function startEvents() {
     alertToast(a);
     window.dispatchEvent(new CustomEvent('dfs:alert', { detail: a }));
   });
+  es.addEventListener('rule', ev => window.dispatchEvent(new CustomEvent('dfs:rule', { detail: JSON.parse(ev.data) })));
   es.addEventListener('alert-update', ev => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: JSON.parse(ev.data) })));
   es.addEventListener('alert-test', ev => alertToast({ ...JSON.parse(ev.data), camId: '' }));
   es.addEventListener('face', ev => window.dispatchEvent(new CustomEvent('dfs:face', { detail: JSON.parse(ev.data) })));

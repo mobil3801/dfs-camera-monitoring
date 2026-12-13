@@ -413,22 +413,29 @@ function applyRule(r, b) {
   r.cameraIds = (r.cameraIds || []).filter(id => find(db.cameras, id));
   return r;
 }
-// Read what the rule's text asks for (analyzer.js readRuleText); a failure is kept so the form can say why.
-async function readRule(r) {
-  try { r.actions = await readRuleText(r.prompt); } catch (e) { r.actions = { text: r.prompt, error: e.message }; }
+// Read what the rule's text asks for (analyzer.js readRuleText) in the background, so saving never waits on the
+// model (a slow or reasoning model can take a minute). Until it answers the rule is marked pending and the whole text
+// is the condition; the result (or the failure, so the form can say why) reaches the browser as a 'rule' event.
+// A reading of text that changed meanwhile, or of a deleted rule, is dropped.
+function readRule(r) {
+  const text = r.prompt;
+  r.actions = { text, pending: true };
+  readRuleText(text).catch(e => ({ text, error: e.message })).then(actions => {
+    const cur = find(db.rules, r.id); if (!cur || cur.prompt !== text) return;
+    cur.actions = actions; saveDb(); broadcast('rule', cur);
+  });
 }
 api.get('/rules', (req, res) => res.json(db.rules));
-api.post('/rules', async (req, res) => {
+api.post('/rules', (req, res) => {
   const r = applyRule({ id: uid('r_'), group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
   if (!r.name || !r.prompt) return bad(res, 'Name and what to watch for are required');
-  await readRule(r);
-  db.rules.push(r); audit(`Rule added: ${r.name}`); res.json(r);
+  db.rules.push(r); readRule(r); audit(`Rule added: ${r.name}`); res.json(r);
 });
-api.put('/rules/:id', async (req, res) => {
+api.put('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r) return bad(res, 'Not found', 404);
   applyRule(r, req.body);
   // Saved from the form: read the text again when it changed or has no good reading. A plain on/off never calls the AI.
-  if ('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error)) await readRule(r);
+  if ('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error || r.actions?.pending)) readRule(r);
   audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
 });
 api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !== req.params.id); audit('Rule deleted'); res.json({ ok: true }); });
