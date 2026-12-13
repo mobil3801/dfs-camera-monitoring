@@ -8,7 +8,11 @@ export const decode = buf => jpeg.decode(buf, { useTArray: true, formatAsRGBA: t
 // RGBA bytes -> JPEG.
 export const encode = (data, width, height, quality = 85) => Buffer.from(jpeg.encode({ data, width, height }, quality).data);
 
-const GW = 48, GH = 27;
+// The motion grid's size. ffmpeg pipelines of the AI make the same grid themselves (stream.js outputArgs), so the
+// analyzer does not decode their JPEGs.
+export const GW = 48, GH = 27;
+// The tracker's grayscale picture (track.js): sub-stream pipelines make it too, so tracking decodes no JPEGs.
+export const TRACK_W = 480, TRACK_H = 270;
 
 export const grid = buf => gridOf(decode(buf));
 

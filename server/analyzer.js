@@ -159,7 +159,7 @@ async function verifyMatch(cam, jpeg, rule, evidence, model) {
 ${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at this frame flagged the alert rule below. You are the second reviewer: a false alarm sends a guard and costs trust, a missed event costs more. Look again carefully at this frame and decide on your own whether the rule is really met. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
 Reply with JSON only: {"evidence": "what you see for or against", "matched": true|false, "confidence": 0.0-1.0}. ${CONFIDENCE_SCALE}` }],
-    images: [drawZones(jpeg, groups)], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, db.settings.openrouter.maxTokens || 0)
+    images: [await drawZones(jpeg, groups)], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, db.settings.openrouter.maxTokens || 0)
   });
   const v = parseJson(text);
   return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || '') };
@@ -179,7 +179,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const groups = zoneGroups(rules, cam.id);
   const { text, usage, model: used } = await chat({
     messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups) }],
-    images: [drawZones(jpeg, groups)], json: true, model: model || undefined,
+    images: [await drawZones(jpeg, groups)], json: true, model: model || undefined,
     // Each rule's evidence needs room: never let the reply be cut off before the last rule.
     maxTokens: Math.max(db.settings.openrouter.maxTokens || 0, 500 + rules.length * 90)
   });
@@ -261,10 +261,11 @@ export async function analyzeNow(cam) {
   return analyze(cam, jpeg, { manual: true });
 }
 
-function onFrame(cam, w, jpeg) {
+// g: the frame's motion grid from ffmpeg (stream.js); without one (snapshots) the JPEG is decoded here.
+function onFrame(cam, w, jpeg, g) {
   const a = db.settings.analysis;
   try {
-    const g = grid(jpeg);
+    g ||= grid(jpeg);
     w.motion = Math.max(w.motion, motionScore(w.grid, g));
     w.grid = g;
   } catch { w.motion = 100; }
@@ -341,7 +342,7 @@ export function reconcile() {
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
     const w = { lastRun: 0, busy: false, motion: 100, grid: null, runs: 0, skipped: 0, error: '', status: 'starting', lastFrameAt: 0 };
-    w.unsub = follow(id, 'ai', 0, jpeg => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
+    w.unsub = follow(id, 'ai', 0, (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
     workers.set(id, w);
   }
 }

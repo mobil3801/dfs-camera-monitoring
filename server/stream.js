@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import ffmpegPath from 'ffmpeg-static';
 import { db } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
-import { fitWidth } from './motion.js';
+import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
 import { watchWindow, windowFrame } from './wincap.js';
 import { dvrPlayback, playbackSource } from './recorder.js';
@@ -16,10 +16,11 @@ import { dvrPlayback, playbackSource } from './recorder.js';
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js), 'pb' playback (the DVR/NVR's recording, or the one on this PC: recorder.js).
 // keyframes: decode only an RTSP stream's keyframes (keyframesOnly).
+// gray: [w, h] of a grayscale picture ffmpeg also makes of each frame (outputArgs): the AI's motion grid, the tracker's picture.
 export const PROFILES = {
-  sub: { fps: 6, width: 640, q: 7, stream: 'sub' },
+  sub: { fps: 6, width: 640, q: 7, stream: 'sub', gray: [TRACK_W, TRACK_H] },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
-  ai: { fps: 1, width: 768, q: 4, stream: 'sub', keyframes: true },
+  ai: { fps: 1, width: 768, q: 4, stream: 'sub', keyframes: true, gray: [GW, GH] },
   face: { fps: 1, width: 1280, q: 3, stream: 'main' },
   pb: { fps: 15, width: 1280, q: 4, stream: 'playback' }
 };
@@ -100,9 +101,17 @@ function cropFilter(src) {
 }
 // keyOnly: keyframes arrive unevenly, so instead of fps= (which repeats a frame to fill the gaps) keep at most one
 // frame per 1/fps seconds and pass them on as they come.
-const outputArgs = (fps, width, q, src, keyOnly = false) =>
-  ['-an', '-sn', '-dn', '-vf', `${cropFilter(src)}${keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`},scale='min(${width},iw)':-2`,
-    ...(keyOnly ? ['-fps_mode', 'vfr'] : []), '-q:v', String(q), '-f', 'mjpeg', 'pipe:1'];
+// gray: [w, h]: each frame also goes out on pipe 3 as a grayscale picture of that size (the AI's motion grid, nearest
+// pixel like motion.js gridOf; the tracker's picture, area-averaged like track.js gray), so neither decodes JPEGs in
+// JavaScript (with 20+ AI cameras that decoding kept the server's main thread busy and every page slow).
+// flush_packets (both outputs): each frame leaves at once, not when 32 KB have gathered, so the two stay in step.
+function outputArgs(fps, width, q, src, keyOnly = false, gray = null) {
+  const pick = `${cropFilter(src)}${keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`}`;
+  const vfr = keyOnly ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
+  if (!gray) return ['-an', '-sn', '-dn', '-vf', `${pick},scale='min(${width},iw)':-2`, ...jpeg];
+  return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]scale='min(${width},iw)':-2[jo];[g]scale=${gray[0]}:${gray[1]}:flags=${gray[0] === GW ? 'neighbor' : 'area'},format=gray[go]`,
+    '-map', '[jo]', ...jpeg, '-map', '[go]', ...vfr, '-flush_packets', '1', '-f', 'rawvideo', 'pipe:3'];
+}
 
 // Windows builds of ffmpeg print socket errors only as numbers ("Error number -138 occurred"): these are the
 // Windows C runtime's errno values, named here so the checks below can match them.
@@ -222,7 +231,7 @@ class Pipeline extends EventEmitter {
     super();
     this.setMaxListeners(0);
     Object.assign(this, { key, camId: cam.id, profileName, pbStartMs, subs: 0, status: 'starting', error: '',
-      lastFrame: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
+      lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
@@ -231,10 +240,11 @@ class Pipeline extends EventEmitter {
     this.status = status; this.error = error;
     this.emit('status', { key: this.key, status, error });
   }
-  frame(buf) {
-    this.lastFrame = buf; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0; this.srcError = '';
+  // gray: the frame's grayscale picture when ffmpeg made it (PROFILES gray), else null.
+  frame(buf, gray = null) {
+    this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0; this.srcError = '';
     if (this.status !== 'live') this.setStatus('live');
-    this.emit('frame', buf);
+    this.emit('frame', buf, gray);
   }
   start() {
     if (this.stopped) return;
@@ -256,11 +266,28 @@ class Pipeline extends EventEmitter {
     try { src = { ...sourceFor(cam, prof.stream, this.pbStartMs), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
-    const keyOnly = keyframesOnly(prof, src);
-    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src, keyOnly), ...outputArgs(prof.fps, prof.width, prof.q, src, keyOnly)];
+    const keyOnly = keyframesOnly(prof, src), gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
+    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src, keyOnly), ...outputArgs(prof.fps, prof.width, prof.q, src, keyOnly, gray)];
     this.startedAt = Date.now(); this.stalled = false;
-    const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true });
-    const split = new JpegSplitter(b => this.frame(b));
+    const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', ...(gray ? ['pipe'] : [])] });
+    // JPEGs and grayscale pictures come in the same order on two pipes and are paired up; should the pictures stop
+    // coming, frames go on without one (their users then decode the JPEG themselves).
+    const jpegs = [], grays = [];
+    const pair = () => {
+      while (jpegs.length && grays.length) this.frame(jpegs.shift(), grays.shift());
+      while (jpegs.length > 3) this.frame(jpegs.shift());
+      if (grays.length > 8) grays.splice(0, grays.length - 8);
+    };
+    const split = new JpegSplitter(b => { if (!gray) return this.frame(b); jpegs.push(b); pair(); });
+    if (gray) {
+      let gbuf = Buffer.alloc(0);
+      p.stdio[3].on('data', d => {
+        gbuf = gbuf.length ? Buffer.concat([gbuf, d]) : d;
+        while (gbuf.length >= size) { grays.push(new Uint8Array(gbuf.subarray(0, size))); gbuf = gbuf.subarray(size); }
+        pair();
+      });
+      p.stdio[3].on('error', () => {});
+    }
     let err = '';
     this.srcError = '';
     if (src.type === 'window') {
@@ -316,7 +343,7 @@ class Pipeline extends EventEmitter {
     clearTimeout(this.idleTimer);
     this.on('frame', onFrame);
     if (onStatus) { this.on('status', onStatus); onStatus({ key: this.key, status: this.status, error: this.error }); }
-    if (this.lastFrame && Date.now() - this.lastFrameAt < 5000) onFrame(this.lastFrame);
+    if (this.lastFrame && Date.now() - this.lastFrameAt < 5000) onFrame(this.lastFrame, this.lastGray);
     let done = false;
     return () => {
       if (done) return; done = true;

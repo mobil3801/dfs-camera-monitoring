@@ -70,7 +70,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; cash tracking),
   `main` (the main stream: live grid tiles in HD, the focused (double-clicked) live view and alert clips, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
-  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (playback: the DVR/NVR's recording, or the recording on this PC, 15 fps). Idle pipelines stop after 15 s;
+  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (playback: the DVR/NVR's recording, or the recording on this PC, 15 fps). The `ai` and `sub` pipelines also
+  write each frame as a small grayscale picture on a second pipe (`PROFILES gray`: the AI's 48×27 motion grid, the
+  tracker's 480×270 picture), so the server never decodes their JPEGs in JavaScript: with 20+ AI cameras that
+  decoding kept its main thread busy and every page and API call waited seconds. Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
@@ -198,7 +201,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   camera), drawn on the camera's current picture in the rule form (the picture the AI sees: its pipeline's last
   frame up to a minute old, else a quick grab from the AI's stream; every camera of the rule is fetched once when
   the form opens, so switching cameras is instant). For a camera with zones the model gets a copy
-  of the frame with them outlined (each distinct set of zones in its own color; stored frames and clips stay
+  of the frame with them outlined (each distinct set of zones in its own color, drawn in a worker thread,
+  `server/image-worker.js`, since decoding and encoding the frame takes about half a second; stored frames and clips stay
   unmarked) and the rule's text says to judge it only by what is inside that outline; the second look gets the
   same. A camera without zones is judged on its whole picture. The description, counts, objects, tags and plates
   always cover the whole frame.
@@ -213,7 +217,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   stack, roll or fan) as its own object labeled `cash`, tied to the rule, whatever the rule's verdict (unless the
   rule's text says to mark nothing or names other things to mark; other labels the model uses for it, such as
   money or banknote, are renamed `cash`). After each look the server follows those marks on the camera's `sub` frames
-  (5 a second, 480 px wide gray, normalized cross-correlation of the mark's template within 48 px of its last
+  (5 a second, a 480×270 gray picture made by the `sub` pipeline's ffmpeg, normalized cross-correlation of the mark's template within 48 px of its last
   place; at most 4 marks per camera, dropped after 4 frames without a match or 90 s without the AI seeing them
   again) and broadcasts their positions (`track` event); the live view draws them in place of that label's last
   AI marks (`marksOf` in `public/js/video.js`), so the mark moves with the cash. A mark that moves 12 % of the
@@ -580,7 +584,7 @@ server/
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     AI client: chat() for every AI call, OpenRouter calls, merged model list, usage tracking
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
-  motion.js         JPEG decode/encode, motion gate, snapshot downscaling, near-black share (jpeg-js)
+  motion.js         JPEG decode/encode, motion gate, snapshot downscaling, near-black share (jpeg-js); gray picture sizes
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
   events.js         Server-Sent Events, webhook and Telegram notifications
@@ -591,6 +595,7 @@ server/
   release-key.pub.pem  Public key that update packages must be signed with
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
+  image-worker.js   Worker thread for image work off the main thread: zone outlines (zones.js drawZones)
   storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/

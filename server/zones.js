@@ -3,6 +3,7 @@
 // the rule form, public/js/pages/rules.js). A camera without zones is judged on its whole picture. The analyzer
 // outlines the zones on the copy of the frame it sends to the model (each distinct set of zones in its own color)
 // and names that color in the rule's text; stored frames and clips stay unmarked.
+import { Worker } from 'node:worker_threads';
 import { decode, encode } from './motion.js';
 
 const MAX_ZONES = 8, MAX_POINTS = 40;
@@ -46,8 +47,8 @@ function line(img, [x0, y0], [x1, y1], t, rgb) {
 }
 
 // The frame with every group's zones outlined in its color (on a black edge, so it shows on any background).
-// Without zones, or when the frame cannot be decoded, the frame itself.
-export function drawZones(jpeg, groups) {
+// Without zones, or when the frame cannot be decoded, the frame itself. Runs in image-worker.js (drawZones).
+export function outlineZones(jpeg, groups) {
   if (!groups.length) return jpeg;
   try {
     const img = decode(jpeg), t = Math.max(2, Math.round(img.width / 320));
@@ -55,6 +56,30 @@ export function drawZones(jpeg, groups) {
     edges([0, 0, 0], t + 2); edges(null, t);
     return encode(img.data, img.width, img.height, 88);
   } catch { return jpeg; }
+}
+
+// outlineZones off the main thread: decoding and encoding a 1280 px JPEG in JavaScript takes about half a second,
+// and every AI look at a camera with zones needs one, which kept the whole server (pages, API) waiting. One worker
+// thread, started on first use; should it fail, the outline is drawn here.
+let worker = null, seq = 0;
+const waiting = new Map(); // id -> resolve
+function imageWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL('./image-worker.js', import.meta.url));
+  worker.unref();
+  worker.on('message', ({ id, jpeg }) => { waiting.get(id)?.(Buffer.from(jpeg)); waiting.delete(id); });
+  const fail = () => { worker = null; for (const done of waiting.values()) done(null); waiting.clear(); };
+  worker.on('error', fail); worker.on('exit', fail);
+  return worker;
+}
+export async function drawZones(jpeg, groups) {
+  if (!groups.length) return jpeg;
+  const plain = groups.map(g => ({ zones: g.zones, rgb: g.rgb }));
+  const out = await new Promise(resolve => {
+    const id = ++seq; waiting.set(id, resolve);
+    try { imageWorker().postMessage({ id, jpeg, groups: plain }); } catch { waiting.delete(id); resolve(null); }
+  });
+  return out || outlineZones(jpeg, plain);
 }
 
 // What a rule's zones mean, as the model reads it ('' for a rule without zones on this camera).

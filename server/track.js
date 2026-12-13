@@ -7,10 +7,11 @@
 // Also keeps each camera's recent marks over time (AI marks and tracked ones, marksBetween), which clips.js stores
 // with an alert's video clip so the alert page draws them on the clip as it plays.
 import { follow } from './stream.js';
-import { decode } from './motion.js';
+import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { broadcast } from './events.js';
 
-const W = 480;                 // working width of the grayscale picture (both the AI frame and the tracked frames)
+const W = TRACK_W, H = TRACK_H; // the grayscale working picture (the AI frame and the tracked frames; sub-stream
+                               // pipelines make it themselves: stream.js PROFILES gray)
 const TPL_MIN = 12, TPL_MAX = 40; // template side in working pixels: small marks get some context, big ones are sampled
 const FPS = 5;                 // tracked frames a second
 const SEARCH = 48;             // farthest a mark is searched from its last place, in working pixels, per frame
@@ -45,9 +46,9 @@ export function marksBetween(camId, from, to) {
   return [...(before ? [{ ...before, t: from }] : []), ...h.filter(m => m.t >= from && m.t <= to)];
 }
 
-// Grayscale picture W wide (box-averaged down, nearest up).
+// Grayscale picture W x H (box-averaged down, nearest up; boxes are fractions of the frame, so any aspect works).
 function gray(img) {
-  const w = W, h = Math.max(1, Math.round(img.height * W / img.width)), d = new Float32Array(w * h), sx = img.width / w, sy = img.height / h;
+  const w = W, h = H, d = new Float32Array(w * h), sx = img.width / w, sy = img.height / h;
   for (let y = 0; y < h; y++) {
     const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sy));
     for (let x = 0; x < w; x++) {
@@ -113,16 +114,17 @@ export function noteLook(camId, jpeg, t, objects) {
     const old = c.tracks.find(x => x.label === o.label && dist(center(x.box), center(o.box)) < 0.08 && t - x.t0 < 60e3);
     return { id: old?.id || ++seq, label: o.label, rules: o.rules, box: o.box.slice(), tp: template(g, o.box), from: old?.from || center(o.box), t0: old?.t0 || t, confirmedAt: t, lost: 0, moved: old?.moved || false };
   }) : [];
-  if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', 0, jpeg => onFrame(camId, c, jpeg));
+  if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', 0, (jpeg, g) => onFrame(camId, c, jpeg, g));
   publish(camId, c, t);
   stopIfIdle(camId, c, t);
 }
 
-function onFrame(camId, c, jpeg) {
+// pic: the frame's grayscale picture from ffmpeg (stream.js), else the JPEG is decoded here.
+function onFrame(camId, c, jpeg, pic) {
   const now = Date.now();
   if (now - c.lastAt < 1000 / FPS || !c.tracks.length) return;
   c.lastAt = now;
-  let g; try { g = gray(decode(jpeg)); } catch { return; }
+  let g; try { g = pic?.length === W * H ? { w: W, h: H, d: pic } : gray(decode(jpeg)); } catch { return; }
   for (const tr of [...c.tracks]) {
     if (now - tr.confirmedAt > MAX_UNCONFIRMED_MS) { drop(c, tr); continue; }
     const m = search(g, tr.tp);
