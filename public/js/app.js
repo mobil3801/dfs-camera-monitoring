@@ -8,15 +8,16 @@ import alerts from './pages/alerts.js';
 import search from './pages/search.js';
 import cases from './pages/cases.js';
 import watchlist from './pages/watchlist.js';
+import faces from './pages/faces.js';
 import analytics from './pages/analytics.js';
 import rules from './pages/rules.js';
 import devices from './pages/devices.js';
 import settings from './pages/settings.js';
 
-const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, analytics, rules, devices, settings };
+const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, analytics, rules, devices, settings };
 const NAV = [
   ['Monitor', [['dashboard', 'Dashboard', 'dashboard'], ['live', 'Live View', 'live'], ['playback', 'Playback', 'playback'], ['alerts', 'Alerts', 'alerts']]],
-  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['analytics', 'Analytics', 'analytics']]],
+  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['faces', 'Faces', 'user'], ['analytics', 'Analytics', 'analytics']]],
   ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings']]]
 ];
 S.overlay = pref('overlay') ?? true;
@@ -80,6 +81,7 @@ function startEvents() {
   });
   es.addEventListener('alert-update', ev => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: JSON.parse(ev.data) })));
   es.addEventListener('alert-test', ev => alertToast({ ...JSON.parse(ev.data), camId: '' }));
+  es.addEventListener('face', ev => window.dispatchEvent(new CustomEvent('dfs:face', { detail: JSON.parse(ev.data) })));
   es.addEventListener('observation', ev => { const o = JSON.parse(ev.data); noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
 }
 function alertToast(a) {

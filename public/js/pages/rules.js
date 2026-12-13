@@ -1,5 +1,5 @@
 // Alert rules: plain-language conditions the vision model checks on every analyzed frame.
-import { esc, ic, S, api, camsOfSite, camOf, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
+import { esc, ic, S, api, camOf, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
 import { setTop } from '../app.js';
 
 const ICON = { shoplift: 'cases', grazing: 'cases', cash: 'zap', intrusion: 'shield', behavior: 'user', weapon: 'shield', fire: 'fire', abandoned: 'cases', crowd: 'watchlist', unattended: 'user', spill: 'zap', keyword: 'search' };
@@ -25,7 +25,6 @@ function card(r) {
 }
 
 function ruleForm(r) {
-  const cams = S.cameras;
   return `<form data-form="rule" data-id="${r.id || ''}" class="stack">
     <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}"></label><label class="f">Group<input name="group" list="rgroups" value="${esc(r.group || 'Custom')}"><datalist id="rgroups">${S.ruleGroups.map(g => `<option value="${esc(g)}">`).join('')}</datalist></label></div>
     <label class="f">What should the AI watch for? <small>Write one clear sentence describing what is visible when this happens.</small><textarea name="prompt" rows="3" required placeholder="A person is carrying a gas can away from the pumps.">${esc(r.prompt || '')}</textarea></label>
@@ -34,7 +33,7 @@ function ruleForm(r) {
       <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
       <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" min="0" value="${r.cooldownSec ?? 180}"></label></div>
     <div class="formgrid"><label class="f">Schedule<select name="mode"><option value="always" ${r.schedule?.mode !== 'hours' ? 'selected' : ''}>Always</option><option value="hours" ${r.schedule?.mode === 'hours' ? 'selected' : ''}>Only between</option></select></label><label class="f">From<input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f">To<input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
-    <fieldset><legend>Cameras (none checked = every camera with AI on)</legend><div class="formgrid">${cams.map(c => `<label class="ck"><input type="checkbox" name="cam" value="${c.id}" ${(r.cameraIds || []).includes(c.id) ? 'checked' : ''}>${esc(c.name)}${c.ai?.enabled ? '' : ' <span class="muted small">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>
+    ${camChecks('cam', r.cameraIds || [], 'Cameras (none checked = every camera with AI on)', c => c.ai?.enabled ? '' : ' <span class="muted small">(AI off)</span>')}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled !== false ? 'checked' : ''}><span></span></span> Enabled</label>
     <div class="row"><button class="btn primary">Save rule</button><span class="sp"></span>${r.id ? `<button type="button" class="btn" data-act="rule-del" data-id="${r.id}">${ic('trash', 'sm')} Delete</button>` : ''}</div></form>`;
 }

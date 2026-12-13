@@ -1,0 +1,163 @@
+// Faces: every person the face recognition has seen (server/faces.js), the face watchlist, uploaded reference
+// photos, and the face recognition settings. A watchlist person raises a critical alert when seen again.
+import { $, esc, ic, S, api, camOf, camChecks, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce } from '../core.js';
+import { setTop } from '../app.js';
+
+const F = { filter: 'all', q: '' };
+const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown']];
+const STATUS = { off: 'Off', downloading: 'Downloading face models (about 40 MB, once)…', starting: 'Starting…', ready: 'Running', error: 'Error' };
+let lists = [], lastStatus = null;
+
+export default {
+  title: 'Faces',
+  async render(view, [id]) {
+    setTop({ title: 'Faces', crumb: 'Investigate', actions: `<button class="btn primary" data-act="face-add">${ic('plus', 'sm')} Add photo to watchlist</button><button class="btn" data-act="face-settings">${ic('settings', 'sm')} Settings</button>` });
+    const r = await load();
+    view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div>
+    <div class="toolbar"><div class="seg">${FILTERS.map(([k, l]) => `<button class="${F.filter === k ? 'on' : ''}" data-act="face-filter" data-v="${k}">${l}</button>`).join('')}</div>
+      <input type="search" id="fq" placeholder="Search name, list or note" value="${esc(F.q)}" aria-label="Search faces" style="max-width:260px"><span class="sp"></span><span class="muted small" id="fcount"></span></div>
+    <div id="fgrid"></div>`;
+    grid(r);
+    $('#fq').addEventListener('input', debounce(async e => { F.q = e.target.value; grid(await load()); }, 250));
+    if (id) openPerson(id);
+    // New people and sightings arrive live; redraw at most every few seconds.
+    const onFace = debounce(async () => { if (!$('#fgrid')) return; const n = await load(); grid(n); $('#fstatus').innerHTML = statusCard(n.status); }, 3000);
+    const onStatus = async () => { if ($('#fstatus')) $('#fstatus').innerHTML = statusCard((await load()).status); };
+    window.addEventListener('dfs:face', onFace); window.addEventListener('dfs:status', onStatus);
+    return () => { window.removeEventListener('dfs:face', onFace); window.removeEventListener('dfs:status', onStatus); };
+  }
+};
+
+async function load() {
+  const r = await api(`/faces?filter=${F.filter}&q=${encodeURIComponent(F.q)}`);
+  lists = [...new Set(r.items.map(p => p.list).filter(Boolean))]; lastStatus = r.status;
+  return r;
+}
+
+function statusCard(st) {
+  const f = S.settings.faces || {}, small = st.cameras.filter(c => c.small);
+  const watching = st.cameras.length ? `${st.cameras.length} camera${st.cameras.length === 1 ? '' : 's'}` : 'no cameras';
+  return `<section class="card" style="margin-bottom:14px"><div class="row">
+      <label class="sw"><input type="checkbox" data-chg="faces-on" ${f.enabled ? 'checked' : ''} aria-label="Face recognition"><span></span></label>
+      <b>Face recognition</b><span class="pill ${st.status === 'ready' ? 'ok' : st.status === 'error' ? 'critical' : ''}">${STATUS[st.status] || esc(st.status)}</span>
+      <span class="sp"></span><span class="muted small">${f.enabled ? `Watching ${watching}${st.workers ? ` with ${st.workers} thread${st.workers === 1 ? '' : 's'}` : ''} · ${st.frames} frames checked · ${st.detections} faces found${st.lastFaceAt ? ` · last ${ago(st.lastFaceAt)}` : ''}` : 'Turn on to start finding faces on your cameras.'} · ${st.people} people, ${st.watched} on the watchlist</span></div>
+    ${st.error ? `<div class="note err" style="margin-top:10px">${esc(st.error)}</div>` : ''}
+    ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Connect these cameras over RTSP or use their main stream; a recorder viewer window shows each camera only as a small tile.</div>` : ''}
+    <p class="muted small" style="margin:10px 0 0">Recognition runs on this PC: faces are never sent to an AI service. Face recognition is biometric data and is regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin. Code 22-1201 signage rules). Check your local law and post any notice it requires.</p></section>`;
+}
+
+function grid(r) {
+  const el = $('#fgrid'); if (!el) return;
+  $('#fcount').textContent = `${r.total} ${r.total === 1 ? 'person' : 'people'}`;
+  el.innerHTML = r.items.length ? `<div class="facegrid">${r.items.map(card).join('')}</div>`
+    : `<div class="card empty">${F.filter === 'watch' ? 'Nobody is on the watchlist yet. Open a face and turn on <b>Watchlist</b>, or add a photo.' : F.q ? 'No faces match this search.' : 'No faces yet. Turn on face recognition and faces seen on your cameras will appear here.'}</div>`;
+}
+
+function card(p) {
+  const cam = camOf(p.lastCamId);
+  return `<button class="fcard ${p.watch ? 'watch' : ''}" data-act="face-open" data-id="${p.id}">
+    ${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
+    <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : ''}
+    <small class="muted">${p.lastSeen ? `${ago(p.lastSeen)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
+    <small class="muted">${p.count} sighting${p.count === 1 ? '' : 's'}</small></div></button>`;
+}
+
+async function openPerson(id) {
+  let p; try { p = await api('/faces/' + id); } catch (e) { return toast(e.message, 'error'); }
+  const all = (await api('/faces?limit=1000')).items.filter(x => x.id !== p.id);
+  modal(p.label, `<div class="facemodal">
+    <div class="stack">${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="">` : `<span class="fcover">${ic('user')}</span>`}
+      <small class="muted">${p.photos} face signature${p.photos === 1 ? '' : 's'} · first seen ${p.firstSeen ? fmt(p.firstSeen) : 'never'}</small>
+      <label class="btn" style="justify-content:center">${ic('plus', 'sm')} Add reference photo<input type="file" accept="image/*" data-chg="face-photo" data-id="${p.id}" hidden></label></div>
+    <form data-form="face" data-id="${p.id}" class="stack">
+      <div class="formgrid"><label class="f">Name<input name="name" value="${esc(p.name)}" placeholder="Person #${p.num}" maxlength="80"></label>
+        <label class="f">List<input name="list" list="flists" value="${esc(p.list)}" placeholder="e.g. Banned, Shoplifter, Staff" maxlength="40"><datalist id="flists">${[...new Set(['Banned', 'Shoplifter', ...lists])].map(l => `<option value="${esc(l)}">`).join('')}</datalist></label></div>
+      <label class="f">Note<input name="note" value="${esc(p.note)}" placeholder="Why this person matters" maxlength="300"></label>
+      <div class="row"><label class="ck"><span class="sw"><input type="checkbox" name="watch" ${p.watch ? 'checked' : ''}><span></span></span> Watchlist: alert me when this face is seen</label><span class="sp"></span>
+        <label class="f" style="flex-direction:row;align-items:center">Alert severity <select name="severity">${['critical', 'warning', 'info'].map(s => `<option value="${s}" ${p.severity === s ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></label></div>
+      <div class="row"><button class="btn primary">Save</button><span class="sp"></span><button type="button" class="btn" data-act="face-del" data-id="${p.id}">${ic('trash', 'sm')} Delete</button></div>
+      ${all.length ? `<div class="row"><span class="muted small">Same person as</span><select id="fmerge" aria-label="Merge into" style="flex:1">${all.map(x => `<option value="${x.id}">${esc(x.label)}${x.list ? ' · ' + esc(x.list) : ''}</option>`).join('')}</select><button type="button" class="btn" data-act="face-merge" data-id="${p.id}">Merge</button></div>` : ''}
+    </form></div>
+  <h4 style="margin:16px 0 8px">Sightings (${p.sightings.length})</h4>
+  ${p.sightings.length ? `<div class="sights">${p.sightings.map(s => `<div class="sight"><a href="#playback/${s.camId}/${s.t}" title="Open in Playback"><img src="${frameUrl(s.thumb)}" alt="" loading="lazy"></a>
+    <small><b>${esc(camOf(s.camId)?.name || 'Deleted camera')}</b><br>${fmt(s.t)}${s.n > 1 ? ` · ${s.n} frames` : ''}${s.sim < 1 ? ` · ${Math.round(s.sim * 100)}%` : ''}</small>
+    <button class="iconbtn sm" data-act="face-sight-del" data-id="${p.id}" data-t="${s.t}" title="Not this person: remove">${ic('x', 'sm')}</button></div>`).join('')}</div>` : '<p class="muted small">Not seen on a camera yet.</p>'}`, { wide: true });
+}
+
+// A picked image file as a JPEG data URL, at most 1600 px on its longest side (keeps uploads small).
+async function toJpeg(file, max = 1600) {
+  const bmp = await createImageBitmap(file), s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.9);
+}
+
+const redraw = async () => { if ($('#fgrid')) { const r = await load(); grid(r); $('#fstatus').innerHTML = statusCard(r.status); } };
+async function saveSettings(faces) {
+  S.settings = await api('/settings', { method: 'PUT', body: { faces } });
+  await redraw();
+}
+
+onAct('face-filter', t => { F.filter = t.dataset.v; document.querySelectorAll('[data-act="face-filter"]').forEach(b => b.classList.toggle('on', b === t)); redraw(); });
+onAct('face-open', t => openPerson(t.dataset.id));
+onChange('faces-on', async t => { try { await saveSettings({ enabled: t.checked }); toast(t.checked ? 'Face recognition is on' : 'Face recognition is off'); } catch (e) { t.checked = !t.checked; toast(e.message, 'error'); } });
+onForm('face', async (fd, f) => {
+  await api('/faces/' + f.dataset.id, { method: 'PUT', body: { name: fd.get('name'), list: fd.get('list'), note: fd.get('note'), severity: fd.get('severity'), watch: fd.get('watch') === 'on' } });
+  closeModal(); toast('Saved'); redraw();
+});
+onAct('face-del', async t => { if (!confirm('Delete this person, their face signatures and all their sightings?')) return; await api('/faces/' + t.dataset.id, { method: 'DELETE' }); closeModal(); redraw(); });
+onAct('face-merge', async t => {
+  const into = $('#fmerge').value, name = $('#fmerge').selectedOptions[0].textContent;
+  if (!confirm(`Merge this person into "${name}"? Their sightings and face signatures move there.`)) return;
+  const p = await api(`/faces/${t.dataset.id}/merge`, { body: { into } }); toast('Merged'); redraw(); openPerson(p.id);
+});
+onAct('face-sight-del', async t => { await api(`/faces/${t.dataset.id}/sightings/${t.dataset.t}`, { method: 'DELETE' }); t.closest('.sight').remove(); redraw(); });
+onChange('face-photo', async t => {
+  const file = t.files[0]; if (!file) return;
+  try { await api('/faces/enroll', { body: { personId: t.dataset.id, image: await toJpeg(file) } }); toast('Photo added'); openPerson(t.dataset.id); redraw(); }
+  catch (e) { toast(e.message, 'error'); }
+});
+
+onAct('face-add', () => modal('Add a photo to the watchlist', `<form data-form="face-enroll" class="stack">
+  <p class="muted small" style="margin:0">Use a clear, front-facing photo (from an alert snapshot, an ID or a store camera). The largest face in the photo is used. You get an alert as soon as a camera sees this face.</p>
+  <label class="f">Photo<input type="file" name="photo" accept="image/*" required></label>
+  <div class="formgrid"><label class="f">Name<input name="name" required maxlength="80"></label><label class="f">List<input name="list" list="flists2" placeholder="e.g. Banned" maxlength="40"><datalist id="flists2">${[...new Set(['Banned', 'Shoplifter', ...lists])].map(l => `<option value="${esc(l)}">`).join('')}</datalist></label>
+    <label class="f">Alert severity<select name="severity">${['critical', 'warning', 'info'].map(s => `<option value="${s}">${cap(s)}</option>`).join('')}</select></label></div>
+  <label class="f">Note<input name="note" maxlength="300" placeholder="Why this person is on the watchlist"></label>
+  ${S.settings.faces?.enabled ? '' : '<div class="note">Face recognition is off: turn it on so cameras can spot this person.</div>'}
+  <div class="row"><button class="btn primary">Add to watchlist</button></div></form>`));
+onForm('face-enroll', async fd => {
+  const p = await api('/faces/enroll', { body: { image: await toJpeg(fd.get('photo')), name: fd.get('name'), list: fd.get('list'), note: fd.get('note'), severity: fd.get('severity') } });
+  closeModal(); toast(`${p.label} is on the watchlist`); F.filter = 'watch'; location.hash = '#faces/' + p.id;
+});
+
+onAct('face-settings', () => {
+  const f = S.settings.faces || {};
+  modal('Face recognition settings', `<form data-form="face-settings" class="stack">
+    ${camChecks('cam', f.cameraIds?.length ? f.cameraIds : S.cameras.map(c => c.id), 'Cameras used for face recognition', camHint)}
+    <div class="row" style="margin-top:-6px"><button type="button" class="btn sm" data-act="face-cams" data-v="1">Select all</button><button type="button" class="btn sm" data-act="face-cams" data-v="">Clear</button><span class="muted small">All ticked also covers cameras you add later.</span></div>
+    <div class="formgrid">
+      <label class="f">Video stream<select name="stream"><option value="main" ${f.stream !== 'sub' ? 'selected' : ''}>Main (sharper faces)</option><option value="sub" ${f.stream === 'sub' ? 'selected' : ''}>Sub (less CPU)</option></select></label>
+      <label class="f">Frames per second per camera<input type="number" name="fps" min="0.2" max="5" step="0.1" value="${f.fps}"></label>
+      <label class="f">Smallest face (pixels)<input type="number" name="minFacePx" min="20" max="200" value="${f.minFacePx}"></label>
+      <label class="f">Match strictness <small id="fmt">${Math.round(f.matchThreshold * 100)}%</small><input type="range" name="matchThreshold" min="0.3" max="0.7" step="0.01" value="${f.matchThreshold}" oninput="fmt.textContent=Math.round(this.value*100)+'%'"></label>
+      <label class="f">Watchlist alert cooldown (s)<input type="number" name="alertCooldownSec" min="10" value="${f.alertCooldownSec}"></label>
+      <label class="f">Keep unknown faces (days)<input type="number" name="retentionDays" min="1" value="${f.retentionDays}"></label>
+      <label class="f">Worker threads <small>0 = automatic</small><input type="number" name="workers" min="0" max="8" value="${f.workers || 0}"></label></div>
+    <p class="muted small" style="margin:0">Stricter matching means fewer wrong matches but more duplicate entries for the same person (merge them on their page). Named and watchlist people are kept until you delete them.</p>
+    <div class="row"><button class="btn primary">Save</button></div></form>`);
+});
+// Why a camera may not suit faces: switched off, or frames too small (as last measured by the face engine).
+function camHint(c) {
+  const info = lastStatus?.cameras?.find(x => x.id === c.id);
+  if (c.enabled === false) return ' <span class="muted small">(camera off)</span>';
+  return info?.small ? ` <span class="pill warning">${info.w}×${info.h}: too small for faces</span>` : '';
+}
+onAct('face-cams', t => t.closest('form').querySelectorAll('input[name=cam]').forEach(x => { x.checked = !!t.dataset.v; }));
+onForm('face-settings', async fd => {
+  const cams = fd.getAll('cam');
+  if (!cams.length) throw new Error('Tick at least one camera, or turn face recognition off on the Faces page.');
+  // Every camera ticked is saved as "all", so cameras added later are watched too.
+  await saveSettings({ cameraIds: cams.length === S.cameras.length ? [] : cams, stream: fd.get('stream'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), retentionDays: fd.get('retentionDays'), workers: fd.get('workers') });
+  closeModal(); toast('Settings saved');
+});

@@ -1,14 +1,19 @@
 // Cheap motion gate: decode a JPEG, sample a coarse grayscale grid, compare with the previous grid.
-// Lets the analyzer skip AI calls when nothing in the scene changed. Also scales down full-size HTTP snapshots
-// (ffmpeg pipelines scale their own frames).
+// Lets the analyzer (and the face worker) skip frames when nothing in the scene changed. Also scales down
+// full-size HTTP snapshots (ffmpeg pipelines scale their own frames).
 import jpeg from 'jpeg-js';
 
-const decode = buf => jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 256 });
+// JPEG -> { width, height, data: RGBA bytes }.
+export const decode = buf => jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 256 });
+// RGBA bytes -> JPEG.
+export const encode = (data, width, height, quality = 85) => Buffer.from(jpeg.encode({ data, width, height }, quality).data);
 
 const GW = 48, GH = 27;
 
-export function grid(buf) {
-  const img = decode(buf);
+export const grid = buf => gridOf(decode(buf));
+
+// The grid of an already decoded image.
+export function gridOf(img) {
   const out = new Uint8Array(GW * GH);
   for (let gy = 0; gy < GH; gy++) {
     const y = Math.floor((gy + 0.5) * img.height / GH);
@@ -53,5 +58,5 @@ export function fitWidth(buf, width) {
       out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n; out[o + 3] = 255;
     }
   }
-  return Buffer.from(jpeg.encode({ data: out, width: w, height: h }, 85).data);
+  return encode(out, w, h);
 }

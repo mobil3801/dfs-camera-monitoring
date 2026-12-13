@@ -111,13 +111,15 @@ export async function busy(btn, fn) {
 
 // ---------- overlays ----------
 export function modal(title, body, { wide = false } = {}) {
-  $('#modalroot').innerHTML = `<div class="modalbg" data-act="modal-bg"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><h3>${esc(title)}</h3><button class="iconbtn sm" data-act="modal-x" aria-label="Close">${ic('x', 'sm')}</button></div><div class="mbody">${body}</div></div></div>`;
+  $('#modalroot').innerHTML = `<div class="modalbg"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><h3>${esc(title)}</h3><button class="iconbtn sm" data-act="modal-x" aria-label="Close">${ic('x', 'sm')}</button></div><div class="mbody">${body}</div></div></div>`;
   window.dispatchEvent(new Event('dfs:dom'));
   return $('#modalroot .mbody');
 }
 export const closeModal = () => { $('#modalroot').innerHTML = ''; window.dispatchEvent(new Event('dfs:dom')); };
 onAct('modal-x', closeModal);
-onAct('modal-bg', (t, e) => { if (e.target === t) closeModal(); });
+// The backdrop is not a [data-act]: the action dispatcher cancels the click's default action, and as an
+// ancestor of every modal control it would undo each checkbox, switch, label and time-picker click inside it.
+document.addEventListener('click', e => { if (e.target.classList?.contains('modalbg')) closeModal(); });
 
 export function toast(text, kind = 'plain', ms = 5000) {
   const el = document.createElement('div');
@@ -149,6 +151,9 @@ export function alertItem(a, sel = false) {
     <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict === 'suspicious' ? ' · suspicious' : ''}${a.clip?.status === 'saved' ? ' · video' : ''}</small></span>
     <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
 }
+// Camera checkboxes for "which cameras" choices (none checked = every camera). hint(cam) adds a note after a name.
+export const camChecks = (name, selected = [], legend = 'Cameras (none checked = every camera)', hint = () => '') =>
+  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${S.cameras.map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 // Draw AI boxes from an observation on a canvas laid over a video/image element.
@@ -163,7 +168,7 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   x.font = `600 ${fs}px Inter, sans-serif`; x.lineWidth = Math.max(1.5, 2 * dpr);
   for (const o of objects) {
     if (!o.box) continue;
-    const [bx, by, bw, bh] = o.box; const col = /person|man|woman/.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke/.test(o.label) ? '#ef4444' : '#2dd4bf';
+    const [bx, by, bw, bh] = o.box; const col = /person|man|woman/.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
     x.strokeStyle = col; x.strokeRect(X, Y, bw * w, bh * h);
     const lab = o.label; const tw = x.measureText(lab).width + 8;

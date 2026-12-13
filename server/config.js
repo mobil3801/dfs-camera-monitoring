@@ -12,11 +12,11 @@ export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 // The storage folder (Settings > Local storage, storage.js) holds everything the app records, one subfolder per
 // kind. key -> [folder, label, what is in it]. Only storage.js and the setter below build paths from it.
 export const STORAGE_LAYOUT = {
-  database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json)'],
-  images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts (<camera>/<time>.jpg)'],
+  database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), face recognition (faces.json)'],
+  images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts (<camera>/<time>.jpg) and face crops (faces/)'],
   videos: ['videos', 'Alert videos', 'A video clip of each alert (<camera>/<time>.mp4), see Alert video clips below'],
   recordings: ['recordings', 'Recordings', 'Reserved for video recordings'],
-  models: ['models', 'AI models', 'AI models, downloaded on first use'],
+  models: ['models', 'AI models', 'Face recognition models, downloaded on first use'],
   logs: ['logs', 'Logs', 'Server log, one file per day (server-YYYY-MM-DD.log)']
 };
 
@@ -25,12 +25,13 @@ export const STORAGE_LAYOUT = {
 export const readStoragePointer = () => {
   try { const d = JSON.parse(fs.readFileSync(STORAGE_POINTER, 'utf8')).dir; return d ? path.resolve(d) : DATA_DIR; } catch { return DATA_DIR; }
 };
-export let STORAGE_DIR, DB_DIR, FRAMES_DIR, MODELS_DIR, LOGS_DIR, VIDEOS_DIR, RECORDINGS_DIR;
+export let STORAGE_DIR, DB_DIR, FRAMES_DIR, FACES_DIR, MODELS_DIR, LOGS_DIR, VIDEOS_DIR, RECORDINGS_DIR;
 export function setStorageDir(dir) {
   STORAGE_DIR = path.resolve(dir || DATA_DIR);
   const sub = k => path.join(STORAGE_DIR, STORAGE_LAYOUT[k][0]);
   DB_DIR = sub('database');
   FRAMES_DIR = sub('images');              // served under /frames; alerts and observations keep paths relative to it
+  FACES_DIR = path.join(FRAMES_DIR, 'faces'); // face crops: faces/<personId>/<t>.jpg (faces.js)
   MODELS_DIR = sub('models');
   LOGS_DIR = sub('logs');
   VIDEOS_DIR = sub('videos');

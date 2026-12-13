@@ -1,22 +1,54 @@
 // AI worker. For every camera with AI on, it follows a 1 fps frame stream, gates on motion, and every
 // N seconds sends a frame plus the active rules to an OpenRouter vision model. The JSON reply becomes an
 // "observation" (searchable scene description with objects) and, when a rule matches, an alert.
+// The calls are made by AI agents (settings.agents.slots, up to 20): each agent is one model with a number of calls
+// at once. In automatic mode (the default) autoPlan picks how many agents to use and gives each camera a lead agent;
+// in manual mode each agent's on/off and camera ticks (none = all) decide. A due frame goes to a free agent for its
+// camera; an agent that hits a rate limit rests a minute and the frame goes to another one.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, observations, saveDb, saveObs, uid } from './db.js';
-import { FRAMES_DIR } from './config.js';
+import { db, observations, saveObs, uid } from './db.js';
+import { FRAMES_DIR, FACES_DIR } from './config.js';
 import { follow, latestFrame } from './stream.js';
 import { chat, parseJson, hasKey } from './openrouter.js';
 import { grid, motionScore } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
-import { writeFileAtomic } from './storage.js';
-import { recordClip } from './clips.js';
+import { saveFrame, makeAlert } from './alerts.js';
+import { ruleGuide } from './rules-catalog.js';
 
 const workers = new Map();   // camId -> worker state
-let inFlight = 0;
-const stats = { lastError: '', lastErrorAt: 0 };
+const agents = new Map();    // agent id -> { busy, runs, errors, avgMs, restUntil, lastError }
+const RATE_LIMIT_REST = 60e3;
+const ASSUMED_MS = 6000;     // time per call for an agent that has not run yet (sizing only)
+const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than the cameras ask for
+const stats = { lastError: '', lastErrorAt: 0, rejected: 0 }; // rejected: rule matches the second look turned down
 
-const SYSTEM = `You are the AI analyst of a professional video surveillance system. You receive one still frame from a CCTV camera and report only what is visible. Be precise and conservative: never invent people, objects or events. Reply with a single JSON object and nothing else.`;
+const SYSTEM = `You are the AI analyst of a professional video surveillance system. You receive one still frame from a CCTV camera and report only what is visible. Be precise and conservative: never invent people, objects or events. Look at the whole frame, including the edges, small and partly hidden people and objects, hands and what they hold. CCTV images can be low resolution, grainy, wide-angle or night infrared (black and white): judge shapes and actions, and lower your confidence when the picture is unclear instead of guessing. Reply with a single JSON object and nothing else.`;
+
+// How sure the model must say it is: shared by the frame prompt and the second look (verify).
+const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly visible with small doubt, 0.5-0.69 = likely but partly hidden or blurry, below 0.5 = unsure or only suggestive.';
+
+// A rule as the model reads it: the user's sentence plus, for built-in rules, what counts and what does not.
+function ruleText(rule) {
+  const g = ruleGuide(rule);
+  return `"${rule.name}": ${rule.prompt}` + (g
+    ? `\n    Counts: ${g.yes}.\n    Does NOT count: ${g.no}.${g.history ? '\n    Use the recent frames of this camera (above), if given: this often shows only over time.' : ''}`
+    : '\n    Match only what the sentence describes, literally; similar-looking but different situations do not count.');
+}
+
+// The camera's last few observations (newest first, at most 10 minutes old), for rules that unfold over time.
+function recentObs(camId, n = 3, maxAgeMs = 600e3) {
+  const out = [], cutoff = Date.now() - maxAgeMs;
+  for (const o of observations.items) {
+    if (o.t < cutoff) break;
+    if (o.camId === camId) { out.push(o); if (out.length >= n) break; }
+  }
+  return out;
+}
+
+// Model replies vary: "true"/"yes", 85 instead of 0.85.
+const truthy = v => v === true || /^(true|yes|1)$/i.test(String(v ?? '').trim());
+const conf = v => { let n = Number(v) || 0; if (n > 1) n /= 100; return Math.max(0, Math.min(1, n)); };
 
 export function scheduleActive(rule, now = new Date()) {
   const s = rule.schedule || { mode: 'always' };
@@ -30,11 +62,16 @@ export function rulesFor(cam) {
   return db.rules.filter(r => r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
 }
 
-function buildPrompt(cam, rules, prev) {
+function buildPrompt(cam, rules, history) {
   const site = db.sites.find(s => s.id === cam.siteId);
   const plates = db.plates.length > 0;
+  const names = new Map(rules.map(r => [r.id, r.name]));
+  const hist = history.map(o => {
+    const seen = (o.rules || []).filter(x => x.confidence >= 0.3 && names.has(x.id)).map(x => `${names.get(x.id)} ${x.matched && x.verified !== false ? 'matched' : 'possible'} ${Math.round(x.confidence * 100)}%`);
+    return `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}${seen.length ? ' [' + seen.join('; ') + ']' : ''}`;
+  }).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${new Date().toLocaleString()}.
-${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}${prev ? 'Previous frame description (about ' + Math.round((Date.now() - prev.t) / 1000) + ' s ago): ' + prev.description + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -42,45 +79,44 @@ Return JSON with exactly these keys:
  "vehicles": <integer count of vehicles visible>,
  "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action${plates ? ', readable license plate text' : ''}"}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],
- "rules": [{"id": "<rule id>", "matched": true|false, "confidence": 0.0-1.0, "reason": "what you saw"}]
+ "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0}]
 }
 "box" is the object's bounding box as fractions of image width/height (0-1), top-left origin. List at most 15 objects.
-${rules.length ? 'Evaluate each of these alert rules against the frame. Mark matched=true only with clear visual evidence:\n' + rules.map(r => `- id "${r.id}": ${r.prompt}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
+${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence; when in doubt, matched=false with a low confidence. ${CONFIDENCE_SCALE}
+` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
-// Store a frame as <storage>/images/<camId>/<t>.jpg (<t>-1.jpg... if that name is taken: nothing is overwritten)
-// and return its path relative to the images folder.
-function saveFrame(camId, t, jpeg) {
-  const file = writeFileAtomic(path.join(FRAMES_DIR, camId, `${t}.jpg`), jpeg, { unique: true });
-  return path.relative(FRAMES_DIR, file).split(path.sep).join('/');
+// A rule's entry in the reply, found by "R<n>" (asked for), the rule id or its name (models sometimes echo those).
+function findRule(rules, id) {
+  const k = String(id ?? '').trim(), n = /^R?(\d+)$/i.exec(k);
+  return n ? rules[Number(n[1]) - 1] : rules.find(r => r.id === k || r.name.toLowerCase() === k.toLowerCase());
+}
+
+// Second look before an alert (settings.analysis.verifyMatches): the same frame and one rule, with the first
+// look's evidence, to a skeptical reviewer. Costs one extra call only when a rule matched, and drops most false alarms.
+async function verifyMatch(cam, jpeg, rule, evidence, model) {
+  const { text } = await chat({
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
+${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at this frame flagged the alert rule below. You are the second reviewer: a false alarm sends a guard and costs trust, a missed event costs more. Look again carefully at this frame and decide on your own whether the rule is really met. Rule ${ruleText(rule)}
+First look said: ${evidence || '(no reason given)'}
+Reply with JSON only: {"evidence": "what you see for or against", "matched": true|false, "confidence": 0.0-1.0}. ${CONFIDENCE_SCALE}` }],
+    images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, db.settings.openrouter.maxTokens || 0)
+  });
+  const v = parseJson(text);
+  return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || '') };
 }
 
 const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule' }) {
-  const alert = {
-    id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
-    confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
-    status: 'open', verdict: null, comments: [],
-    log: [{ t, msg: 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
-  };
-  db.alerts.unshift(alert);
-  if (db.alerts.length > 5000) db.alerts.length = 5000;
-  saveDb();
-  broadcast('alert', alert);
-  recordClip(alert); // video clip of the alert (clips.js)
-  return alert;
-}
-
-export async function analyze(cam, jpeg, { manual = false } = {}) {
+export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) {
   const rules = rulesFor(cam);
-  const w = workers.get(cam.id);
-  const prev = w?.lastObs || observations.items.find(o => o.camId === cam.id);
   const t = Date.now();
   const started = Date.now();
-  const { text, usage, model } = await chat({
-    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, prev) }],
-    images: [jpeg], json: true
+  const { text, usage, model: used } = await chat({
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id)) }],
+    images: [jpeg], json: true, model: model || undefined,
+    // Each rule's evidence needs room: never let the reply be cut off before the last rule.
+    maxTokens: Math.max(db.settings.openrouter.maxTokens || 0, 500 + rules.length * 90)
   });
   let r;
   try { r = parseJson(text); } catch { r = { description: String(text).slice(0, 400), people: 0, vehicles: 0, objects: [], tags: [], rules: [] }; }
@@ -89,28 +125,41 @@ export async function analyze(cam, jpeg, { manual = false } = {}) {
     label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
     box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null
   }));
+  // Each rule's verdict, normalized; kept on the observation (only the notable ones) for the next frames' history.
+  const verdicts = [];
+  for (const m of Array.isArray(r.rules) ? r.rules : []) {
+    const rule = findRule(rules, m?.id);
+    if (rule && !verdicts.some(v => v.rule === rule)) verdicts.push({ rule, matched: truthy(m.matched), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || '') });
+  }
   const obs = {
-    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model, ms: Date.now() - started, manual,
+    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual,
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
     objects, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20),
-    tokens: usage?.total_tokens || 0
+    tokens: usage?.total_tokens || 0,
+    rules: verdicts.filter(v => v.matched || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence }))
   };
   observations.items.unshift(obs);
   const max = db.settings.analysis.maxObservations || 20000;
   if (observations.items.length > max) observations.items.length = max;
   saveObs();
-  if (w) w.lastObs = obs;
   broadcast('observation', obs);
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown).
   const alerts = [];
   const site = db.sites.find(s => s.id === cam.siteId);
-  for (const m of Array.isArray(r.rules) ? r.rules : []) {
-    const rule = rules.find(x => x.id === m.id);
-    if (!rule || !m.matched || (Number(m.confidence) || 0) < (rule.minConfidence ?? 0.6)) continue;
+  for (const v of verdicts) {
+    const { rule } = v, min = rule.minConfidence ?? 0.6;
+    if (!v.matched || v.confidence < min) continue;
     const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === cam.id);
     if (last && t - last.time < (rule.cooldownSec ?? 180) * 1000) continue;
-    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: String(m.reason || obs.description), confidence: Number(m.confidence) || 0, ruleId: rule.id, objects });
+    if (db.settings.analysis.verifyMatches) {
+      // A failed second look (network, rate limit) keeps the first look's verdict: never lose a real event to it.
+      const check = await verifyMatch(cam, jpeg, rule, v.evidence, model).catch(e => { console.warn('[ai] verify', cam.name, rule.name, e.message); return null; });
+      const ov = obs.rules.find(x => x.id === rule.id);
+      if (check && (!check.matched || check.confidence < min)) { stats.rejected++; if (ov) ov.verified = false; continue; }
+      if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; if (ov) ov.verified = true; }
+    }
+    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: v.evidence || obs.description, confidence: v.confidence, ruleId: rule.id, objects });
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg);
   }
@@ -143,23 +192,75 @@ function onFrame(cam, w, jpeg) {
   w.lastFrameAt = Date.now();
   const interval = (cam.ai?.intervalSec || a.defaultIntervalSec || 20) * 1000;
   const now = Date.now();
-  if (w.busy || now - w.lastRun < interval || inFlight >= (a.maxConcurrent || 2) || !hasKey()) return;
+  if (w.busy || now - w.lastRun < interval || !hasKey()) return;
   const heartbeatDue = now - w.lastRun >= (a.heartbeatSec || 300) * 1000;
   if (a.motionGate && w.motion < (a.motionThreshold ?? 4) && !heartbeatDue) { w.skipped++; return; }
-  w.busy = true; inFlight++; w.lastRun = now; w.motion = 0;
-  analyze(cam, jpeg)
-    .then(() => { w.error = ''; w.runs++; })
-    .catch(e => { w.error = e.message; stats.lastError = `${cam.name}: ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, e.message); })
-    .finally(() => { w.busy = false; inFlight--; });
+  const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
+  const st = agentState(slot.id);
+  w.busy = true; w.lastRun = now; w.motion = 0; w.agent = slot.name; st.busy++;
+  const started = Date.now();
+  analyze(cam, jpeg, { model: slot.model, agent: slot.name })
+    .then(() => { w.error = ''; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms; })
+    .catch(e => {
+      w.error = e.message; st.errors++; st.lastError = e.message;
+      stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
+      // Rate limited: this agent rests and the camera is due again at once, so another agent takes its next frame.
+      if (e.status === 429 || /rate.?limit|too many requests|quota/i.test(e.message)) { st.restUntil = Date.now() + RATE_LIMIT_REST; w.lastRun = 0; }
+    })
+    .finally(() => { w.busy = false; st.busy--; });
 }
+
+const agentState = id => agents.get(id) || agents.set(id, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(id);
+const covers = (slot, cam) => !slot.cameraIds.length || slot.cameraIds.includes(cam.id);
+const activeAgents = () => db.settings.agents.slots.filter(s => s.enabled);
+const aiCameras = () => db.cameras.filter(c => c.enabled !== false && c.ai?.enabled);
+// Frames a minute: what one camera asks for at most, and what one agent can do at its measured speed.
+const camPerMin = c => 60 / (c.ai?.intervalSec || db.settings.analysis.defaultIntervalSec || 20);
+const agentPerMin = s => s.calls * 60000 / (agentState(s.id).avgMs || ASSUMED_MS);
+
+// Automatic mode: agents 1, 2, 3… are added until they can analyze every AI camera at its interval with all of
+// them in motion, plus headroom (at most maxAgents); the cameras are then dealt out to them in turn as their lead
+// agent. Recomputed every minute (agent speeds change) and after a settings save.
+let plan = { at: 0, ids: [], lead: {}, need: 0, capacity: 0 };
+export const replan = () => { plan.at = 0; };
+function autoPlan() {
+  if (Date.now() - plan.at < 60e3) return plan;
+  const cfg = db.settings.agents, cams = aiCameras();
+  const need = cams.reduce((n, c) => n + camPerMin(c), 0);
+  const ids = []; let capacity = 0;
+  for (const s of cfg.slots.slice(0, cfg.maxAgents)) {
+    if (ids.length && capacity >= need * HEADROOM) break;
+    ids.push(s.id); capacity += agentPerMin(s);
+  }
+  plan = { at: Date.now(), ids, lead: Object.fromEntries(cams.map((c, i) => [c.id, ids[i % ids.length]])), need: Math.round(need), capacity: Math.round(capacity) };
+  return plan;
+}
+
+// The free agent for this camera. Automatic: its lead agent first, then any other agent in the plan. Manual: agents
+// that tick it first, then agents set to all cameras. Then the least busy, then the fastest.
+function pickAgent(cam, now) {
+  const auto = db.settings.agents.mode === 'auto', p = auto && autoPlan();
+  const pool = auto ? db.settings.agents.slots.filter(s => p.ids.includes(s.id)) : activeAgents().filter(s => covers(s, cam));
+  let best = null, bestKey = null;
+  for (const slot of pool) {
+    const st = agentState(slot.id);
+    if (st.busy >= slot.calls || st.restUntil > now) continue;
+    const key = [(auto ? p.lead[cam.id] === slot.id : slot.cameraIds.length > 0) ? 0 : 1, st.busy / slot.calls, st.avgMs || 0];
+    if (!best || compare(key, bestKey) < 0) { best = slot; bestKey = key; }
+  }
+  return best;
+}
+const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
 
 // Start/stop workers so they match the current settings. Called on a timer and after changes.
 export function reconcile() {
   const on = db.settings.analysis.enabled && hasKey();
   const want = new Set(on ? db.cameras.filter(c => c.enabled !== false && c.ai?.enabled).map(c => c.id) : []);
+  // A camera turned AI on or off: the automatic plan deals the cameras out again.
+  if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { lastRun: 0, busy: false, motion: 100, grid: null, runs: 0, skipped: 0, error: '', status: 'starting', lastObs: null, lastFrameAt: 0 };
+    const w = { lastRun: 0, busy: false, motion: 100, grid: null, runs: 0, skipped: 0, error: '', status: 'starting', lastFrameAt: 0 };
     w.unsub = follow(id, 'ai', 0, jpeg => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
     workers.set(id, w);
   }
@@ -167,8 +268,11 @@ export function reconcile() {
 
 export function aiStatus() {
   return {
-    enabled: db.settings.analysis.enabled, hasKey: hasKey(), inFlight, lastError: stats.lastError, lastErrorAt: stats.lastErrorAt,
-    cameras: Object.fromEntries([...workers].map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy }]))
+    enabled: db.settings.analysis.enabled, hasKey: hasKey(), inFlight: [...agents.values()].reduce((n, a) => n + a.busy, 0),
+    lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected,
+    plan: db.settings.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan()) : null,
+    agents: Object.fromEntries(db.settings.agents.slots.map(s => { const a = agentState(s.id); return [s.id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
+    cameras: Object.fromEntries([...workers].map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy, agent: w.agent || '' }]))
   };
 }
 
@@ -181,6 +285,7 @@ export function cleanup() {
   if (!fs.existsSync(FRAMES_DIR)) return;
   for (const dir of fs.readdirSync(FRAMES_DIR)) {
     const full = path.join(FRAMES_DIR, dir);
+    if (full === FACES_DIR) continue; // face crops have their own retention (faces.js)
     for (const f of fs.readdirSync(full)) {
       const t = parseInt(f, 10);
       if (t < cutoff && !keep.has(`${dir}/${f}`)) fs.rmSync(path.join(full, f), { force: true });

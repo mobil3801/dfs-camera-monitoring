@@ -1,4 +1,4 @@
-// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer + alert clips.
+// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer + face recognition + alert clips.
 import './instance.js'; // first: refuses to start a second copy on the same data folder
 import http from 'node:http';
 import express from 'express';
@@ -11,6 +11,7 @@ import { follow, stopAll } from './stream.js';
 import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
 import { startViewers } from './viewer.js';
+import { startFaces } from './faces.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
 
@@ -82,6 +83,7 @@ server.listen(PORT, HOST, () => {
   startClips();
   startRelay();
   startViewers();
+  startFaces();
 });
 const shutdown = () => { stopRelay(); stopAll(); flushAll(); process.exit(0); };
 process.on('SIGINT', shutdown);

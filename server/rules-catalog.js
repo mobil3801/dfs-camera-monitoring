@@ -1,5 +1,8 @@
 // Default AI alert rules, seeded on first run. Each rule is a plain-language condition the
 // vision model evaluates on every analyzed frame. Users can edit them or add their own.
+// RULE_GUIDES holds the detailed visual criteria of each built-in rule (by its key): what counts, what does not,
+// and whether the recent history matters. The analyzer adds them to the prompt at run time (ruleGuide), so
+// installs seeded with older rules get improvements too, and a user's own prompt wording stays theirs.
 const r = (group, key, name, description, prompt, severity, extra = {}) =>
   ({ group, key, name, description, prompt, severity, enabled: false, cooldownSec: 180, minConfidence: 0.65,
      schedule: { mode: 'always', start: '22:00', end: '06:00' }, ...extra });
@@ -38,3 +41,64 @@ export const DEFAULT_RULES = [
   r(RULE_GROUPS[3], 'keyword', 'Keyword alert', 'Describe in plain words what to watch for.',
     'A person carrying a gas can away from the pumps.', 'info')
 ];
+
+// key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter }
+export const RULE_GUIDES = {
+  shoplift: {
+    yes: 'a hand putting an item into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; items hidden under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
+    no: 'putting items into a store basket, cart or shopping bag at or after the register; staff stocking shelves; a customer simply holding, reading or comparing a product; people with their own bags who are not handling merchandise',
+    history: true
+  },
+  grazing: {
+    yes: 'a product package opened, torn or unsealed in the aisle; a person eating food or drinking from a store bottle or can away from the register and seating area',
+    no: 'a person eating or drinking in a seating area or after paying (receipt, bag, at the exit); staff on a break; a person holding a closed product',
+    history: true
+  },
+  cash: {
+    yes: 'an open cash drawer or register with a hand removing banknotes while no customer is at the counter or no sale is happening; banknotes going into a pocket, bag or clothing instead of a customer\'s hand',
+    no: 'a normal sale with a customer at the counter paying or receiving change; counting the till with the drawer on the counter at opening or closing; a closed drawer',
+    history: true
+  },
+  intrusion: {
+    yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames without shopping or working',
+    no: 'staff in uniform doing normal work; customers shopping or walking through during open hours; a person passing by in a single frame; people waiting in line',
+    history: true
+  },
+  behavior: {
+    yes: 'a person lying or sitting on the floor in an unnatural posture, collapsed or just falling; people punching, kicking, shoving, grabbing or wrestling each other; a person attacking or threatening another',
+    no: 'a person kneeling or crouching to reach a low shelf, tie a shoe or stock goods; children playing; people hugging, greeting or standing close; someone sitting on a chair or bench',
+    history: false
+  },
+  weapon: {
+    yes: 'a clearly visible handgun, rifle or shotgun; a knife, machete or blade held in a hand or pointed at someone; a bat, crowbar or club raised in a threatening way',
+    no: 'phones, wallets, keys, umbrellas, tools used normally, price guns, scanners, card terminals or a dark object you cannot identify; a box cutter used by staff to open boxes; knives on display or in packaging; toys clearly sold as toys',
+    history: false
+  },
+  fire: {
+    yes: 'open flames, a burning object, glowing embers, or grey/black smoke rising or filling part of the room or sky',
+    no: 'sunlight, reflections, red or orange lights, signs or clothing; steam from food, coffee or a vent; cigarette smoke from one person; vehicle exhaust; fog, dust, haze or image noise; flames inside a gas stove or grill that is in normal use',
+    history: false
+  },
+  abandoned: {
+    yes: 'a bag, backpack, suitcase or package on the floor, a seat or a counter with no person within about 2 m and no one paying attention to it, still there in the recent frames while its owner is gone',
+    no: 'merchandise or boxes on shelves or pallets; a bag right next to its owner or a person in a seat or line; shopping carts; store fixtures; trash bins',
+    history: true
+  },
+  crowd: {
+    yes: 'count every visible person, including partly hidden people; the condition is met only when the count is above the limit in the rule',
+    no: 'mannequins, posters, people in pictures or on screens, reflections in glass or mirrors',
+    history: false
+  },
+  unattended: {
+    yes: 'one or more customers standing at the counter or register facing it and waiting, while no employee is behind the counter or at the register',
+    no: 'an employee is behind or beside the counter, even if bent down or partly hidden; no customer is waiting; a customer is just walking past the counter',
+    history: false
+  },
+  spill: {
+    yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product, or an object lying in a walkway that someone could slip or trip on',
+    no: 'normal floor gloss, light reflections or polished tiles; floor markings, mats, shadows; a mop bucket with a wet-floor sign already in place',
+    history: false
+  }
+};
+
+export const ruleGuide = rule => RULE_GUIDES[rule?.key] || null;

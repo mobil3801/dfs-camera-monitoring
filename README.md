@@ -3,11 +3,12 @@
 An AI security camera monitoring console for one or more sites. It connects to DVRs, NVRs and IP cameras
 (RTSP, ONVIF, brand URL templates, HTTP MJPEG/snapshot), shows live grids in the browser, and uses any
 vision model on [OpenRouter](https://openrouter.ai) to describe scenes, raise alerts from plain-language
-rules, search past footage by description, and answer questions about the cameras.
+rules, search past footage by description, and answer questions about the cameras. Face recognition runs
+locally on the server PC: it lists everyone the cameras see and alerts on a face watchlist.
 
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
 dashboard, live view, playback with an event timeline, alerts with snapshot and verdict, AI search, case
-management, watchlist, analytics, alert rules and settings.
+management, watchlist, faces, analytics, alert rules and settings.
 
 ## Quick start
 
@@ -18,7 +19,9 @@ npm start
 
 Open http://localhost:8080. Requirements: Node.js 20+ (the `ffmpeg-static` package downloads its own ffmpeg
 binary during `npm install`; if your npm blocks install scripts, run `npm install-scripts approve ffmpeg-static`
-and `npm rebuild ffmpeg-static`).
+and `npm rebuild ffmpeg-static`). Face recognition uses `onnxruntime-node` (about 300 MB installed, prebuilt for
+Windows, macOS and Linux); its install script only fetches optional Linux GPU files, so it is denied in
+`allowScripts` and is not needed.
 
 For smooth live video, also run `npm run get-go2rtc` (Windows; on other systems put the go2rtc binary in `bin/`
 or on `PATH`) and restart. Without it, live view still works with JPEG frames.
@@ -30,8 +33,9 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    yet? Use **Add a test-pattern camera**. For a recorder reached over the internet (port forward, DDNS), also
    enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
    DVR/NVR links* below).
-2. **Settings → AI models**: paste your OpenRouter API key, press **Browse models** to pick a vision model
-   (prices shown live), **Test key and model**, save.
+2. **Settings → AI models**: paste your OpenRouter API key, press **Browse models** to pick the default vision model
+   (prices shown live), **Test key and default model**, save. Agent 1 is on and uses that model for all cameras; add
+   more **AI agents** (up to 20) when one model cannot keep up (see *AI agents* below).
 3. **DVR / NVR & Cameras → Cameras**: turn **AI analysis** on for the cameras to watch (if not done on import).
 4. **Alert Rules**: enable rules or write your own ("A person is carrying a gas can away from the pumps").
 
@@ -56,12 +60,14 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
                       ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
                                                                                 └─► AI worker (1 fps, motion gate)
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (remote/slow links)
-AI worker ──frame + active rules──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE, webhook, Telegram
+AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE, webhook, Telegram
+ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (grid, 640 px, 6 fps),
-  `main` (focus/HD, 1280 px, 12 fps), `ai` (1 fps), `pb` (recorder playback). Idle pipelines stop after 15 s;
+  `main` (focus/HD, 1280 px, 12 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
+  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (recorder playback). Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
@@ -143,8 +149,27 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 - **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream (or polls a snapshot every 5 s), measures motion
   (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
   heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes, search tags
-  and a verdict per active rule. Matches above the rule's confidence create alerts (with per-rule cooldown).
+  and a verdict per active rule. Rules go to the model as R1, R2... with the rule's sentence and, for built-in
+  rules, what counts and what does not (`RULE_GUIDES` in `server/rules-catalog.js`, looked up by the rule's key at
+  run time, so older installs get them too); the prompt also carries the camera's last 3 observations (up to
+  10 minutes) with the rules they nearly or fully matched, for rules that show over time (loitering, abandoned
+  item, concealment). The model writes evidence before each verdict, on a fixed confidence scale. Matches above
+  the rule's confidence, outside its per-camera cooldown, get a second look when *Double-check alerts*
+  (`settings.analysis.verifyMatches`, on by default) is set: the same frame and that one rule go to the same model
+  as a skeptical reviewer, and only a confirmed match becomes an alert (a failed second-look call keeps the first
+  verdict). `/api/status` counts rejected matches (`verifyRejected`).
   License plates read by the model are matched against the watchlist.
+- **AI agents** (`settings.agents.slots`, 20 fixed slots made in `server/db.js`): each agent is one model (empty =
+  the default vision model) with its own cameras (none ticked = every AI camera) and *calls at once*. A due frame
+  goes to a free agent that covers its camera: agents that tick the camera first, then the least busy, then the
+  fastest (`pickAgent` in `server/analyzer.js`). An agent that gets a rate-limit error rests 60 s and the camera's
+  next frame goes to another agent, so agents on different free models spread OpenRouter's per-model limits.
+  `/api/status` reports each agent's runs, average call time, errors and rest; each observation records its agent.
+  The settings page shows the agents' capacity (frames a minute at their measured speed) against what the AI
+  cameras ask for, and lists AI cameras no agent covers. Each agent's model is a dropdown of OpenRouter's full live
+  model list (vision free, vision paid with prices, text-only), and **Copy to…** gives one agent's model to the
+  agents ticked in a dialog. Upgrading from a single model turns agent 1 on with the
+  old *Max AI calls at the same time* as its calls at once.
 - **AI over remote DVR/NVR links**: a camera's *AI frames from* setting (`camera.ai.stream`) is `sub`, `main` or
   `snapshot`. With `snapshot` the AI polls the recorder's HTTP JPEG snapshot every 5 s (no ffmpeg, no RTSP
   session) and the motion gate compares consecutive snapshots: one JPEG per channel per 5 s instead of a
@@ -158,8 +183,26 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   exclude: true}` so reasoning ("thinking") models do not spend the whole reply limit before answering, an error
   (not an empty observation) when a reply has no text, with the reason (reply limit used up), usage and cost tracking,
   live model list with vision filter and prices.
+- **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
+  AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
+  about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256. Each watched camera
+  (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
+  a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips scenes that did not change (re-checked every 10 s), finds faces, aligns each one on its
+  eyes, nose and mouth, and turns it into a 128-number signature. Faces narrower than *Smallest face* (40 px) are
+  ignored. A signature whose cosine similarity to a known person reaches *Match strictness* (0.40) is a sighting
+  of that person (the same camera within 60 s is the same visit; a watchlist person who reaches it wins over a closer
+  entry that is not on the watchlist, so an unmerged duplicate never hides a match); otherwise a clear face starts
+  a new *Person #N*.
+  Each person keeps up to 12 signatures (new angles and light) plus any uploaded reference photos, a cover crop and
+  up to 300 sightings. A person on the watchlist raises an alert with the frame (severity set per person, one per
+  person per *alert cooldown*, 300 s) through the usual channels. **Add photo to watchlist** enrolls the largest
+  face of an uploaded photo. On a person's page you name them, set the list (Banned, Shoplifter...) and note,
+  merge two entries of the same person, or remove a sighting that is someone else (its signatures go too).
+  After an error (a failed model download, a crashed worker) it tries again every minute.
+  The Faces page warns when a camera's frames are under 640 px wide: a recorder viewer's grid tiles (cloud
+  recorders) are too small for faces.
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
-  every alert (AI rule, watchlist plate; `makeAlert` in `server/analyzer.js`) records the camera's
+  every alert (AI rule, watchlist plate, watchlist face; `makeAlert` in `server/alerts.js`) records the camera's
   live video from that moment for *Clip length* (10 s) from the shared `sub` (default) or `main` pipeline, so any
   source type works, and ffmpeg encodes it to H.264 MP4 (`videos/<camera>/<time>.mp4`, written to a temporary file
   and renamed, never over a file). Another alert on the same camera while it records joins that clip and extends it
@@ -169,8 +212,10 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   files no alert points to (a deleted alert's) after an hour. A clip starts when the alert is raised, so it shows
   what happened after the analyzed frame, not before it.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
-  atomic writes. Frames and observations older than the retention period are deleted hourly; frames referenced by
-  alerts are kept.
+  atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
+  retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
+  `images/faces/<person>/`; sightings of people who are neither named nor
+  on the watchlist go after *Keep unknown faces* (30 days), and such a person goes with their last sighting.
 - **One copy per data folder** (`server/instance.js`): the server records its PID, port and a random id in
   `data/server.pid`, and a second copy started on the same `DATA_DIR` exits with the address of the running one,
   before it loads or writes any data (two copies would overwrite each other's `db.json` and stop each other's
@@ -190,20 +235,25 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity, 7-day trend |
 | Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI overlay boxes, per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
-| Alerts | Filters, snapshot with boxes, video clip (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with boxes, video clip (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | License plates matched from AI plate reading, recent sightings |
+| Faces | Everyone face recognition has seen (cover, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, local storage folder (usage per subfolder, move with progress) and alert video clips, login PIN or password, theme, audit log |
+| Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, local storage folder (usage per subfolder, move with progress) and alert video clips, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
 
 - Each AI camera makes at most `86400 / interval` calls a day; the motion gate skips unchanged scenes and the
-  heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**.
+  heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**. Agents change
+  which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
+  would alert (never more than one per rule cooldown).
+- How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
+  2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
 - Counts in Analytics are per analyzed frame (a person in several frames counts several times): use them for
   trends, not exact visitor numbers.
 - Vision-model boxes are approximate; detection quality depends on the model you pick.
@@ -213,9 +263,15 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 - AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
-- Face recognition is intentionally not included (biometric laws such as NYC Admin. Code 22-1201 and Illinois BIPA).
 - Alert video clips cost CPU for a few seconds per alert (H.264 encoding of the sub-stream) and about 0.5–2 MB
   per 10 s clip; for a remote recorder, the stream's bandwidth while recording.
+- Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
+  250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
+  at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small PC. It needs faces of 40+ pixels:
+  a camera close to the door or counter at its main stream. Matching accuracy depends on angle, light and
+  resolution: check watchlist alerts before acting on them.
+- Face recognition is biometric data, regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin.
+  Code 22-1201 signage). Check your local law before turning it on and post any notice it requires.
 
 ## Local storage
 
@@ -225,17 +281,17 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 | Subfolder | Contents |
 |---|---|
-| `database/` | `db.json` (settings, sites, recorders, cameras, rules, alerts, cases, plates, audit log, usage), `observations.json` (AI frame descriptions), each with a `.bak` of the previous save |
-| `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`) |
+| `database/` | `db.json` (settings, sites, recorders, cameras, rules, alerts, cases, plates, audit log, usage), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
+| `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
 | `recordings/` | Reserved for continuous recordings (the app records none yet) |
-| `models/` | AI models, downloaded on first use |
+| `models/` | Face recognition models, downloaded on first use |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
 
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
   (`writeFileAtomic`), so a crash or power cut leaves the old file or the new one, never half of one. Images never
   replace an existing file (a name already taken gets `-1`, `-2`...). Database changes are saved within 0.4 s
-  (observations within 5 s) and on exit; a failed save (disk full, drive removed) keeps the data
+  (observations within 5 s, faces within 2 s) and on exit; a failed save (disk full, drive removed) keeps the data
   in memory and retries every 10 s.
 - **Reading**: a damaged JSON file is renamed to `<file>.corrupt-<time>` (never overwritten) and its `.bak` is
   loaded instead; a file that exists but cannot be read stops the start, so it is never saved over.
@@ -385,13 +441,17 @@ server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
   installer.js      Store PC installer (DFS-Camera-Setup.cmd), app zip writer/reader, one-line install tokens
-  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, analytics, settings, storage)
+  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, faces, analytics, settings, storage)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker, prompt, observations, alerts, plate watchlist, retention cleanup
+  analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate watchlist, retention cleanup
+  alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
+  clips.js          Alert video clips: record the live stream after an alert, encode to MP4, retention
+  faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
+  face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     OpenRouter client, model list, usage tracking
-  motion.js         Motion gate, snapshot downscaling, near-black share (jpeg-js)
+  motion.js         JPEG decode/encode, motion gate, snapshot downscaling, near-black share (jpeg-js)
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional PIN or password login, wrong-guess limits
@@ -399,8 +459,7 @@ server/
   tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
   updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
   release-key.pub.pem  Public key that update packages must be signed with
-  rules-catalog.js  Default alert rules
-  clips.js          Alert video clips: record the live stream after an alert, encode to MP4, retention
+  rules-catalog.js  Default alert rules and their visual criteria (RULE_GUIDES)
   storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/

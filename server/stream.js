@@ -11,11 +11,13 @@ import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
 
-// Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'pb' recorder playback.
+// Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
+// (faces.js), 'pb' recorder playback.
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub' },
   main: { fps: 12, width: 1280, q: 5, stream: 'main' },
   ai: { fps: 1, width: 768, q: 4, stream: 'sub' },
+  face: { fps: 1, width: 1280, q: 3, stream: 'main' },
   pb: { fps: 10, width: 1280, q: 5, stream: 'playback' }
 };
 // The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
@@ -227,6 +229,13 @@ class Pipeline extends EventEmitter {
       prof.width = db.settings.analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
+    if (this.profileName === 'face') {
+      // A camera whose AI uses recorder snapshots (remote link) gets its faces from snapshots too.
+      const f = db.settings.faces;
+      prof.fps = f.fps || 1; prof.width = f.frameWidth || 1280;
+      prof.stream = cam.ai?.stream === 'snapshot' ? 'snapshot' : f.stream || 'main';
+      if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
+    }
     let src;
     try { src = { ...sourceFor(cam, prof.stream, this.pbStartMs), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
@@ -335,6 +344,11 @@ export function follow(camId, profile, pbStartMs, onFrame, onStatus) {
 // Restart every pipeline of a camera (after its settings or its recorder changed).
 export function restartCamera(camId) {
   for (const p of [...pipelines.values()]) if (p.camId === camId) { p.stop(); p.emit('closed'); }
+}
+
+// Restart every pipeline of one profile (after the settings it reads changed, e.g. the face stream's fps).
+export function restartProfile(profile) {
+  for (const p of [...pipelines.values()]) if (p.profileName === profile) { p.stop(); p.emit('closed'); }
 }
 
 // Latest frame for a camera: reuse a running pipeline when fresh, otherwise grab one (from the recorder's

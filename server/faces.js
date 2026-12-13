@@ -1,0 +1,367 @@
+// Face recognition. Runs locally (no AI key, no per-frame cost, faces never leave this PC):
+// 1. Each watched camera's 'face' stream (stream.js) gives about one frame per second.
+// 2. A pool of face-worker.js threads finds the faces in it and turns each into a signature (128 numbers). Each
+//    camera always goes to the same thread (its motion check needs the previous frame).
+// 3. Here every signature is compared with the people already seen: a close enough match is the same person
+//    (a new sighting), otherwise a new unknown person is created. All of them are listed on the Faces page.
+// 4. A person on the watchlist raises a critical alert (with the frame) the moment they are recognized again,
+//    sent like every other alert (browser, webhook, Telegram).
+// The face models (OpenCV Zoo, Apache-2.0) are downloaded once into data/models and checked by SHA-256.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { Worker } from 'node:worker_threads';
+import { db, faceDb, saveFaces, saveDb, audit } from './db.js';
+import { FACES_DIR, FRAMES_DIR, MODELS_DIR } from './config.js'; // live: they follow a storage move, so read them at call time
+import { follow } from './stream.js';
+import { broadcast, notifyAlert } from './events.js';
+import { saveFrame, makeAlert } from './alerts.js';
+import { writeFileAtomic } from './storage.js';
+
+const ZOO = 'https://github.com/opencv/opencv_zoo/raw/main/models';
+const MODELS = {
+  det: { file: 'face_detection_yunet_2023mar.onnx', url: `${ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx`, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
+  rec: { file: 'face_recognition_sface_2021dec.onnx', url: `${ZOO}/face_recognition_sface/face_recognition_sface_2021dec.onnx`, sha256: '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79' }
+};
+const MAX_TEMPLATES = 12;   // signatures kept per person (different angles and light)
+const NEW_TEMPLATE_BELOW = 0.8; // a recognized face this different from what we have is worth keeping
+const MAX_SIGHTINGS = 300;
+const QUALITY_MARGIN = 0.1; // a new person or a new signature needs this much more detector confidence
+
+const state = { status: 'off', error: '', errorAt: 0, frames: 0, skipped: 0, detections: 0, lastFaceAt: 0, startedAt: 0 };
+// Worker threads. One frame costs about 100-250 ms of one core (JPEG decode and image work in JavaScript; the models
+// themselves take about 30 ms), so 13 cameras at 1 fps need 2-3 threads.
+let pool = [], starting = null, seq = 0, lastWork = 0;   // pool: [{ w, ready, busy }]
+const poolSize = () => Math.min(8, db.settings.faces.workers || Math.max(1, Math.min(4, Math.round(os.availableParallelism() / 4))));
+const assigned = new Map();       // camId -> pool index
+let nextSlot = 0;
+const pendingFrames = new Map();  // camId -> latest unprocessed JPEG (older ones are dropped)
+const jobs = [];                  // uploaded photos, processed before camera frames
+const inFlight = new Map();       // job id -> { camId, jpeg, t, resolve, reject }
+const follows = new Map();        // camId -> unsubscribe
+const camInfo = new Map();        // camId -> { w, h, faces, at }: frame size and faces found, for the Faces page
+// Narrower frames rarely show a face big enough to recognize (minFacePx): the Faces page warns about them.
+const MIN_USEFUL_WIDTH = 640;
+
+const toB64 = e => Buffer.from(e.buffer, e.byteOffset, e.byteLength).toString('base64');
+const vecCache = new Map();       // personId -> { ref: templates array, vecs: Float32Array[] }
+function vecsOf(p) {
+  const c = vecCache.get(p.id);
+  if (c && c.ref === p.templates && c.n === p.templates.length) return c.vecs;
+  const vecs = p.templates.map(x => { const b = Buffer.from(x.e, 'base64'); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); });
+  vecCache.set(p.id, { ref: p.templates, n: p.templates.length, vecs });
+  return vecs;
+}
+const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+
+// The person whose signatures are closest to this one, and how close (cosine similarity, -1..1). A watchlist
+// person who reaches the threshold wins over a closer one who is not on it: the same face can also exist as an
+// unmerged unknown entry, and that duplicate must never hide a watchlist match.
+function bestMatch(emb, skip, threshold) {
+  let best = null, sim = -1, watched = null, wsim = -1;
+  for (const p of faceDb.people) {
+    if (skip?.has(p.id)) continue;
+    for (const v of vecsOf(p)) {
+      const d = dot(emb, v);
+      if (d > sim) { sim = d; best = p; }
+      if (p.watch && d > wsim) { wsim = d; watched = p; }
+    }
+  }
+  return watched && wsim >= threshold ? { person: watched, sim: wsim } : { person: best, sim };
+}
+
+// ---------- models and worker ----------
+async function sha256(file) {
+  const h = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) h.update(chunk);
+  return h.digest('hex');
+}
+async function ensureModel(m) {
+  const file = path.join(MODELS_DIR, m.file);
+  if (fs.existsSync(file) && await sha256(file) === m.sha256) return file;
+  state.status = 'downloading';
+  const res = await fetch(m.url, { signal: AbortSignal.timeout(300000) });
+  if (!res.ok) throw new Error(`Downloading the face model ${m.file} failed: HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (crypto.createHash('sha256').update(buf).digest('hex') !== m.sha256) throw new Error(`The downloaded face model ${m.file} is damaged (checksum mismatch). Try again later.`);
+  return writeFileAtomic(file, buf);
+}
+
+function startEngine() {
+  if (pool.length || starting) return starting;
+  starting = (async () => {
+    try {
+      state.status = 'starting'; state.error = '';
+      const det = await ensureModel(MODELS.det), rec = await ensureModel(MODELS.rec);
+      state.status = 'starting';
+      const slots = Array.from({ length: poolSize() }, () => ({ w: new Worker(new URL('./face-worker.js', import.meta.url), { workerData: { det, rec } }), ready: false, busy: false }));
+      pool = slots; assigned.clear(); nextSlot = 0;
+      await Promise.all(slots.map(slot => new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('The face engine did not start within 60 s')), 60000);
+        slot.w.once('message', m => { clearTimeout(t); m.type === 'ready' ? resolve() : reject(new Error(m.error || 'Face engine failed')); });
+        slot.w.once('error', e => { clearTimeout(t); reject(e); });
+      })));
+      for (const slot of slots) {
+        slot.ready = true;
+        slot.w.on('message', m => onMessage(slot, m));
+        slot.w.on('error', e => fail(e.message));
+        slot.w.on('exit', () => { if (pool.includes(slot)) fail('A face worker stopped unexpectedly'); });
+      }
+      state.status = 'ready'; state.startedAt = Date.now(); pump();
+    } catch (e) { fail(e.message); }
+    finally { starting = null; }
+  })();
+  return starting;
+}
+// Stop the threads: each finishes its frame, frees its models and ends (face-worker.js). worker.terminate() while a
+// model runs crashes the whole process, so it is only the fallback for a thread that has not ended after 15 s.
+function terminatePool() {
+  const old = pool; pool = [];
+  for (const slot of old) { slot.w.postMessage({ type: 'close' }); setTimeout(() => slot.w.terminate(), 15000).unref(); }
+}
+function fail(msg) {
+  state.status = 'error'; state.error = msg; state.errorAt = Date.now(); console.warn('[faces]', msg);
+  terminatePool();
+  for (const [id, j] of inFlight) { j.reject?.(new Error(msg)); inFlight.delete(id); }
+  while (jobs.length) jobs.shift().reject(new Error(msg));
+}
+function stopEngine() {
+  if (!pool.length) return;
+  terminatePool(); state.status = 'off';
+  for (const [id, j] of inFlight) { j.reject?.(new Error('Face recognition was stopped')); inFlight.delete(id); }
+}
+
+// Give every idle thread its next piece of work: uploaded photos first, then the oldest-waiting camera of its own.
+function pump() {
+  const f = db.settings.faces, opts = { minFacePx: f.minFacePx, detectScore: f.detectScore };
+  pool.forEach((slot, i) => {
+    if (!slot.ready || slot.busy) return;
+    let msg, job;
+    if (jobs.length) { job = jobs.shift(); msg = { type: 'image', jpeg: job.jpeg }; }
+    else {
+      const camId = [...pendingFrames.keys()].find(id => slotOf(id) === i); if (!camId) return;
+      const jpeg = pendingFrames.get(camId); pendingFrames.delete(camId);
+      job = { camId, jpeg, t: Date.now() }; msg = { type: 'frame', camId, jpeg };
+    }
+    const id = ++seq, ab = job.jpeg.buffer.slice(job.jpeg.byteOffset, job.jpeg.byteOffset + job.jpeg.length);
+    inFlight.set(id, job); slot.busy = true; lastWork = Date.now();
+    slot.w.postMessage({ ...msg, id, jpeg: ab, opts }, [ab]);
+  });
+}
+function slotOf(camId) {
+  if (!assigned.has(camId)) assigned.set(camId, nextSlot++ % Math.max(1, pool.length));
+  return assigned.get(camId);
+}
+
+function onMessage(slot, m) {
+  if (m.type !== 'result') return;
+  const job = inFlight.get(m.id); inFlight.delete(m.id); slot.busy = false;
+  try {
+    if (job?.resolve) { m.error ? job.reject(new Error(m.error)) : job.resolve(m); }
+    else if (job && m.error) { state.error = m.error; }
+    else if (job) {
+      if (m.skipped) state.skipped++; else state.frames++;
+      const ci = camInfo.get(job.camId) || { faces: 0 };
+      camInfo.set(job.camId, { ...ci, w: m.width, h: m.height, faces: ci.faces + m.faces.length, at: Date.now() });
+      if (m.faces.length) recognize(job, m);
+    }
+  } catch (e) { console.warn('[faces]', e.message); }
+  pump();
+}
+
+// ---------- recognition ----------
+const quality = f => f.score * Math.min(f.box[2], f.box[3]);
+const personDir = id => path.join(FACES_DIR, id);
+const rel = file => path.relative(FRAMES_DIR, file).split(path.sep).join('/');
+// unique: an existing crop is never overwritten (/frames is cached as immutable); a taken name gets -1, -2...
+const writeCrop = (p, name, jpeg) => rel(writeFileAtomic(path.join(personDir(p.id), name), jpeg, { unique: true }));
+const removeFile = r => { if (r) fs.rmSync(path.join(FRAMES_DIR, r), { force: true }); };
+// Cover image: the best face so far (a new file name each time: /frames is cached as immutable).
+function setCover(p, thumb, q, t) {
+  if (p.coverQ != null && q <= p.coverQ) return;
+  const old = p.cover; p.cover = writeCrop(p, `cover-${t}.jpg`, thumb); p.coverQ = q;
+  if (old && old !== p.cover && !p.sightings.some(s => s.thumb === old)) removeFile(old);
+}
+function addTemplate(p, emb, t, pinned = false) {
+  p.templates.push({ t, e: toB64(emb), pinned });
+  while (p.templates.length > MAX_TEMPLATES) {
+    const i = p.templates.findIndex(x => !x.pinned); if (i < 0) break;
+    p.templates.splice(i, 1);
+  }
+}
+function newPerson(t, fields = {}) {
+  const p = { id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), num: ++faceDb.seq, name: '', list: '', note: '', watch: false, severity: 'critical',
+    createdAt: t, firstSeen: 0, lastSeen: 0, count: 0, cover: '', coverQ: null, lastAlert: 0, templates: [], sightings: [], ...fields };
+  faceDb.people.push(p);
+  return p;
+}
+export const displayName = p => p.name || `Person #${p.num}`;
+
+function recognize(job, r) {
+  const cam = db.cameras.find(c => c.id === job.camId); if (!cam) return;
+  const f = db.settings.faces, t = job.t, used = new Set(), changed = [];
+  state.detections += r.faces.length; state.lastFaceAt = t;
+  for (const face of [...r.faces].sort((a, b) => b.score - a.score)) {
+    const emb = face.emb instanceof Float32Array ? face.emb : new Float32Array(face.emb);
+    const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN);
+    let { person: p, sim } = bestMatch(emb, used, f.matchThreshold);
+    if (!p || sim < f.matchThreshold) {
+      if (!good) continue; // a blurry or partial face may match someone known but never starts a new person
+      p = newPerson(t); sim = 1;
+    }
+    used.add(p.id);
+    const q = quality(face), thumb = Buffer.from(face.thumb);
+    const last = p.sightings.find(s => s.camId === cam.id);
+    if (last && t - last.last < f.sightingGapSec * 1000) {
+      last.last = t; last.n = (last.n || 1) + 1;
+      if (q > last.q) { removeFile(last.thumb); last.thumb = writeCrop(p, `${last.t}-${t}.jpg`, thumb); last.q = q; last.sim = Math.round(sim * 100) / 100; }
+    } else {
+      p.sightings.unshift({ t, last: t, n: 1, camId: cam.id, siteId: cam.siteId, thumb: writeCrop(p, `${t}.jpg`, thumb), q, sim: Math.round(sim * 100) / 100 });
+      p.count++; changed.push(p);
+      for (const s of p.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
+    }
+    if (!p.firstSeen) p.firstSeen = t;
+    p.lastSeen = t;
+    setCover(p, thumb, q, t);
+    if (good && (p.templates.length === 0 || sim < NEW_TEMPLATE_BELOW)) addTemplate(p, emb, t);
+    if (p.watch && t - (p.lastAlert || 0) >= f.alertCooldownSec * 1000) alertFor(p, cam, job, r, face, sim);
+  }
+  saveFaces();
+  for (const p of new Set(changed)) broadcast('face', personView(p));
+}
+
+function alertFor(p, cam, job, r, face, sim) {
+  p.lastAlert = job.t;
+  const [x, y, w, h] = face.box, name = displayName(p);
+  const objects = [{ label: 'face', attributes: name, box: [x / r.width, y / r.height, w / r.width, h / r.height] }];
+  const a = makeAlert({ cam, t: job.t, frame: saveFrame(cam.id, job.t, job.jpeg), severity: p.severity || 'critical', kind: 'face', faceId: p.id, ruleId: null,
+    title: `Watchlist face: ${name}`, summary: [p.list, p.note, `${Math.round(sim * 100)}% match`].filter(Boolean).join(' · '), confidence: sim, objects });
+  notifyAlert(a, cam, db.sites.find(s => s.id === cam.siteId), job.jpeg);
+}
+
+// ---------- camera feeds ----------
+export function reconcile() {
+  const f = db.settings.faces;
+  const want = new Set(f.enabled ? db.cameras.filter(c => c.enabled !== false && (!f.cameraIds?.length || f.cameraIds.includes(c.id))).map(c => c.id) : []);
+  for (const [id, un] of follows) if (!want.has(id)) { un(); follows.delete(id); pendingFrames.delete(id); camInfo.delete(id); }
+  for (const id of want) if (!follows.has(id)) follows.set(id, follow(id, 'face', 0, jpeg => { pendingFrames.set(id, jpeg); pump(); }));
+  // After an error (failed download, crashed worker) it tries again every minute.
+  if (want.size && !pool.length && (state.status !== 'error' || Date.now() - state.errorAt > 60000)) startEngine();
+  // Off and idle for a minute: free the models' memory (an uploaded photo starts the engine again).
+  if (!want.size && pool.length && !pool.some(s => s.busy) && !jobs.length && Date.now() - lastWork > 60000) stopEngine();
+}
+
+// Retention: sightings of people who are neither named nor on the watchlist go after retentionDays, and such a
+// person goes with their last sighting.
+export function cleanup() {
+  const cutoff = Date.now() - (db.settings.faces.retentionDays || 30) * 864e5;
+  for (const p of [...faceDb.people]) {
+    if (p.watch || p.name) continue;
+    const old = p.sightings.filter(s => s.last < cutoff);
+    if (!old.length) continue;
+    for (const s of old) removeFile(s.thumb);
+    p.sightings = p.sightings.filter(s => s.last >= cutoff);
+    if (!p.sightings.length) removePerson(p);
+  }
+  saveFaces();
+}
+
+export function startFaces() {
+  reconcile();
+  setInterval(reconcile, 5000);
+  setInterval(cleanup, 3600e3);
+  setTimeout(cleanup, 90e3);
+}
+
+export function facesStatus() {
+  const f = db.settings.faces;
+  return { enabled: f.enabled, status: f.enabled ? state.status : 'off', workers: pool.length, error: state.error, frames: state.frames, skipped: state.skipped, detections: state.detections,
+    lastFaceAt: state.lastFaceAt, cameras: [...follows.keys()].map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_WIDTH })),
+    queue: pendingFrames.size + jobs.length,
+    people: faceDb.people.length, watched: faceDb.people.filter(p => p.watch).length };
+}
+// After a settings change: retry at once after an error, and rebuild the pool when its size setting changed.
+export function restartFaces() {
+  if (state.status === 'error') { state.status = 'off'; state.error = ''; }
+  if (pool.length && pool.length !== poolSize()) stopEngine();
+  reconcile();
+}
+
+// ---------- people (API) ----------
+export function personView(p, full = false) {
+  const v = { id: p.id, num: p.num, name: p.name, label: displayName(p), list: p.list, note: p.note, watch: p.watch, severity: p.severity,
+    createdAt: p.createdAt, firstSeen: p.firstSeen, lastSeen: p.lastSeen, count: p.count, cover: p.cover, photos: p.templates.length,
+    lastCamId: p.sightings[0]?.camId || '', source: p.source || 'camera' };
+  if (full) v.sightings = p.sightings.map(s => ({ t: s.t, last: s.last, n: s.n, camId: s.camId, siteId: s.siteId, thumb: s.thumb, sim: s.sim }));
+  return v;
+}
+export const findPerson = id => faceDb.people.find(p => p.id === id);
+
+export function updatePerson(p, b) {
+  if (typeof b.name === 'string') p.name = b.name.trim().slice(0, 80);
+  if (typeof b.list === 'string') p.list = b.list.trim().slice(0, 40);
+  if (typeof b.note === 'string') p.note = b.note.trim().slice(0, 300);
+  if (typeof b.watch === 'boolean') p.watch = b.watch;
+  if (['info', 'warning', 'critical'].includes(b.severity)) p.severity = b.severity;
+  saveFaces();
+  return p;
+}
+
+export function removePerson(p) {
+  faceDb.people = faceDb.people.filter(x => x !== p); vecCache.delete(p.id);
+  fs.rmSync(personDir(p.id), { recursive: true, force: true });
+  saveFaces();
+}
+
+export function removeSighting(p, t) {
+  const s = p.sightings.find(x => x.t === t); if (!s) return false;
+  removeFile(s.thumb); p.sightings = p.sightings.filter(x => x !== s); p.count = Math.max(0, p.count - 1);
+  // The signature learned from that sighting goes too: it may have been someone else.
+  p.templates = p.templates.filter(x => x.pinned || x.t < s.t || x.t > s.last);
+  saveFaces();
+  return true;
+}
+
+// Two entries that are the same person: move everything of `src` into `dst`.
+export function mergePeople(src, dst) {
+  fs.mkdirSync(personDir(dst.id), { recursive: true });
+  const move = r => {
+    if (!r) return r;
+    const from = path.join(FRAMES_DIR, r), to = path.join(personDir(dst.id), path.basename(r));
+    try { fs.renameSync(from, to); return rel(to); } catch { return r; }
+  };
+  for (const s of src.sightings) s.thumb = move(s.thumb);
+  dst.sightings = [...dst.sightings, ...src.sightings].sort((a, b) => b.t - a.t).slice(0, MAX_SIGHTINGS);
+  const pinned = [...dst.templates, ...src.templates].filter(x => x.pinned), rest = [...dst.templates, ...src.templates].filter(x => !x.pinned).sort((a, b) => a.t - b.t);
+  dst.templates = [...pinned, ...rest].slice(-Math.max(MAX_TEMPLATES, pinned.length));
+  if ((src.coverQ ?? -1) > (dst.coverQ ?? -1)) { removeFile(dst.cover); dst.cover = move(src.cover); dst.coverQ = src.coverQ; } else removeFile(src.cover);
+  dst.count += src.count;
+  dst.firstSeen = Math.min(...[dst.firstSeen, src.firstSeen].filter(Boolean), Infinity) || 0;
+  dst.lastSeen = Math.max(dst.lastSeen, src.lastSeen);
+  for (const k of ['name', 'list', 'note']) if (!dst[k]) dst[k] = src[k];
+  dst.watch = dst.watch || src.watch;
+  let moved = 0; for (const a of db.alerts) if (a.faceId === src.id) { a.faceId = dst.id; moved++; }
+  if (moved) saveDb();
+  removePerson(src);
+  vecCache.delete(dst.id);
+  saveFaces();
+  return dst;
+}
+
+// An uploaded photo (JPEG): its largest face becomes a new watchlist person, or another photo of `person`.
+export async function enroll(jpeg, fields, person) {
+  startEngine();
+  const r = await new Promise((resolve, reject) => { jobs.push({ jpeg, resolve, reject }); if (starting) starting.then(pump); else pump(); });
+  const face = r.faces.sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])[0];
+  if (!face) throw new Error('No face found in this photo. Use a clear, front-facing photo where the face is at least 60 pixels wide.');
+  const t = Date.now(), emb = new Float32Array(face.emb), thumb = Buffer.from(face.thumb);
+  const p = person || newPerson(t, { watch: true, source: 'photo' });
+  if (!person) updatePerson(p, fields);
+  addTemplate(p, emb, t, true);
+  setCover(p, thumb, Math.max(quality(face), (p.coverQ ?? 0) + 1e-6), t); // an uploaded photo is the reference picture
+  vecCache.delete(p.id);
+  saveFaces();
+  audit(person ? `Photo added to face: ${displayName(p)}` : `Face added to watchlist from a photo: ${displayName(p)}`);
+  return p;
+}

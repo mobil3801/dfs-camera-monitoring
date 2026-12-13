@@ -3,11 +3,11 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, saveDb, uid, audit, flushAll, DEFAULTS } from './db.js';
+import { db, observations, faceDb, saveDb, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
-import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, cameraStatus, pipelineStats } from './stream.js';
+import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { relayName, relayStatus } from './relay.js';
 import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
 import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress } from './tunnel.js';
@@ -15,12 +15,13 @@ import { INSTANCE_ID } from './instance.js';
 import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpdate, requestRun, taskExists, UPDATE_TASK } from './updater.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
-import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, rulesFor } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { viewerOf, viewerStatus, viewerSource, connect as connectViewer } from './viewer.js';
 import { darkShare } from './motion.js';
+import { facesStatus, restartFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
@@ -373,6 +374,7 @@ api.delete('/cameras/:id', (req, res) => {
   const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
   restartCamera(cam.id); db.cameras = db.cameras.filter(c => c.id !== cam.id);
   db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(id => id !== cam.id); });
+  db.settings.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(id => id !== cam.id); });
   audit(`Camera deleted: ${cam.name}`); reconcile(); saveDb(); res.json({ ok: true });
 });
 api.post('/cameras/test', async (req, res) => {
@@ -424,7 +426,7 @@ api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !=
 api.get('/alerts', (req, res) => {
   const { siteId, status, severity, ruleId, camId, limit = 200, since } = req.query;
   const list = db.alerts.filter(a => (!siteId || a.siteId === siteId) && (!status || status === 'all' || a.status === status)
-    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (ruleId === 'plate' && a.kind === 'plate'))
+    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
     && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
   res.json({ total: list.length, items: list.slice(0, Number(limit)) });
 });
@@ -536,6 +538,44 @@ api.post('/ask', async (req, res) => {
   } catch (e) { bad(res, e.message, 502); }
 });
 
+// ---------- faces (faces.js) ----------
+api.get('/faces', (req, res) => {
+  const { filter = 'all', q = '' } = req.query, s = String(q).trim().toLowerCase();
+  const list = faceDb.people.filter(p => (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
+    && (!s || [displayName(p), p.list, p.note].some(x => String(x || '').toLowerCase().includes(s))))
+    .sort((a, b) => (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt));
+  res.json({ status: facesStatus(), total: list.length, items: list.slice(0, Number(req.query.limit) || 300).map(p => personView(p)) });
+});
+api.get('/faces/:id', (req, res) => { const p = findPerson(req.params.id); p ? res.json(personView(p, true)) : bad(res, 'Not found', 404); });
+api.put('/faces/:id', (req, res) => {
+  const p = findPerson(req.params.id); if (!p) return bad(res, 'Not found', 404);
+  const was = p.watch; updatePerson(p, req.body);
+  if (was !== p.watch) audit(`${displayName(p)} ${p.watch ? 'added to' : 'removed from'} the face watchlist`);
+  res.json(personView(p, true));
+});
+api.delete('/faces/:id', (req, res) => {
+  const p = findPerson(req.params.id); if (!p) return bad(res, 'Not found', 404);
+  removePerson(p); audit(`Face deleted: ${displayName(p)}`); res.json({ ok: true });
+});
+api.delete('/faces/:id/sightings/:t', (req, res) => {
+  const p = findPerson(req.params.id); if (!p) return bad(res, 'Not found', 404);
+  removeSighting(p, Number(req.params.t)) ? res.json(personView(p, true)) : bad(res, 'Not found', 404);
+});
+api.post('/faces/:id/merge', (req, res) => {
+  const src = findPerson(req.params.id), dst = findPerson(req.body.into);
+  if (!src || !dst || src === dst) return bad(res, 'Pick another person to merge with');
+  const label = displayName(src); mergePeople(src, dst); audit(`Face ${label} merged into ${displayName(dst)}`); res.json(personView(dst, true));
+});
+// Body: { image: JPEG as base64 or data URL, name, list, note, severity } adds a watchlist person, or
+// { image, personId } adds another reference photo to someone.
+api.post('/faces/enroll', async (req, res) => {
+  const b = req.body || {}, person = b.personId ? findPerson(b.personId) : null;
+  if (b.personId && !person) return bad(res, 'Not found', 404);
+  const jpeg = Buffer.from(String(b.image || '').replace(/^data:image\/\w+;base64,/, ''), 'base64');
+  if (jpeg.length < 100 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return bad(res, 'Upload a photo (JPEG, PNG or WebP).');
+  try { res.json(personView(await enroll(jpeg, b, person), true)); } catch (e) { bad(res, e.message, 422); }
+});
+
 // ---------- cases & plates ----------
 api.get('/cases', (req, res) => res.json(db.cases));
 api.post('/cases', (req, res) => {
@@ -586,6 +626,14 @@ api.get('/analytics', (req, res) => {
 });
 
 // ---------- settings ----------
+// Copy the known keys of a settings section, typed like its defaults (a number that is 0 or not a number keeps the default).
+function mergeSection(target, defaults, input) {
+  for (const [k, v] of Object.entries(input)) {
+    if (!(k in defaults)) continue;
+    const d = defaults[k];
+    target[k] = typeof d === 'number' ? Number(v) || d : typeof d === 'boolean' ? !!v : Array.isArray(d) ? (Array.isArray(v) ? v.map(String) : d) : String(v);
+  }
+}
 api.get('/settings', (req, res) => res.json(pubSettings()));
 api.put('/settings', (req, res) => {
   const b = req.body, s = db.settings;
@@ -596,15 +644,38 @@ api.put('/settings', (req, res) => {
     s.openrouter.maxTokens = Number(s.openrouter.maxTokens) || DEFAULTS.openrouter.maxTokens;
     s.openrouter.temperature = Number(s.openrouter.temperature) || 0;
   }
-  if (b.analysis) {
-    for (const [k, v] of Object.entries(b.analysis)) if (k in DEFAULTS.analysis) s.analysis[k] = typeof DEFAULTS.analysis[k] === 'number' ? Number(v) || DEFAULTS.analysis[k] : !!v;
+  if (b.analysis) mergeSection(s.analysis, DEFAULTS.analysis, b.analysis);
+  // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
+  if (b.agents) {
+    if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;
+    if (b.agents.maxAgents !== undefined) s.agents.maxAgents = Math.min(AGENT_SLOTS, Math.max(1, Math.round(Number(b.agents.maxAgents)) || AGENT_SLOTS));
+    replan();
+  }
+  if (Array.isArray(b.agents?.slots)) for (const a of b.agents.slots) {
+    const slot = s.agents.slots.find(x => x.id === a?.id); if (!slot) continue;
+    slot.name = String(a.name || '').trim().slice(0, 40) || slot.name;
+    slot.enabled = !!a.enabled;
+    slot.model = String(a.model || '').trim();
+    slot.cameraIds = (Array.isArray(a.cameraIds) ? a.cameraIds : []).map(String).filter(id => find(db.cameras, id));
+    slot.calls = Math.min(10, Math.max(1, Math.round(Number(a.calls)) || 1));
+  }
+  if (b.faces) {
+    const before = JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]);
+    mergeSection(s.faces, DEFAULTS.faces, b.faces);
+    if (!['main', 'sub'].includes(s.faces.stream)) s.faces.stream = 'main';
+    s.faces.cameraIds = s.faces.cameraIds.filter(id => find(db.cameras, id));
+    s.faces.matchThreshold = Math.min(0.9, Math.max(0.25, s.faces.matchThreshold));
+    if ('enabled' in b.faces) audit(`Face recognition ${s.faces.enabled ? 'on' : 'off'}`);
+    s.faces.workers = Math.min(8, Math.max(0, Math.round(s.faces.workers) || 0));
+    if (JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]) !== before) restartProfile('face');
+    restartFaces();
   }
   if (b.clips) {
-    const c = s.clips, i = b.clips, d = DEFAULTS.clips;
-    if ('enabled' in i) { c.enabled = !!i.enabled; audit(`Alert video clips ${c.enabled ? 'on' : 'off'}`); }
-    if ('seconds' in i) c.seconds = Math.min(60, Math.max(5, Number(i.seconds) || d.seconds));
-    if ('retentionDays' in i) c.retentionDays = Math.min(365, Math.max(1, Number(i.retentionDays) || d.retentionDays));
-    if ('stream' in i) c.stream = i.stream === 'main' ? 'main' : 'sub';
+    mergeSection(s.clips, DEFAULTS.clips, b.clips);
+    s.clips.seconds = Math.min(60, Math.max(5, s.clips.seconds));
+    s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
+    if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = 'sub';
+    if ('enabled' in b.clips) audit(`Alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
   }
   if (b.notifications) {
     const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);

@@ -4,7 +4,9 @@
     {
       "name": "app",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["server/index.js"],
+      "runtimeArgs": [
+        "server/index.js"
+      ],
       "port": 8080,
       "autoPort": false
     }

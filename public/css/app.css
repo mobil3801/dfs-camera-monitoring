@@ -195,6 +195,22 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .rule{display:flex;flex-direction:column;gap:10px}
 .rule .ill{height:74px;border-radius:9px;background:linear-gradient(135deg,var(--accent-soft),var(--surface2));display:grid;place-items:center;color:var(--accent)}
 .rule .ill svg{width:34px;height:34px;stroke-width:1.4}
+.facegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.fcard{background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow:hidden;cursor:pointer;text-align:left;padding:0;font:inherit;color:inherit;display:flex;flex-direction:column}
+.fcard:hover{border-color:var(--accent)}
+.fcard.watch{border-color:var(--crit);box-shadow:0 0 0 1px var(--crit)}
+.fcard>div{padding:8px 10px;display:flex;flex-direction:column;gap:3px;align-items:flex-start;min-width:0}
+.fcard b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fcover{width:100%;aspect-ratio:1;object-fit:cover;display:grid;place-items:center;background:var(--surface2);color:var(--muted);border-radius:0}
+.fcover .ic{width:40px;height:40px}
+.facemodal{display:grid;grid-template-columns:200px minmax(0,1fr);gap:16px;align-items:start}
+.facemodal .fcover{border-radius:10px}
+.sights{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}
+.sight{position:relative;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.sight img{width:100%;aspect-ratio:1;object-fit:cover;display:block;border-radius:0}
+.sight small{display:block;padding:5px 7px;line-height:1.35}
+.sight .iconbtn{position:absolute;top:4px;right:4px;background:var(--surface)}
+@media (max-width:700px){.facemodal{grid-template-columns:1fr}}
 .results{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
 .res{background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow:hidden;cursor:pointer;text-align:left;padding:0;font:inherit;color:inherit}
 .res:hover{border-color:var(--accent)}
@@ -249,4 +265,9 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .pop .it.on{color:var(--accent);font-weight:600}
 .login{min-height:100%;display:grid;place-items:center;padding:16px}
 .login .card{width:min(380px,100%);padding:26px}
+/* AI agents table (Settings → AI models) */
+.agtable td{vertical-align:top}
+.agmodel{min-width:240px;max-width:320px}
+.agcams summary{cursor:pointer;white-space:nowrap;padding:6px 0}
+.agcamlist{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;min-width:200px;padding:4px 0}
 @media (max-width:1100px){.dgrid,.split{grid-template-columns:1fr}}

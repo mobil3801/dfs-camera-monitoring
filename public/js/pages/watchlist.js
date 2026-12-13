@@ -8,7 +8,7 @@ export default {
     setTop({ title: 'Watchlist' });
     const [plates, al, obs] = await Promise.all([api('/plates'), api(`/alerts?siteId=${S.site}&ruleId=plate&status=all&limit=10`), api(`/observations?siteId=${S.site}&limit=120`)]);
     const sightings = obs.filter(o => o.people || o.vehicles).slice(0, 24);
-    view.innerHTML = `<div class="note info" style="margin-bottom:14px"><b>How it works:</b> the vision model reads license plates in frames from AI-enabled cameras. When a plate matches this list you get a <b>critical</b> alert. Plate reading needs a camera that sees plates clearly (close, well lit). Face recognition is not included: biometric identification is regulated in many places (for example NYC Admin. Code 22-1201, Illinois BIPA), so check the law before adding it.</div>
+    view.innerHTML = `<div class="note info" style="margin-bottom:14px"><b>How it works:</b> the vision model reads license plates in frames from AI-enabled cameras. When a plate matches this list you get a <b>critical</b> alert. Plate reading needs a camera that sees plates clearly (close, well lit). To watch for people, use <a href="#faces">Faces</a> (face recognition).</div>
     <div class="dgrid">
       <div class="stack">
         <section class="card"><div class="hd"><h3>${ic('vehicles', 'sm')} Watchlist plates</h3></div>
