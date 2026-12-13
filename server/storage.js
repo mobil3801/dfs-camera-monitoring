@@ -179,7 +179,7 @@ export async function checkTarget(input) {
   const no = problem => ({ ok: false, problem });
   if (!raw || !path.isAbsolute(raw)) return no(`Enter a full folder path, for example ${WIN ? 'D:\\DFS Camera Data' : '/srv/dfs-camera-data'}.`);
   const dir = path.resolve(raw);
-  if (samePath(dir, STORAGE_DIR)) return no('This is already the storage folder.');
+  if (samePath(dir, STORAGE_DIR)) return no('This is already the storage folder. Type another folder or use Browse.');
   if (isInside(dir, STORAGE_DIR)) return no('Choose a folder outside the current storage folder.');
   const up = path.relative(norm(dir), norm(STORAGE_DIR)).split(path.sep)[0];
   if (isInside(STORAGE_DIR, dir) && Object.values(STORAGE_LAYOUT).some(([f]) => f.toLowerCase() === up.toLowerCase()))

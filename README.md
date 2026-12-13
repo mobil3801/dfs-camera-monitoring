@@ -338,7 +338,8 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   in memory and retries every 10 s.
 - **Reading**: a damaged JSON file is renamed to `<file>.corrupt-<time>` (never overwritten) and its `.bak` is
   loaded instead; a file that exists but cannot be read stops the start, so it is never saved over.
-- **Changing the folder** (Browse lists the folders of that PC): the folder must be writable, outside the app
+- **Changing the folder** (Browse lists the folders of that PC): the card shows the current folder, and the
+  *New folder* box starts with it as an editable value. The new folder must be writable, outside the app
   folder (updates replace it) and outside the current storage folder, with enough free space. The files are copied
   in the background (each to a `.part` file, size checked, then renamed; never over an existing file) while the
   cameras keep running. The switch then copies the files saved meanwhile, writes the database to the new folder,
