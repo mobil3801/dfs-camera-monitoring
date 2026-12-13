@@ -127,7 +127,8 @@ s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({
   id: 'a' + (i + 1), name: 'Agent ' + (i + 1), enabled: false, model: '', cameraIds: [], calls: 1,
   ...(i === 0 && !oldSlots.length ? { enabled: true, calls: oldCalls || 2 } : {}), ...(oldSlots[i] || {})
 }));
-if (!main.data.sites.length) main.data.sites.push({ id: uid('s_'), name: 'Main site', address: '' });
+// A new install starts with one site. After that the owner may delete every site, so it is never re-created.
+if (!main.data.sitesSeeded) { if (!main.data.sites.length) main.data.sites.push({ id: uid('s_'), name: 'Main site', address: '' }); main.data.sitesSeeded = true; }
 if (!main.data.rules.length) main.data.rules = DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), cameraIds: [] }));
 main.save(0);
 

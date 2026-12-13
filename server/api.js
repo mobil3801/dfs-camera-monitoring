@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, faceDb, saveDb, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
+import { db, observations, faceDb, saveDb, saveObs, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
@@ -99,9 +99,17 @@ api.put('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s) return bad(res, 'Not found', 404);
   Object.assign(s, pick(req.body, ['name', 'address'])); saveDb(); res.json(s);
 });
+// Moves everything of one site (recorders, cameras, alerts, cases, AI observations) into another site.
+api.post('/sites/:id/move', (req, res) => {
+  const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
+  if (!from || !to) return bad(res, 'Not found', 404);
+  if (from.id === to.id) return bad(res, 'Pick a different site');
+  let n = 0;
+  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); res.json({ ok: true, moved: n });
+});
 api.delete('/sites/:id', (req, res) => {
-  if (db.sites.length <= 1) return bad(res, 'Keep at least one site');
-  if (db.cameras.some(c => c.siteId === req.params.id) || db.recorders.some(r => r.siteId === req.params.id)) return bad(res, 'Move or delete this site\'s cameras and recorders first');
+  if (db.cameras.some(c => c.siteId === req.params.id) || db.recorders.some(r => r.siteId === req.params.id)) return bad(res, 'Move this site into another site, or delete its cameras and recorders first');
   db.sites = db.sites.filter(s => s.id !== req.params.id); audit('Site deleted'); saveDb(); res.json({ ok: true });
 });
 
@@ -134,7 +142,8 @@ api.post('/recorders', (req, res) => {
   const r = normRecorder(req.body);
   if (!r.name || !r.host || !BRANDS[r.brand]) return bad(res, 'Name, brand and host are required');
   if (cloudIdProblem(r.host, r.brand)) return bad(res, cloudIdProblem(r.host, r.brand));
-  r.id = uid('d_'); r.siteId = r.siteId || db.sites[0].id; r.createdAt = Date.now();
+  r.siteId = r.siteId || db.sites[0]?.id; if (!find(db.sites, r.siteId)) return bad(res, 'Add a site first (Settings > Sites)');
+  r.id = uid('d_'); r.createdAt = Date.now();
   db.recorders.push(r); audit(`Recorder added: ${r.name} (${BRANDS[r.brand].label}, ${r.host})`); res.json(pubRecorder(r));
 });
 api.put('/recorders/:id', (req, res) => {
@@ -353,7 +362,8 @@ const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam
 const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.map(pubCamera)));
 api.post('/cameras', (req, res) => {
-  const cam = applyCamera(newCamera({ siteId: db.sites[0].id }), req.body);
+  const cam = applyCamera(newCamera({ siteId: db.sites[0]?.id }), req.body);
+  if (!find(db.sites, cam.siteId)) return bad(res, 'Add a site first (Settings > Sites)');
   if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
   try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
   if (aiSourceProblem(cam)) return bad(res, aiSourceProblem(cam));
