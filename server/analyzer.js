@@ -16,6 +16,7 @@ import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { noteLook, onMovement } from './track.js';
+import { zoneGroups, drawZones, zoneText } from './zones.js';
 
 const workers = new Map();   // camId -> worker state
 const agents = new Map();    // agent id -> { busy, runs, errors, avgMs, restUntil, lastError }
@@ -33,27 +34,30 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // What the operator's rule text asks for, read once when the rule is saved (api.js): the situation to detect, what to
 // mark on the video, which channels to notify, and whether to alert at all. Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
+const READ_V = 2; // raise when the prompt below changes what a reading means: enabled rules are then read again
 export async function readRuleText(text) {
   const { text: out } = await chat({
     json: true, model: db.settings.openrouter.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, db.settings.openrouter.maxTokens || 0),
     messages: [{ role: 'user', content: `An operator wrote this alert rule for the vision AI of a CCTV system. It may say what to detect, what to mark on the video, how to be notified, and whether to alert. Split it into parts, keeping the operator's meaning exactly: add nothing, drop nothing.
 Rule: "${text}"
 Reply with JSON only:
-{"detect": "the situation to detect as clear sentences, with every condition, place, time, count, person, object and exception the operator gave; no wording about marks or notifications",
+{"detect": "only the situation that should raise an alert, as clear sentences, with every condition, place, time, count, person, object and exception the operator gave. Leave out wording about marks and notifications, and things the operator wants done all the time (mark, count, read or store something, such as cars or plates): those are never the situation. Facts about the scene (\"there are two registers\") stay as context. Normal behaviour the operator describes as expected (\"the employee puts the cash in the drawer\") is written as what does NOT count. When the operator alerts only in some cases (\"without X don't send the alert\", \"alert only when X\"), the situation is X alone",
  "mark": "auto" when the rule says nothing about marking, "none" when it says not to mark or draw anything, else what to mark on the video in the operator's words (e.g. "only the hand and the cash"),
  "notify": null when the rule says nothing about notifications, else {"browser": true|false, "telegram": true|false, "webhook": true|false}, true only for the channels the operator asks for (phone, Telegram, message -> telegram; pop-up, desktop, browser, screen -> browser; webhook, API, server, integration -> webhook; all or everyone -> all true; do not notify, silent, quietly -> all false),
- "alert": false only when the operator says not to create alerts (for example only mark it on the video), else true,
+ "alert": false only when the operator wants no alerts at all from this rule (for example only mark it on the video); a rule that alerts in some cases only is true,
  "understood": "one short sentence to the operator restating what the AI will do"}` }]
   });
   const j = parseJson(out), m = String(j.mark ?? 'auto').trim();
   const n = j.notify && typeof j.notify === 'object' ? { browser: truthy(j.notify.browser), telegram: truthy(j.notify.telegram), webhook: truthy(j.notify.webhook) } : null;
   return {
-    text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
+    v: READ_V, text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
     notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), understood: String(j.understood || '').trim().slice(0, 300)
   };
 }
 // The reading of a rule's current text, or null (none yet, still pending, failed, or the text changed since).
 export const ruleActions = rule => rule.actions && !rule.actions.error && !rule.actions.pending && rule.actions.text === rule.prompt ? rule.actions : null;
+// A good reading made by an older readRuleText prompt (READ_V): api.js reads the rule again, once.
+export const staleReading = rule => !!ruleActions(rule) && rule.actions.v !== READ_V;
 
 // Whether a rule's tracked objects (rules-catalog.js `track`, e.g. cash) are marked and followed: not when its text
 // says to mark nothing, or names other things to mark.
@@ -76,6 +80,18 @@ function ruleText(rule) {
   return `"${rule.name}": ${ruleActions(rule)?.detect || rule.prompt}` + (g
     ? `\n    Help (never overrides the rule's own words above): counts: ${g.yes}. Does NOT count: ${g.no}.${g.history ? '\n    Use the recent frames of this camera (above), if given: this often shows only over time.' : ''}`
     : '\n    Follow the rule\'s words exactly: every condition in it must hold; similar-looking but different situations do not count.');
+}
+
+// What earlier alerts of this rule on this camera tell the model ('' when there are none): alerts the operator
+// marked not suspicious (last 24 h, the newest 2) say what does not count here, and a recent alert (30 minutes) is
+// not raised again for the same unchanged situation. Shared by the frame prompt and the second look.
+const snip = s => String(s || '').replace(/\s+/g, ' ').slice(0, 220);
+const minsAgo = (a, now) => Math.max(1, Math.round((now - a.time) / 60e3));
+function alertMemory(rule, camId, now = Date.now()) {
+  const mine = db.alerts.filter(a => a.ruleId === rule.id && a.camId === camId && now - a.time < 864e5); // newest first
+  const safe = mine.filter(a => a.verdict === 'safe').slice(0, 2), last = mine.find(a => a.verdict !== 'safe' && now - a.time < 1800e3);
+  return (safe.length ? `\n    The operator reviewed ${safe.length > 1 ? 'earlier alerts' : 'an earlier alert'} of this rule on this camera and marked ${safe.length > 1 ? 'them' : 'it'} a false alarm: ${safe.map(a => `"${snip(a.summary)}" (${minsAgo(a, now)} min ago)`).join('; ')}. The same or a similar situation does NOT count.` : '')
+    + (last ? `\n    An alert for this rule was already sent ${minsAgo(last, now)} min ago for: "${snip(last.summary)}". If the frame shows that same situation unchanged, matched=false; match only a new event or one that got clearly worse.` : '');
 }
 
 // The camera's last few observations (newest first, at most 10 minutes old), for rules that unfold over time.
@@ -104,7 +120,8 @@ export function rulesFor(cam) {
   return db.rules.filter(r => r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
 }
 
-function buildPrompt(cam, rules, history, hint = '') {
+// groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
+function buildPrompt(cam, rules, history, hint = '', groups = []) {
   const site = db.sites.find(s => s.id === cam.siteId);
   const names = new Map(rules.map(r => [r.id, r.name]));
   const hist = history.map(o => {
@@ -112,7 +129,7 @@ function buildPrompt(cam, rules, history, hint = '') {
     return `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}${seen.length ? ' [' + seen.join('; ') + ']' : ''}`;
   }).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${new Date().toLocaleString()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. Judge whether that movement is suspicious under the rules below.\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. Judge whether that movement is suspicious under the rules below.\n' : ''}${groups.length ? 'The colored outlines on the picture are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -123,8 +140,8 @@ Return JSON with exactly these keys:
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0}]
 }
 "box" is the object's bounding box as fractions of image width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
-${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence; when in doubt, matched=false with a low confidence. ${CONFIDENCE_SCALE}
-` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${markText(r)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
+${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence; when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the earlier verdicts listed with the recent frames are context, never evidence by themselves. ${CONFIDENCE_SCALE}
+` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)))}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
 // A rule's entry in the reply, found by "R<n>" (asked for), the rule id or its name (models sometimes echo those).
@@ -136,12 +153,13 @@ function findRule(rules, id) {
 // Second look before an alert (settings.analysis.verifyMatches): the same frame and one rule, with the first
 // look's evidence, to a skeptical reviewer. Costs one extra call only when a rule matched, and drops most false alarms.
 async function verifyMatch(cam, jpeg, rule, evidence, model) {
+  const groups = zoneGroups([rule], cam.id); // the rule's zones on this camera, outlined on the reviewer's frame too
   const { text } = await chat({
     messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
-${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at this frame flagged the alert rule below. You are the second reviewer: a false alarm sends a guard and costs trust, a missed event costs more. Look again carefully at this frame and decide on your own whether the rule is really met. Rule ${ruleText(rule)}
+${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at this frame flagged the alert rule below. You are the second reviewer: a false alarm sends a guard and costs trust, a missed event costs more. Look again carefully at this frame and decide on your own whether the rule is really met. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
 Reply with JSON only: {"evidence": "what you see for or against", "matched": true|false, "confidence": 0.0-1.0}. ${CONFIDENCE_SCALE}` }],
-    images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, db.settings.openrouter.maxTokens || 0)
+    images: [drawZones(jpeg, groups)], json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(400, db.settings.openrouter.maxTokens || 0)
   });
   const v = parseJson(text);
   return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || '') };
@@ -157,9 +175,11 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const rules = rulesFor(cam);
   const t = Date.now();
   const started = Date.now();
+  // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
+  const groups = zoneGroups(rules, cam.id);
   const { text, usage, model: used } = await chat({
-    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint) }],
-    images: [jpeg], json: true, model: model || undefined,
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups) }],
+    images: [drawZones(jpeg, groups)], json: true, model: model || undefined,
     // Each rule's evidence needs room: never let the reply be cut off before the last rule.
     maxTokens: Math.max(db.settings.openrouter.maxTokens || 0, 500 + rules.length * 90)
   });

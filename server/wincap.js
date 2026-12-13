@@ -5,21 +5,40 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ROOT } from './config.js';
+import { darkShare } from './motion.js';
 
 const SCRIPT = path.join(ROOT, 'scripts', 'window-capture.ps1');
 const MAX_FPS = 15;
 const IDLE_MS = 5000; // keep a helper this long after its last subscriber left (a settings restart re-subscribes)
+// A window that is all black (a viewer that is logged in but draws nothing) is checked every BLANK_CHECK_MS; after
+// BLANK_AFTER_MS of it the cameras get an error instead of black frames, until a picture is back.
+const BLANK_CHECK_MS = 5000, BLANK_AFTER_MS = 20000;
 const STATES = {
   missing: 'Window not found: open the viewer app and check the exact window title.',
-  minimized: 'The window is minimized: restore it (other windows may cover it).'
+  minimized: 'The window is minimized: restore it (other windows may cover it).',
+  blank: 'The viewer window is open but shows no picture (all black): close the viewer and log in again.'
 };
 const hubs = new Map(); // title -> hub
 
 function hubFor(title) {
   let h = hubs.get(title);
-  if (!h) hubs.set(title, h = { title, subs: new Set(), proc: null, fps: 0, error: '', idleTimer: null, restartTimer: null, retry: 0 });
+  if (!h) hubs.set(title, h = { title, subs: new Set(), proc: null, fps: 0, error: '', idleTimer: null, restartTimer: null, retry: 0, checkedAt: 0, blackSince: 0, blank: false });
   clearTimeout(h.idleTimer);
   return h;
+}
+// How long the window with this title has shown nothing but black (ms), 0 while it has a picture (viewer.js).
+export const blankFor = title => { const h = hubs.get(title); return h?.blank ? Date.now() - h.blackSince : 0; };
+
+// Notes whether this frame is all black; true while the window counts as blank (its frames are then held back).
+function blankCheck(h, jpeg, now) {
+  if (now - h.checkedAt < BLANK_CHECK_MS) return h.blank;
+  h.checkedAt = now;
+  let dark = false;
+  try { dark = darkShare(jpeg) >= 99.5; } catch { /* an undecodable frame says nothing */ }
+  if (!dark) { h.blackSince = 0; if (h.blank) { h.blank = false; h.error = ''; } }
+  else if (!h.blackSince) h.blackSince = now;
+  else if (!h.blank && now - h.blackSince >= BLANK_AFTER_MS) { h.blank = true; setError(h, STATES.blank); }
+  return h.blank;
 }
 
 const wantedFps = h => Math.min(MAX_FPS, Math.ceil(Math.max(1, ...[...h.subs].map(s => s.fps))));
@@ -42,6 +61,7 @@ function start(h) {
       const jpeg = buf.subarray(4, 4 + n); buf = buf.subarray(4 + n);
       h.retry = 0;
       const now = Date.now();
+      if (blankCheck(h, jpeg, now)) continue;
       // Each subscriber at its own rate (a little early is fine: the helper's timing jitters).
       for (const s of h.subs) if (now - s.last >= 800 / s.fps) { s.last = now; s.onFrame(jpeg); }
     }
@@ -49,7 +69,7 @@ function start(h) {
   p.stderr.on('data', d => {
     err = (err + d).slice(-4000);
     for (const line of String(d).split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
-      if (line === 'ok') h.error = '';
+      if (line === 'ok') h.error = h.blank ? STATES.blank : '';
       else if (STATES[line]) setError(h, STATES[line]);
     }
   });

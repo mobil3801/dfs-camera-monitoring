@@ -136,7 +136,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     when minimized (`SW_SHOWNOACTIVATE`, the focus stays where it is), and on the next round grows a window
     smaller than its screen to the screen (`fill`: top left on the screen's corner, as big as Windows allows, no
     focus or z-order change) and restarts that recorder's cameras so they crop the bigger tiles (16 channels on
-    1920 × 1080: about 480 × 265 px a tile instead of 340 × 192 at CMS's own size).
+    1920 × 1080: about 480 × 265 px a tile instead of 340 × 192 at CMS's own size);
+  - a logged-in CMS whose window shows only black for a minute (`wincap.js blankFor`) is closed, started and logged
+    in again when the recorder's password is saved, at most once per 10 minutes (`close` in
+    `scripts/viewer-window.ps1`); without a saved password the recorder's status says to close it and log in.
+  The DVR password should be saved on the recorder: without it the app cannot log CMS in after it was closed.
   *Test connection* starts and logs in the viewer and captures the window; *Scan channels* captures each tile and
   marks tiles that are about 80 % near black (CMS's logo placeholder for a channel without a camera,
   `motion.js darkShare` > 60 %) as "No camera". The recorder card shows the viewer's state and a *Reconnect*
@@ -151,7 +155,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   ffmpeg gets the whole-window JPEGs on stdin and keeps one channel's tile: `camera.crop` = `{x, y, w, h}` in
   percent of the window (a 4×4 grid tile is 25 × 25). Other windows may cover the viewer; it must stay open and not
   minimized (the camera then shows "Window not found" or "The window is minimized"), and the server must run in
-  the logged-in desktop session (not as a service).
+  the logged-in desktop session (not as a service). A window that is all black for 20 s (checked every 5 s,
+  `motion.js darkShare`) counts as showing no picture: its cameras report that as an error and get no frames, so
+  live view, the AI and faces never work on black pictures; frames resume by themselves when a picture is back.
   Quality is the viewer's tile size (cloud recorders keep the viewer as big as the screen, above). Live view, snapshots and the AI all use
   the capture.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
@@ -179,6 +185,21 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`settings.analysis.verifyMatches`, on by default) is set: the same frame and that one rule go to the same model
   as a skeptical reviewer, and only a confirmed match becomes an alert (a failed second-look call keeps the first
   verdict). `/api/status` counts rejected matches (`verifyRejected`).
+  **Fewer false alarms**: the reading of a rule's text keeps only the situation that should alert (things to do
+  all the time, such as marking cars or storing plates, and behaviour the operator calls normal are never the
+  condition; "alert only when X" makes X the condition). Readings carry a version (`READ_V`); enabled rules read
+  by an older version are read again once after the start. Each rule's text in the prompt, and in the second look,
+  also carries what earlier alerts of that rule on that camera taught (`alertMemory`): alerts the operator marked
+  *not suspicious* in the last 24 hours describe what does not count, and an alert sent in the last 30 minutes is
+  not raised again for the same unchanged situation. The model is told that something it cannot see is not proof
+  of absence and that earlier verdicts in the recent frames are context, not evidence.
+  **Zones** (`server/zones.js`): a rule can carry, per camera, one or more areas of the picture to look at
+  (`rule.zones`: `{ camId: [[[x, y], ...], ...] }`, polygons with corners as fractions of the picture, up to 8 per
+  camera), drawn on the camera's current picture in the rule form. For a camera with zones the model gets a copy
+  of the frame with them outlined (each distinct set of zones in its own color; stored frames and clips stay
+  unmarked) and the rule's text says to judge it only by what is inside that outline; the second look gets the
+  same. A camera without zones is judged on its whole picture. The description, counts, objects, tags and plates
+  always cover the whole frame.
   For every vehicle the model is asked for its license plate (`objects[].plate`); a reading of 4-10 letters and
   digits is kept, normalized (`normPlate`), on the observation's object. That is the one record of plates seen:
   the **Vehicles** page (`/api/vehicles`, `/api/vehicles/:plate`) groups the observations' plates, so plates last
@@ -336,7 +357,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting (with Playback links) and add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
-| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, schedule, confidence, cooldown |
+| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
 | Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites, local storage folder (usage per subfolder, move with progress), alert video clips and Recording on this PC (on/off, days kept, space always kept free), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
@@ -564,6 +585,7 @@ server/
   updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
   release-key.pub.pem  Public key that update packages must be signed with
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
+  zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
   storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/

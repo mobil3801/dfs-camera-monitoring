@@ -1,5 +1,5 @@
 // Alert rules: plain-language conditions the vision model checks on every analyzed frame.
-import { esc, ic, S, api, camOf, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
+import { $, esc, ic, S, api, camOf, shownCams, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
 import { setTop } from '../app.js';
 
 const ICON = { shoplift: 'cases', grazing: 'cases', cash: 'zap', intrusion: 'shield', behavior: 'user', weapon: 'shield', fire: 'fire', abandoned: 'cases', crowd: 'watchlist', unattended: 'user', spill: 'zap', keyword: 'search' };
@@ -21,7 +21,7 @@ function card(r) {
   const n = r.cameraIds?.length ? r.cameraIds.filter(id => camOf(id)).length : S.cameras.filter(c => c.ai?.enabled).length;
   return `<div class="card rule"><div class="ill">${ic(ICON[r.key] || 'ai')}</div><div class="row"><b style="flex:1">${esc(r.name)}</b><label class="sw"><input type="checkbox" data-chg="rule-toggle" data-id="${r.id}" ${r.enabled ? 'checked' : ''} aria-label="Enable ${esc(r.name)}"><span></span></label></div>
   <div class="muted small">${esc(r.description || r.prompt)}</div>
-  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
+  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}${Object.keys(r.zones || {}).length ? '<span class="pill">Zones</span>' : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
 }
 
 // What the AI read from the rule's text when it was saved (server: analyzer.js readRuleText).
@@ -36,6 +36,65 @@ function understood(r) {
   return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}</div>`;
 }
 
+// ---------- zones ----------
+// Per camera, the areas of the picture the rule looks at (rule.zones: { camId: [[[x, y], ...], ...] }, corners as
+// fractions of the picture; server: zones.js). No zone on a camera = its whole picture. Z is the open form's copy
+// (cam: the camera being marked, draft: the corners of the zone being drawn), saved with the form.
+let Z = { zones: {}, cam: '', draft: [] };
+// The cameras the rule runs on, given the form's ticks: the ticked ones, or every camera with AI on.
+const zoneCams = ids => shownCams().filter(c => ids.length ? ids.includes(c.id) : c.ai?.enabled);
+const zoneLabel = c => { const n = Z.zones[c.id]?.length || 0; return c.name + (n ? ` · ${n} zone${n === 1 ? '' : 's'}` : ''); };
+const zoneSnap = () => `/api/cameras/${Z.cam}/snapshot?w=960&t=${Date.now()}`;
+function zoneField(ids) {
+  const cams = zoneCams(ids);
+  if (!cams.some(c => c.id === Z.cam)) { Z.cam = cams[0]?.id || ''; Z.draft = []; }
+  return `<fieldset id="zonefs"><legend>Zones (no zone on a camera = the AI watches its whole picture)</legend>${cams.length ? `<div class="stack">
+    <div class="row"><select data-chg="zone-cam" aria-label="Camera to mark zones on" style="flex:1;min-width:0">${cams.map(c => `<option value="${c.id}" ${c.id === Z.cam ? 'selected' : ''}>${esc(zoneLabel(c))}</option>`).join('')}</select>
+      <button type="button" class="btn sm" data-act="zone-close">Close zone</button><button type="button" class="btn sm" data-act="zone-undo">Undo</button><button type="button" class="btn sm" data-act="zone-clear">Clear</button></div>
+    <div class="zoneed"><img src="${zoneSnap()}" alt="Current picture of the camera"><canvas data-act="zone-pt"></canvas></div>
+    <small class="muted">Pick a camera, then click its picture to place the corners of a zone; click the first corner (or Close zone) to finish it. A camera can have several zones. On that camera the AI judges this rule only by what is inside them.</small></div>`
+    : '<span class="muted">Tick a camera above, or turn AI on for a camera, to mark zones.</span>'}</fieldset>`;
+}
+function paintZones() {
+  const cv = $('#zonefs canvas'); if (!cv) return;
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1, x = cv.getContext('2d');
+  cv.width = Math.max(1, r.width * dpr); cv.height = Math.max(1, r.height * dpr); // also clears it
+  const path = pts => { x.beginPath(); pts.forEach(([a, b], i) => x[i ? 'lineTo' : 'moveTo'](a * cv.width, b * cv.height)); };
+  x.lineWidth = 2 * dpr; x.strokeStyle = '#ffe600'; x.fillStyle = '#ffe60033';
+  for (const z of Z.zones[Z.cam] || []) { path(z); x.closePath(); x.fill(); x.stroke(); }
+  if (!Z.draft.length) return;
+  path(Z.draft); x.setLineDash([6 * dpr, 4 * dpr]); x.stroke(); x.setLineDash([]); x.fillStyle = '#ffe600';
+  for (const [a, b] of Z.draft) { x.beginPath(); x.arc(a * cv.width, b * cv.height, 4 * dpr, 0, 7); x.fill(); }
+}
+// After the fieldset is (re)drawn or the zones changed: the picker's zone counts and the picture's marks.
+function zoneShow() {
+  const fs = $('#zonefs'); if (!fs) return;
+  fs.querySelectorAll('option').forEach(o => { o.textContent = zoneLabel(camOf(o.value)); });
+  const img = fs.querySelector('img'); if (img && !img.onload) img.onload = paintZones;
+  paintZones();
+}
+function closeZone() {
+  if (Z.draft.length >= 3) (Z.zones[Z.cam] ||= []).push(Z.draft);
+  Z.draft = []; zoneShow();
+}
+onAct('zone-pt', (t, e) => {
+  const r = t.getBoundingClientRect(), d = Z.draft;
+  const p = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(n => Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000);
+  // A click on the first corner closes the zone.
+  if (d.length >= 3 && Math.hypot((p[0] - d[0][0]) * r.width, (p[1] - d[0][1]) * r.height) < 14) return closeZone();
+  d.push(p); paintZones();
+});
+onAct('zone-close', () => { if (Z.draft.length && Z.draft.length < 3) return toast('A zone needs at least 3 corners.'); closeZone(); });
+onAct('zone-undo', () => { if (Z.draft.length) Z.draft.pop(); else { Z.zones[Z.cam]?.pop(); if (!Z.zones[Z.cam]?.length) delete Z.zones[Z.cam]; } zoneShow(); });
+onAct('zone-clear', () => { Z.draft = []; delete Z.zones[Z.cam]; zoneShow(); });
+onChange('zone-cam', t => { Z.cam = t.value; Z.draft = []; $('#zonefs img').src = zoneSnap(); zoneShow(); });
+// A camera ticked or unticked in the rule form: the zone picker lists the cameras the rule now runs on.
+document.addEventListener('change', e => {
+  const f = e.target.form; if (e.target.name !== 'cam' || f?.dataset.form !== 'rule') return;
+  $('#zonefs').outerHTML = zoneField(new FormData(f).getAll('cam')); zoneShow();
+});
+function openRule(title, r) { Z = { zones: structuredClone(r.zones || {}), cam: '', draft: [] }; modal(title, ruleForm(r)); zoneShow(); }
+
 function ruleForm(r) {
   const hrs = r.schedule?.mode === 'hours'; // From/To apply only to "Only between"; hidden for "Always"
   return `<form data-form="rule" data-id="${r.id || ''}" class="stack">
@@ -48,14 +107,16 @@ function ruleForm(r) {
       <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" min="0" value="${r.cooldownSec ?? 180}"></label></div>
     <div class="formgrid"><label class="f">Schedule<select name="mode" data-chg="rule-mode"><option value="always" ${hrs ? '' : 'selected'}>Always (24 hours)</option><option value="hours" ${hrs ? 'selected' : ''}>Only between</option></select></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>From<input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>To<input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
     ${camChecks('cam', r.cameraIds || [], 'Cameras (none checked = every camera with AI on)', c => c.ai?.enabled ? '' : ' <span class="muted small">(AI off)</span>')}
+    ${zoneField(r.cameraIds || [])}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled !== false ? 'checked' : ''}><span></span></span> Enabled</label>
     <div class="row"><button class="btn primary">Save rule</button><span class="sp"></span>${r.id ? `<button type="button" class="btn" data-act="rule-del" data-id="${r.id}">${ic('trash', 'sm')} Delete</button>` : ''}</div></form>`;
 }
 const again = () => window.dispatchEvent(new Event('hashchange'));
-onAct('rule-open', t => { const r = S.rules.find(x => x.id === t.dataset.id); modal(r.name, ruleForm(r)); });
-onAct('rule-new', () => modal('New rule', ruleForm({ group: 'Custom', severity: 'warning', enabled: true, cameraIds: [] })));
+onAct('rule-open', t => { const r = S.rules.find(x => x.id === t.dataset.id); openRule(r.name, r); });
+onAct('rule-new', () => openRule('New rule', { group: 'Custom', severity: 'warning', enabled: true, cameraIds: [] }));
 onForm('rule', async (fd, f) => {
-  const body = { name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
+  closeZone(); // a zone still being drawn is finished (3+ corners) or dropped
+  const body = { zones: Z.zones, name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
   const r = f.dataset.id ? await api('/rules/' + f.dataset.id, { method: 'PUT', body }) : await api('/rules', { body });
   const i = S.rules.findIndex(x => x.id === r.id); if (i >= 0) S.rules[i] = r; else S.rules.push(r);
   closeModal(); toast(r.actions?.pending ? 'Rule saved. The AI is reading its instructions.' : 'Rule saved'); again();

@@ -58,7 +58,7 @@ export const RULE_GUIDES = {
   },
   cash: {
     yes: 'an open cash drawer or register with a hand removing banknotes while no customer is at the counter or no sale is happening; banknotes going into a pocket, bag or clothing instead of a customer\'s hand',
-    no: 'a normal sale with a customer at the counter paying or receiving change; counting the till with the drawer on the counter at opening or closing; a closed drawer',
+    no: 'a normal sale with a customer at the counter paying or receiving change; counting the till with the drawer on the counter at opening or closing; a closed drawer; an employee merely standing at the register, or with a hand near or in an open drawer, with no banknotes seen leaving it; an employee putting cash into the drawer; no customer in the picture when the camera does not show the customer side of the counter',
     history: true,
     track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b/ }
   },
@@ -98,8 +98,8 @@ export const RULE_GUIDES = {
     history: false
   },
   spill: {
-    yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product, or an object lying in a walkway that someone could slip or trip on',
-    no: 'normal floor gloss, light reflections or polished tiles; floor markings, mats, shadows; a mop bucket with a wet-floor sign already in place',
+    yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product loose on the floor of a walkway',
+    no: 'normal floor gloss, light reflections or polished tiles; floor markings, mats, shadows; a mop bucket with a wet-floor sign already in place; boxes, crates, stock, pallets, carts, displays or other goods standing on the floor, and general clutter (unless the rule\'s own words ask for it)',
     history: false
   }
 };

@@ -14,6 +14,7 @@ import { db, saveDb, audit } from './db.js';
 import { BRANDS } from './brands.js';
 import { unzip } from './installer.js';
 import { restartCamera } from './stream.js';
+import { blankFor } from './wincap.js';
 
 export const VIEWERS = {
   tigersecu: {
@@ -33,7 +34,9 @@ const SCRIPT = path.join(ROOT, 'scripts', 'viewer-window.ps1');
 const dirOf = key => path.join(ROOT, 'bin', 'viewers', key);
 const POLL_MS = 20000, LOGIN_RETRY_MS = 10 * 60 * 1000;
 const status = new Map(); // recorder id -> { state, msg, title, at }
+const BLANK_RESTART_MS = 60000; // a logged-in viewer that shows only black this long is restarted
 const lastLogin = new Map(); // recorder id -> time of the last automatic login (one try per 10 minutes)
+const lastRestart = new Map(); // recorder id -> time the viewer was last restarted for showing no picture
 const locks = new Map(); // viewer key -> running connect()
 
 export const viewerOf = rec => VIEWERS[BRANDS[rec?.brand]?.viewer] || null;
@@ -140,6 +143,18 @@ async function doConnect(rec, { launch, force }) {
       await ps({ action: 'login', hwnd: screen.hwnd, host: rec.host, port: rec.httpPort || 80, user: rec.username || 'admin', password: rec.password, alias: rec.name });
       for (let i = 0; i < 30 && !w; i++) { await sleep(1000); w = windowFor(rec, v, await windows(v)); }
       if (!w) return setStatus(rec, 'login', `${v.label} did not finish logging in to ${rec.host}: check the cloud ID, user and password, then press Reconnect.`);
+    }
+    // Logged in, but the window has shown nothing but black for a while (wincap.js blankFor): with a saved password
+    // the viewer is closed, started and logged in again, at most once per 10 minutes; otherwise the status says
+    // what to do. Its cameras report the same instead of black frames.
+    if (blankFor(w.title) > BLANK_RESTART_MS) {
+      if (rec.password && Date.now() - (lastRestart.get(rec.id) || 0) > LOGIN_RETRY_MS) {
+        lastRestart.set(rec.id, Date.now()); lastLogin.delete(rec.id);
+        audit(`${v.label} showed no picture: restarted`);
+        await ps({ action: 'close', pid: w.pid, process: v.process }); await sleep(2000);
+        return doConnect(rec, { launch: true, force: true });
+      }
+      return setStatus(rec, 'error', `${v.label} is logged in but shows no picture. Close it and log in again (Host = ${rec.host}, Alias = ${rec.name})${rec.password ? '' : '; save the DVR password on this recorder and the app does that by itself'}.`, w.title);
     }
     // A just-restored window grows on the next round: resizing it while it comes back from minimized can leave the
     // viewer drawing nothing. Its cameras restart after it grows, so their pipelines crop the new, bigger tiles.

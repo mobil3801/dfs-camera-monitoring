@@ -2,7 +2,8 @@
 #   { action: 'state',  process: 'TIGERSECU CMS*' }  -> [{ pid, path, title, hwnd, minimized, full }] (windows only;
 #        full: the window is at least as big as its screen)
 #   { action: 'show',   hwnd }                       -> restore a minimized window without taking the focus
-#   { action: 'fill',   hwnd }                       -> grow the window to its screen (top left corner on the screen's,
+#   { action: 'close',  pid, process }               -> stop the viewer process (it showed no picture; the app restarts it)
+#   { action: 'fill',   hwnd }                     -> grow the window to its screen (top left corner on the screen's,
 #        as big as Windows lets it get: a little over the screen) without taking the focus or changing its z-order
 #   { action: 'login',  hwnd, host, port, user, password, alias, dryRun }
 #        fills the viewer's login screen and presses Connect (dryRun: fills all but the password, no Connect).
@@ -42,6 +43,11 @@ switch ($req.action) {
   'show' {
     # 4 = SW_SHOWNOACTIVATE: restored in place, the window the user is working in keeps the focus.
     [void][DfsViewer.Win]::ShowWindow([IntPtr][int64]$req.hwnd, 4)
+    Out-Json @{ ok = $true }
+  }
+  'close' {
+    # Only a process of the viewer itself (its name matches the viewer's pattern) is ever stopped.
+    Get-Process -Id $req.pid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like $req.process } | Stop-Process -Force
     Out-Json @{ ok = $true }
   }
   'fill' {

@@ -18,10 +18,11 @@ import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpd
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText, plateWatch, normPlate } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
+import { cleanZones } from './zones.js';
 import { viewerOf, viewerStatus, viewerSource, connect as connectViewer } from './viewer.js';
 import { darkShare } from './motion.js';
 import { facesStatus, restartFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
@@ -377,7 +378,7 @@ api.put('/cameras', (req, res) => { // bulk AI toggle etc.
 api.delete('/cameras/:id', (req, res) => {
   const cam = find(db.cameras, req.params.id); if (!cam) return bad(res, 'Not found', 404);
   restartCamera(cam.id); db.cameras = db.cameras.filter(c => c.id !== cam.id);
-  db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(id => id !== cam.id); });
+  db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(id => id !== cam.id); delete r.zones?.[cam.id]; });
   db.settings.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(id => id !== cam.id); });
   audit(`Camera deleted: ${cam.name}`); reconcile(); saveDb(); res.json({ ok: true });
 });
@@ -406,9 +407,10 @@ api.post('/cameras/:id/analyze', async (req, res) => {
 });
 
 // ---------- rules ----------
-const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule'];
+const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule', 'zones'];
 function applyRule(r, b) {
   Object.assign(r, pick(b, RULE_FIELDS));
+  r.zones = cleanZones(r.zones, id => find(db.cameras, id));
   if (!SEVERITIES.includes(r.severity)) r.severity = 'warning';
   r.cooldownSec = Math.max(0, Number(r.cooldownSec) || 0); r.minConfidence = Math.min(1, Math.max(0, Number(r.minConfidence) || 0.6));
   r.cameraIds = (r.cameraIds || []).filter(id => find(db.cameras, id));
@@ -426,6 +428,8 @@ function readRule(r) {
     cur.actions = actions; saveDb(); broadcast('rule', cur);
   });
 }
+// Shortly after the start: enabled rules whose reading an older version made are read again, once.
+setTimeout(() => { if (hasKey()) db.rules.filter(r => r.enabled && staleReading(r)).forEach(readRule); }, 8000).unref();
 api.get('/rules', (req, res) => res.json(db.rules));
 api.post('/rules', (req, res) => {
   const r = applyRule({ id: uid('r_'), group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
@@ -435,8 +439,9 @@ api.post('/rules', (req, res) => {
 api.put('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r) return bad(res, 'Not found', 404);
   applyRule(r, req.body);
-  // Saved from the form: read the text again when it changed or has no good reading. A plain on/off never calls the AI.
-  if ('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error || r.actions?.pending)) readRule(r);
+  // Saved from the form: read the text again when it changed or has no good reading. A plain on/off calls the AI
+  // only to replace a reading from an older version (analyzer.js staleReading).
+  if (('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error || r.actions?.pending)) || (r.enabled && staleReading(r))) readRule(r);
   audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
 });
 api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !== req.params.id); audit('Rule deleted'); res.json({ ok: true }); });
