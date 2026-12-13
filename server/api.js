@@ -107,16 +107,28 @@ function normRecorder(body, old = {}) {
   for (const k of ['rtspPort', 'httpPort', 'onvifPort']) r[k] = Number(r[k]) || BRANDS[r.brand]?.[k] || undefined;
   return r;
 }
+// Phone apps (Tigersecu, XMeye, TUTK/Kalay, Danale…) connect through the maker's cloud with a device ID such as
+// 5XA75FDJ1TXB63P6111A. That closed P2P protocol is not usable here: the server needs an address it can reach.
+function cloudIdProblem(host) {
+  const h = String(host || '');
+  if (!/^[A-Za-z0-9]{15,32}$/.test(h) || !/\d/.test(h) || !/[A-Za-z]/.test(h)) return '';
+  return `"${h}" looks like the recorder's cloud (P2P) ID from its phone app, not an address. This server connects to the recorder directly: `
+    + 'run this app on a PC on the store network and enter the recorder\'s local IP (for example 192.168.1.108, shown in the phone app\'s device info or on the recorder under Network), '
+    + 'or forward the RTSP (554) and HTTP ports on the store router and enter the public IP or DDNS name.';
+}
 api.get('/recorders', (req, res) => res.json(db.recorders.map(pubRecorder)));
 api.post('/recorders', (req, res) => {
   const r = normRecorder(req.body);
   if (!r.name || !r.host || !BRANDS[r.brand]) return bad(res, 'Name, brand and host are required');
+  if (cloudIdProblem(r.host)) return bad(res, cloudIdProblem(r.host));
   r.id = uid('d_'); r.siteId = r.siteId || db.sites[0].id; r.createdAt = Date.now();
   db.recorders.push(r); audit(`Recorder added: ${r.name} (${BRANDS[r.brand].label}, ${r.host})`); res.json(pubRecorder(r));
 });
 api.put('/recorders/:id', (req, res) => {
   const i = db.recorders.findIndex(r => r.id === req.params.id); if (i < 0) return bad(res, 'Not found', 404);
-  const rec = db.recorders[i] = normRecorder(req.body, db.recorders[i]);
+  const next = normRecorder(req.body, db.recorders[i]);
+  if (cloudIdProblem(next.host)) return bad(res, cloudIdProblem(next.host));
+  const rec = db.recorders[i] = next;
   // ONVIF-imported cameras hold full stream and snapshot URIs: point them at the new host, ports and login
   // (snapshots go to the ONVIF/HTTP port).
   if (rec.brand === 'onvif') {
@@ -166,6 +178,7 @@ api.post('/recorders/test', async (req, res) => {
   if (!rec.host) return bad(res, 'Host is required');
   const ch = Number(req.body.channel) || 1;
   const out = { host: rec.host, steps: [] };
+  if (cloudIdProblem(rec.host)) { out.error = cloudIdProblem(rec.host); out.steps.push({ ok: false, msg: 'Host is a cloud ID, not an address' }); return res.json(out); }
   if (rec.brand === 'onvif') {
     try {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });

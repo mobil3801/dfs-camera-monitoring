@@ -53,7 +53,7 @@ export const BRANDS = {
     label: 'Tigersecu (verify with Auto-detect)', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/ch{ch2}/main',
     sub: 'rtsp://{auth}{host}:{port}/ch{ch2}/sub',
-    note: 'Tigersecu does not publish one RTSP format. Use Auto-detect, ONVIF, or a custom template if this one fails.'
+    note: 'Tigersecu does not publish one RTSP format. Use Auto-detect, ONVIF, or a custom template if this one fails. Enter the DVR\'s IP address: the cloud ID in the Tigersecu phone app cannot be used here.'
   },
   generic_ch: {
     label: 'Generic DVR (chNN/0 style, Swann and others)', rtspPort: 554, httpPort: 80, onvifPort: 80,

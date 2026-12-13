@@ -23,7 +23,7 @@ and `npm rebuild ffmpeg-static`).
 For smooth live video, also run `npm run get-go2rtc` (Windows; on other systems put the go2rtc binary in `bin/`
 or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 
-1. **DVR / NVR & Cameras → Add DVR / NVR**: pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
+1. **DVR / NVR & Cameras → Add DVR / NVR** (also on **Live View**): pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
    channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). No hardware
    yet? Use **Add a test-pattern camera**. For a recorder reached over the internet (port forward, DDNS), also
@@ -92,7 +92,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   any recorder can set its own **Snapshot URL template**, which replaces the brand's.
   Recorder playback is available for the Hikvision and Dahua families (times are sent in the recorder's local
   time, so the server and recorder must share a time zone). The host field also accepts `host:port`, which
-  sets the RTSP port. Channel scans of Hikvision/ANNKE DVRs also look for IP cameras numbered after the
+  sets the RTSP port, and refuses a phone app's cloud (P2P) device ID such as `5XA75FDJ1TXB63P6111A`
+  (Tigersecu, XMeye, TUTK/Kalay apps): that closed cloud protocol is not supported, so the form explains how to
+  reach the recorder by IP instead (app on a store PC, or forwarded ports). Channel scans of Hikvision/ANNKE DVRs also look for IP cameras numbered after the
   analog inputs (N+1…) or from 33, and list them when they have video.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
@@ -134,7 +136,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Page | What it does |
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity, 7-day trend |
-| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI overlay boxes, per-tile Snapshot / Analyze / Ask AI |
+| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI overlay boxes, per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
 | Alerts | Filters, snapshot with boxes, AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
