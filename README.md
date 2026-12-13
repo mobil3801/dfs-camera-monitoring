@@ -258,9 +258,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   provider with its own key (**Settings → AI models → Other AI providers**, `settings.providers`, `server/providers.js`,
   each with a **Test** button that lists its models); any other id is an OpenRouter model.
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
-    filter and prices. Reasoning ("thinking") models get a thinking budget, `reasoning: {max_tokens: THINK_TOKENS, exclude:
-    true}`, or with **Settings → AI models → Reply options → Thinking** set to *Off*, `reasoning: {enabled: false}`
-    (`settings.openrouter.thinking`): some models ignore an effort hint and would think for thousands of paid tokens
+    filter and prices. Reasoning ("thinking") models are set per site in **Settings → AI models → Reply
+    options**: the **Let the model think** switch and the **Thinking limit (tokens)** field (128–4096, default 512;
+    `settings.openrouter.thinking`, `thinkingTokens`). On sends `reasoning: {max_tokens: <limit>, exclude: true}`
+    with the limit added to `max_tokens`; off sends `reasoning: {enabled: false}`. Some models ignore an effort hint and would think for thousands of paid tokens
     per frame, or spend the whole reply limit and answer nothing.
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
     completions with `image_url` data URLs; the server's `/models` list, vision guessed from the model name.

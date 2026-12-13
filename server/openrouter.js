@@ -71,7 +71,7 @@ function track(siteId, usage, ok) {
 export async function chat({ siteId, messages, model, json = false, maxTokens, temperature, images = [], key } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
-  const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinking: cfg.thinking };
+  const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking ? cfg.thinkingTokens : 0 };
   const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
   let out;
   try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
@@ -81,23 +81,22 @@ export async function chat({ siteId, messages, model, json = false, maxTokens, t
   if (!out.text.trim()) {
     const used = out.usage?.completion_tokens, thought = out.usage?.completion_tokens_details?.reasoning_tokens;
     throw new Error(`${label}: ${out.model || id} returned an empty answer` + (out.finish === 'length'
-      ? ` (it used the whole reply limit${thought ? `, ${thought} of ${used} tokens on reasoning` : ''}). Set "Thinking" to Off or raise "Max output tokens" in Settings → AI models, or pick a model without reasoning.`
+      ? ` (it used the whole reply limit${thought ? `, ${thought} of ${used} tokens on reasoning` : ''}). Switch "Thinking" off or raise "Max output tokens" in Settings → AI models, or pick a model without reasoning.`
       : ` (finish reason: ${out.finish || 'none'}). Try again or pick another vision model.`));
   }
   return { text: out.text, usage: out.usage, model: out.model };
 }
 
-// The most tokens a model may spend thinking when Thinking is 'short' (settings.openrouter.thinking).
-const THINK_TOKENS = 512;
-async function sendOpenRouter(siteId, { id, messages, images, maxTokens, temperature, json, thinking }, key) {
+// thinkTokens: the most tokens the model may spend thinking, 0 = no thinking (the site's Thinking switch and limit).
+async function sendOpenRouter(siteId, { id, messages, images, maxTokens, temperature, json, thinkTokens }, key) {
   const body = {
-    model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens), temperature,
+    model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens) + thinkTokens, temperature,
     // Reasoning ("thinking") models count their reasoning against max_tokens and can spend all of it before
     // answering, which leaves an empty reply and costs many times the answer. A token budget holds on models that
-    // ignore an effort hint (Qwen thought 1,500-4,000 tokens per frame at effort low), so thinking gets a small
-    // budget, or is switched off, and stays out of the reply. Models without reasoning ignore this; a model that
+    // ignore an effort hint (Qwen thought 1,500-4,000 tokens per frame at effort low), so thinking gets the site's
+    // budget on top of the reply room, or is switched off, and stays out of the reply. Models without reasoning ignore this; a model that
     // refuses the field is asked again without it (sendOpenAI).
-    reasoning: thinking === 'off' ? { enabled: false } : { max_tokens: THINK_TOKENS, exclude: true },
+    reasoning: thinkTokens ? { max_tokens: thinkTokens, exclude: true } : { enabled: false },
     usage: { include: true }
   };
   if (json) body.response_format = { type: 'json_object' };

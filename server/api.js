@@ -757,12 +757,13 @@ api.put('/settings', (req, res) => {
   if (!site) return Object.keys(b).some(k => k !== 'security') ? bad(res, 'Pick a site first (the site button in the sidebar).') : res.json(pubSettings(''));
   const s = siteSettings(site.id), ownCam = id => find(db.cameras, id)?.siteId === site.id;
   if (b.openrouter) {
-    const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'referer']);
+    const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'thinkingTokens', 'referer']);
     if (typeof b.openrouter.apiKey === 'string' && !b.openrouter.apiKey.startsWith('********')) o.apiKey = b.openrouter.apiKey.trim();
     Object.assign(s.openrouter, o);
     s.openrouter.maxTokens = Number(s.openrouter.maxTokens) || DEFAULTS.openrouter.maxTokens;
     s.openrouter.temperature = Number(s.openrouter.temperature) || 0;
-    if (s.openrouter.thinking !== 'off') s.openrouter.thinking = DEFAULTS.openrouter.thinking;
+    s.openrouter.thinking = !!s.openrouter.thinking;
+    s.openrouter.thinkingTokens = Math.min(4096, Math.max(128, Math.round(Number(s.openrouter.thinkingTokens)) || DEFAULTS.openrouter.thinkingTokens));
   }
   // Direct providers: a masked key (********1234) means "keep the saved one".
   if (b.providers) for (const p of Object.keys(PROVIDERS)) {

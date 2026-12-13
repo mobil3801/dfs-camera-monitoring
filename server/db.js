@@ -26,7 +26,8 @@ const SITE_DEFAULTS = {
     maxTokens: 900,
     temperature: 0.1,
     jsonMode: true,
-    thinking: 'short',                     // OpenRouter models that think before answering: 'short' (a small budget) or 'off'
+    thinking: true,                        // OpenRouter models that think before answering: may they think
+    thinkingTokens: 512,                   // …and the most tokens one call may spend on it
     referer: 'http://localhost'
   },
   // Direct AI providers (providers.js), used by models named "<provider>:<model>"; OpenRouter is openrouter above.
@@ -128,6 +129,7 @@ function complete(s) {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
   delete s.recording; // around-the-clock recording was removed: only alert clips are saved
   delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
+  if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
   const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
   const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];
   s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({
