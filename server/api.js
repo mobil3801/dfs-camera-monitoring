@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpdate, requestRun, taskExists, UPDATE_TASK } from './updater.js';
 import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
-import { analyzeNow, reconcile, replan, aiStatus, rulesFor } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
@@ -410,15 +410,23 @@ function applyRule(r, b) {
   r.cameraIds = (r.cameraIds || []).filter(id => find(db.cameras, id));
   return r;
 }
+// Read what the rule's text asks for (analyzer.js readRuleText); a failure is kept so the form can say why.
+async function readRule(r) {
+  try { r.actions = await readRuleText(r.prompt); } catch (e) { r.actions = { text: r.prompt, error: e.message }; }
+}
 api.get('/rules', (req, res) => res.json(db.rules));
-api.post('/rules', (req, res) => {
+api.post('/rules', async (req, res) => {
   const r = applyRule({ id: uid('r_'), group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
   if (!r.name || !r.prompt) return bad(res, 'Name and what to watch for are required');
+  await readRule(r);
   db.rules.push(r); audit(`Rule added: ${r.name}`); res.json(r);
 });
-api.put('/rules/:id', (req, res) => {
+api.put('/rules/:id', async (req, res) => {
   const r = find(db.rules, req.params.id); if (!r) return bad(res, 'Not found', 404);
-  applyRule(r, req.body); audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
+  applyRule(r, req.body);
+  // Saved from the form: read the text again when it changed or has no good reading. A plain on/off never calls the AI.
+  if ('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error)) await readRule(r);
+  audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
 });
 api.delete('/rules/:id', (req, res) => { db.rules = db.rules.filter(r => r.id !== req.params.id); audit('Rule deleted'); res.json({ ok: true }); });
 

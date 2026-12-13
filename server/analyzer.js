@@ -28,12 +28,44 @@ const SYSTEM = `You are the AI analyst of a professional video surveillance syst
 // How sure the model must say it is: shared by the frame prompt and the second look (verify).
 const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly visible with small doubt, 0.5-0.69 = likely but partly hidden or blurry, below 0.5 = unsure or only suggestive.';
 
-// A rule as the model reads it: the user's sentence plus, for built-in rules, what counts and what does not.
+// What the operator's rule text asks for, read once when the rule is saved (api.js): the situation to detect, what to
+// mark on the video, which channels to notify, and whether to alert at all. Kept with the text it was read from, so
+// a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
+export async function readRuleText(text) {
+  const { text: out } = await chat({
+    json: true, model: db.settings.openrouter.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, db.settings.openrouter.maxTokens || 0),
+    messages: [{ role: 'user', content: `An operator wrote this alert rule for the vision AI of a CCTV system. It may say what to detect, what to mark on the video, how to be notified, and whether to alert. Split it into parts, keeping the operator's meaning exactly: add nothing, drop nothing.
+Rule: "${text}"
+Reply with JSON only:
+{"detect": "the situation to detect as clear sentences, with every condition, place, time, count, person, object and exception the operator gave; no wording about marks or notifications",
+ "mark": "auto" when the rule says nothing about marking, "none" when it says not to mark or draw anything, else what to mark on the video in the operator's words (e.g. "only the hand and the cash"),
+ "notify": null when the rule says nothing about notifications, else {"browser": true|false, "telegram": true|false, "webhook": true|false}, true only for the channels the operator asks for (phone, Telegram, message -> telegram; pop-up, desktop, browser, screen -> browser; webhook, API, server, integration -> webhook; all or everyone -> all true; do not notify, silent, quietly -> all false),
+ "alert": false only when the operator says not to create alerts (for example only mark it on the video), else true,
+ "understood": "one short sentence to the operator restating what the AI will do"}` }]
+  });
+  const j = parseJson(out), m = String(j.mark ?? 'auto').trim();
+  const n = j.notify && typeof j.notify === 'object' ? { browser: truthy(j.notify.browser), telegram: truthy(j.notify.telegram), webhook: truthy(j.notify.webhook) } : null;
+  return {
+    text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
+    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), understood: String(j.understood || '').trim().slice(0, 300)
+  };
+}
+// The reading of a rule's current text, or null (none yet, failed, or the text changed since).
+export const ruleActions = rule => rule.actions && !rule.actions.error && rule.actions.text === rule.prompt ? rule.actions : null;
+
+// What to mark for a rule, as the frame prompt says it.
+function markText(rule) {
+  const m = ruleActions(rule)?.mark;
+  return m === 'none' ? '\n    Marks: tie no object to this rule.' : m && m !== 'auto' ? `\n    Marks: tie to this rule only: ${m}.` : '';
+}
+
+// A rule as the model reads it: the operator's own instruction (what to detect), first and binding, plus, for
+// built-in rules, what usually counts and what does not.
 function ruleText(rule) {
   const g = ruleGuide(rule);
-  return `"${rule.name}": ${rule.prompt}` + (g
-    ? `\n    Counts: ${g.yes}.\n    Does NOT count: ${g.no}.${g.history ? '\n    Use the recent frames of this camera (above), if given: this often shows only over time.' : ''}`
-    : '\n    Match only what the sentence describes, literally; similar-looking but different situations do not count.');
+  return `"${rule.name}": ${ruleActions(rule)?.detect || rule.prompt}` + (g
+    ? `\n    Help (never overrides the rule's own words above): counts: ${g.yes}. Does NOT count: ${g.no}.${g.history ? '\n    Use the recent frames of this camera (above), if given: this often shows only over time.' : ''}`
+    : '\n    Follow the rule\'s words exactly: every condition in it must hold; similar-looking but different situations do not count.');
 }
 
 // The camera's last few observations (newest first, at most 10 minutes old), for rules that unfold over time.
@@ -77,13 +109,13 @@ Return JSON with exactly these keys:
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
  "people": <integer count of people visible>,
  "vehicles": <integer count of vehicles visible>,
- "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action${plates ? ', readable license plate text' : ''}"}],
+ "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action${plates ? ', readable license plate text' : ''}"${rules.length ? ', "rules": ["R1"]' : ''}}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0}]
 }
-"box" is the object's bounding box as fractions of image width/height (0-1), top-left origin. List at most 15 objects.
+"box" is the object's bounding box as fractions of image width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
 ${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence; when in doubt, matched=false with a low confidence. ${CONFIDENCE_SCALE}
-` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
+` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${markText(r)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
 // A rule's entry in the reply, found by "R<n>" (asked for), the rule id or its name (models sometimes echo those).
@@ -121,16 +153,20 @@ export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) 
   let r;
   try { r = parseJson(text); } catch { r = { description: String(text).slice(0, 400), people: 0, vehicles: 0, objects: [], tags: [], rules: [] }; }
   const frame = saveFrame(cam.id, t, jpeg);
-  const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => ({
-    label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
-    box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null
-  }));
   // Each rule's verdict, normalized; kept on the observation (only the notable ones) for the next frames' history.
   const verdicts = [];
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
     if (rule && !verdicts.some(v => v.rule === rule)) verdicts.push({ rule, matched: truthy(m.matched), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || '') });
   }
+  // o.rules: ids of the rules the object is evidence for, kept only for rules the model did not clearly rule out.
+  // The screens mark only such objects, and only while their rule is on (ruleMarks in public/js/core.js).
+  const likely = new Set(verdicts.filter(v => v.matched || v.confidence >= 0.3).map(v => v.rule.id));
+  const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => ({
+    label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
+    box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null,
+    rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
+  }));
   const obs = {
     id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual,
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
@@ -148,8 +184,8 @@ export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) 
   const alerts = [];
   const site = db.sites.find(s => s.id === cam.siteId);
   for (const v of verdicts) {
-    const { rule } = v, min = rule.minConfidence ?? 0.6;
-    if (!v.matched || v.confidence < min) continue;
+    const { rule } = v, min = rule.minConfidence ?? 0.6, act = ruleActions(rule);
+    if (!v.matched || v.confidence < min || act?.alert === false) continue; // alert: false = the rule only marks
     const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === cam.id);
     if (last && t - last.time < (rule.cooldownSec ?? 180) * 1000) continue;
     if (db.settings.analysis.verifyMatches) {
@@ -159,9 +195,9 @@ export async function analyze(cam, jpeg, { manual = false, model, agent } = {}) 
       if (check && (!check.matched || check.confidence < min)) { stats.rejected++; if (ov) ov.verified = false; continue; }
       if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; if (ov) ov.verified = true; }
     }
-    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: v.evidence || obs.description, confidence: v.confidence, ruleId: rule.id, objects });
+    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: v.evidence || obs.description, confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
     alerts.push(a);
-    notifyAlert(a, cam, site, jpeg);
+    notifyAlert(a, cam, site, jpeg, act?.notify);
   }
   // License plate watchlist.
   if (db.plates.length) for (const o of objects) {

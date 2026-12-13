@@ -24,10 +24,22 @@ function card(r) {
   <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
 }
 
+// What the AI read from the rule's text when it was saved (server: analyzer.js readRuleText).
+const CH = { browser: 'browser pop-up', telegram: 'Telegram', webhook: 'webhook' };
+function understood(r) {
+  const a = r.actions;
+  if (!a || a.text !== r.prompt) return '';
+  if (a.error) return `<div class="note err small">The AI could not read the instructions (${esc(a.error)}). The whole text is used as what to watch for; marks and notifications follow the defaults. Save again to retry.</div>`;
+  const notify = !a.notify ? 'the notification settings' : Object.keys(CH).filter(k => a.notify[k]).map(k => CH[k]).join(', ') || 'nobody';
+  const mark = a.mark === 'none' ? 'nothing' : a.mark === 'auto' ? 'what shows the event' : a.mark;
+  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}</div>`;
+}
+
 function ruleForm(r) {
   return `<form data-form="rule" data-id="${r.id || ''}" class="stack">
     <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}"></label><label class="f">Group<input name="group" list="rgroups" value="${esc(r.group || 'Custom')}"><datalist id="rgroups">${S.ruleGroups.map(g => `<option value="${esc(g)}">`).join('')}</datalist></label></div>
-    <label class="f">What should the AI watch for? <small>Write one clear sentence describing what is visible when this happens.</small><textarea name="prompt" rows="3" required placeholder="A person is carrying a gas can away from the pumps.">${esc(r.prompt || '')}</textarea></label>
+    <label class="f">What should the AI watch for? <small>Describe what is visible when this happens. You can also say what to mark on the video and how to notify, e.g. "Mark only the hand. Send to Telegram only." The AI follows these words exactly.</small><textarea name="prompt" rows="3" required placeholder="A person is carrying a gas can away from the pumps. Mark the person and the can. Notify by Telegram.">${esc(r.prompt || '')}</textarea></label>
+    ${understood(r)}
     <label class="f">Short description<input name="description" value="${esc(r.description || '')}"></label>
     <div class="formgrid"><label class="f">Severity<select name="severity">${['info', 'warning', 'critical'].map(s => `<option ${r.severity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
       <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
@@ -44,7 +56,7 @@ onForm('rule', async (fd, f) => {
   const body = { name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
   const r = f.dataset.id ? await api('/rules/' + f.dataset.id, { method: 'PUT', body }) : await api('/rules', { body });
   const i = S.rules.findIndex(x => x.id === r.id); if (i >= 0) S.rules[i] = r; else S.rules.push(r);
-  closeModal(); toast('Rule saved'); again();
+  closeModal(); toast(r.actions?.error ? 'Rule saved, but the AI could not read its instructions' : r.actions?.understood ? 'Rule saved. The AI understood: ' + r.actions.understood : 'Rule saved'); again();
 });
 onChange('rule-toggle', async t => { const r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); Object.assign(S.rules.find(x => x.id === r.id), r); again(); });
 onAct('rule-del', async t => { if (!confirm('Delete this rule?')) return; await api('/rules/' + t.dataset.id, { method: 'DELETE' }); S.rules = S.rules.filter(r => r.id !== t.dataset.id); closeModal(); again(); });

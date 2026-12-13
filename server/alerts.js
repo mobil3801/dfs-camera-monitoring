@@ -14,8 +14,9 @@ export function saveFrame(camId, t, jpeg) {
   return path.relative(FRAMES_DIR, file).split(path.sep).join('/');
 }
 
+// notify: channels the rule's text chose ({ browser, telegram, webhook }), else the notification settings decide.
 // kind: 'rule' (an alert rule matched), 'plate' (watchlist plate) or 'face' (watchlist face).
-export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId }) {
+export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify }) {
   const alert = {
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
@@ -23,6 +24,7 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
     log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
   };
   if (faceId) alert.faceId = faceId;
+  if (notify) alert.notify = notify; // the rule's own channels (events.js notifyAlert, browser pop-up in app.js)
   db.alerts.unshift(alert);
   if (db.alerts.length > 5000) db.alerts.length = 5000;
   saveDb();

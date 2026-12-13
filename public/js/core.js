@@ -159,6 +159,13 @@ export const camChecks = (name, selected = [], legend = 'Cameras (none checked =
   `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${shownCams().map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
+// AI marks on camera pictures: only objects the AI tied to an alert rule that is on for that camera (the rule's
+// schedule was already applied when the frame was analyzed). A rule turned off removes its marks at once.
+const ruleOn = (ruleId, camId) => { const r = S.rules.find(x => x.id === ruleId); return !!r?.enabled && (!r.cameraIds?.length || r.cameraIds.includes(camId)); };
+export const ruleMarks = (objects, camId) => (objects || []).filter(o => o.rules?.some(id => ruleOn(id, camId)));
+// An alert's marks: for a rule alert, the objects tied to its rule (older alerts without links: all of them).
+export const alertMarks = a => { const own = a.kind === 'rule' || !a.kind ? (a.objects || []).filter(o => o.rules?.includes(a.ruleId)) : []; return own.length ? own : a.objects || []; };
+
 // Draw AI boxes from an observation on a canvas laid over a video/image element.
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
@@ -167,16 +174,17 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   if (!objects?.length) return;
   // Account for object-fit: contain letterboxing.
   const s = Math.min(canvas.width / imgW, canvas.height / imgH), w = imgW * s, h = imgH * s, ox = (canvas.width - w) / 2, oy = (canvas.height - h) / 2;
-  const fs = Math.max(10, Math.round(11 * dpr));
-  x.font = `600 ${fs}px Inter, sans-serif`; x.lineWidth = Math.max(1.5, 2 * dpr);
+  // Small marks that scale with the picture: 7 px labels on a grid tile, up to 10 px full screen; 1 px lines.
+  const fs = Math.round(Math.min(10, Math.max(7, r.width / 60)) * dpr), pad = Math.round(2 * dpr);
+  x.font = `600 ${fs}px Inter, sans-serif`; x.lineWidth = dpr; x.textBaseline = 'alphabetic';
   for (const o of objects) {
     if (!o.box) continue;
     const [bx, by, bw, bh] = o.box; const col = /person|man|woman/.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
     x.strokeStyle = col; x.strokeRect(X, Y, bw * w, bh * h);
-    const lab = o.label; const tw = x.measureText(lab).width + 8;
-    x.fillStyle = col; x.fillRect(X, Math.max(0, Y - fs - 4), tw, fs + 4);
-    x.fillStyle = '#0b0d14'; x.fillText(lab, X + 4, Math.max(fs, Y - 4));
+    const lab = o.label, tw = x.measureText(lab).width + pad * 2, th = fs + pad, ty = Math.max(0, Y - th);
+    x.globalAlpha = 0.85; x.fillStyle = col; x.fillRect(X, ty, tw, th); x.globalAlpha = 1;
+    x.fillStyle = '#0b0d14'; x.fillText(lab, X + pad, ty + fs - Math.round(dpr));
   }
 }
 

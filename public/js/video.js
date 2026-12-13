@@ -6,7 +6,7 @@
 //  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
-import { $$, esc, S, camOf, drawBoxes, ago, ic } from './core.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -185,7 +185,7 @@ export function paintOverlays() {
     const fresh = o && cam && Date.now() - o.t < ((cam.ai?.intervalSec || 20) * 2 + 15) * 1000;
     const show = S.overlay && fresh && el.dataset.profile !== 'pb';
     const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
-    drawBoxes(cv, show ? o.objects : [], (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
+    drawBoxes(cv, show ? ruleMarks(o.objects, o.camId) : [], (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
     if (tag) { tag.hidden = !(S.overlay && o); if (o) tag.textContent = `AI · ${o.people} ppl · ${ago(o.t)}`; }
   }
 }

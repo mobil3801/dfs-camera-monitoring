@@ -152,8 +152,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   imported cameras.
 - **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream (or polls a snapshot every 5 s), measures motion
   (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
-  heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes, search tags
-  and a verdict per active rule. Rules go to the model as R1, R2... with the rule's sentence and, for built-in
+  heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes (each tied to the
+  rules it is evidence for), search tags
+  and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once
+  (`readRuleText` in `server/analyzer.js`, the chat model) into what to detect, what to mark on the video, which
+  channels to notify and whether to alert at all (`rule.actions`, kept with the text it was read from and shown in
+  the rule form as "The AI understood"). Channels named in a rule replace the notification settings for its
+  alerts and ignore their minimum severity; "no alert" rules only mark. Without a key or on a failed reading the
+  whole text is the condition and the defaults apply. Rules go to the model as R1, R2... with what to detect, any
+  marking instruction and, for built-in
   rules, what counts and what does not (`RULE_GUIDES` in `server/rules-catalog.js`, looked up by the rule's key at
   run time, so older installs get them too); the prompt also carries the camera's last 3 observations (up to
   10 minutes) with the rules they nearly or fully matched, for rules that show over time (loitering, abandoned
@@ -237,15 +244,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | Page | What it does |
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD), recent alerts, AI activity, 7-day trend |
-| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI overlay boxes, per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
-| Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with boxes, video clip (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| Alerts | Filters (rules, watchlist plate, watchlist face), snapshot with the marks of the alert's rule, video clip (play, download), AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | License plates matched from AI plate reading, recent sightings |
 | Faces | Everyone face recognition has seen (cover, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, settings (every camera listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
-| Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
+| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
 | Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, local storage folder (usage per subfolder, move with progress) and alert video clips, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |

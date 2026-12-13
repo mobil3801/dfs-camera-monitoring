@@ -1,6 +1,6 @@
 // Playback: (1) AI timeline of stored analysis frames for any camera, (2) recorder playback straight
 // from the DVR/NVR's own recording (Hikvision/Dahua families) streamed through the server.
-import { $, esc, ic, S, api, camOf, camsOfSite, camOptions, frameUrl, fmtT, localDate, drawBoxes, onAct, onChange, sevPill } from '../core.js';
+import { $, esc, ic, S, api, camOf, camsOfSite, camOptions, frameUrl, fmtT, localDate, drawBoxes, ruleMarks, onAct, onChange, sevPill } from '../core.js';
 import { vidTile, sync } from '../video.js';
 import { setTop } from '../app.js';
 
@@ -65,7 +65,7 @@ function showAi() {
     <p style="margin:10px 0 4px">${al.map(a => sevPill(a.severity) + ' <a href="#alerts/' + a.id + '">' + esc(a.title) + '</a> ').join('')}${esc(o.description)}</p>
     <div class="muted small">People ${o.people} · Vehicles ${o.vehicles}${o.tags.length ? ' · ' + esc(o.tags.join(', ')) : ''}</div>`;
   const img = $('#pbimg');
-  img.onload = () => drawBoxes($('#pbov'), S.overlay ? o.objects : [], img.naturalWidth, img.naturalHeight);
+  img.onload = () => drawBoxes($('#pbov'), S.overlay ? ruleMarks(o.objects, o.camId) : [], img.naturalWidth, img.naturalHeight);
   $('#pbctl').innerHTML = `<button class="btn" data-act="pb-step" data-v="-1" ${PB.idx <= 0 ? 'disabled' : ''}>${ic('prev', 'sm')} Prev</button><button class="btn primary" data-act="pb-play">${PB.playing ? 'Pause' : 'Play'}</button><button class="btn" data-act="pb-step" data-v="1" ${PB.idx >= l.length - 1 ? 'disabled' : ''}>Next ${ic('next', 'sm')}</button><div class="seg">${[1, 2, 4].map(s => `<button class="${PB.speed === s ? 'on' : ''}" data-act="pb-speed" data-v="${s}">${s}×</button>`).join('')}</div><button class="btn" data-act="pb-latest">Latest</button><span class="mono small">${PB.idx + 1} / ${l.length}</span>`;
   setPh(o.t);
 }

@@ -1,5 +1,5 @@
 // Alerts: filterable list + detail with AI snapshot, boxes, video clip, verdict, report, comments and activity.
-import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipUrl, fmt, ago, fmtT, drawBoxes, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
+import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipUrl, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
 import { setTop, drawBell, drawNav } from '../app.js';
 
 const AF = { status: 'open', severity: 'all', ruleId: 'all', camId: 'all', sel: null };
@@ -51,7 +51,7 @@ function detail() {
     <form data-form="al-comment" class="row"><input name="text" placeholder="Add a comment" style="flex:1" required aria-label="Comment"><button class="btn">Post</button></form>
     <h4 style="margin:18px 0 6px">Activity</h4>${a.log.map(l => `<div class="muted small">${fmt(l.t)} · ${esc(l.msg)}</div>`).join('')}</section>`;
   const img = $('#alimg');
-  if (img) img.onload = () => drawBoxes($('#alov'), a.objects, img.naturalWidth, img.naturalHeight);
+  if (img) img.onload = () => drawBoxes($('#alov'), alertMarks(a), img.naturalWidth, img.naturalHeight);
 }
 
 // The alert's video clip (server/clips.js): player, recording, or why there is none.

@@ -90,7 +90,7 @@ function alertToast(a) {
   el.className = 'toast ' + a.severity;
   el.innerHTML = `<div>${a.frame ? `<img src="${frameUrl(a.frame)}" alt="">` : ''}</div><div>${sevPill(a.severity)}<div style="margin:4px 0"><b style="font-weight:600">${esc(a.title)}</b></div><div class="muted small">${esc(siteOf(a.siteId)?.name || '')} · ${esc(cam?.name || '')}</div><div class="row" style="margin-top:6px"><button class="btn sm primary" data-act="toast-open" data-id="${a.id}">View</button><button class="btn sm" data-act="toast-x">Dismiss</button></div></div>`;
   $('#toasts').appendChild(el); setTimeout(() => el.remove(), 15000);
-  if (S.settings.notifications?.browser && 'Notification' in window && Notification.permission === 'granted' && document.hidden)
+  if ((a.notify ? a.notify.browser : S.settings.notifications?.browser) && 'Notification' in window && Notification.permission === 'granted' && document.hidden)
     new Notification(a.title, { body: `${cam?.name || ''}: ${a.summary || ''}`, tag: a.id });
 }
 onAct('toast-x', t => t.closest('.toast').remove());

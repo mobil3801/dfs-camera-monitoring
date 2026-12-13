@@ -18,16 +18,17 @@ export function broadcast(type, data) {
 }
 
 // Fan an alert out to the configured external channels. Never throws.
-export async function notifyAlert(alert, cam, site, jpeg) {
+// only: the channels a rule's text asked for ({ telegram, webhook }); they are used whatever the minimum severity.
+export async function notifyAlert(alert, cam, site, jpeg, only = null) {
   const n = db.settings.notifications;
-  if (sevRank(alert.severity) < sevRank(n.minSeverity)) return;
+  if (!only && sevRank(alert.severity) < sevRank(n.minSeverity)) return;
   const text = `[${alert.severity.toUpperCase()}] ${alert.title}\n${site?.name || ''} · ${cam?.name || ''}\n${new Date(alert.time).toLocaleString()}\n${alert.summary || ''}`;
   const jobs = [];
-  if (n.webhookUrl) jobs.push(fetch(n.webhookUrl, {
+  if (n.webhookUrl && (!only || only.webhook)) jobs.push(fetch(n.webhookUrl, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
     body: JSON.stringify({ type: 'alert', text, alert, camera: cam && { id: cam.id, name: cam.name }, site: site && { id: site.id, name: site.name } })
   }));
-  if (n.telegramToken && n.telegramChatId) {
+  if (n.telegramToken && n.telegramChatId && (!only || only.telegram)) {
     const base = `https://api.telegram.org/bot${n.telegramToken}`;
     if (jpeg) {
       const fd = new FormData();
