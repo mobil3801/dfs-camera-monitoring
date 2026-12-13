@@ -14,7 +14,7 @@ export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 export const STORAGE_LAYOUT = {
   database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), face recognition (faces.json)'],
   images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts (<camera>/<time>.jpg) and face crops (faces/)'],
-  videos: ['videos', 'Alert videos', 'A video clip of each alert (<camera>/<time>.mp4), see Alert video clips below'],
+  videos: ['videos', 'Alert videos', 'The video clips of each alert (<camera>/<time>.mp4, extended video <time>-full.mp4), see Alert video clips below'],
   models: ['models', 'AI models', 'Face recognition models, downloaded on first use'],
   logs: ['logs', 'Logs', 'Server log, one file per day (server-YYYY-MM-DD.log)']
 };

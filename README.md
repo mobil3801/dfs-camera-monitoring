@@ -300,24 +300,26 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   come mostly from cameras at head height; overhead cameras rarely see one).
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
-  `server/faces.js`) keeps a pre-roll buffer in memory: its last *Seconds before* (10 s) of the shared `sub`
+  `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`) of the shared `sub`
   (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 60 s because an alert is raised
   only after the AI looked at its frame (at most 150 MB per camera). Every alert (AI rule, watchlist plate,
-  watchlist face; `makeAlert` in `server/alerts.js`) takes the buffered video from *Seconds before* the alert's
-  frame, records *Seconds after* (10 s) more, lays the frames on an even timeline at the stream's rate (`evenFrames`:
+  watchlist face; `makeAlert` in `server/alerts.js`) gets two videos cut from one recording: the **alert clip**,
+  *Alert clip length* (15–30 s, default 20) of the incident starting *Seconds before the alert* (default 10) before
+  the alert's frame, saved as soon as its seconds are recorded; and, with *Save the extended video* on (the
+  default), the **extended video**, *Extended video length* (45–60 s, default 60) of the full incident: the alert
+  clip with the same time added before and after it. Each is laid on an even timeline at the stream's rate (`evenFrames`:
   frames arrive in bursts or fewer than the rate from a busy DVR or PC, so a gap repeats the frame before it and the
-  clip plays at the speed things happened), and ffmpeg encodes it to H.264 MP4 (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4`
-  on the local storage folder, written to a temporary file and renamed, never over a file), so the clip shows the
-  event from before it to after it. Another alert on the same camera while it records joins that clip and extends
-  it (up to 60 s of recording); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
-  failed with the reason, deleted; a clip cut off by a restart is marked failed on start) and an `alert-update`
-  event refreshes the alert page, which shows one player: the clip with the alert's snapshot as its thumbnail
-  (the snapshot alone while it records or when there is none; served at `/clips/` with seeking) and a download;
+  video plays at the speed things happened), and ffmpeg encodes it to H.264 MP4 (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
+  on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
+  (up to 60 s of recording); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
+  failed with the reason, deleted; a clip cut off by a restart is marked failed on start; `clip.extended` once the extended video is saved) and an `alert-update`
+  event refreshes the alert page, which shows one player: the alert clip with the alert's snapshot as its thumbnail
+  (the snapshot alone while it records or when there is none; served at `/clips/` with seeking), an **Extended video** button that switches the player to the extended video and back, and a download of the video shown;
   Playback shows the same player for a marked alert (`clipView` / `clipMarks` in `public/js/core.js`, used by the
   alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly,
-  as are clip files no alert points to (a deleted alert's) after an hour. The clip keeps the camera's marks while it
-  recorded (`clip.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
-  600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the clip as it plays, each
+  as are clip files no alert points to (a deleted alert's) after an hour. Each video keeps the camera's marks while it
+  recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
+  600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the video as it plays, each
   for at most 2 s.
 - **No around-the-clock recording**: the app saves alert video clips only (above); a DVR/NVR keeps its own recording.
   A `recordings/` folder left in the storage folder by an earlier version is not used, listed or cleaned up any more:
@@ -385,7 +387,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent alerts, 7-day trend |
 | Live View | Full grid with Inside/Outside groups, SD/HD switch (SD by default), paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every marked alert together, newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?marked=1`) with the same filters, player, verdict buttons, report and comments; Reopen clears the mark and moves the alert back to Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
-| Alerts | Filters (rules, watchlist plate, watchlist face), one player: the video clip with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious (either one resolves the alert and moves it to Playback: it leaves Alerts, which lists only alerts nobody has marked (`marked=0`), and the next alert opens; a link to a marked alert opens it in Playback), AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
+| Alerts | Filters (rules, watchlist plate, watchlist face), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious (either one resolves the alert and moves it to Playback: it leaves Alerts, which lists only alerts nobody has marked (`marked=0`), and the next alert opens; a link to a marked alert opens it in Playback), AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
@@ -394,7 +396,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips and Recording on this PC (on/off, days kept, space always kept free), login PIN or password, theme, audit log |
+| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -416,8 +418,8 @@ is kept per site, and every page shows and changes the selected site only:
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
 - Alert video clips keep each alert-capable camera's pipeline of the chosen stream running for the pre-roll buffer (one
   ffmpeg process and up to 150 MB of memory per camera, and for a remote recorder that stream's bandwidth all
-  the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s HD clip on the
-  local storage folder, less from the sub-stream (the default). Keep *Sub-stream*, or set *Seconds before* 0, on a small PC or a slow link.
+  the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s of HD video on the
+  local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). Keep *Sub-stream* on a small PC or a slow link; with *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small PC. It needs faces of 40+ pixels:
@@ -560,7 +562,7 @@ and do not work there.
 
 **Size it by the cameras.** Each camera that keeps a pre-roll for alert clips decodes that stream all day (the
 sub-stream by default; the main stream costs about half a CPU core to one core per HD camera and 2–6 Mbps of
-download each), plus the AI and face frames. Clips take about 3–10 MB per 30 s in HD, less from the sub-stream.
+download each), plus the AI and face frames. Clips take about 3–10 MB per 30 s in HD (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream.
 
 **Clips stay 30 days.** The image sets `CLIP_DAYS=30` (`CLIP_DAYS_LOCK` in `server/config.js`, used by `clipDays` in
 `server/clips.js`): each clip is deleted 30 days after its alert, and *Keep clips* in Settings is shown read-only.
@@ -643,7 +645,7 @@ server/
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
-  clips.js          Alert video clips: pre-roll buffers, record around an alert, encode to MP4, marks timeline, retention
+  clips.js          Alert video clips: pre-roll buffers, record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people

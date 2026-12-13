@@ -46,13 +46,14 @@ export async function alertList(view, id, page) {
   return () => { window.removeEventListener('dfs:alert', onNew); window.removeEventListener('dfs:alert-update', onUpdate); };
 }
 
+let fullId = null; // the alert whose extended video is playing instead of its alert clip (the clip-full button)
 function detail() {
   const a = list.find(x => x.id === AF.sel), el = $('#adetail'); if (!el) return;
   if (!a) { el.innerHTML = '<div class="card empty">Select an alert to see its snapshot.</div>'; return; }
   const cam = camOf(a.camId), rule = S.rules.find(r => r.id === a.ruleId);
   el.innerHTML = `<section class="card">
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
-    ${a.clip?.status === 'saved' ? clipView(a.clip, a.frame, `${cam?.name || ''} · ${fmtT(a.time)}`) // one player: the snapshot is its thumbnail
+    ${a.clip?.status === 'saved' ? clipView(a.clip, a.frame, `${cam?.name || ''} · ${fmtT(a.time)}`, fullId === a.id) // one player: the snapshot is its thumbnail
       : `<div class="vid">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="Alert snapshot" id="alimg">` : ''}<canvas class="ov" id="alov"></canvas><span class="cap">${esc(cam?.name || '')} · ${fmtT(a.time)}</span></div>${clipView(a.clip)}`}
     <p style="margin:12px 0 4px"><b>AI finding:</b> ${esc(a.summary)}</p>
     <dl class="kv"><dt>Severity</dt><dd>${sevPill(a.severity)}</dd><dt>Status</dt><dd>${cap(a.status)}${a.verdict ? ` · marked ${a.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` : ''}</dd>
@@ -66,7 +67,7 @@ function detail() {
     <h4 style="margin:18px 0 6px">Activity</h4>${a.log.map(l => `<div class="muted small">${fmt(l.t)} · ${esc(l.msg)}</div>`).join('')}</section>`;
   const img = $('#alimg');
   if (img) img.onload = () => drawBoxes($('#alov'), alertMarks(a), img.naturalWidth, img.naturalHeight);
-  clipMarks(el, a.clip);
+  clipMarks(el, a.clip, fullId === a.id);
 }
 
 const cur = () => list.find(x => x.id === AF.sel);
@@ -95,6 +96,7 @@ async function countOpen() { const r = await api('/alerts?status=open&limit=1');
 
 // An alert of the list on screen opens beside it; any other one (bell, dashboard) opens on the page that holds it.
 onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); detail(); } else location.hash = '#alerts/' + t.dataset.id; });
+onAct('clip-full', () => { fullId = fullId === AF.sel ? null : AF.sel; detail(); });
 onAct('al-status', t => { AF.status = t.dataset.v; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });
 onChange('al-f', t => { AF[t.dataset.k] = t.value; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });
 onAct('al-verdict', async t => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { verdict: t.dataset.v } })); countOpen(); });

@@ -465,15 +465,17 @@ function clipsCard() {
   const c = S.settings.clips;
   return `<form data-form="set-clips" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('playback', 'sm')} Alert video clips</h3><span class="sp"></span>${sitePill()}</div>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}><span></span></span> Record a video clip of every alert</label>
-    <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after the alert. It is saved as an MP4 on this PC's storage and plays on the alert's page and in Playback. Another alert on the same camera while it records joins that clip and extends it (up to 60 s). It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
-    <div class="formgrid"><label class="f">Seconds before<input type="number" name="preSeconds" min="0" max="30" value="${c.preSeconds}"></label>
-      <label class="f">Seconds after<input type="number" name="seconds" min="5" max="60" value="${c.seconds}"></label>
+    <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after it. Every alert gets a short <b>alert clip</b> of the incident and, when switched on below, an <b>extended video</b> of the full incident: the alert clip with the same time added before and after it, opened with the Extended video button under the alert's player. Both keep the AI's object marks, are saved as MP4 on this PC's storage and play on the alert's page and in Playback. Another alert on the same camera while it records gets its own alert clip and shares the extended video. It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
+    <div class="formgrid"><label class="f">Alert clip length (seconds)<input type="number" name="clipSeconds" min="15" max="30" value="${c.clipSeconds}">${hint('15 to 30 s: the incident scene shown with the alert')}</label>
+      <label class="f">Seconds before the alert<input type="number" name="preSeconds" min="0" max="25" value="${c.preSeconds}">${hint('How much of the alert clip is from before what the AI saw')}</label>
+      <label class="f">Extended video length (seconds)<input type="number" name="extendedSeconds" min="45" max="60" value="${c.extendedSeconds}">${hint('45 to 60 s: the full incident')}</label>
+      <label class="ck" style="align-self:center"><span class="sw"><input type="checkbox" name="extended" ${c.extended ? 'checked' : ''}><span></span></span> Save the extended video</label>
       <label class="f">Video from<select name="stream"><option value="sub" ${c.stream !== 'main' ? 'selected' : ''}>Sub-stream (smaller, 6 fps)</option><option value="main" ${c.stream === 'main' ? 'selected' : ''}>Main stream (HD, 15 fps, smooth)</option></select></label>
       <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}" ${c.retentionLocked ? 'readonly title="Fixed on this server (CLIP_DAYS)"' : ''}>${c.retentionLocked ? hint(`Fixed at ${c.retentionDays} days on this server`) : ''}</label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
 onForm('set-clips', async fd => {
-  await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), seconds: fd.get('seconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
+  await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), clipSeconds: fd.get('clipSeconds'), extended: fd.get('extended') === 'on', extendedSeconds: fd.get('extendedSeconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
   await reload(); toast('Clip settings saved');
 });
 

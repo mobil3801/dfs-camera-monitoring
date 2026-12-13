@@ -61,8 +61,10 @@ const SITE_DEFAULTS = {
   },
   clips: {
     enabled: true,            // record a video clip for every alert (clips.js)
-    preSeconds: 10,           // video kept from before the analyzed frame (0-30; clips.js pre-roll buffer)
-    seconds: 10,              // video recorded after the alert is raised (5-60)
+    preSeconds: 10,           // the alert clip starts this long before the analyzed frame (0 to clipSeconds - 5)
+    clipSeconds: 20,          // length of the alert clip (15-30)
+    extended: true,           // also save the extended video (the alert page's Extended video button)
+    extendedSeconds: 60,      // length of the extended video (45-60), the alert clip in its middle
     stream: 'sub',            // 'sub' (smaller files, 6 fps) or 'main' (HD, 15 fps, smooth)
     retentionDays: 30         // clips older than this are deleted
   },
@@ -124,6 +126,7 @@ const data = main.data;
 function complete(s) {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
   delete s.recording; // around-the-clock recording was removed: only alert clips are saved
+  delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
   const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
   const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];
   s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({

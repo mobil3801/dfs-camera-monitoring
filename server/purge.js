@@ -9,6 +9,7 @@ import path from 'node:path';
 import { db, observations, saveDb, saveObs } from './db.js';
 import { FRAMES_DIR, VIDEOS_DIR } from './config.js'; // live: they follow a storage move, so read them at call time
 import { forgetSites } from './faces.js';
+import { clipFiles } from './clips.js';
 
 const rm = (dir, rel) => { if (rel) fs.rmSync(path.join(dir, rel), { force: true }); };
 
@@ -16,7 +17,7 @@ export function purgeGoneSites() {
   const sites = new Set(db.sites.map(s => s.id)), gone = id => !!id && !sites.has(id), cams = new Set();
   const take = list => list.filter(x => { if (!gone(x.siteId)) return true; if (x.camId) cams.add(x.camId); return false; });
   const alerts = db.alerts.length, cases = db.cases.length, obs = observations.items.length;
-  for (const a of db.alerts) if (gone(a.siteId)) { rm(FRAMES_DIR, a.frame); if (a.clip?.file) rm(VIDEOS_DIR, a.clip.file); }
+  for (const a of db.alerts) if (gone(a.siteId)) { rm(FRAMES_DIR, a.frame); for (const f of clipFiles(a.clip)) rm(VIDEOS_DIR, f); }
   for (const o of observations.items) if (gone(o.siteId)) rm(FRAMES_DIR, o.frame);
   db.alerts = take(db.alerts); db.cases = take(db.cases); observations.items = take(observations.items);
   const owned = db.rules.length + db.plates.length + Object.keys(db.siteSettings).length + Object.keys(db.siteUsage).length;

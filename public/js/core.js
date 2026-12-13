@@ -153,20 +153,24 @@ export const frameUrl = f => storedUrl('/frames/', f);
 export const clipUrl = f => storedUrl('/clips/', f);
 
 // An alert's video clip (server/clips.js): player, recording, or why there is none (the alert list of Alerts and Playback);
-// clipMarks(root, clip) then draws the clip's marks inside root as it plays. poster: the alert's frame, shown as the
-// player's thumbnail until it plays (the page then needs no separate snapshot); caption: the camera and time.
-export function clipView(c, poster = '', caption = '') {
+// clipMarks(root, clip, full) then draws the marks of the video shown inside root as it plays. poster: the alert's
+// frame, shown as the player's thumbnail until it plays (the page then needs no separate snapshot); caption: the
+// camera and time; full: play the extended video (clip.extended) instead of the alert clip. The button under the
+// player (data-act="clip-full", handled by the page) switches between the two.
+const clipPart = (c, full) => (full && c?.extended) || c;
+export function clipView(c, poster = '', caption = '', full = false) {
   if (!c) return '';
-  if (c.status === 'saved') return `<div class="vid"><video class="clip" src="${clipUrl(c.file)}" ${poster ? `poster="${frameUrl(poster)}"` : ''} controls preload="auto" playsinline></video>${c.marks?.length ? '<canvas class="ov clipov"></canvas>' : ''}${caption ? `<span class="cap" style="top:8px;bottom:auto">${esc(caption)}</span>` : ''}</div>
-    <div class="row muted small" style="margin-top:4px">Video clip · ${c.seconds} s<span class="sp"></span><a href="${clipUrl(c.file)}" download>${ic('download', 'sm')} Download</a></div>`;
+  const v = clipPart(c, full), ext = v !== c;
+  if (c.status === 'saved') return `<div class="vid"><video class="clip" src="${clipUrl(v.file)}" ${poster ? `poster="${frameUrl(poster)}"` : ''} controls preload="auto" playsinline></video>${v.marks?.length ? '<canvas class="ov clipov"></canvas>' : ''}${caption ? `<span class="cap" style="top:8px;bottom:auto">${esc(caption)}</span>` : ''}</div>
+    <div class="row muted small" style="margin-top:6px">${ext ? 'Extended video' : 'Alert clip'} · ${v.seconds} s${c.extended ? `<button class="btn sm" data-act="clip-full" title="${ext ? 'Back to the short clip of the incident' : 'The full incident: more video before and after the alert'}">${ic('playback', 'sm')} ${ext ? `Alert clip (${c.seconds} s)` : `Extended video (${c.extended.seconds} s)`}</button>` : ''}<span class="sp"></span><a href="${clipUrl(v.file)}" download>${ic('download', 'sm')} Download</a></div>`;
   if (c.status === 'recording') return '<div class="note info" style="margin-top:10px"><span class="spin"></span> Recording the video clip…</div>';
   return `<div class="muted small" style="margin-top:8px">No video clip${c.error ? `: ${esc(c.error)}` : ''}</div>`;
 }
-// The clip's marks as it plays (clip.marks: [{ s, objects }]): at each moment the last snapshot at or before it, for
+// The marks of the video shown as it plays (its marks: [{ s, objects }]): at each moment the last snapshot at or before it, for
 // at most MARK_HOLD_S (a mark the tracker lost is not left hanging).
 const MARK_HOLD_S = 2;
-export function clipMarks(root, c) {
-  const v = root?.querySelector('video.clip'), cv = root?.querySelector('canvas.clipov'), marks = c?.marks || [];
+export function clipMarks(root, c, full = false) {
+  const v = root?.querySelector('video.clip'), cv = root?.querySelector('canvas.clipov'), marks = clipPart(c, full)?.marks || [];
   if (!v || !cv || !marks.length) return;
   let raf = 0;
   const paint = () => {

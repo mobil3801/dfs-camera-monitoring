@@ -1,15 +1,22 @@
-// Alert video clips, by the clip settings of the camera's site (db.js siteSettings: settings.clips below). Every
-// camera that can raise an alert (AI on, or watched by face recognition) keeps a pre-roll
-// buffer: the last settings.clips.preSeconds of its live stream (the shared 'main' or 'sub' pipeline of stream.js, so
-// any source type works), plus LATENCY_MS because an alert is raised only after the AI looked at its frame. When an
-// alert is raised (makeAlert, for every kind of alert) the clip takes the buffered video from preSeconds before the
-// alert's frame, records settings.clips.seconds more, and ffmpeg encodes it to H.264 MP4, which plays in every
-// browser. Frames reach the server unevenly (a busy DVR or PC sends them in bursts, or fewer than the stream's rate),
-// so the clip is laid on an even timeline first (evenFrames): it plays at the speed things happened. File: <storage>/videos/<camId>/<t>.mp4, written through storage.js (temporary file, then renamed; never over a
-// file). Another alert on the same camera while it records joins that clip and extends it (up to MAX_TOTAL_MS).
+// Alert video clips, by the clip settings of the camera's site (db.js siteSettings: settings.clips, clipPlan below).
+// Every camera that can raise an alert (AI on, or watched by face recognition) keeps a pre-roll buffer: the last
+// seconds of its live stream that a clip starts before the alert (the shared 'main' or 'sub' pipeline of stream.js,
+// so any source type works), plus LATENCY_MS because an alert is raised only after the AI looked at its frame. When
+// an alert is raised (makeAlert, for every kind of alert) two videos are cut from one recording:
+// - the alert clip: clipSeconds (15-30) of the incident, from preSeconds before the alert's frame; saved as soon as
+//   its seconds are recorded, so the alert gets its video quickly;
+// - the extended video (settings.clips.extended): extendedSeconds (45-60) around the same moment, the same time
+//   added before and after the alert clip; the alert page's Extended video button plays it.
+// ffmpeg encodes each to H.264 MP4, which plays in every browser. Frames reach the server unevenly (a busy DVR or PC
+// sends them in bursts, or fewer than the stream's rate), so a video is laid on an even timeline first (evenFrames):
+// it plays at the speed things happened. Files: <storage>/videos/<camId>/<t>.mp4 and <t>-full.mp4, written through
+// storage.js (temporary file, then renamed; never over a file). Another alert on the same camera while it records
+// joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it (up
+// to MAX_TOTAL_MS).
 // alert.clip = { status: recording | saved | failed | deleted, file (relative to the videos folder), seconds, error,
-// marks: [{ s, objects }] }: the camera's marks while it recorded (track.js: the AI's marks, tracked ones such as
-// cash where they were at that moment), s = seconds into the clip; the alert page draws them as the clip plays.
+// marks: [{ s, objects }], extended: { file, seconds, marks } }: marks = the camera's marks while it recorded
+// (track.js: the AI's marks, tracked ones such as cash where they were at that moment), s = seconds into that video;
+// the alert page draws them as it plays.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -25,29 +32,36 @@ import { faceCameraIds } from './faces.js';
 const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a second for two minutes)
 
 const MAX_RECORDING = 4;             // cameras recording at the same time (CPU and memory guard)
-const MAX_TOTAL_MS = 60000;          // a clip extended by further alerts stops recording this long after it began
+const MAX_TOTAL_MS = 60000;          // a recording stretched by further alerts stops this long after its first frame
 const MAX_BYTES = 400e6;             // frames kept in memory for one clip
 const LATENCY_MS = 60000;            // an alert can be raised this long after its frame (AI call, second look)
 const MAX_BUFFER_BYTES = 150e6;      // pre-roll kept in memory per camera
 const CRF = 20;                      // H.264 quality (lower = sharper and bigger; clips are kept on local storage)
 const ENCODE_TIMEOUT_MS = 120000;
-const recording = new Map();         // camId -> { start, until, alerts, frames, bytes }
+const recording = new Map();         // camId -> { from, until, plan, stream, alerts, frames, bytes, cuts, shorts }
 const buffers = new Map();           // camId -> { stream, stop, frames: [{ t, jpeg }], bytes }
 
 const clipsOf = cam => siteSettings(cam.siteId).clips;
 const clipStream = cam => clipsOf(cam).stream === 'main' ? 'main' : 'sub';
+// A site's clip settings as times in ms. pre: the alert clip starts this long before the alert's frame; len: its
+// length; ext: the extended video's length (0 = none); lead: a recording starts this long before the alert's frame
+// (the extended video adds the same time before and after the alert clip).
+export function clipPlan(c) {
+  const len = c.clipSeconds * 1000, pre = Math.min(c.preSeconds * 1000, len), ext = c.extended ? Math.max(c.extendedSeconds * 1000, len) : 0;
+  return { pre, len, ext, lead: ext ? pre + (ext - len) / 2 : pre };
+}
 // Keep a pre-roll buffer for every camera that can raise an alert; stop the others. Runs every 5 s.
 function reconcileBuffers() {
   const faces = new Set(faceCameraIds()), want = new Map(); // camId -> the stream its site's clips use
   for (const x of db.cameras) {
     const c = clipsOf(x);
-    if (c.enabled && c.preSeconds > 0 && x.enabled !== false && (x.ai?.enabled || faces.has(x.id))) want.set(x.id, clipStream(x));
+    if (c.enabled && clipPlan(c).lead > 0 && x.enabled !== false && (x.ai?.enabled || faces.has(x.id))) want.set(x.id, clipStream(x));
   }
   for (const [id, b] of buffers) if (want.get(id) !== b.stream) { b.stop(); buffers.delete(id); }
   for (const [id, stream] of want) if (!buffers.has(id)) {
     const b = { stream, frames: [], bytes: 0 };
     b.stop = follow(id, stream, jpeg => {
-      const cam = db.cameras.find(x => x.id === id), now = Date.now(), keepFrom = now - (cam ? clipsOf(cam).preSeconds : 0) * 1000 - LATENCY_MS;
+      const cam = db.cameras.find(x => x.id === id), now = Date.now(), keepFrom = now - (cam ? clipPlan(clipsOf(cam)).lead : 0) - LATENCY_MS;
       b.frames.push({ t: now, jpeg }); b.bytes += jpeg.length;
       while (b.frames.length && (b.frames[0].t < keepFrom || b.bytes > MAX_BUFFER_BYTES)) b.bytes -= b.frames.shift().jpeg.length;
     });
@@ -61,51 +75,80 @@ const update = (alert, clip, msg) => {
   saveDb(); broadcast('alert-update', alert);
 };
 
-// Start (or join) the clip for a new alert. Never throws: a clip is never worth losing the alert.
+// An alert's own clip inside a recording: from pre before its frame (or where the recording begins), len long.
+const shortFrom = (rec, a) => Math.max(a.time - rec.plan.pre, rec.from);
+const shortTo = (rec, a) => shortFrom(rec, a) + rec.plan.len;
+
+// Start (or join) the recording for a new alert. Never throws: a clip is never worth losing the alert.
 export function recordClip(alert) {
   try {
     const cam = db.cameras.find(x => x.id === alert.camId), c = cam && clipsOf(cam);
     if (!cam || !c.enabled || cam.enabled === false) return;
-    const ms = c.seconds * 1000, cur = recording.get(cam.id);
+    const cur = recording.get(cam.id);
     if (cur) {
       cur.alerts.push(alert);
-      cur.until = Math.min(cur.start + Math.max(MAX_TOTAL_MS, ms), Math.max(cur.until, Date.now() + ms));
-      return update(alert, { status: 'recording' }, 'Recording video clip (joined the clip already recording)');
+      cur.until = Math.min(cur.from + Math.max(MAX_TOTAL_MS, cur.plan.ext, cur.plan.len), Math.max(cur.until, shortTo(cur, alert)));
+      return update(alert, { status: 'recording' }, 'Recording video clip (joined the recording already running)');
     }
     if (recording.size >= MAX_RECORDING) return update(alert, { status: 'failed', error: 'Too many clips were recording at once.' }, 'No video clip: too many clips recording at once');
-    const rec = { start: Date.now(), until: Date.now() + ms, alerts: [alert], frames: [], bytes: 0, stream: clipStream(cam) };
-    // Pre-roll: what the buffer holds from preSeconds before the alert's frame (its pipeline is the one followed below,
+    const plan = clipPlan(c), rec = { plan, alerts: [alert], frames: [], bytes: 0, stream: clipStream(cam), cuts: [], shorts: new Map() };
+    // Pre-roll: what the buffer holds from `lead` before the alert's frame (its pipeline is the one followed below,
     // so the live frames continue where the buffer ends).
-    const from = alert.time - c.preSeconds * 1000;
-    for (const f of buffers.get(cam.id)?.frames || []) if (f.t >= from) { rec.frames.push(f); rec.bytes += f.jpeg.length; }
+    const wanted = alert.time - plan.lead;
+    for (const f of buffers.get(cam.id)?.frames || []) if (f.t >= wanted) { rec.frames.push(f); rec.bytes += f.jpeg.length; }
+    rec.from = rec.frames[0]?.t ?? Date.now();
+    rec.until = plan.ext ? rec.from + plan.ext : shortTo(rec, alert);
     recording.set(cam.id, rec);
-    update(alert, { status: 'recording' }, `Recording a video clip (${rec.frames.length ? `from ${Math.round((Date.now() - rec.frames[0].t) / 1000)} s before, ` : ''}${c.seconds} s after)`);
+    update(alert, { status: 'recording' }, `Recording a video clip (${plan.len / 1000} s${plan.ext ? `, extended video ${plan.ext / 1000} s` : ''})`);
     const stop = follow(cam.id, rec.stream, jpeg => {
       if (Date.now() > rec.until || rec.bytes + jpeg.length > MAX_BYTES) return;
       rec.frames.push({ t: Date.now(), jpeg }); rec.bytes += jpeg.length;
     });
     const timer = setInterval(() => {
-      if (Date.now() <= rec.until && rec.bytes < MAX_BYTES) return;
+      const now = Date.now(), over = now > rec.until || rec.bytes >= MAX_BYTES;
+      // Each alert's clip is saved as soon as its seconds are in, while the extended video goes on recording.
+      for (const a of rec.alerts) if (!rec.shorts.has(a) && (over || now > shortTo(rec, a))) rec.shorts.set(a, saveShort(cam.id, rec, a));
+      if (!over) return;
       clearInterval(timer); stop(); recording.delete(cam.id);
       finish(cam.id, rec);
     }, 500);
   } catch (e) { console.error(`Alert clip for ${alert.id} not recorded: ${e.message}`); }
 }
 
-async function finish(camId, rec) {
-  const { frames, alerts } = rec;
-  let clip;
-  try {
-    if (frames.length < 2) throw new Error('No video came from the camera while recording.');
-    const secs = (frames.at(-1).t - frames[0].t) / 1000, fps = PROFILES[rec.stream].fps;
-    const file = await encode(evenFrames(frames, fps), path.join(VIDEOS_DIR, camId, `${alerts[0].time}.mp4`), fps);
-    const t0 = frames[0].t, marks = marksBetween(camId, t0, frames.at(-1).t).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - t0) / 10) / 100, objects: m.objects }));
-    clip = { status: 'saved', file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds: Math.round(secs), error: '', marks };
-  } catch (e) {
-    clip = { status: 'failed', error: e.message };
+// The recording's frames from `from` to `to` -> a saved MP4 with its marks: { file, seconds, marks }.
+async function saveCut(camId, rec, from, to, name) {
+  const part = rec.frames.filter(f => f.t >= from && f.t <= to);
+  if (part.length < 2) throw new Error('No video came from the camera while recording.');
+  const fps = PROFILES[rec.stream].fps, t0 = part[0].t, t1 = part.at(-1).t;
+  const file = await encode(evenFrames(part, fps), path.join(VIDEOS_DIR, camId, name), fps);
+  const marks = marksBetween(camId, t0, t1).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - t0) / 10) / 100, objects: m.objects }));
+  return { file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds: Math.round((t1 - t0) / 1000), marks };
+}
+
+// Save an alert's own clip (alerts whose clips start within a second of each other share one file). Resolves to
+// whether it was saved.
+function saveShort(camId, rec, a) {
+  const from = shortFrom(rec, a);
+  let cut = rec.cuts.find(x => Math.abs(x.from - from) < 1000);
+  if (!cut) rec.cuts.push(cut = { from, clip: saveCut(camId, rec, from, from + rec.plan.len, `${a.time}.mp4`) });
+  return cut.clip.then(clip => { update(a, { status: 'saved', error: '', ...clip }, `Video clip saved (${clip.seconds} s)`); return true; }, e => {
     console.error(`Alert clip for camera ${camId} failed: ${e.message}`);
+    update(a, { status: 'failed', error: e.message }, `No video clip: ${e.message}`); return false;
+  });
+}
+
+// The recording ended: every alert has its clip (saveShort); then the extended video, shared by its alerts.
+async function finish(camId, rec) {
+  const ok = await Promise.all(rec.alerts.map(a => rec.shorts.get(a))), saved = rec.alerts.filter((a, i) => ok[i]);
+  const last = Math.min(rec.frames.at(-1)?.t ?? rec.from, rec.until);
+  if (!rec.plan.ext || !saved.length || last - rec.from < rec.plan.len + 2000) return; // nothing more than the alert clip shows
+  try {
+    const extended = await saveCut(camId, rec, rec.from, rec.until, `${rec.alerts[0].time}-full.mp4`);
+    for (const a of saved) update(a, { extended }, `Extended video saved (${extended.seconds} s)`);
+  } catch (e) {
+    console.error(`Extended video for camera ${camId} failed: ${e.message}`);
+    for (const a of saved) update(a, {}, `No extended video: ${e.message}`);
   }
-  for (const a of alerts) update(a, clip, clip.status === 'saved' ? `Video clip saved (${clip.seconds} s)` : `No video clip: ${clip.error}`);
 }
 
 // The frames on an even timeline of fps pictures a second: for each moment the frame that had arrived by then (the
@@ -145,6 +188,8 @@ function encode(jpegs, file, fps) {
 
 // Days a site's alert clips are kept, counted from the alert's time: the server's lock (config.js), else the site's setting.
 export const clipDays = siteId => CLIP_DAYS_LOCK || siteSettings(siteId).clips.retentionDays;
+// The files of an alert's clip (relative to the videos folder): the alert clip and its extended video.
+export const clipFiles = clip => [clip?.file, clip?.extended?.file].filter(Boolean);
 // Hourly: clips older than their site's clipDays() go (the alert keeps status 'deleted'); files no alert
 // points to and leftover temporary files go after an hour.
 export function cleanupClips() {
@@ -153,8 +198,8 @@ export function cleanupClips() {
   for (const a of db.alerts) {
     if (a.clip?.status !== 'saved') continue;
     const keepDays = clipDays(a.siteId);
-    if (a.time < now - keepDays * 864e5) { fs.rmSync(path.join(VIDEOS_DIR, a.clip.file), { force: true }); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
-    else refs.add(a.clip.file);
+    if (a.time < now - keepDays * 864e5) { for (const f of clipFiles(a.clip)) fs.rmSync(path.join(VIDEOS_DIR, f), { force: true }); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
+    else for (const f of clipFiles(a.clip)) refs.add(f);
   }
   if (changed) saveDb();
   let dirs; try { dirs = fs.readdirSync(VIDEOS_DIR, { withFileTypes: true }).filter(d => d.isDirectory()); } catch { return; }

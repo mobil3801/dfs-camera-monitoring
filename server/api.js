@@ -799,8 +799,9 @@ api.put('/settings', (req, res) => {
   }
   if (b.clips) {
     mergeSection(s.clips, DEFAULTS.clips, b.clips);
-    s.clips.seconds = Math.min(60, Math.max(5, s.clips.seconds));
-    s.clips.preSeconds = Math.min(30, Math.max(0, Number(b.clips.preSeconds ?? s.clips.preSeconds) || 0)); // 0 = no pre-roll (mergeSection would turn 0 into the default)
+    s.clips.clipSeconds = Math.min(30, Math.max(15, Math.round(s.clips.clipSeconds)));
+    s.clips.extendedSeconds = Math.min(60, Math.max(45, Math.round(s.clips.extendedSeconds)));
+    s.clips.preSeconds = Math.min(s.clips.clipSeconds - 5, Math.max(0, Math.round(Number(b.clips.preSeconds ?? s.clips.preSeconds)) || 0)); // 0 = the clip starts at the alert's frame (mergeSection would turn 0 into the default)
     s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
     if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = DEFAULTS.clips.stream;
     if ('enabled' in b.clips) audit(`${site.name}: alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
