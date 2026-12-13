@@ -456,8 +456,9 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 ## Access from anywhere (Cloudflare Tunnel)
 
-The server needs ffmpeg, a long-running WebSocket and a disk, so serverless hosts (Vercel, Netlify) cannot
-run it. Run it on an always-on PC instead — ideally one on the same network as the DVR/NVR — and publish it
+The server needs ffmpeg, a long-running WebSocket and a disk, so serverless hosts (Vercel, Netlify) and shared
+web hosting cannot run it. Run it on a rented Linux server (*Run on a rented server* below; the DVR/NVR must be
+reachable from the internet) or on an always-on PC — ideally one on the same network as the DVR/NVR — published
 with a Cloudflare Tunnel, which gives an `https://` address without opening router ports:
 
 ```powershell
@@ -523,6 +524,45 @@ hostname in **Settings → Install on a store PC → Remote address**.
 `npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
 tunnel restarts. For a permanent address on a PC without the installer, run a named tunnel yourself (create it
 as above, then `cloudflared tunnel run --token <token>`). Set a login password first.
+
+## Run on a rented server (Docker)
+
+For a console that does not depend on a PC staying on: a Linux server (Ubuntu or Debian) with Docker. The
+recorders must be reachable from the internet (a public hostname or IP with the RTSP port forwarded, see
+*Connecting from outside the store* on the recorder form); cloud (UID) recorders and window capture need Windows
+and do not work there.
+
+**Size it by the cameras.** Each camera that is recorded, or keeps a pre-roll for alert clips, decodes its main
+stream all day and encodes it again: count about half a CPU core to one core per HD camera, plus the AI and
+face frames. Recording 25 HD cameras wrote about 135 GB a day in practice, so 7 days need about 1 TB. The server
+also downloads every such camera's main stream all the time (2–6 Mbps each): pick a plan with unmetered or
+generous traffic. A smaller server works with fewer recorded cameras, fewer days kept (**Settings → Local
+storage**) or alert clips from the sub-stream.
+
+```bash
+git clone https://github.com/mobil3801/dfs-camera-monitoring.git /opt/dfs-camera
+cd /opt/dfs-camera
+bash scripts/setup-server.sh
+```
+
+`scripts/setup-server.sh` installs Docker when it is missing, asks for the address, the store's time zone, the
+storage folder and the login PIN or password, writes them to `.env` (readable by root only), opens ports 80 and
+443 in `ufw` when it is on, and runs `docker compose up -d --build`. Point the domain's DNS A record at the
+server first; without a domain the script offers `<server-ip>.sslip.io`.
+
+- `Dockerfile`: Node.js, the app with its own ffmpeg (`ffmpeg-static`) and go2rtc for Linux in `bin/`. Everything
+  the app keeps is in `/data` (`DATA_DIR`), mounted from `STORAGE_PATH` on the server (default `/srv/dfs-camera`).
+- `docker-compose.yml`: the app and Caddy, which serves `https://<DOMAIN>` with a certificate it gets and renews
+  itself and passes requests (WebSockets included) to the app. The app's own port is not published, so every
+  outside request goes through the login (`APP_PASSWORD` from `.env`; Settings → Security cannot change it there).
+- **Time zone**: `TZ` in `.env` must be the store's (recording file names and DVR playback use local time).
+- **Update**: `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
+  **Settings → Updates** only reports new versions there. **Logs**: `docker compose logs -f app`.
+- **Bring the data from a PC**: stop the app on the PC, then copy the storage folder's subfolders (not `logs/`;
+  `recordings/` only if the old recordings are wanted) into the server's storage folder before the first start,
+  for example from PowerShell in the storage folder:
+  `tar -cf - database images videos models | ssh root@<server> "mkdir -p /srv/dfs-camera && tar -xf - -C /srv/dfs-camera"`.
+  Do not copy `data/storage.json`: on the server the storage folder is `/data` itself.
 
 ## Updates (every store PC, wherever it is)
 
@@ -605,8 +645,10 @@ scripts/
   release.js        npm run release: version bump, tag, signed update package, GitHub Release
   run-tunnel.ps1    Cloudflare tunnel loop (named if data/tunnel.json is set, else quick); records the address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
+  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, login), docker compose up
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
   window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
+Dockerfile, docker-compose.yml, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing
