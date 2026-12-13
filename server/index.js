@@ -14,6 +14,7 @@ import { startViewers } from './viewer.js';
 import { startFaces } from './faces.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
+import { startRecording } from './recorder.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
@@ -81,6 +82,7 @@ server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}, storage in ${STORAGE_DIR}`);
   startAnalyzer();
   startClips();
+  startRecording();
   startRelay();
   startViewers();
   startFaces();

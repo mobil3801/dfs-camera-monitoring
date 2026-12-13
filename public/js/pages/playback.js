@@ -1,6 +1,8 @@
 // Playback: (1) AI timeline of stored analysis frames for any camera; a frame with an alert that has a video clip
 // shows the clip (it starts by itself when Playback was opened from an alert), (2) recorder playback straight
-// from the DVR/NVR's own recording (Hikvision/Dahua families) streamed through the server.
+// from the DVR/NVR's own recording (Hikvision/Dahua families), or for other cameras (a cloud (UID) recorder's viewer
+// window, plain RTSP...) from the recording on this PC (server/recorder.js, its recorded time shaded on the timeline),
+// streamed through the server.
 import { $, esc, ic, S, api, camOf, camsOfSite, camOptions, frameUrl, fmtT, localDate, drawBoxes, ruleMarks, clipView, clipMarks, onAct, onChange, sevPill } from '../core.js';
 import { vidTile, sync } from '../video.js';
 import { setTop } from '../app.js';
@@ -23,7 +25,7 @@ export default {
     view.innerHTML = `<div class="toolbar">
       <select data-chg="pb-cam" aria-label="Camera">${camOptions(PB.camId, cams)}</select>
       <label class="row" style="gap:6px">${ic('calendar', 'sm')}<input type="date" value="${PB.date}" max="${localDate(Date.now())}" data-chg="pb-date" aria-label="Date"></label>
-      <div class="seg"><button class="${PB.mode === 'ai' ? 'on' : ''}" data-act="pb-mode" data-v="ai">${ic('ai', 'sm')} AI timeline</button><button class="${PB.mode === 'rec' ? 'on' : ''}" data-act="pb-mode" data-v="rec" ${PB.data.recorderPlayback ? '' : 'disabled title="Needs a Hikvision/ANNKE or Dahua/Amcrest/Lorex recorder channel"'}>${ic('recorder', 'sm')} Recorder</button></div>
+      <div class="seg"><button class="${PB.mode === 'ai' ? 'on' : ''}" data-act="pb-mode" data-v="ai">${ic('ai', 'sm')} AI timeline</button><button class="${PB.mode === 'rec' ? 'on' : ''}" data-act="pb-mode" data-v="rec" ${PB.data.recorderPlayback ? '' : `disabled title="${PB.data.playbackSource === 'pc' ? (S.settings.recording?.enabled ? 'Nothing recorded on this PC on this day yet' : 'Turn on Recording on this PC in Settings → Local storage') : 'Needs a Hikvision/ANNKE or Dahua/Amcrest/Lorex recorder channel'}"`}>${ic('recorder', 'sm')} Recorder</button></div>
       ${PB.mode === 'ai' ? `<div class="chips">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts'], ['empty', 'Empty scenes']].map(([k, l]) => `<button class="btn sm ${PB.f[k] ? 'on' : ''}" data-act="pb-filter" data-v="${k}">${l}</button>`).join('')}</div>` : ''}
       <span class="sp"></span><span class="muted small">${PB.data.observations.length} AI frames · ${PB.data.alerts.length} alerts</span></div>
     <section class="card">
@@ -31,10 +33,12 @@ export default {
       <div class="row" style="justify-content:center;margin:12px 0" id="pbctl"></div>
       <div class="track" id="pbtrack" role="slider" aria-label="Timeline for ${esc(PB.date)}">${ticks(from)}<div class="ph" id="pbph" style="left:-5px"></div></div>
       <div class="ticks">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span>${String(h).padStart(2, '0')}:00</span>`).join('')}</div>
-      <p class="muted small" style="margin:10px 0 0">${PB.mode === 'ai' ? 'Click the timeline to jump. Purple ticks are AI frames with people, amber with vehicles, red are alerts. Frames are kept for ' + S.settings.analysis.retentionDays + ' days (alert frames are kept until the alert is deleted).' : 'Click the timeline to start recorder playback from that time. Video comes from the DVR/NVR recording; the server transcodes it for the browser.'}</p>
+      <p class="muted small" style="margin:10px 0 0">${PB.mode === 'ai' ? 'Click the timeline to jump. Purple ticks are AI frames with people, amber with vehicles, red are alerts. Frames are kept for ' + S.settings.analysis.retentionDays + ' days (alert frames are kept until the alert is deleted).' : PB.data.playbackSource === 'pc' ? `Click the timeline to play from that time. Video comes from the recording on this PC (shaded: recorded), the same picture as Live View, kept for ${S.settings.recording?.retentionDays} days.` : 'Click the timeline to start recorder playback from that time. Video comes from the DVR/NVR recording; the server transcodes it for the browser.'}</p>
     </section>`;
     $('#pbtrack').addEventListener('click', e => { const b = e.currentTarget.getBoundingClientRect(); seek(from + (e.clientX - b.left) / b.width * DAY); });
-    if (PB.mode === 'rec') showRec(cam, PB.recStart && PB.recStart >= from && PB.recStart < to ? PB.recStart : Math.min(Date.now() - 600e3, from + 12 * 3600e3));
+    // Recorder mode starts where it was, else 5 minutes before the end of the day's last recorded range (this PC), else noon.
+    const last = PB.data.recorded?.at(-1);
+    if (PB.mode === 'rec') showRec(cam, PB.recStart && PB.recStart >= from && PB.recStart < to ? PB.recStart : last ? Math.max(last[0], last[1] - 300e3) : Math.min(Date.now() - 600e3, from + 12 * 3600e3));
     else {
       const list = visible();
       PB.idx = PB.jump ? nearest(PB.jump) : list.length - 1; PB.jump = 0;
@@ -50,7 +54,8 @@ function visible() {
 function ticks(from) {
   const pos = t => ((t - from) / DAY * 100).toFixed(3);
   const obs = PB.mode === 'ai' ? visible() : PB.data.observations;
-  return obs.map(o => `<i class="${o.vehicles && !o.people ? 'veh' : ''}" style="left:${pos(o.t)}%;height:${Math.min(40, 8 + (o.people + o.vehicles) * 6)}px"></i>`).join('')
+  const recd = PB.mode === 'rec' ? (PB.data.recorded || []).map(([a, b]) => `<b class="recd" style="left:${pos(Math.max(a, from))}%;width:${Math.max(0.1, (Math.min(b, from + DAY) - Math.max(a, from)) / DAY * 100).toFixed(3)}%"></b>`).join('') : '';
+  return recd + obs.map(o => `<i class="${o.vehicles && !o.people ? 'veh' : ''}" style="left:${pos(o.t)}%;height:${Math.min(40, 8 + (o.people + o.vehicles) * 6)}px"></i>`).join('')
     + (PB.f.alerts || PB.mode === 'rec' ? PB.data.alerts.map(a => `<i class="al" style="left:${pos(a.time)}%" title="${esc(a.title)}"></i>`).join('') : '');
 }
 function nearest(t) { const l = visible(); let best = -1, d = Infinity; l.forEach((o, i) => { const x = Math.abs(o.t - t); if (x < d) { d = x; best = i; } }); return best; }

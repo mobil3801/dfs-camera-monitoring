@@ -15,7 +15,7 @@ export const STORAGE_LAYOUT = {
   database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), face recognition (faces.json)'],
   images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts (<camera>/<time>.jpg) and face crops (faces/)'],
   videos: ['videos', 'Alert videos', 'A video clip of each alert (<camera>/<time>.mp4), see Alert video clips below'],
-  recordings: ['recordings', 'Recordings', 'Reserved for video recordings'],
+  recordings: ['recordings', 'Recordings', 'Around-the-clock recording of cameras without DVR/NVR playback (<camera>/<time>.ts), for Playback'],
   models: ['models', 'AI models', 'Face recognition models, downloaded on first use'],
   logs: ['logs', 'Logs', 'Server log, one file per day (server-YYYY-MM-DD.log)']
 };

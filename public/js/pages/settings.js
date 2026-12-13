@@ -376,14 +376,24 @@ onAct('update-apply', async t => {
 function notifications(el) {
   const n = S.settings.notifications;
   el.innerHTML = `<form data-form="set-notif" class="stack"><section class="card stack">
-    <div class="row"><b style="flex:1;font-weight:550">Browser notifications <span class="muted small">(desktop pop-ups while this tab is in the background)</span></b><button type="button" class="btn sm" data-act="notif-perm">${'Notification' in window ? (Notification.permission === 'granted' ? 'Allowed in this browser' : 'Allow in this browser') : 'Not supported'}</button><label class="sw"><input type="checkbox" name="browser" ${n.browser ? 'checked' : ''} aria-label="Browser notifications"><span></span></label></div>
+    <div class="row"><b style="flex:1;font-weight:550">Browser notifications <span class="muted small">(desktop pop-ups while this tab is in the background)</span></b><button type="button" class="btn sm" data-act="notif-perm">${permLabel()}</button><label class="sw"><input type="checkbox" name="browser" ${n.browser ? 'checked' : ''} aria-label="Browser notifications"><span></span></label></div>
     <label class="f">Send alerts at or above<select name="minSeverity">${['info', 'warning', 'critical'].map(s => `<option ${n.minSeverity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
     <label class="f">Webhook URL <small>JSON POST for every alert (Slack/Discord bridges, Home Assistant, n8n, Zapier…)</small><input name="webhookUrl" type="url" value="${esc(n.webhookUrl)}" placeholder="https://example.com/hooks/cameras"></label>
     <div class="formgrid"><label class="f">Telegram bot token <small>from @BotFather</small><input type="password" name="telegramToken" value="${esc(n.telegramToken)}" autocomplete="off"></label><label class="f">Telegram chat ID<input name="telegramChatId" value="${esc(n.telegramChatId)}"></label></div>
-    <small class="muted">Telegram alerts include the snapshot.</small>
+    <small class="muted">Telegram alerts include the snapshot. Every alert also plays a sound in this app at full volume (a rising chime; critical alerts first play an urgent high-low call three times), even with the tab in the background; click anywhere on the page once after opening it so the browser allows sound. The PC's own volume still applies.</small>
     <div class="row"><button class="btn primary">Save</button><button type="button" class="btn" data-act="notif-test">Send test alert</button></div></section></form>`;
 }
-onAct('notif-perm', async t => { if ('Notification' in window) { const p = await Notification.requestPermission(); t.textContent = p === 'granted' ? 'Allowed in this browser' : 'Blocked in this browser'; } });
+// The browser asks for permission only once: after "Block" (or closing its prompt several times), a page can no
+// longer ask, and only the user can undo it in the browser's site settings. So a blocked click says how.
+const permLabel = () => !('Notification' in window) ? 'Not supported'
+  : { granted: 'Allowed in this browser', denied: 'Blocked in this browser' }[Notification.permission] || 'Allow in this browser';
+const UNBLOCK = 'Notifications are blocked for this site, and the browser does not let a page ask again. To allow them: click the icon left of the address (lock or settings), set Notifications to Allow, then reload this page.';
+onAct('notif-perm', async t => {
+  if (!('Notification' in window)) return;
+  if (Notification.permission === 'denied') return toast(UNBLOCK, 'error');
+  await Notification.requestPermission(); t.textContent = permLabel();
+  if (Notification.permission === 'denied') toast(UNBLOCK, 'error');
+});
 onAct('notif-test', async t => busy(t, async () => { await api('/notifications/test', { body: {} }); toast('Test alert sent to the configured channels'); }));
 onForm('set-notif', async fd => { await api('/settings', { method: 'PUT', body: { notifications: { browser: fd.get('browser') === 'on', minSeverity: fd.get('minSeverity'), webhookUrl: fd.get('webhookUrl'), telegramToken: fd.get('telegramToken'), telegramChatId: fd.get('telegramChatId') } } }); await reload(); toast('Notification settings saved'); });
 
@@ -411,6 +421,7 @@ async function storage(el, st) {
     ${j?.state === 'done' && !j.restart && j.finishedAt > Date.now() - 36e5 ? `<div class="note info">Moved from <span class="mono">${esc(j.from)}</span> ${fmt(j.finishedAt)} (${j.files} files, ${esc(j.totalText)}).${j.keepOld ? ' The old copy is still there; delete it when you no longer need it.' : ` ${j.removed ?? 0} old files were removed.`}${j.warning ? ` ${esc(j.warning)}` : ''}</div>` : ''}
     <div class="tablewrap"><table><thead><tr><th>Subfolder</th><th>Contents</th><th>Files</th><th>Size</th></tr></thead><tbody>${st.folders.map(f => `<tr><td><b>${esc(f.label)}</b><br><span class="mono muted small">${esc(f.name)}</span></td><td class="small">${esc(f.desc)}</td><td class="mono small">${f.files.toLocaleString()}</td><td class="mono small">${esc(f.sizeText)}</td></tr>`).join('')}</tbody></table></div></section>
   ${clipsCard()}
+  ${recordingCard()}
   <section class="card stack" style="margin-top:14px"><div class="hd"><h3>Change the storage folder</h3></div>
     ${moving ? `<div class="stack"><div class="row"><span class="spin"></span> ${MOVING[j.state]} to <span class="mono">${esc(j.to)}</span>: ${j.done} of ${j.files} files (${esc(j.copiedText)} of ${esc(j.totalText)})</div>
       <progress max="${j.total || 1}" value="${j.copied || 0}" style="width:100%"></progress><p class="muted small" style="margin:0">The cameras, AI and alerts keep running; new files are saved in the old folder until the switch and then in the new one.</p></div>`
@@ -436,6 +447,20 @@ function clipsCard() {
       <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}"></label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
+// Recording on this PC (server/recorder.js), saved in the recordings subfolder, played in Playback's Recorder mode.
+function recordingCard() {
+  const r = S.settings.recording;
+  return `<form data-form="set-recording" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('recorder', 'sm')} Recording on this PC</h3></div>
+    <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled ? 'checked' : ''}><span></span></span> Record cameras whose DVR/NVR cannot be played back here</label>
+    <p class="muted" style="margin:0">Cameras of a cloud (UID) recorder, plain RTSP and other cameras without DVR/NVR playback are recorded around the clock from the same picture as Live View (H.264, one file a minute), so Playback's Recorder mode can play any time you have. Roughly 20–40 GB a day for 13 cameras of a viewer window; more for HD cameras. Hikvision and Dahua family recorders play back from their own disk instead.</p>
+    <div class="formgrid"><label class="f">Keep recordings (days)<input type="number" name="retentionDays" min="1" max="365" value="${r.retentionDays}"></label>
+      <label class="f">Always keep free (GB)<input type="number" name="minFreeGB" min="1" max="10000" value="${r.minFreeGB}"></label></div>
+    <div class="row"><button class="btn primary">Save recording settings</button></div></form>`;
+}
+onForm('set-recording', async fd => {
+  await api('/settings', { method: 'PUT', body: { recording: { enabled: fd.get('enabled') === 'on', retentionDays: fd.get('retentionDays'), minFreeGB: fd.get('minFreeGB') } } });
+  await reload(); toast('Recording settings saved');
+});
 onForm('set-clips', async fd => {
   await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), seconds: fd.get('seconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
   await reload(); toast('Clip settings saved');

@@ -64,6 +64,11 @@ const DEFAULT_SETTINGS = {
     stream: 'main',           // 'main' (HD, 15 fps, smooth) or 'sub' (smaller files, 6 fps)
     retentionDays: 30         // clips older than this are deleted
   },
+  recording: {
+    enabled: true,            // record cameras without DVR/NVR playback on this PC (recorder.js), for Playback
+    retentionDays: 7,         // recordings older than this are deleted
+    minFreeGB: 20             // the oldest recordings go first when the disk has less free than this
+  },
   // AI agents (analyzer.js): AGENT_SLOTS slots, each a model that takes camera frames; filled in below.
   // mode 'auto': the analyzer picks how many agents (up to maxAgents) and splits the cameras between them;
   // 'manual': each agent's own on/off and camera ticks decide.

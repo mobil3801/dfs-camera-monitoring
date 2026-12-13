@@ -70,7 +70,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (SD grid, 640 px, 6 fps),
   `main` (HD: the grids' default, the focused view and alert clips, 1280 px, 15 fps), `ai` (1 fps), `face` (face recognition: the main or sub stream as set on the
-  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (recorder playback). Idle pipelines stop after 15 s;
+  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `pb` (playback: the DVR/NVR's recording, or the recording on this PC, 15 fps). Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
@@ -100,8 +100,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`{auth} {user} {pass} {host} {port} {http} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
   HTTP snapshot templates (for the AI over remote links) exist for Hikvision, Dahua, Reolink, Hanwha and Axis;
   any recorder can set its own **Snapshot URL template**, which replaces the brand's.
-  Recorder playback is available for the Hikvision and Dahua families (times are sent in the recorder's local
-  time, so the server and recorder must share a time zone). The host field also accepts `host:port`, which
+  Recorder playback from the DVR/NVR's own disk is available for the Hikvision and Dahua families (times are sent in
+  the recorder's local time, so the server and recorder must share a time zone); every other camera, a cloud (UID)
+  recorder's included, plays back from the recording on this PC (*Recording on this PC* below). The host field also accepts `host:port`, which
   sets the RTSP port, and refuses a phone app's cloud (P2P) device ID such as `5XA75FDJ1TXB63P6111A`
   (Tigersecu, XMeye, TUTK/Kalay apps) for RTSP brands: that closed cloud protocol is not supported, so the error
   lists the brand's remote-access steps instead (a Tigersecu DVR can use its UID through the cloud recorder type
@@ -291,6 +292,17 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   recorded (`clip.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
   600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the clip as it plays, each
   for at most 2 s.
+- **Recording on this PC** (`server/recorder.js`, on by default, **Settings → Local storage → Recording on this
+  PC**): every enabled camera without DVR/NVR playback (`dvrPlayback`: a cloud (UID) recorder's viewer tiles, plain
+  RTSP/MJPEG/window/file cameras; not test patterns) is recorded around the clock from the shared `main` pipeline,
+  the same picture as Live View: one ffmpeg process per camera encodes H.264 (15 fps, CRF 23) into one MPEG-TS
+  file a minute, `recordings/<camera>/<YYYYMMDD-HHMMSS>.ts` named by its local start time (TS stays playable when the
+  app or PC stops suddenly). Playback's Recorder mode for such a camera (`/api/playback` returns
+  `playbackSource: 'pc'` and the recorded ranges) plays from there: `playbackSource` writes an ffconcat list of the
+  segments from the chosen second on, which the `pb` pipeline reads in real time; a time with no recording plays from
+  the next recorded moment. Files older than *Keep recordings* (7 days) go hourly, and the oldest go first while
+  the disk has less than *Always keep free* (20 GB) free (never the last 10 minutes). Recording starts when the
+  feature is on: earlier times cannot be played back.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
@@ -316,8 +328,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, HD (main stream, default) / SD (sub-stream) switch), recent alerts, AI activity (only the AI's looks that found an alert rule met, with the rule's name; `/api/observations?matched=1`), 7-day trend |
 | Live View | Full grid with Inside/Outside groups, paging, double-click HD focus, fullscreen, AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`, also used by Playback; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
-| Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step; an alert's frame shows its video clip, started by itself when opened from the alert) and recorder playback from Hikvision/Dahua-family DVR/NVRs |
-| Alerts | Filters (rules, watchlist plate, watchlist face), one player: the video clip with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts and browser notifications |
+| Playback | AI timeline of stored frames per day (people, vehicles, alerts, play/step; an alert's frame shows its video clip, started by itself when opened from the alert) and Recorder mode: playback from Hikvision/Dahua-family DVR/NVRs, or for every other camera (a cloud (UID) recorder's included) from the recording on this PC, its recorded time shaded on the timeline |
+| Alerts | Filters (rules, watchlist plate, watchlist face), one player: the video clip with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
@@ -326,7 +338,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, AI frames from sub/main stream or recorder snapshots, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, local storage folder (usage per subfolder, move with progress) and alert video clips, login PIN or password, theme, audit log |
+| Settings | AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites, local storage folder (usage per subfolder, move with progress), alert video clips and Recording on this PC (on/off, days kept, space always kept free), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -350,6 +362,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   ffmpeg process and up to 150 MB of memory per camera, and for a remote recorder the main stream's bandwidth all
   the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s HD clip on the
   local storage folder. Choose *Sub-stream* or *Seconds before* 0 on a small PC or a slow link.
+- Recording on this PC runs one H.264 encoder per recorded camera all the time (light at a viewer's 480×264
+  tile) and takes roughly 1.5–3 GB per camera per day at that size, several times more for HD RTSP cameras.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small PC. It needs faces of 40+ pixels:
@@ -369,7 +383,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 | `database/` | `db.json` (settings, sites, recorders, cameras, rules, alerts, cases, plates, audit log, usage), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
-| `recordings/` | Reserved for continuous recordings (the app records none yet) |
+| `recordings/` | Around-the-clock recording of cameras without DVR/NVR playback (`<camera>/<YYYYMMDD-HHMMSS>.ts`, see *Recording on this PC*) |
 | `models/` | Face recognition models, downloaded on first use |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
 
@@ -534,6 +548,7 @@ server/
   analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
   clips.js          Alert video clips: pre-roll buffers, record around an alert, encode to MP4, marks timeline, retention
+  recorder.js       Recording on this PC for cameras without DVR/NVR playback: TS segments, Playback source, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)

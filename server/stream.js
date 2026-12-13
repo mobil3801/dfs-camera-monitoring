@@ -11,15 +11,16 @@ import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
 import { watchWindow, windowFrame } from './wincap.js';
+import { dvrPlayback, playbackSource } from './recorder.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
-// (faces.js), 'pb' recorder playback.
+// (faces.js), 'pb' playback (the DVR/NVR's recording, or the one on this PC: recorder.js).
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub' },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
   ai: { fps: 1, width: 768, q: 4, stream: 'sub' },
   face: { fps: 1, width: 1280, q: 3, stream: 'main' },
-  pb: { fps: 10, width: 1280, q: 5, stream: 'playback' }
+  pb: { fps: 15, width: 1280, q: 4, stream: 'playback' }
 };
 // The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
 // sends one JPEG per channel per 5 s instead of a continuous stream.
@@ -42,21 +43,23 @@ export function sourceFor(cam, stream = 'main', pbStartMs = 0) {
     if (!url) throw new Error('This camera has no HTTP snapshot URL: set one on the recorder (or camera), or use the sub stream for AI.');
     return { type: 'snapshot', url };
   }
+  // Playback of a camera its DVR/NVR cannot play back here: the recording on this PC (recorder.js).
+  if (stream === 'playback' && !dvrPlayback(cam)) {
+    const src = playbackSource(cam.id, pbStartMs);
+    if (!src) throw new Error('Nothing is recorded on this PC for this camera from this time on.');
+    return src;
+  }
   switch (cam.sourceType) {
     case 'recorder': {
       const rec = db.recorders.find(r => r.id === cam.recorderId);
       if (!rec) throw new Error('Recorder not found for this camera');
-      if (viewerOf(rec)) {
-        if (stream === 'playback') throw new Error('Playback of a cloud (UID) recorder is not available here: use the maker\'s app');
-        return viewerSource(rec, Number(cam.channel) || 1);
-      }
+      if (viewerOf(rec)) return viewerSource(rec, Number(cam.channel) || 1);
       const url = recorderUrl(rec, Number(cam.channel) || 1, stream, pbStartMs)
         || (stream === 'sub' ? recorderUrl(rec, Number(cam.channel) || 1, 'main') : null);
       if (!url) throw new Error(stream === 'playback' ? 'This recorder brand has no playback support here' : 'No stream URL');
       return { type: 'rtsp', url, transport: rec.transport || 'tcp' };
     }
     case 'rtsp':
-      if (stream === 'playback') throw new Error('Playback needs a DVR/NVR with playback support');
       return { type: 'rtsp', url: (stream === 'sub' && cam.subUrl) || cam.url, transport: cam.transport || 'tcp' };
     case 'mjpeg': return { type: 'http', url: cam.url };
     case 'snapshot': return { type: 'snapshot', url: cam.url };
@@ -73,6 +76,7 @@ function inputArgs(src) {
     case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', '10000000', '-i', src.url];
     case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
+    case 'recording': return ['-re', '-f', 'concat', '-safe', '0', '-i', src.url]; // an ffconcat list (recorder.js)
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
     // A window on this PC's desktop (Windows only), by its exact title: e.g. a vendor viewer such as TIGERSECU CMS
     // logged in to a DVR through the vendor's cloud. wincap.js captures the whole window (other windows may cover

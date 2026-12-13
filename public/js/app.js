@@ -93,8 +93,50 @@ function alertToast(a) {
   el.className = 'toast ' + a.severity;
   el.innerHTML = `<div>${a.frame ? `<img src="${frameUrl(a.frame)}" alt="">` : ''}</div><div>${sevPill(a.severity)}<div style="margin:4px 0"><b style="font-weight:600">${esc(a.title)}</b></div><div class="muted small">${esc(siteOf(a.siteId)?.name || '')} · ${esc(cam?.name || '')}</div><div class="row" style="margin-top:6px"><button class="btn sm primary" data-act="toast-open" data-id="${a.id}">View</button><button class="btn sm" data-act="toast-x">Dismiss</button></div></div>`;
   $('#toasts').appendChild(el); setTimeout(() => el.remove(), 15000);
+  if (a.notify?.browser !== false) alertSound(a.severity);
+  // The desktop pop-up is silent: the alert sound above already plays at full volume, in the background too.
   if ((a.notify ? a.notify.browser : S.settings.notifications?.browser) && 'Notification' in window && Notification.permission === 'granted' && document.hidden)
-    new Notification(a.title, { body: `${cam?.name || ''}: ${a.summary || ''}`, tag: a.id });
+    new Notification(a.title, { body: `${cam?.name || ''}: ${a.summary || ''}`, tag: a.id, silent: true });
+}
+
+// Alert sound: the one sound every alert plays (also in a background tab), at full volume (a limiter keeps the
+// chime at the top of the range without distorting; the PC's own volume still applies). Browsers start audio
+// only after a click or key press on the page, so the first one unlocks it. Info and warning alerts play a
+// rising three-note chime; critical alerts play an urgent high-low call three times, then the chime. A rule
+// that says "silent" / "do not notify" (notify.browser false) plays none.
+let audio = null, out = null;
+const unlockAudio = () => {
+  try {
+    if (!audio) {
+      audio = new (window.AudioContext || window.webkitAudioContext)();
+      out = audio.createDynamicsCompressor(); // limiter: loud and clean
+      out.threshold.value = -6; out.knee.value = 0; out.ratio.value = 20; out.attack.value = 0.002; out.release.value = 0.1;
+      const makeup = audio.createGain(); makeup.gain.value = 1.4; // makeup gain back to full level
+      out.connect(makeup).connect(audio.destination);
+    }
+    if (audio.state === 'suspended') audio.resume();
+  } catch { /* no Web Audio */ }
+};
+['pointerdown', 'keydown'].forEach(e => document.addEventListener(e, unlockAudio, { capture: true }));
+// One bell-like note: a sine with a soft octave overtone, quick attack and a ringing decay.
+function note(freq, t, len = 0.9, peak = 0.9) {
+  for (const [mult, amp, type] of [[1, 1, 'sine'], [2, 0.35, 'sine'], [3, 0.12, 'triangle']]) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.value = freq * mult;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak * amp, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len / mult);
+    o.connect(g).connect(out); o.start(t); o.stop(t + len / mult + 0.02);
+  }
+}
+function alertSound(severity) {
+  unlockAudio(); if (!audio) return;
+  let t = audio.currentTime + 0.03;
+  if (severity === 'critical') {
+    for (let i = 0; i < 3; i++) { note(1175, t, 0.32); note(880, t + 0.17, 0.32); t += 0.4; } // D6-A5 call
+    t += 0.08;
+  }
+  [784, 988, 1319].forEach((f, i) => note(f, t + i * 0.13, i === 2 ? 1.2 : 0.7)); // G5-B5-E6 chime
 }
 onAct('toast-x', t => t.closest('.toast').remove());
 onAct('toast-open', t => { t.closest('.toast').remove(); location.hash = '#alerts/' + t.dataset.id; });

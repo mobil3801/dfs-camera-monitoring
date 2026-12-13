@@ -7,6 +7,7 @@ import { db, observations, faceDb, saveDb, uid, audit, flushAll, DEFAULTS, AGENT
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES } from './config.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
+import { dvrPlayback, recordedRanges } from './recorder.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
@@ -500,8 +501,9 @@ api.get('/playback', (req, res) => {
   const from = +req.query.from, to = +req.query.to;
   const obs = observations.items.filter(o => o.camId === cam.id && o.t >= from && o.t <= to).map(obsView).reverse();
   const alerts = db.alerts.filter(a => a.camId === cam.id && a.time >= from && a.time <= to);
-  const rec = cam.sourceType === 'recorder' && find(db.recorders, cam.recorderId);
-  res.json({ observations: obs, alerts, recorderPlayback: !!(rec && BRANDS[rec.brand]?.playback) });
+  // Recorder mode: the DVR/NVR's own recording, or the one on this PC (recorder.js) with its recorded ranges.
+  const dvr = dvrPlayback(cam), recorded = dvr ? [] : recordedRanges(cam.id, from, to);
+  res.json({ observations: obs, alerts, recorderPlayback: dvr || recorded.length > 0, playbackSource: dvr ? 'dvr' : 'pc', recorded });
 });
 
 const STOP = new Set('a an the in on at of with and or for to is are was were who that this person people show me find any some wearing'.split(' '));
@@ -732,6 +734,12 @@ api.put('/settings', (req, res) => {
     s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
     if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = 'main';
     if ('enabled' in b.clips) audit(`Alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
+  }
+  if (b.recording) {
+    mergeSection(s.recording, DEFAULTS.recording, b.recording);
+    s.recording.retentionDays = Math.min(365, Math.max(1, s.recording.retentionDays));
+    s.recording.minFreeGB = Math.min(10000, Math.max(1, s.recording.minFreeGB));
+    if ('enabled' in b.recording) audit(`Recording on this PC ${s.recording.enabled ? 'on' : 'off'}`);
   }
   if (b.notifications) {
     const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);
