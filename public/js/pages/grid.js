@@ -1,5 +1,6 @@
 // Camera grid shared by the dashboard widget and the Live View page: layouts 1/4/9/16, paging,
-// per-slot camera pickers, AI overlay, focus on double click. Every tile plays the camera's main (high-quality) stream.
+// per-slot camera pickers, AI overlay, focus on double click. Grid tiles play the camera's sub stream (light on the
+// link and the PC); the focused tile plays the main (HD) stream.
 import { esc, ic, S, camOf, camsOfSite, pref, onAct, onChange } from '../core.js';
 import { vidTile, sync } from '../video.js';
 
@@ -44,7 +45,7 @@ export function renderGrid(el, id, { selectors = true } = {}) {
   const cams = camsOfSite();
   el.innerHTML = `<div class="camgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${show.map((cid, i) => {
     const cam = camOf(cid), idx = st.page * st.n + i;
-    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: 'main' }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
+    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: focus ? 'main' : 'sub' }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
       ${selectors && !focus ? `<select data-chg="grid-slot" data-id="${id}" data-i="${idx}" aria-label="Camera for slot ${idx + 1}"><option value="">Select camera</option>${cams.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}</div>`;
   }).join('')}</div>${focus ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="grid-unfocus" data-id="${id}">${ic('prev', 'sm')} Back to grid</button><span class="muted small">Double-click a tile to focus it in HD.</span></div>` : ''}`;
   const pg = document.getElementById('pager-' + id);
