@@ -155,8 +155,8 @@ function showLogin(locked) {
   $('#app').hidden = true; $('#login').hidden = false;
   const brand = `<div class="brand" style="padding:0"><i>${ic('live')}</i><div><b>DFS</b><small>Camera Monitoring</small></div></div>`;
   $('#login').innerHTML = locked === true
-    ? `<div class="login"><div class="card stack">${brand}<div class="note">Remote access is locked because no login password is set. On the computer running this server, open the console and set one in <b>Settings → Security</b>, then reload this page.</div></div></div>`
-    : `<div class="login"><form class="card stack" data-form="login">${brand}<label class="f">Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></div>`;
+    ? `<div class="login"><div class="card stack">${brand}<div class="note">Remote access is locked because no login PIN or password is set. On the computer running this server, open the console and set one in <b>Settings → Security</b>, then reload this page.</div></div></div>`
+    : `<div class="login"><form class="card stack" data-form="login">${brand}<label class="f">PIN or password<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></div>`;
 }
 onForm('login', async fd => { await api('/login', { body: { password: fd.get('password') } }); location.reload(); });
 window.addEventListener('dfs:login', () => showLogin());

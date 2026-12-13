@@ -15,7 +15,7 @@ import * as onvif from './onvif.js';
 import { listModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { analyzeNow, reconcile, aiStatus, rulesFor } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword } from './auth.js';
+import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 
 export const api = express.Router();
@@ -499,7 +499,13 @@ api.put('/settings', (req, res) => {
     if (typeof b.notifications.telegramToken === 'string' && b.notifications.telegramToken !== '********') n.telegramToken = b.notifications.telegramToken.trim();
     Object.assign(s.notifications, n);
   }
-  if (b.security && 'password' in b.security) { if (process.env.APP_PASSWORD) return bad(res, 'Password is set by the APP_PASSWORD environment variable'); setPassword(String(b.security.password || '')); audit(b.security.password ? 'Login password set' : 'Login password removed'); }
+  if (b.security && 'password' in b.security) {
+    if (process.env.APP_PASSWORD) return bad(res, 'Password is set by the APP_PASSWORD environment variable');
+    const pw = String(b.security.password || '');
+    const problem = pw && secretProblem(pw);
+    if (problem) return bad(res, problem);
+    setPassword(pw); audit(pw ? `Login ${/^\d+$/.test(pw) ? 'PIN' : 'password'} set` : 'Login password removed');
+  }
   audit('Settings updated'); reconcile(); res.json(pubSettings());
 });
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });

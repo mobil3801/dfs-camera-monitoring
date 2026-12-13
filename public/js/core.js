@@ -69,7 +69,9 @@ export async function api(path, opts = {}) {
   const res = await fetch('/api' + path, o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
   if (res.status === 401 && !path.startsWith('/login')) { window.dispatchEvent(new Event('dfs:login')); throw new Error('Login required'); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
-  if (!res.ok) { const e = new Error(data?.error || `HTTP ${res.status}`); e.status = res.status; throw e; }
+  // A 404 without the API's own error text means the server is older than this page (its code changed on disk).
+  const msg = data?.error || (res.status === 404 ? 'The server is running an older version of the app than this page. Restart the app, then reload this page.' : `HTTP ${res.status}`);
+  if (!res.ok) { const e = new Error(msg); e.status = res.status; throw e; }
   return data;
 }
 export async function reload() {

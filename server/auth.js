@@ -1,7 +1,8 @@
-// Optional single-password login (Settings → Security or APP_PASSWORD env). Until one is set, only local-network
-// requests are allowed (see isLocal).
+// Optional single login secret (Settings → Security or APP_PASSWORD env): a PIN (4-12 digits) or a password (8+
+// characters). Until one is set, only local-network requests are allowed (see isLocal). Wrong guesses are limited
+// (see attempt) so a short PIN cannot be guessed through the tunnel.
 import crypto from 'node:crypto';
-import { db, saveDb } from './db.js';
+import { db, saveDb, audit } from './db.js';
 
 const sessions = new Map(); // token -> expiry
 const TTL = 30 * 864e5;
@@ -41,9 +42,49 @@ export function requireAuth(req, res, next) {
   res.status(401).json({ error: 'Login required' });
 }
 
+// The one rule for a new login secret. Returns an error message, or '' when it is acceptable.
+export function secretProblem(pw) {
+  if (/^\d+$/.test(pw)) return pw.length >= 4 && pw.length <= 12 ? '' : 'A PIN must have 4 to 12 digits.';
+  return pw.length >= 8 ? '' : 'Use a PIN of 4 to 12 digits, or a password of at least 8 characters.';
+}
+
+// ---------- wrong-guess limits ----------
+// Per client: 5 free tries, then a lockout that doubles (30 s, 1 min, 2 min … 1 h) until a correct sign-in.
+// From the internet (tunnel) also 20 wrong tries per 10 minutes in total, so many addresses cannot share the work;
+// the local network is never locked by others' guesses.
+const fails = new Map(); // client -> { n, until }
+let remoteFails = [];
+const clientOf = req => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '');
+function blocked(req) {
+  const now = Date.now(), f = fails.get(clientOf(req));
+  if (f?.until > now) return Math.ceil((f.until - now) / 1000);
+  if (!isLocal(req)) {
+    remoteFails = remoteFails.filter(t => t > now - 10 * 60e3);
+    if (remoteFails.length >= 20) return Math.ceil((remoteFails[0] + 10 * 60e3 - now) / 1000);
+  }
+  return 0;
+}
+function failed(req) {
+  const key = clientOf(req), f = fails.get(key) || { n: 0, until: 0 };
+  f.n++;
+  if (f.n >= 5) f.until = Date.now() + Math.min(3600e3, 30e3 * 2 ** (f.n - 5));
+  fails.set(key, f);
+  if (!isLocal(req)) remoteFails.push(Date.now());
+  if (fails.size > 5000) fails.delete(fails.keys().next().value);
+  return f.n >= 5;
+}
+const wait = s => (s >= 90 ? `${Math.ceil(s / 60)} minutes` : `${s} seconds`);
+
 export function login(req, res) {
   const pw = String(req.body?.password || '');
-  if (!authEnabled() || !check(pw)) return res.status(401).json({ error: 'Wrong password' });
+  const locked = blocked(req);
+  if (locked) return res.status(429).json({ error: `Too many wrong tries. Try again in ${wait(locked)}.` });
+  if (!authEnabled() || !check(pw)) {
+    const nowLocked = failed(req), left = blocked(req);
+    if (nowLocked) audit(`Sign-in locked after wrong tries from ${clientOf(req) || 'unknown address'}`, 'system');
+    return res.status(401).json({ error: nowLocked && left ? `Wrong PIN or password. Too many wrong tries: try again in ${wait(left)}.` : 'Wrong PIN or password' });
+  }
+  fails.delete(clientOf(req));
   const token = crypto.randomBytes(24).toString('hex');
   sessions.set(token, Date.now() + TTL);
   res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${TTL / 1000}`);

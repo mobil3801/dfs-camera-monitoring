@@ -40,7 +40,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `DATA_DIR` | `./data` | Where `db.json`, `observations.json` and AI frames are stored |
 | `OPENROUTER_API_KEY` | | Used when no key is saved in Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
-| `APP_PASSWORD` | | Forces a login password (otherwise set one in Settings → Security) |
+| `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
 | `UPDATE_API_URL` | `https://api.github.com` | Where store PCs look for releases (a mirror or test server with GitHub's release routes) |
 | `DFS_RELEASE_KEY` | `~/.dfs-camera/release-key.pem` | Private release key used by `npm run release` (publisher's PC only) |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
@@ -96,7 +96,9 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
   second copy started on the same `DATA_DIR` exits with the address of the running one, before it loads or
   writes any data (two copies would overwrite each other's `db.json` and stop each other's go2rtc). A port
   already in use also stops the start with a plain message. If the browser loses the server (stopped or
-  restarting), requests say "Cannot reach the DFS server" instead of the browser's bare "Failed to fetch".
+  restarting), requests say "Cannot reach the DFS server" instead of the browser's bare "Failed to fetch". A request
+  the server does not know (its code changed on disk but it was not restarted) says to restart the app instead of
+  showing a bare "HTTP 404".
 
 ## Features
 
@@ -112,7 +114,7 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, OpenRouter calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: prompt, severity, cameras, schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status and AI toggle, ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
-| Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login password, theme, audit log |
+| Settings | AI models and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot), sites, login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -131,9 +133,15 @@ AI worker ──frame + active rules──► OpenRouter vision model ──JSON
 
 - Camera/recorder passwords and API keys are stored in `data/db.json` and never sent to the browser
   (masked as `***`). Protect the `data/` folder.
-- Without a login password only this computer and the local network can use the console. Requests from
-  the internet (they arrive with tunnel/proxy forwarding headers or from a public IP) see a locked screen
-  until a password is set in Settings → Security or with `APP_PASSWORD`.
+- The login secret is a **PIN** (4–12 digits) or a **password** (8+ characters of any kind), set in
+  Settings → Security or with `APP_PASSWORD`; `secretProblem` in `server/auth.js` is the one rule. It is stored
+  as a salted scrypt hash.
+- Without one, only this computer and the local network can use the console. Requests from the internet (they
+  arrive with tunnel/proxy forwarding headers or from a public IP) see a locked screen until one is set.
+- Wrong guesses are limited (so a short PIN cannot be guessed through the tunnel): after 5 wrong tries a device
+  waits 30 s, then twice as long after each further wrong try (up to 1 h) until it signs in correctly; from the
+  internet there are at most 20 wrong tries per 10 minutes in total. The local network is never locked out by
+  someone else's guesses. Lockouts go to the audit log. Limits reset when the app restarts.
 
 ## Access from anywhere (Cloudflare Tunnel)
 
@@ -259,7 +267,7 @@ server/
   openrouter.js     OpenRouter client, model list, usage tracking
   motion.js         Motion gate (jpeg-js)
   events.js         Server-Sent Events, webhook and Telegram notifications
-  auth.js           Optional password login
+  auth.js           Optional PIN or password login, wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
   updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
