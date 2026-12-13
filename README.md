@@ -257,9 +257,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`listModels`) for every dropdown. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
   provider with its own key (**Settings → AI models → Other AI providers**, `settings.providers`, `server/providers.js`,
   each with a **Test** button that lists its models); any other id is an OpenRouter model.
-  - **OpenRouter**: chat completions with `image_url` data URLs, `reasoning: {effort: low, exclude: true}` so
-    reasoning ("thinking") models do not spend the whole reply limit before answering, cost from OpenRouter, live
-    model list with vision filter and prices.
+  - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
+    filter and prices. Reasoning ("thinking") models get a thinking budget, `reasoning: {max_tokens: THINK_TOKENS, exclude:
+    true}`, or with **Settings → AI models → Reply options → Thinking** set to *Off*, `reasoning: {enabled: false}`
+    (`settings.openrouter.thinking`): some models ignore an effort hint and would think for thousands of paid tokens
+    per frame, or spend the whole reply limit and answer nothing.
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
     completions with `image_url` data URLs; the server's `/models` list, vision guessed from the model name.
   - **Google Gemini**: native `generateContent` with inline JPEG data and `responseMimeType: application/json`.
@@ -268,8 +270,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     refusal fallback (`fallbacks: "default"`) on the models that take it; a declined frame is an error that names
     the reason.
   - Both OpenAI-compatible calls (OpenRouter and the direct server) send `response_format: json_object` and
-    `max_tokens`, and are retried without JSON mode, with `max_completion_tokens`, or without `temperature` when a
-    model refuses one of them (`sendOpenAI`). Every provider gets at least 4096 output tokens (`replyRoom` in
+    `max_tokens`, and are retried without JSON mode, with `max_completion_tokens`, without `temperature` or without
+    `reasoning` when a model refuses one of them (`sendOpenAI`). Every provider gets at least 4096 output tokens (`replyRoom` in
     `providers.js`, whatever **Max output tokens** says), as thinking models think inside that limit and would
     otherwise cut the answer off: a frame's cash box or rule verdicts missing. Models that do not think stop at the
     end of their answer, so the extra room costs nothing. Direct providers have no price list: the model lists show "your plan" and the usage page

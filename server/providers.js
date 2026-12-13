@@ -49,17 +49,19 @@ export const replyRoom = maxTokens => Math.max(maxTokens || 0, MIN_REPLY_ROOM);
 
 // ---------- OpenAI-compatible (also used for OpenRouter by openrouter.js) ----------
 // Chat Completions with the request adapted when a server refuses a field: response_format (no JSON mode),
-// max_tokens (newer OpenAI models want max_completion_tokens) and temperature (reasoning models). Each is retried once.
+// max_tokens (newer OpenAI models want max_completion_tokens), temperature (reasoning models) and reasoning (a
+// model that cannot take the thinking budget or switch thinking off). Each is retried once.
 export async function sendOpenAI(url, headers, body) {
   for (let tries = 0; ; tries++) {
     const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
     const data = await res.json().catch(() => ({}));
     if (res.ok && !data.error) return data;
     const msg = data.error?.message || (typeof data.error === 'string' ? data.error : '') || `HTTP ${res.status}`, status = res.status || data.error?.code;
-    if (tries < 3 && (status === 400 || status === 422)) {
+    if (tries < 4 && (status === 400 || status === 422)) {
       if (body.response_format && /response_format|json/i.test(msg)) { delete body.response_format; continue; }
       if (body.max_tokens && /max_tokens|max_completion_tokens/i.test(msg)) { body.max_completion_tokens = body.max_tokens; delete body.max_tokens; continue; }
       if (body.temperature !== undefined && /temperature/i.test(msg)) { delete body.temperature; continue; }
+      if (body.reasoning && /reasoning|thinking/i.test(msg)) { delete body.reasoning; continue; }
     }
     throw fail(msg, status);
   }

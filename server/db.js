@@ -26,6 +26,7 @@ const SITE_DEFAULTS = {
     maxTokens: 900,
     temperature: 0.1,
     jsonMode: true,
+    thinking: 'short',                     // OpenRouter models that think before answering: 'short' (a small budget) or 'off'
     referer: 'http://localhost'
   },
   // Direct AI providers (providers.js), used by models named "<provider>:<model>"; OpenRouter is openrouter above.
