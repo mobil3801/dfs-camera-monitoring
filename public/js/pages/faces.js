@@ -1,6 +1,6 @@
 // Faces: every person the face recognition has seen (server/faces.js), the face watchlist, uploaded reference
 // photos, and the face recognition settings. A watchlist person raises a critical alert when seen again.
-import { $, esc, ic, S, api, camOf, camChecks, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce } from '../core.js';
+import { $, esc, ic, S, api, camOf, camChecks, shownCams, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce } from '../core.js';
 import { setTop } from '../app.js';
 
 const F = { filter: 'all', q: '' };
@@ -134,7 +134,7 @@ onForm('face-enroll', async fd => {
 onAct('face-settings', () => {
   const f = S.settings.faces || {};
   modal('Face recognition settings', `<form data-form="face-settings" class="stack">
-    ${camChecks('cam', f.cameraIds?.length ? f.cameraIds : S.cameras.map(c => c.id), 'Cameras used for face recognition', camHint)}
+    ${camChecks('cam', f.cameraIds?.length ? f.cameraIds : shownCams().map(c => c.id), 'Cameras used for face recognition', camHint)}
     <div class="row" style="margin-top:-6px"><button type="button" class="btn sm" data-act="face-cams" data-v="1">Select all</button><button type="button" class="btn sm" data-act="face-cams" data-v="">Clear</button><span class="muted small">All ticked also covers cameras you add later.</span></div>
     <div class="formgrid">
       <label class="f">Video stream<select name="stream"><option value="main" ${f.stream !== 'sub' ? 'selected' : ''}>Main (sharper faces)</option><option value="sub" ${f.stream === 'sub' ? 'selected' : ''}>Sub (less CPU)</option></select></label>
@@ -158,6 +158,6 @@ onForm('face-settings', async fd => {
   const cams = fd.getAll('cam');
   if (!cams.length) throw new Error('Tick at least one camera, or turn face recognition off on the Faces page.');
   // Every camera ticked is saved as "all", so cameras added later are watched too.
-  await saveSettings({ cameraIds: cams.length === S.cameras.length ? [] : cams, stream: fd.get('stream'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), retentionDays: fd.get('retentionDays'), workers: fd.get('workers') });
+  await saveSettings({ cameraIds: cams.length === shownCams().length ? [] : cams, stream: fd.get('stream'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), retentionDays: fd.get('retentionDays'), workers: fd.get('workers') });
   closeModal(); toast('Settings saved');
 });

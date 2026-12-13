@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, local storage, security,
 // appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, copyText, modal, closeModal } from '../core.js';
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, shownCams, copyText, modal, closeModal } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
@@ -63,7 +63,7 @@ async function ai(el) {
       <td><label class="ck"><span class="sw"><input type="checkbox" name="${g.id}_on" ${g.enabled ? 'checked' : ''}><span></span></span></label></td>
       <td><input name="${g.id}_name" value="${esc(g.name)}" maxlength="40" style="width:110px"></td>
       <td><div class="row" style="gap:6px;flex-wrap:nowrap"><select name="${g.id}_model" class="agmodel">${agentModelOptions(g.model)}</select><button type="button" class="btn sm" data-act="ag-copy" data-id="${g.id}" title="Copy this agent's model to other agents">Copy to…</button></div></td>
-      <td><details class="agcams"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${S.cameras.map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${S.sites.length > 1 ? ` <span class="muted">· ${esc(siteName(c.siteId))}</span>` : ''}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
+      <td><details class="agcams"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${shownCams().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${S.sites.length > 1 ? ` <span class="muted">· ${esc(siteName(c.siteId))}</span>` : ''}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
       <td><input type="number" name="${g.id}_calls" min="1" max="10" value="${g.calls}" style="width:64px"></td>
       <td class="small" id="agst-${g.id}"></td></tr>`).join('')}</tbody></table></div>
     <div class="muted small"><b>On</b>: the agent takes frames. <b>Model</b>: which AI it uses, from OpenRouter's full live list (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: which cameras it may analyze; agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>

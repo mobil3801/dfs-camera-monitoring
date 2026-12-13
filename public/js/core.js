@@ -59,7 +59,10 @@ export const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" a
 export const S = { sites: [], cameras: [], recorders: [], rules: [], ruleGroups: [], brands: {}, settings: {}, ai: {}, counts: {}, site: localStorage.getItem('dfs.site') || '' };
 export const siteOf = id => S.sites.find(s => s.id === id);
 export const camOf = id => S.cameras.find(c => c.id === id);
-export const camsOfSite = (site = S.site) => S.cameras.filter(c => c.siteId === site);
+// Test-pattern cameras (source 'demo') are for trying the app: every camera view and picker leaves them out while
+// a real camera is on (the DVR / NVR & Cameras page still lists them, to edit or delete them).
+export const shownCams = (cams = S.cameras) => S.cameras.some(c => c.sourceType !== 'demo' && c.enabled !== false) ? cams.filter(c => c.sourceType !== 'demo') : cams;
+export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.siteId === site));
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
 
 // ---------- API ----------
@@ -153,7 +156,7 @@ export function alertItem(a, sel = false) {
 }
 // Camera checkboxes for "which cameras" choices (none checked = every camera). hint(cam) adds a note after a name.
 export const camChecks = (name, selected = [], legend = 'Cameras (none checked = every camera)', hint = () => '') =>
-  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${S.cameras.map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
+  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${shownCams().map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 // Draw AI boxes from an observation on a canvas laid over a video/image element.

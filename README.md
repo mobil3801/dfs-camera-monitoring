@@ -30,8 +30,9 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
    channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). Only the phone
    app's cloud ID (UID) of a Tigersecu DVR? Pick *Tigersecu by cloud ID* and enter the UID instead (Windows). No hardware
-   yet? Use **Add a test-pattern camera**. For a recorder reached over the internet (port forward, DDNS), also
-   enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
+   yet? Use **Add a test-pattern camera** (test patterns are hidden from every camera view and picker once a real
+   camera is on; DVR / NVR & Cameras still lists them). For a recorder reached over the internet (port forward,
+   DDNS), also enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
    DVR/NVR links* below).
 2. **Settings → AI models**: paste your OpenRouter API key, press **Browse models** to pick the default vision model
    (prices shown live), **Test key and default model**, save. Agent 1 is on and uses that model for all cameras; add
