@@ -248,11 +248,11 @@ function alertFor(p, cam, job, r, face, sim) {
 }
 
 // ---------- camera feeds ----------
-// The cameras face recognition watches: in each site with it on, the ticked cameras (none ticked = every camera of
-// the site); also used by clips.js for its pre-roll buffers.
-export function faceCameraIds() {
-  return db.cameras.filter(c => { const f = facesOf(c); return f.enabled && c.enabled !== false && (!f.cameraIds?.length || f.cameraIds.includes(c.id)); }).map(c => c.id);
-}
+// Whether face recognition watches a camera: its site has it on, the camera is enabled, and it is ticked (none
+// ticked = every camera of the site). The one place this is decided: the feeds below, clips.js (its pre-roll
+// buffers) and Analytics (api.js), which covers these cameras only.
+export const watchesFaces = cam => { const f = facesOf(cam); return !!f.enabled && cam.enabled !== false && (!f.cameraIds?.length || f.cameraIds.includes(cam.id)); };
+export const faceCameraIds = () => db.cameras.filter(watchesFaces).map(c => c.id);
 export function reconcile() {
   const want = new Set(faceCameraIds());
   for (const [id, un] of follows) if (!want.has(id)) { un(); follows.delete(id); pendingFrames.delete(id); camInfo.delete(id); }

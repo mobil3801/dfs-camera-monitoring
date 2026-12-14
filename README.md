@@ -150,8 +150,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     gets the running call's answer, and some answers are kept a short while. It covers every AI call (`chat` in
     `server/openrouter.js`: identical model, prompt and pictures), **Analyze now** (one look per camera for
     everyone who presses it at that moment or within 5 s), AI Search's re-rank (same search over the same frames:
-    1 minute), an alert's incident report (one per alert), a rule text's reading (1 hour), the model list, and a
-    one-off frame grab (2 s). The Settings page counts what this saved.
+    1 minute), an alert's incident report (one per alert), a rule text's reading (1 hour), the model list, a
+    one-off frame grab (2 s), and the Analytics report (30 s, see *Analytics* below). The Settings page counts what this saved.
   - *Settings in one place*: AI settings, cameras and rules are stored and applied on the server. Every change
     to them (`/api/settings`, `cameras`, `rules`, `plates`, `recorders`, `sites`) goes out as a `config` event;
     each open page then loads them and draws itself again (`syncConfig` in `public/js/app.js`), after the user
@@ -365,6 +365,17 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
   where faces are only about 15-30 px, set *Smallest face* to 20 (faces then
   come mostly from cameras at head height; overhead cameras rarely see one).
+- **Analytics** (`GET /api/analytics` in `server/api.js`): covers the cameras face recognition watches and no
+  others (`watchesFaces` in `server/faces.js`, the one place that decides it: face recognition on for the site, the
+  camera enabled and ticked in Faces → Settings, none ticked = every camera), of those the ones the user may see.
+  Looks, alerts and AI calls of every other camera are left out; with face recognition off, or watching none of
+  the user's cameras, the page and the Dashboard's chart say so instead of showing numbers. Analytics is a report
+  over what is already stored (the AI's looks, the alerts, the AI usage counters): it starts no stream and makes
+  no AI call, so it adds nothing to what the cameras cost. A camera that face recognition watches with AI off has
+  alerts and no people or vehicle counts. The report is worked out once per site, period and set of cameras, in one
+  pass that drops the other cameras' records first, and kept for 30 s (`once`): the Dashboard, the Analytics page
+  and every user with the same cameras get that one answer. The page asks for it once per period; People,
+  Vehicles and Alerts are views of the same answer.
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
   `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`), plus 120 s because an alert is raised
@@ -504,7 +515,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting and add it to the plate watchlist; refreshes as new plates are read |
-| Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera (with the AI calls, tokens and cost of each camera), and the site's AI calls and cost |
+| Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera (with the AI calls, tokens and cost of each of them); and the whole site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, motion, waiting for motion), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
@@ -537,13 +548,13 @@ is kept per site, and every page shows and changes the selected site only:
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
   After a save the page says when the camera has AI on but is not analyzed, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode); on motion, the
-  motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and a still camera costs nothing (or one call per heartbeat, when one is set). Real spend is in **Analytics → AI usage**; the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are in the Analytics *Cameras* table and, for today, in the camera list. Agents change
+  motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and a still camera costs nothing (or one call per heartbeat, when one is set). Real spend is in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
   would alert (never more than one per rule cooldown, and none while a rejected match is held back).
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
   2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
-- Counts in Analytics are per analyzed frame (a person in several frames counts several times): use them for
-  trends, not exact visitor numbers.
+- Counts in Analytics are per analyzed frame (a person in several frames counts several times), on the cameras
+  face recognition watches: use them for trends, not exact visitor numbers.
 - Vision-model boxes are approximate; detection quality depends on the model you pick.
 - Remote viewing uses the store's upload. With go2rtc a tile costs about the recorder's own bitrate (sub-stream
   typically 0.3–1 Mbps, main 2–6 Mbps); JPEG tiles cost about 4–6 Mbps. Grid tiles play the sub stream (SD) unless HD is picked in the grid's
@@ -826,7 +837,7 @@ scripts/
   setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password, memory limit), firewall, database backup, docker compose up, update timer, --rollback
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
-  auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder (npm test)
+  auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)

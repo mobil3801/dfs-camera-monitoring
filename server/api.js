@@ -25,7 +25,7 @@ import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
-import { facesStatus, restartFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
+import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
@@ -800,39 +800,55 @@ api.get('/vehicles/:plate', (req, res) => {
 });
 
 // ---------- analytics ----------
-api.get('/analytics', (req, res) => {
+// Analytics covers the cameras face recognition watches (faces.js watchesFaces), of those only the ones the user
+// may see: `cameras` in the answer. It is a report over what is already stored (the AI's looks, the alerts, the AI
+// usage counters) and never makes an AI call or reads a camera. One answer is worked out per site, period and set
+// of cameras and kept for ANALYTICS_KEEP_MS (shared.js once): the Dashboard, the Analytics page and every user
+// with the same cameras share it, so opening a page does not go through every stored look again.
+const ANALYTICS_KEEP_MS = 30e3;
+api.get('/analytics', async (req, res) => {
   const days = Math.min(90, Number(req.query.days) || 7), site = siteId(req);
   const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - days + 1);
-  const obs = observations.items.filter(o => o.t >= +since && o.siteId === site && sc(req).rec(o));
-  const alerts = db.alerts.filter(a => a.time >= +since && a.siteId === site && sc(req).rec(a));
-  const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-  const dayList = Array.from({ length: days }, (_, i) => dayKey(+since + i * 864e5 + 3600e3));
+  const cameras = db.cameras.filter(c => c.siteId === site && watchesFaces(c) && sc(req).cam(c.id)).map(c => c.id);
+  const a = await once('analytics:' + digest(site, days, +since, cameras), () => analytics(site, days, since, new Set(cameras)), ANALYTICS_KEEP_MS);
+  res.json({ ...a, cameras, usage: sc(req).site(site) ? siteUsage(site) : null }); // the site's AI totals are for those who see the whole site
+});
+// One pass over the stored looks and one over the alerts, each record of another camera dropped before any work.
+function analytics(site, days, since, ids) {
+  const from = +since, dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dayList = Array.from({ length: days }, (_, i) => dayKey(new Date(from + i * 864e5 + 3600e3)));
   const daily = Object.fromEntries(dayList.map(d => [d, { people: 0, vehicles: 0, frames: 0, alerts: 0, peak: 0 }]));
   const hourly = Array.from({ length: 24 }, () => ({ people: 0, frames: 0 }));
   const heat = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ people: 0, frames: 0 })));
   const perCam = {}, camRow = id => perCam[id] || (perCam[id] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 });
-  for (const o of obs) {
-    const d = daily[dayKey(o.t)]; const dt = new Date(o.t);
+  const byRule = {}, totals = { frames: 0, alerts: 0, suspicious: 0 };
+  if (!ids.size) return { days: dayList, daily, hourly, heat, perCam, byRule, totals };
+  for (const o of observations.items) {
+    if (o.t < from || !ids.has(o.camId) || o.siteId !== site) continue;
+    const dt = new Date(o.t), d = daily[dayKey(dt)], h = dt.getHours();
     if (d) { d.people += o.people; d.vehicles += o.vehicles; d.frames++; d.peak = Math.max(d.peak, o.people); }
-    hourly[dt.getHours()].people += o.people; hourly[dt.getHours()].frames++;
-    const hc = heat[(dt.getDay() + 6) % 7][dt.getHours()]; hc.people += o.people; hc.frames++;
+    hourly[h].people += o.people; hourly[h].frames++;
+    const hc = heat[(dt.getDay() + 6) % 7][h]; hc.people += o.people; hc.frames++;
     const pc = camRow(o.camId);
     pc.frames++; pc.people += o.people; pc.vehicles += o.vehicles; pc.peak = Math.max(pc.peak, o.people);
+    totals.frames++;
   }
-  const byRule = {};
-  for (const a of alerts) {
-    if (daily[dayKey(a.time)]) daily[dayKey(a.time)].alerts++;
+  for (const a of db.alerts) {
+    if (a.time < from || !ids.has(a.camId) || a.siteId !== site) continue;
+    const d = daily[dayKey(new Date(a.time))];
+    if (d) d.alerts++;
     byRule[a.title] = (byRule[a.title] || 0) + 1;
     camRow(a.camId).alerts++;
+    totals.alerts++; if (a.verdict === 'suspicious') totals.suspicious++;
   }
-  // AI calls made for each camera in the period (openrouter.js track: byDay[day].cams; its days are UTC dates).
-  const usage = siteUsage(site), from = since.toISOString().slice(0, 10), whole = sc(req).site(site); // the site's totals are for those who see the whole site
-  for (const [d, day] of Object.entries(usage.byDay)) if (d >= from) for (const [id, c] of Object.entries(day.cams || {})) {
-    if (!sc(req).cam(id) || (!db.cameras.some(x => x.id === id && x.siteId === site) && !perCam[id])) continue;
+  // AI calls made for each of these cameras in the period (openrouter.js track: byDay[day].cams; its days are UTC dates).
+  const first = since.toISOString().slice(0, 10);
+  for (const [d, day] of Object.entries(siteUsage(site).byDay)) if (d >= first) for (const [id, c] of Object.entries(day.cams || {})) {
+    if (!ids.has(id)) continue;
     const pc = camRow(id); pc.calls = (pc.calls || 0) + c.calls; pc.tokens = (pc.tokens || 0) + c.tokens; pc.cost = (pc.cost || 0) + c.cost;
   }
-  res.json({ days: dayList, daily, hourly, heat, perCam, byRule, totals: { frames: obs.length, alerts: alerts.length, suspicious: alerts.filter(a => a.verdict === 'suspicious').length }, usage: whole ? usage : null });
-});
+  return { days: dayList, daily, hourly, heat, perCam, byRule, totals };
+}
 
 // ---------- settings ----------
 // Each site has its own settings (db.js siteSettings); GET and PUT act on the selected site. How people sign in is

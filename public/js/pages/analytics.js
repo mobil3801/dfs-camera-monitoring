@@ -1,24 +1,35 @@
 // Analytics computed from AI observations: people/vehicle trends, busiest hours, alerts by type,
-// per-camera table (with the AI calls made for each camera) and AI usage.
-import { esc, ic, S, api, camOf, siteOf, areaChart, onAct } from '../core.js';
+// per-camera table (with the AI calls made for each camera) and AI usage. It covers the cameras face recognition
+// watches and no others: the server decides which (a.cameras; server/faces.js watchesFaces).
+import { esc, ic, S, api, camOf, siteOf, areaChart, onAct, canPage } from '../core.js';
 import { setTop } from '../app.js';
 
-let days = 7, metric = 'people';
+let days = 7, metric = 'people', data = null, root = null;
+
+// The note for a site where face recognition watches none of the user's cameras, so Analytics has nothing to
+// cover ('' otherwise). The Dashboard shows it in place of its chart.
+export const noCoverage = a => a.cameras.length ? '' : `<div class="note info">Analytics covers only the cameras face recognition watches. ${S.settings.faces?.enabled ? 'It watches none of the cameras you can see here' : 'Face recognition is off for this site'}: ${canPage('faces') ? 'set it up in <a href="#faces">Faces → Settings</a>' : 'it is set up under Faces → Settings'}.</div>`;
 
 export default {
   title: 'Analytics',
   async render(view) {
     setTop({ title: 'Visitor Analytics', crumb: 'Analytics' });
-    const a = await api(`/analytics?siteId=${S.site}&days=${days}`);
-    const vals = a.days.map(d => metric === 'alerts' ? a.daily[d].alerts : metric === 'vehicles' ? a.daily[d].vehicles : a.daily[d].people);
-    const labels = a.days.map(d => new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
-    const tot = vals.reduce((x, y) => x + y, 0), pk = vals.indexOf(Math.max(...vals));
-    const hourAvg = a.hourly.map(h => h.frames ? h.people / h.frames : 0), peakH = hourAvg.indexOf(Math.max(...hourAvg));
-    const maxHeat = Math.max(0.01, ...a.heat.flat().map(c => c.frames ? c.people / c.frames : 0));
-    const rules = Object.entries(a.byRule).sort((x, y) => y[1] - x[1]), maxR = Math.max(1, ...rules.map(r => r[1]));
-    // usage is the whole site's: null for a user who sees only some of its cameras.
-    const u = a.usage, today = u?.byDay[new Date().toISOString().slice(0, 10)] || { calls: 0, cost: 0, tokens: 0 };
-    view.innerHTML = `<div class="toolbar"><div class="seg">${[7, 14, 30].map(d => `<button class="${days === d ? 'on' : ''}" data-act="an-days" data-v="${d}">Last ${d}d</button>`).join('')}</div><div class="seg">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts']].map(([k, l]) => `<button class="${metric === k ? 'on' : ''}" data-act="an-metric" data-v="${k}">${l}</button>`).join('')}</div></div>
+    data = await api(`/analytics?siteId=${S.site}&days=${days}`);
+    draw(root = view);
+  }
+};
+// Draws the loaded answer: picking another metric shows other numbers of the same answer, without asking again.
+function draw(view) {
+  const a = data, none = noCoverage(a);
+  const vals = a.days.map(d => metric === 'alerts' ? a.daily[d].alerts : metric === 'vehicles' ? a.daily[d].vehicles : a.daily[d].people);
+  const labels = a.days.map(d => new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+  const tot = vals.reduce((x, y) => x + y, 0), pk = vals.indexOf(Math.max(...vals));
+  const hourAvg = a.hourly.map(h => h.frames ? h.people / h.frames : 0), peakH = hourAvg.indexOf(Math.max(...hourAvg));
+  const maxHeat = Math.max(0.01, ...a.heat.flat().map(c => c.frames ? c.people / c.frames : 0));
+  const rules = Object.entries(a.byRule).sort((x, y) => y[1] - x[1]), maxR = Math.max(1, ...rules.map(r => r[1]));
+  // usage is the whole site's: null for a user who sees only some of its cameras.
+  const u = a.usage, today = u?.byDay[new Date().toISOString().slice(0, 10)] || { calls: 0, cost: 0, tokens: 0 };
+  view.innerHTML = `${none && `<div style="margin-bottom:12px">${none}</div>`}<div class="toolbar"><div class="seg">${[7, 14, 30].map(d => `<button class="${days === d ? 'on' : ''}" data-act="an-days" data-v="${d}">Last ${d}d</button>`).join('')}</div><div class="seg">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts']].map(([k, l]) => `<button class="${metric === k ? 'on' : ''}" data-act="an-metric" data-v="${k}">${l}</button>`).join('')}</div><span class="sp"></span>${none ? '' : `<span class="muted small">The ${a.cameras.length === 1 ? 'camera' : `${a.cameras.length} cameras`} face recognition watches</span>`}</div>
     <div class="kpis">
       <div class="kpi"><div><small>Total ${metric}</small><b>${tot.toLocaleString()}</b><span>Summed over AI frames, last ${days} days</span></div><i>${ic('watchlist', 'sm')}</i></div>
       <div class="kpi"><div><small>Average per day</small><b>${Math.round(tot / days).toLocaleString()}</b><span>${a.totals.frames.toLocaleString()} frames analyzed</span></div><i>${ic('analytics', 'sm')}</i></div>
@@ -36,8 +47,6 @@ export default {
       <div class="kpi"><div><small>Cost today</small><b>$${(today.cost || 0).toFixed(3)}</b><span>${(today.tokens || 0).toLocaleString()} tokens</span></div></div>
       <div class="kpi"><div><small>All-time calls</small><b>${u.calls.toLocaleString()}</b><span>${u.errors} errors</span></div></div>
       <div class="kpi"><div><small>All-time cost</small><b>$${u.cost.toFixed(2)}</b><span>${(u.promptTokens + u.completionTokens).toLocaleString()} tokens</span></div></div></div></section>` : ''}`;
-  }
-};
-const again = () => window.dispatchEvent(new Event('hashchange'));
-onAct('an-days', t => { days = +t.dataset.v; again(); });
-onAct('an-metric', t => { metric = t.dataset.v; again(); });
+}
+onAct('an-days', t => { days = +t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
+onAct('an-metric', t => { metric = t.dataset.v; draw(root); });

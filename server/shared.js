@@ -3,8 +3,8 @@
 //  - while fn runs for a key, every further caller gets that same promise (joined), and
 //  - for ttlMs after it resolved, callers get its result without running anything (reused; 0 = not kept).
 // A failure is never kept: the next caller tries again. The result is shared, so callers must not change it.
-// Used by every AI call (openrouter.js chat), Analyze now and the rule reader (analyzer.js), AI Search and incident
-// reports (api.js), the model list (openrouter.js) and one-off frame grabs (stream.js latestFrame).
+// Used by every AI call (openrouter.js chat), Analyze now and the rule reader (analyzer.js), AI Search, incident
+// reports and Analytics (api.js), the model list (openrouter.js) and one-off frame grabs (stream.js latestFrame).
 import crypto from 'node:crypto';
 
 const flights = new Map(); // key -> the promise of the work that is running

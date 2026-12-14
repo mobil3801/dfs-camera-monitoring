@@ -181,6 +181,32 @@ test('camera-level access: other cameras, their alerts and events do not exist f
   assert.equal((await admin.get('/api/alerts?siteId=')).data.items.length, 2);
 });
 
+test('analytics covers only the cameras face recognition watches, and one answer serves everyone for a while', async () => {
+  const { observations, siteSettings } = await import('../server/db.js');
+  const site = db.sites[0].id, [front, back] = ['Front', 'Back'].map(n => db.cameras.find(c => c.name === n)), faces = siteSettings(site).faces;
+  const look = (cam, people) => ({ id: `o_${cam.id}_${people}`, t: Date.now(), camId: cam.id, siteId: site, people, vehicles: 0, objects: [], rules: [], tags: [], description: '' });
+  observations.items.unshift(look(front, 2), look(back, 5));
+  const get = async () => (await admin.get(`/api/analytics?siteId=${site}&days=7`)).data;
+  // Face recognition off: no camera is covered, whatever the AI saw.
+  let a = await get();
+  assert.deepEqual(a.cameras, []); assert.deepEqual(a.totals, { frames: 0, alerts: 0, suspicious: 0 }); assert.deepEqual(a.perCam, {});
+  // The settings are set in memory, for a moment: saving them would start the face engine and its model download.
+  try {
+    Object.assign(faces, { enabled: true, cameraIds: [front.id] });
+    a = await get();
+    assert.deepEqual(a.cameras, [front.id]); assert.deepEqual(Object.keys(a.perCam), [front.id]);
+    assert.equal(a.totals.frames, 1); assert.equal(a.perCam[front.id].people, 2);
+    assert.deepEqual(Object.keys(a.byRule), ['Alert on Front']);
+    // Asked again within the keep time: the same answer, without going through the looks again.
+    observations.items.unshift(look(front, 3));
+    assert.equal((await get()).totals.frames, 1);
+    // None ticked = every camera of the site.
+    faces.cameraIds = [];
+    a = await get();
+    assert.ok(a.cameras.includes(back.id)); assert.equal(a.totals.frames, 3); assert.equal(a.perCam[back.id].people, 5);
+  } finally { Object.assign(faces, { enabled: false, cameraIds: [] }); }
+});
+
 test('suspension ends the sessions and blocks sign-in until reactivated', async () => {
   assert.equal((await admin.post(`/api/admin/users/${ids.bob}/suspend`, { reason: 'left the company' })).status, 200);
   assert.equal((await bob.get('/api/bootstrap')).status, 401);
