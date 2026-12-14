@@ -506,7 +506,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera (with the AI calls, tokens and cost of each camera), and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status, AI toggle and each camera's AI state (analyzing, motion, waiting for motion), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start) |
+| Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
 | Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text) |
@@ -689,6 +689,15 @@ Updates page in Settings. It updates from git (next section).
 A `git push` to the branch a copy follows (its upstream, normally `origin/main`) reaches that copy and every
 browser that has the console open, on a PC, tablet or phone, within about a minute, with nothing to click.
 
+- **Every push is a new version**: the version is `package.json`'s `version` and nothing else. A git hook
+  (`scripts/hooks/pre-commit`, which runs `scripts/bump-version.js`) raises its patch number by one, in
+  `package.json` and `package-lock.json`, on the first commit made since the last push: when the version is not
+  yet higher than the one on the branch's upstream (for a branch that was never pushed, the remote's main branch).
+  Later commits before the push leave it alone, so each push carries exactly one new version; a version raised
+  by hand (a new minor or major) is kept. Git uses the hook in a clone once `core.hooksPath` points at
+  `scripts/hooks`: `npm install` sets it (`prepare` in `package.json`; without git, as in the Docker image, it
+  does nothing). A commit made with `--no-verify`, or on GitHub's website, gets no bump.
+
 - **A copy run from a git clone** (`npm start`; `server/deploy.js`): every minute the app runs `git fetch`. When
   the upstream commit is not the one it started on, it fast-forwards the clone to it (`npm install` when
   `package-lock.json` changed), checks the server files for syntax errors (`node --check`; on an error the old
@@ -703,12 +712,36 @@ browser that has the console open, on a PC, tablet or phone, within about a minu
   the host (`dfs-camera-update.timer`) that runs `setup-server.sh --auto` every minute: `git fetch`, and on a new
   commit a fast-forward, `docker compose up -d --build` and the health check. `AUTO_UPDATE=0` in `.env` and
   running the script again removes the timer. Log: `journalctl -u dfs-camera-update`.
-- **Browsers**: when its event stream (`/api/events`) connects, the server sends `hello` with `BUILD`, a
-  fingerprint of `package.json`, `server/` and `public/` as read at start (`server/config.js`). A page that gets
-  another `BUILD` than its first one reloads itself on the page it is showing (`loadUpdate` in
-  `public/js/app.js`). While a dialog is open or a field has the focus it waits and says so; a tab in the
-  background reloads at once, and a phone that was asleep reloads when its stream reconnects. The stream
-  reconnects after the restart, also when a proxy answered for the stopped server. Sessions are kept in the
+- **Browsers** (PC, tablet, phone): the server is the one source of the version. It says what it runs, `VERSION`
+  (`package.json`) and `BUILD`, a fingerprint of `package.json`, `server/` and `public/`, both read at start
+  (`server/config.js`), at `GET /api/version` (open without signing in, so the sign-in screen checks it too) and
+  in the `hello` event that opens every event stream (`/api/events`). A page knows its own build from the address
+  its code was loaded from and compares the two (`public/js/update.js`); on another build it loads the new one by
+  itself, on the page of the console it is showing and at the same scroll position.
+  - **No stale files** (`server/web.js`): the page (`/`) is sent `no-store` and names its style sheet and script
+    under `/b/<BUILD>/`. The scripts import each other by relative paths, so every file of a build has that build
+    in its address: a new build is a new address for all of them, and those answers are `immutable` (kept for a
+    year, never asked for again). Another build's address and the plain paths (`/js/app.js`, for a page cached
+    before this) get the current files as `no-cache`. Every `/api` answer is `no-store`. An update is loaded from
+    `/?v=<BUILD>`, an address no cache has seen; the page takes `?v` off the address bar again.
+  - **When it is checked**: when the event stream connects (a new version starts with a restart, which ends every
+    stream, so every open page connects again and gets `hello`), once a minute, and the moment a page is used
+    again: shown after being in the background, restored by the back button (`pageshow`), back online, or focused
+    (`onWake`). A phone's browser freezes a background page and its stream without an error, so the server's ping
+    is an event (`ping`, every 25 s) and a page that got nothing for 70 s opens a new stream and loads the alert
+    count and status again (`checkStream` in `public/js/app.js`).
+  - **Nothing is lost**: an update waits while a form has unsaved changes or a save is on its way (in a
+    background tab too), and, while the page is on screen, for an open dialog, the Ask AI drawer, typing in the
+    last half minute, fullscreen video and a playing alert clip (`working` in `public/js/app.js`). It says so with
+    an *Update now* button and loads after 10 minutes at the latest. Camera setup, settings and layouts are on the
+    server or in the browser's storage, so a load changes none of them; live tiles connect again by themselves.
+  - **No service worker**: the app has none and no web app manifest, so there is no offline copy that could
+    answer with old files; a page added to a phone's home screen is the same page. A service worker registered
+    for the address by something else is removed, with its caches, when the page starts.
+  - A page that was loaded for a build and still got other code (a cache between it and the server) says so and
+    asks again every 5 minutes instead of loading in a loop.
+
+  The stream reconnects after the restart, also when a proxy answered for the stopped server. Sessions are kept in the
   database (`sessions` in `db.json`, keyed by the SHA-256 of the cookie's token), so a restart signs nobody out.
 
 ## Run on a rented server (Docker)
@@ -758,7 +791,8 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
 
 ```
 server/
-  index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
+  index.js          HTTP server, WebSocket video multiplexer, /live upgrade routing
+  web.js            The console's own files: the uncached page, its files under the running build's address (/b/<BUILD>/), cache rules
   relay.js          go2rtc manager and /live bridge (smooth live video)
   zip.js            Zip reader for the viewer downloads
   api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
@@ -778,7 +812,7 @@ server/
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
-  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build for page auto-reload), webhook and Telegram notifications
+  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   deploy.js         Automatic update after a git push: fetch, fast-forward, syntax check, restart
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
@@ -793,18 +827,22 @@ server/
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
+  bump-version.js   One version bump per push: raises the patch version on the first commit since the last push
+  hooks/pre-commit  Git hook that runs bump-version.js (git config core.hooksPath scripts/hooks, set by npm install)
   setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password), docker compose up, update timer
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
   window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder (npm test)
+  update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing
   js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client
-  js/app.js         Shell, router, SSE, Ask AI drawer
+  js/app.js         Shell, router, SSE (with a watchdog for a dead stream), Ask AI drawer, when an update has to wait (`working`)
+  js/update.js      Staying on the server's version: this page's build, the checks (stream, timer, back in use), the safe load of a new build
   js/auth.js        Sign-in screens (setup, sign in, register, forgot password, emailed links) and the My account dialog
   js/pages/*.js     One module per page (grid.js is the shared camera grid)
 ```

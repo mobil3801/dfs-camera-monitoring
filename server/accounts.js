@@ -130,7 +130,7 @@ export const meView = a => ({ id: a.user.id, username: a.user.username, name: a.
 // What the page needs before anyone is signed in: which screen to show, and the options of the sign-in pages.
 accounts.get('/session', (req, res) => {
   const a = authOf(req), st = a ? null : setupState(req), s = authSettings();
-  res.set('Cache-Control', 'no-store').json({
+  res.json({
     authed: !!a, me: a ? meView(a) : undefined, setup: st || undefined,
     registration: s.registration, remember: s.allowRemember, passwordPolicy: policyText(), mail: mailReady(s) && !!s.publicUrl
   });

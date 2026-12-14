@@ -1,0 +1,4 @@
+#!/bin/sh
+# Git runs this before every commit (git config core.hooksPath scripts/hooks; "npm install" sets it).
+# One version bump per push: scripts/bump-version.js.
+exec node scripts/bump-version.js

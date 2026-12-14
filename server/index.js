@@ -4,9 +4,10 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { PORT, HOST, PUBLIC_DIR, APP_NAME, STORAGE_DIR } from './config.js';
+import { PORT, HOST, APP_NAME, STORAGE_DIR } from './config.js';
 import { db, flushAll } from './db.js';
 import { api, frames, clips } from './api.js';
+import { web } from './web.js';
 import { authOf } from './auth.js';
 import { announceSetup } from './accounts.js';
 import { follow, stopAll } from './stream.js';
@@ -25,7 +26,7 @@ app.disable('x-powered-by');
 app.use('/api', api);
 app.use('/frames', frames);
 app.use('/clips', clips);
-app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
+app.use(web); // the console's own files, each under the running build's address (web.js)
 // A request the client got wrong (malformed or oversized JSON: the body parser sets 400 or 413) is answered as such;
 // only a fault of the server is logged and answered 500.
 app.use((err, req, res, next) => { const code = err.status >= 400 && err.status < 500 ? err.status : 500; if (code === 500) console.error(err); res.status(code).json({ error: err.message }); });

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, faceDb, saveDb, commitDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, VERSION } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -30,6 +30,8 @@ import { facesStatus, restartFaces, personView, findPerson, displayName, updateP
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
+// What the API answers is the state of this moment: no browser or proxy keeps a copy.
+api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 const find = (list, id) => list.find(x => x.id === id);
@@ -78,7 +80,10 @@ api.use(sameOrigin);
 api.use(accounts);
 
 // Answers with this process's random id, so the start lock (instance.js) can tell a port is served by this very app.
-api.get('/setup/whoami', (req, res) => res.set('Cache-Control', 'no-store').json({ id: INSTANCE_ID }));
+api.get('/setup/whoami', (req, res) => res.json({ id: INSTANCE_ID }));
+// The version and build this server runs (config.js): the one answer every page, the sign-in screen too, compares
+// the code it was loaded with against (public/js/update.js). The event stream's hello carries the same (events.js).
+api.get('/version', (req, res) => res.json({ version: VERSION, build: BUILD }));
 
 api.use(requireAuth);
 
@@ -539,7 +544,7 @@ api.post('/cameras/test', async (req, res) => {
 api.get('/cameras/:id/snapshot', async (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
   const ai = req.query.ai === '1';
-  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280, ...(ai && { maxAgeMs: 60000, stream: 'ai' }) }); res.type('image/jpeg').set('Cache-Control', 'no-store').send(jpeg); }
+  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280, ...(ai && { maxAgeMs: 60000, stream: 'ai' }) }); res.type('image/jpeg').send(jpeg); }
   catch (e) { bad(res, e.message, 502); }
 });
 api.post('/cameras/:id/analyze', async (req, res) => {

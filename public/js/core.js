@@ -134,8 +134,17 @@ const withSite = path => /[?&]siteId=/.test(path) ? path : `${path}${path.includ
 // TAB: this tab's own name, sent with every call. The server puts it on the 'config' event a change of this tab
 // causes, so the tab that made a change does not load it again (app.js syncConfig).
 export const TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
+// writing(): is a call that changes something on the server on its way? An update of the page waits for it (app.js working).
+let writes = 0;
+export const writing = () => writes > 0;
 export async function api(path, opts = {}) {
-  const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'X-Client': TAB } };
+  const method = opts.method || (opts.body ? 'POST' : 'GET');
+  if (method === 'GET') return call(path, opts, method);
+  writes++;
+  try { return await call(path, opts, method); } finally { writes--; }
+}
+async function call(path, opts, method) {
+  const o = { method, cache: 'no-store', headers: { 'X-Client': TAB } };
   if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
   // A network failure (server stopped or restarting) gives the browser's bare "Failed to fetch": say what it means.
   const res = await fetch('/api' + (/^\/(admin|me|auth|session|login|logout)\b/.test(path) ? path : withSite(path)), o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });

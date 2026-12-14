@@ -1,7 +1,7 @@
 // Server-Sent Events bus to the browser, plus outbound alert notifications (webhook, Telegram). Everything the AI
 // finds is made once on the server and sent from here to every connected browser; browsers only listen.
 import { db, observations, siteSettings } from './db.js';
-import { sevRank, BUILD } from './config.js';
+import { sevRank, BUILD, VERSION } from './config.js';
 
 // One entry per open event stream: { res, live }. live() (auth.js authOf) says who the stream belongs to now, or null
 // once their session ended.
@@ -17,8 +17,10 @@ const EVENT_PERMS = {
 
 export function sseHandler(req, res) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-  // hello: the code this server runs. A page that was loaded from other code reloads itself (app.js startEvents).
-  res.write(`retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({ build: BUILD })}\n\n`);
+  // hello: the code this server runs, the same answer as /api/version. A new version starts with a restart, which
+  // ends every stream; each browser connects again and gets this, and a page that was loaded with other code loads
+  // the new one (public/js/update.js).
+  res.write(`retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({ build: BUILD, version: VERSION })}\n\n`);
   const client = { res, live: req.auth.live };
   clients.add(client);
   // The newest AI result of each camera, so a browser that opens (or reconnects) later shows the same marks and
@@ -30,8 +32,10 @@ export function sseHandler(req, res) {
     seen.add(o.camId);
     if (mayGet(a, 'observation', o)) res.write(frame('observation', o));
   }
-  // The ping also notices a session that ended: the stream closes, and the page's next request shows the sign-in.
-  const ping = setInterval(() => (client.live() ? res.write(': ping\n\n') : res.end()), 25000);
+  // The ping is an event the page can see: a page that gets none for a while knows its stream is dead (a phone back
+  // from sleep, a changed network) and connects again (app.js startEvents). It also notices a session that ended:
+  // the stream closes, and the page's next request shows the sign-in.
+  const ping = setInterval(() => (client.live() ? res.write('event: ping\ndata: {}\n\n') : res.end()), 25000);
   req.on('close', () => { clearInterval(ping); clients.delete(client); });
 }
 

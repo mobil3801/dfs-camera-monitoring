@@ -1,7 +1,9 @@
-// App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. The screens before the
+// App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
+// version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
+import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack } from './video.js';
 import dashboard from './pages/dashboard.js';
 import live from './pages/live.js';
@@ -34,7 +36,7 @@ function drawShell() {
   $('#navbtn').innerHTML = ic('menu');
   $('#ic-search').innerHTML = ic('search', 'sm');
   const me = S.me, label = me.name || me.username;
-  $('#me').innerHTML = `<span class="av" title="${esc(me.roles.join(', ') || 'No role')}">${esc(label.split(/[\s._-]+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase())}</span><div><b title="${esc(me.username)} · ${esc(me.roles.join(', ') || 'No role')}">${esc(label)}</b><small><a href="#" data-act="account">My account</a> · <a href="#" data-act="logout">Sign out</a> · <span title="Version this server is running">v${esc(S.version)}</span></small></div>`;
+  $('#me').innerHTML = `<span class="av" title="${esc(me.roles.join(', ') || 'No role')}">${esc(label.split(/[\s._-]+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase())}</span><div><b title="${esc(me.username)} · ${esc(me.roles.join(', ') || 'No role')}">${esc(label)}</b><small><a href="#" data-act="account">My account</a> · <a href="#" data-act="logout">Sign out</a> · <span title="Version this server is running (build ${BUILD})">v${esc(S.version)}</span></small></div>`;
   drawSite(); drawNav(); drawBell();
 }
 function drawSite() {
@@ -80,12 +82,17 @@ export const refresh = async () => { const top = $('#view').scrollTop; await ren
 // The server sends every site's events; the console shows the selected site's only (a record without a siteId, such
 // as a camera's track, is drawn only where that camera is on screen).
 const mine = d => !d.siteId || d.siteId === S.site;
-let build = '', updating = false;
+// es: the one open stream. beat: when it last brought anything; the server pings every 25 s (server/events.js).
+let es = null, beat = 0;
+const STALE_MS = 70e3;
 function startEvents() {
-  const es = new EventSource('/api/events');
+  es?.close();
+  const s = es = new EventSource('/api/events');
+  beat = Date.now();
   // A browser gives up on the stream when a proxy answers for a restarting server (502): connect again.
-  es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(startEvents, 5000); };
-  const on = (type, fn) => es.addEventListener(type, ev => { const d = JSON.parse(ev.data); if (mine(d)) fn(d); });
+  s.onerror = () => { if (s.readyState === EventSource.CLOSED) setTimeout(() => { if (s === es) startEvents(); }, 5000); };
+  const on = (type, fn) => s.addEventListener(type, ev => { beat = Date.now(); const d = JSON.parse(ev.data); if (mine(d)) fn(d); });
+  on('ping', () => {});
   on('alert', a => {
     S.counts.openAlerts = (S.counts.openAlerts || 0) + 1; drawBell(); drawNav();
     alertToast(a);
@@ -96,9 +103,17 @@ function startEvents() {
   on('alert-test', d => alertToast({ ...d, camId: '' }));
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('track', noteTrack);
-  on('hello', d => { if (!build) build = d.build; else if (d.build !== build) loadUpdate(); });
+  on('hello', d => serverBuild(d.build));
   on('observation', o => { noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
-  es.addEventListener('config', ev => syncConfig(JSON.parse(ev.data)));
+  s.addEventListener('config', ev => syncConfig(JSON.parse(ev.data)));
+}
+// A stream that went quiet is dead without saying so: a phone back from sleep or on another network, a laptop
+// that was closed. Looked at every few seconds and the moment the page is used again (update.js onWake). The new
+// stream brings the server's build and each camera's newest AI result; the open alert count and status are asked for.
+async function checkStream() {
+  if (!es || Date.now() - beat < STALE_MS) return;
+  startEvents();
+  try { await reload(); drawShell(); } catch { /* still offline: the next look tries again */ }
 }
 // Is someone in the middle of something on this page? A dialog is open, a field has the cursor, or a form of the
 // page was changed and not saved yet (dirty: cleared when the page is drawn again or a settings save went through).
@@ -120,15 +135,13 @@ function syncConfig(d) {
     try { await reload(); drawShell(); await refresh(); } catch { /* offline: the next change or page shows them */ }
   }, 400);
 }
-// The server restarted with new code (after a git push, see server/deploy.js): load it, on the same page of the
-// console. Someone typing or in a dialog finishes first; a tab in the background updates at once.
-function loadUpdate() {
-  if (updating) return;
-  updating = true;
-  if (!editing()) return location.reload();
-  toast('A new version is ready. This page loads it when you finish here.', 'plain', 10000);
-  setInterval(() => { if (!editing()) location.reload(); }, 2000);
-}
+// Would loading a new version of the page now (update.js) interrupt someone? Unsaved changes in a form and a save
+// on its way count in a background tab too; a dialog, the Ask AI drawer, typing in the last half minute, fullscreen
+// video and a playing alert clip count while the page is on screen.
+let typed = 0;
+document.addEventListener('keydown', () => { typed = Date.now(); }, true);
+const working = () => dirty || writing() || (!document.hidden && (!!$('#modalroot').firstChild || !!$('#drawer').firstChild
+  || Date.now() - typed < 30000 || !!document.fullscreenElement || $$('video.clip').some(v => !v.paused && !v.ended)));
 function alertToast(a) {
   const cam = camOf(a.camId);
   const el = document.createElement('div');
@@ -255,6 +268,7 @@ window.addEventListener('dfs:me', async () => { await reload(); drawShell(); });
 
 // ---------- boot ----------
 (async function boot() {
+  watchUpdates(working); // from the first screen on, the sign-in screen included
   const theme = pref('theme') || 'system';
   if (theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
   if (pref('mini')) document.body.classList.add('side-mini');
@@ -265,8 +279,9 @@ window.addEventListener('dfs:me', async () => { await reload(); drawShell(); });
   $('#app').hidden = false;
   drawShell();
   startEvents();
+  setInterval(checkStream, 15000); onWake(checkStream);
   if (!location.hash) location.hash = S.cameras.length || !canPage('devices') ? '#dashboard' : '#devices';
-  render();
+  render().then(restoreScroll);
   // Keep online counts and AI status fresh.
   setInterval(async () => { try { const st = await api('/status'); S.ai = st.ai; S.cameras.forEach(c => { c.live = st.cameras[c.id] || c.live; }); drawSite(); window.dispatchEvent(new Event('dfs:status')); } catch { /* offline */ } }, 10000);
 })();
