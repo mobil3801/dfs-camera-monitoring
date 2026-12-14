@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, faceDb, saveDb, commitDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, VERSION, BUILD } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -164,7 +164,7 @@ api.get('/bootstrap', (req, res) => {
   const a = req.auth, s = a.scope, sites = db.sites.filter(x => s.sees(x.id));
   const id = (sites.find(x => x.id === siteId(req)) || sites[0])?.id || '';
   res.json({
-    version: VERSION, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
+    version: VERSION, alertDays: ALERT_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
     // Without ai.view: only what the video pages need to draw the AI's marks (core.js ruleMarks).
     rules: db.rules.filter(r => r.siteId === id).map(r => (a.can('ai.view') ? r : pick(r, ['id', 'siteId', 'name', 'enabled', 'cameraIds', 'severity']))),
     ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: PROVIDERS,
@@ -575,10 +575,9 @@ const ALERT_STATUS = ['open', 'resolved'], ALERT_VERDICTS = ['safe', 'suspicious
 // The first field of a form that has a value outside its list, as an error message ('' when all are fine).
 const notOneOf = (body, lists) => Object.entries(lists).filter(([k, list]) => body?.[k] !== undefined && body[k] !== null && body[k] !== '' && !list.includes(body[k])).map(([k, list]) => `The ${k} is one of: ${list.join(', ')}.`)[0] || '';
 api.get('/alerts', (req, res) => {
-  // marked=0: only alerts without a verdict (the Alerts page); marked=1: only marked ones (Playback). Newest first.
-  const { siteId: site, status, severity, ruleId, camId, since, marked } = req.query;
+  // status=open: the Alerts page; status=resolved with since (a time in ms): Playback's period. Newest first.
+  const { siteId: site, status, severity, ruleId, camId, since } = req.query;
   const list = db.alerts.filter(a => sc(req).rec(a) && (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
-    && (marked === undefined || !!a.verdict === (marked === '1'))
     && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
     && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
   res.json({ total: list.length, items: list.slice(0, lim(req.query.limit, 200)) });
@@ -587,7 +586,7 @@ api.put('/alerts/:id', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
   const wrong = notOneOf(req.body, { verdict: ALERT_VERDICTS, status: ALERT_STATUS }); if (wrong) return bad(res, wrong);
   if (req.body.verdict) {
-    a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (it moves from Alerts to Playback)
+    a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (a resolved alert is in Playback, an open one in Alerts)
     a.log.push({ t: Date.now(), msg: `Marked ${req.body.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` });
     audit(`Alert marked ${req.body.verdict}: ${a.title}`);
   }

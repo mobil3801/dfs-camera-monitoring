@@ -1,8 +1,8 @@
 // Alert records, their snapshots and video clips (clips.js), shared by every detector (AI rules and plates in
-// analyzer.js, faces in faces.js).
+// analyzer.js, faces in faces.js), and how long an alert is kept (cleanupAlerts).
 import path from 'node:path';
 import { db, saveDb, uid } from './db.js';
-import { FRAMES_DIR } from './config.js';
+import { FRAMES_DIR, ALERT_DAYS } from './config.js';
 import { writeFileAtomic } from './storage.js';
 import { broadcast } from './events.js';
 import { recordClip } from './clips.js';
@@ -34,4 +34,20 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
   broadcast('alert', alert);
   recordClip(alert);
   return alert;
+}
+
+// At the start and hourly: alerts older than ALERT_DAYS go, open or resolved. Their files follow in the sweeps that
+// delete what no alert points to: the snapshot in analyzer.js cleanup, the videos in clips.js cleanupClips.
+// Returns how many alerts went.
+export function cleanupAlerts() {
+  const cut = Date.now() - ALERT_DAYS * 864e5, kept = db.alerts.filter(a => a.time >= cut), n = db.alerts.length - kept.length;
+  if (!n) return 0;
+  db.alerts = kept;
+  saveDb();
+  console.log(`[alerts] Deleted ${n} alert${n === 1 ? '' : 's'} older than ${ALERT_DAYS} days.`);
+  return n;
+}
+export function startAlerts() {
+  cleanupAlerts();
+  setInterval(cleanupAlerts, 3600e3).unref();
 }

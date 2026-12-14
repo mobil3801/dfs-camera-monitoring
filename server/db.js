@@ -7,7 +7,7 @@ import './instance.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DB_DIR } from './config.js';
+import { DB_DIR, ALERT_DAYS } from './config.js';
 import { initStorage, loadJson, writeFileAtomic } from './storage.js';
 import { DEFAULT_RULES } from './rules-catalog.js';
 import { SEED_ROLES } from './permissions.js';
@@ -77,7 +77,7 @@ const SITE_DEFAULTS = {
     extended: true,           // also save the extended video (the alert page's Extended video button)
     extendedSeconds: 60,      // length of the extended video (45-60), the alert clip in its middle
     stream: 'sub',            // 'sub' (smaller files, 6 fps) or 'main' (HD, 15 fps, smooth)
-    retentionDays: 30         // clips older than this are deleted
+    retentionDays: 30         // clips older than this are deleted (at most config.js ALERT_DAYS: a clip goes with its alert)
   },
   // AI agents (analyzer.js): AGENT_SLOTS slots, each a model that takes camera frames; filled in below.
   // mode 'auto': the analyzer picks how many agents (up to maxAgents) and splits the cameras between them;
@@ -201,7 +201,7 @@ const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], m
 export const SETTING_LIMITS = {
   analysis: { defaultIntervalSec: [5, 86400], noRuleIntervalSec: [5, 86400], motionThreshold: DETECT_LIMITS.motionThreshold, frameWidth: DETECT_LIMITS.frameWidth, retentionDays: [1, 90], maxObservations: [1000, 200000] },
   faces: { fps: [0.2, 5], frameWidth: [320, 1920], workers: [0, 8], minFacePx: [20, 200], detectScore: [0.3, 0.99], matchThreshold: [0.25, 0.9], alertCooldownSec: [10, 86400], sightingGapSec: [5, 3600], retentionDays: [1, 365] },
-  clips: { preSeconds: [0, 25], clipSeconds: [15, 30], extendedSeconds: [45, 60], retentionDays: [1, 365] }
+  clips: { preSeconds: [0, 25], clipSeconds: [15, 30], extendedSeconds: [45, 60], retentionDays: [1, ALERT_DAYS] }
 };
 export function cleanDetect(d) {
   const out = {};

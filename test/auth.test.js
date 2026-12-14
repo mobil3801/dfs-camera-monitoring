@@ -348,3 +348,26 @@ test('input the pages never send is refused, and the server stays up', async () 
   (await import('../server/analyzer.js')).cleanup();
   assert.ok(fs.existsSync(path.join(FRAMES_DIR, 'Thumbs.db')));
 });
+
+test('Playback lists the decided alerts of a period; an alert is deleted after 31 days', async () => {
+  const { cleanupAlerts } = await import('../server/alerts.js'), { ALERT_DAYS } = await import('../server/config.js');
+  assert.equal(ALERT_DAYS, 31);
+  const day = 864e5, base = db.alerts.find(x => x.id === 'a_back'), mine = ['a_open', 'a_week', 'a_month', 'a_gone', 'a_gone2'];
+  const at = (id, days, status) => ({ ...base, id, time: Date.now() - days * day + 60e3, status, comments: [], log: [] });
+  db.alerts.push(at('a_open', 3, 'open'), at('a_week', 3, 'resolved'), at('a_month', ALERT_DAYS, 'resolved'), at('a_gone', ALERT_DAYS + 1, 'open'), at('a_gone2', ALERT_DAYS + 1, 'resolved'));
+  const ids = async q => (await admin.get('/api/alerts?siteId=&limit=5000&' + q)).data.items.map(x => x.id).filter(id => mine.includes(id));
+  // Playback: resolved alerts since the start of the period. Alerts and the dashboard: the open ones.
+  assert.deepEqual(await ids(`status=resolved&since=${Date.now() - 7 * day}`), ['a_week']);
+  assert.deepEqual(await ids(`status=resolved&since=${Date.now() - ALERT_DAYS * day}`), ['a_week', 'a_month']);
+  assert.deepEqual(await ids('status=open'), ['a_open', 'a_gone']);
+  // The hourly clean-up: older than 31 days goes, open or resolved; the rest stays.
+  assert.equal(cleanupAlerts(), 2);
+  assert.deepEqual(await ids('status=all'), ['a_open', 'a_week', 'a_month']);
+  assert.equal(cleanupAlerts(), 0);
+  assert.ok(logLines.some(l => l.includes('[alerts] Deleted 2 alerts older than 31 days.')));
+  // The browser learns the period from the server, and a clip is never kept longer than its alert.
+  assert.equal((await admin.get('/api/bootstrap')).data.alertDays, 31);
+  const site = db.sites[0].id, saved = await admin.put('/api/settings?siteId=' + site, { clips: { retentionDays: 200 } });
+  assert.equal(saved.status, 200);
+  assert.equal((await admin.get('/api/bootstrap?siteId=' + site)).data.settings.clips.retentionDays, 31);
+});

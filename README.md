@@ -8,7 +8,7 @@ rules, search past footage by description, and answer questions about the camera
 locally on the server: it lists everyone the cameras see and alerts on a face watchlist.
 
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
-dashboard, live view, playback of marked alerts, alerts with snapshot and verdict, AI search, case
+dashboard, live view, playback of decided alerts, alerts with snapshot and verdict, AI search, case
 management, watchlist, faces, vehicles, analytics, alert rules and settings.
 
 ## Quick start
@@ -325,8 +325,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`listModels`) for every dropdown and for **Browse models**: only the providers the site has a key for, each
   read live with that key (OpenRouter's models need an OpenRouter key; with no key at all the list is empty and
   says so), with price, context and reply limit per model. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
-  provider with its own key (**Settings → AI models → Other AI providers**, `settings.providers`, `server/providers.js`,
-  each with a **Test** button that lists its models); any other id is an OpenRouter model.
+  provider with its own key (`settings.providers`, `server/providers.js`); any other id is an OpenRouter model.
+  Every key is entered in one section, **Settings → AI models → AI providers**, closed until it is clicked and
+  naming the providers that have a key: OpenRouter, OpenAI-compatible, Google Gemini and Anthropic Claude, the last
+  three each with a **Test** button that lists its models.
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
     filter and prices. Reasoning ("thinking") models are set per site in **Settings → AI models → Reply
     options**: the **Let the model think** switch and the **Thinking limit (tokens)** field (128–4096, default 512;
@@ -411,8 +413,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   failed with the reason, deleted; a clip cut off by a restart is marked failed on start; `clip.extended` once the extended video is saved) and an `alert-update`
   event refreshes the alert page, which shows one player: the alert clip with the alert's snapshot as its thumbnail
   (the snapshot alone while it records or when there is none; served at `/clips/` with seeking), an **Extended video** button that switches the player to the extended video and back, and a download of the video shown;
-  Playback shows the same player for a marked alert (`clipView` / `clipMarks` in `public/js/core.js`, used by the
-  alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly,
+  Playback shows the same player for a decided alert (`clipView` / `clipMarks` in `public/js/core.js`, used by the
+  alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; at most 31, the days an alert is kept: `clipDays`; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly,
   as are clip files no alert points to (a deleted alert's) after an hour. Each video keeps the camera's marks while it
   recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
   600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the video as it plays, each
@@ -442,7 +444,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   container logs.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
-  retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
+  retention period are deleted hourly; frames referenced by alerts are kept. **An alert is kept 31 days**
+  (`ALERT_DAYS` in `server/config.js`), counted from its time: at the start and every hour the server deletes the
+  older ones, open or resolved (`cleanupAlerts` in `server/alerts.js`, a `[alerts]` line in the log says how many),
+  and the same hour's sweeps delete their snapshots and videos, which no alert points to any more. A case made from
+  such an alert stays. Face crops live in
   `images/faces/<person>/`: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
   zoomed to 224 px square (`face-worker.js thumb`); watchlist face alerts keep the whole camera frame as their
   snapshot; sightings of people who are neither named nor
@@ -516,8 +522,8 @@ is kept per site, and every page shows and changes the selected site only:
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
 | Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
-| Playback | Every marked alert together, newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?marked=1`) with the same filters, player, verdict buttons, report and comments; Reopen clears the mark and moves the alert back to Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
-| Alerts | Filters (rules, watchlist plate, watchlist face), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious (either one resolves the alert and moves it to Playback: it leaves Alerts, which lists only alerts nobody has marked (`marked=0`), and the next alert opens; a link to a marked alert opens it in Playback), AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
+| Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
+| Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts and the next alert opens; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
@@ -756,7 +762,8 @@ same connection (see *Alert video clips*). Face recognition decodes its stream o
 **Admin Panel → System** shows what the server really uses (see *System health*).
 
 **Clips stay 30 days.** The image sets `CLIP_DAYS=30` (`CLIP_DAYS_LOCK` in `server/config.js`, used by `clipDays` in
-`server/clips.js`): each clip is deleted 30 days after its alert, and *Keep clips* in Settings is shown read-only.
+`server/clips.js`): each clip is deleted 30 days after its alert, and *Keep clips* in Settings is shown read-only. The alert itself, with
+its snapshot, is deleted after 31 days on every server (`ALERT_DAYS`).
 
 ```bash
 git clone https://github.com/mobil3801/dfs-camera-monitoring.git /opt/dfs-camera
@@ -816,7 +823,7 @@ server/
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker (staged detection: motion gate, retry of a failed look, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
-  alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
+  alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention

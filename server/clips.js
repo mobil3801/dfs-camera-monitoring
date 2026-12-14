@@ -31,7 +31,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings } from './db.js';
-import { VIDEOS_DIR, CLIP_DAYS_LOCK } from './config.js';
+import { VIDEOS_DIR, CLIP_DAYS_LOCK, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
@@ -336,8 +336,9 @@ function encode(cut, file, width) {
   });
 }
 
-// Days a site's alert clips are kept, counted from the alert's time: the server's lock (config.js), else the site's setting.
-export const clipDays = siteId => CLIP_DAYS_LOCK || siteSettings(siteId).clips.retentionDays;
+// Days a site's alert clips are kept, counted from the alert's time: the server's lock (config.js), else the site's
+// setting, and never longer than the alert itself (ALERT_DAYS).
+export const clipDays = siteId => Math.min(ALERT_DAYS, CLIP_DAYS_LOCK || siteSettings(siteId).clips.retentionDays);
 // The files of an alert's clip (relative to the videos folder): the alert clip and its extended video.
 export const clipFiles = clip => [clip?.file, clip?.extended?.file].filter(Boolean);
 // Hourly: clips older than their site's clipDays() go (the alert keeps status 'deleted'); files no alert

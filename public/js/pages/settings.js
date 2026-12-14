@@ -42,14 +42,14 @@ const ASSUMED_MS = 6000; // time per AI call for an agent that has not run yet
 async function ai(el) {
   const o = S.settings.openrouter, pv = S.settings.providers, a = S.settings.analysis, ag = S.settings.agents, slots = ag.slots;
   if (modelsSite !== S.site) { models = null; modelsSite = S.site; }
-  const pvKeys = Object.values(pv).filter(p => p.apiKey).length;
+  // The providers that have a key, by name: the closed section's summary says which are in use.
+  const keyed = [o.apiKey && 'OpenRouter', ...Object.keys(pv).filter(p => pv[p].apiKey).map(p => providerName({ provider: p }))].filter(Boolean);
   el.innerHTML = `${siteNote('AI keys, models, agents and analysis settings')}<form data-form="set-ai" class="stack">
-  <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter connection</h3><span class="sp"></span><a class="btn sm" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get an API key ↗</a></div>
-    <p class="muted" style="margin:0">One OpenRouter key gives access to hundreds of models (Google Gemini, OpenAI GPT, Anthropic Claude, Qwen-VL, Llama, Mistral…). Camera analysis needs a model that accepts <b>images</b>.</p>
-    <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${hint(o.keyFromEnv ? 'Affects: every OpenRouter model. Now read from the OPENROUTER_API_KEY environment variable; a key saved here takes priority.' : 'Affects: every OpenRouter model (all agents, search, reports, Ask AI that use one). Stored on this server only (database/db.json in the storage folder); the browser only sees the last 4 characters.')}</label></section>
-
-  <section class="card"><details class="fold"><summary><h3>${ic('ai', 'sm')} Other AI providers</h3> <span class="muted small">${pvKeys ? `${pvKeys} key${pvKeys === 1 ? '' : 's'} saved` : 'No keys saved'}</span></summary><div class="stack">
-    <p class="muted" style="margin:0">Use a provider's own API key instead of (or next to) OpenRouter. Once a key is saved, that provider's models appear in every model list below, marked with its name, and are called directly. Leave a key empty to not use that provider. Stored on this server only; the browser sees the last 4 characters.</p>
+  <section class="card"><details class="fold"><summary><h3>${ic('ai', 'sm')} AI providers</h3> <span class="muted small">${keyed.length ? `Keys saved: ${esc(keyed.join(', '))}` : 'No keys saved'}</span></summary><div class="stack">
+    <p class="muted" style="margin:0">One OpenRouter key gives access to hundreds of models (Google Gemini, OpenAI GPT, Anthropic Claude, Qwen-VL, Llama, Mistral…). A provider's own API key works instead of (or next to) OpenRouter: once a key is saved, that provider's models appear in every model list below, marked with its name, and are called directly. Leave a key empty to not use that provider. Camera analysis needs a model that accepts <b>images</b>. Keys are stored on this server only (database/db.json in the storage folder); the browser sees the last 4 characters.</p>
+    <fieldset><legend>OpenRouter</legend><div class="stack">
+      <div class="row"><label class="f" style="flex:1">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off"></label><a class="btn sm ghost" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get a key ↗</a></div>
+      <span class="muted small">${o.keyFromEnv ? 'Affects: every OpenRouter model. Now read from the OPENROUTER_API_KEY environment variable; a key saved here takes priority.' : 'Affects: every OpenRouter model (all agents, search, reports, Ask AI that use one). Test it with <b>Test key and default model</b> under Models.'}</span></div></fieldset>
     ${providerBlock('openai', S.aiProviders.openai.label, 'sk-…', `<label class="f">Name<input name="pv_openai_label" value="${esc(pv.openai.label)}" placeholder="OpenAI" maxlength="40">${hint('Shown in the model lists, e.g. OpenAI, Groq, Ollama.')}</label><label class="f">Base URL<input name="pv_openai_baseUrl" value="${esc(pv.openai.baseUrl)}" class="mono" placeholder="https://api.openai.com/v1">${hint('Any server with the OpenAI chat completions API: https://api.openai.com/v1, https://api.groq.com/openai/v1, http://localhost:11434/v1 (Ollama, no key needed), http://localhost:1234/v1 (LM Studio).')}</label>`)}
     ${providerBlock('google', S.aiProviders.google.label, 'AIza…')}
     ${providerBlock('anthropic', S.aiProviders.anthropic.label, 'sk-ant-…')}
@@ -415,7 +415,7 @@ function clipsCard() {
       <label class="f">Extended video length (seconds)<input type="number" name="extendedSeconds" min="45" max="60" value="${c.extendedSeconds}">${hint('45 to 60 s: the full incident')}</label>
       <label class="ck" style="align-self:center"><span class="sw"><input type="checkbox" name="extended" ${c.extended ? 'checked' : ''}><span></span></span> Save the extended video</label>
       <label class="f">Video from<select name="stream"><option value="sub" ${c.stream !== 'main' ? 'selected' : ''}>Sub-stream (smaller, 6 fps)</option><option value="main" ${c.stream === 'main' ? 'selected' : ''}>Main stream (HD, 15 fps, smooth)</option></select></label>
-      <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}" ${c.retentionLocked ? 'readonly title="Fixed on this server (CLIP_DAYS)"' : ''}>${c.retentionLocked ? hint(`Fixed at ${c.retentionDays} days on this server`) : ''}</label></div>
+      <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="${S.alertDays}" value="${c.retentionDays}" ${c.retentionLocked ? 'readonly title="Fixed on this server (CLIP_DAYS)"' : ''}>${hint(c.retentionLocked ? `Fixed at ${c.retentionDays} days on this server` : `At most ${S.alertDays}: an alert is deleted with its clip after ${S.alertDays} days`)}</label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
 onForm('set-clips', async (fd, f) => {

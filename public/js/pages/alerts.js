@@ -1,27 +1,31 @@
 // The alert list: filterable list + detail with AI snapshot, boxes, video clip, verdict, report, comments and activity.
-// Two pages show it (alertList): Alerts holds the alerts nobody has marked yet; Playback holds every marked alert
-// (Not suspicious / Suspicious) together, newest on top. Marking an alert moves it to Playback, Reopen moves it back.
+// Two pages show it (alertList): Alerts holds the open alerts; Playback holds every decided one (resolved, with or
+// without a Not suspicious / Suspicious mark) of the chosen period, newest on top. Resolving or marking an alert
+// moves it to Playback, Reopen moves it back. The server deletes an alert after S.alertDays days.
 import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, camOptions, cap, copyText } from '../core.js';
 import { setTop, drawBell, drawNav, setSite } from '../app.js';
 
-// Each page keeps its own filters and selection; AF is the one on screen.
-const filters = (page, status) => ({ page, status, severity: 'all', ruleId: 'all', camId: 'all', sel: null });
-const VIEWS = { alerts: filters('alerts', 'open'), playback: filters('playback', 'all') };
+// Each page keeps its own filters and selection; AF is the one on screen. days: Playback's period, the last 7 days
+// until another is chosen; its longest is everything the server keeps.
+const filters = page => ({ page, severity: 'all', ruleId: 'all', camId: 'all', days: 7, sel: null });
+const VIEWS = { alerts: filters('alerts'), playback: filters('playback') };
 let AF = VIEWS.alerts, list = [];
-const marked = () => AF.page === 'playback';
-const pageOf = a => a.verdict ? 'playback' : 'alerts';
-const EMPTY = () => `<div class="card empty">${marked() ? 'No marked alerts match these filters. An alert marked Not suspicious or Suspicious in <a href="#alerts">Alerts</a> moves here.' : 'No alerts match these filters.'}</div>`;
+const decided = () => AF.page === 'playback';
+const pageOf = a => a.status === 'resolved' ? 'playback' : 'alerts';
+const periods = () => [[1, 'Last 24 hours'], [7, 'Last 7 days'], [14, 'Last 14 days'], [S.alertDays, `Last ${S.alertDays} days`]];
+const EMPTY = () => `<div class="card empty">${decided() ? `No decided alerts of this period match these filters. An alert that is resolved or marked Not suspicious or Suspicious in <a href="#alerts">Alerts</a> moves here and is kept ${S.alertDays} days.` : 'No open alerts match these filters.'}</div>`;
 
 export default { title: 'Alerts', render: (view, [id]) => alertList(view, id, 'alerts') };
 
 export async function alertList(view, id, page) {
   AF = VIEWS[page];
-  if (id) { AF.sel = id; AF.status = 'all'; }
-  setTop(marked() ? { title: 'Playback' } : { title: 'Alerts', actions: `<a class="btn" href="#rules">${ic('rules', 'sm')} Manage rules</a>` });
-  const q = new URLSearchParams({ siteId: S.site, marked: marked() ? 1 : 0, status: AF.status, severity: AF.severity, ruleId: AF.ruleId, camId: AF.camId, limit: 300 });
+  if (id) AF.sel = id;
+  setTop(decided() ? { title: 'Playback' } : { title: 'Alerts', actions: `<a class="btn" href="#rules">${ic('rules', 'sm')} Manage rules</a>` });
+  const q = new URLSearchParams({ siteId: S.site, status: decided() ? 'resolved' : 'open', severity: AF.severity, ruleId: AF.ruleId, camId: AF.camId, limit: 300 });
+  if (decided()) q.set('since', Date.now() - AF.days * 864e5);
   const r = await api('/alerts?' + q); list = r.items;
   // A link to an alert of another site (siteId= : every site) opens that site; one to an alert the other page holds
-  // (marked: Playback, not marked: Alerts) opens it there.
+  // (resolved: Playback, open: Alerts) opens it there; one to a decided alert older than the period shown joins the list.
   if (id && !list.find(a => a.id === id)) {
     const all = await api('/alerts?siteId=&limit=2000&status=all'); const a = all.items.find(x => x.id === id);
     if (a && a.siteId !== S.site) { setSite(a.siteId); return; }
@@ -31,15 +35,15 @@ export async function alertList(view, id, page) {
   if (!list.find(a => a.id === AF.sel)) AF.sel = list[0]?.id || null;
   view.innerHTML = `<div class="toolbar">
       <span class="pill accent" id="alcount">${r.total} alerts</span>
-    ${marked() ? '' : `<div class="seg">${[['open', 'Open'], ['resolved', 'Resolved'], ['all', 'All']].map(([k, l]) => `<button class="${AF.status === k ? 'on' : ''}" data-act="al-status" data-v="${k}">${l}</button>`).join('')}</div>`}
+    ${decided() ? `<select data-chg="al-f" data-k="days" aria-label="Period">${periods().map(([d, l]) => `<option value="${d}" ${+AF.days === d ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
       <select data-chg="al-f" data-k="ruleId" aria-label="Type"><option value="all">All types</option>${S.rules.map(x => `<option value="${x.id}" ${AF.ruleId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="plate" ${AF.ruleId === 'plate' ? 'selected' : ''}>Watchlist plate</option><option value="face" ${AF.ruleId === 'face' ? 'selected' : ''}>Watchlist face</option></select>
       <select data-chg="al-f" data-k="camId" aria-label="Camera"><option value="all">All cameras</option>${camOptions(AF.camId)}</select>
       <select data-chg="al-f" data-k="severity" aria-label="Severity">${['all', 'critical', 'warning', 'info'].map(s => `<option value="${s}" ${AF.severity === s ? 'selected' : ''}>${s === 'all' ? 'All severities' : cap(s)}</option>`).join('')}</select>
-      <span class="sp"></span>${!marked() && AF.status === 'open' && list.length ? '<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div>
+      <span class="sp"></span>${!decided() && list.length ?'<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div>
     <div class="split"><div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || EMPTY()}</div><div id="adetail"></div></div>`;
   detail();
   if (id) showDetail();
-  const onNew = e => { if (!marked() && e.detail.siteId === S.site && AF.status !== 'resolved') { list.unshift(e.detail); $('#alist')?.insertAdjacentHTML('afterbegin', alertItem(e.detail)); } };
+  const onNew = e => { if (!decided() && e.detail.siteId === S.site) { list.unshift(e.detail); $('#alist')?.insertAdjacentHTML('afterbegin', alertItem(e.detail)); } };
   // A clip finishing (clips.js) or another console changing the alert.
   const onUpdate = e => replace(e.detail);
   window.addEventListener('dfs:alert', onNew);
@@ -76,19 +80,19 @@ function detail() {
 
 const cur = () => list.find(x => x.id === AF.sel);
 // An alert changed (a verdict, Resolve/Reopen, a clip finishing, another console). When it no longer belongs to the
-// list shown (marked in Alerts: it is in Playback now; reopened in Playback: back in Alerts; resolved on the Open
-// tab), it leaves this list and the next alert opens.
+// list shown (resolved or marked in Alerts: it is in Playback now; reopened in Playback: back in Alerts), it leaves
+// this list and the next alert opens.
 const replace = a => {
   const i = list.findIndex(x => x.id === a.id); if (i < 0) return;
   const btn = document.querySelector(`.aitem[data-id="${a.id}"]`);
-  if (pageOf(a) !== AF.page || (AF.status !== 'all' && a.status !== AF.status)) {
+  if (pageOf(a) !== AF.page) {
     list.splice(i, 1); btn?.remove();
     const n = $('#alcount'); if (n) n.textContent = `${Math.max(0, parseInt(n.textContent, 10) - 1)} alerts`;
     if (!list.length) $('#alist').innerHTML = EMPTY();
     if (a.id === AF.sel) {
       AF.sel = (list[i] || list[i - 1])?.id || null;
       document.querySelector(`.aitem[data-id="${AF.sel}"]`)?.classList.add('on');
-      detail(); toast(`Moved to ${pageOf(a) !== AF.page ? cap(pageOf(a)) : cap(a.status)}`);
+      detail(); toast(`Moved to ${cap(pageOf(a))}`);
     }
     return;
   }
@@ -101,7 +105,6 @@ async function countOpen() { const r = await api('/alerts?status=open&limit=1');
 // An alert of the list on screen opens beside it; any other one (bell, dashboard) opens on the page that holds it.
 onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); detail(); showDetail(); } else location.hash = '#alerts/' + t.dataset.id; });
 onAct('clip-full', () => { fullId = fullId === AF.sel ? null : AF.sel; detail(); });
-onAct('al-status', t => { AF.status = t.dataset.v; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });
 onChange('al-f', t => { AF[t.dataset.k] = t.value; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });
 onAct('al-verdict', async t => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { verdict: t.dataset.v } })); countOpen(); });
 onAct('al-resolve', async () => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { status: 'resolved' } })); countOpen(); });

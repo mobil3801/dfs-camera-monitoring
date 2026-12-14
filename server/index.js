@@ -16,6 +16,7 @@ import { startFaces } from './faces.js';
 import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
+import { startAlerts } from './alerts.js';
 import { startMetrics, gauge } from './metrics.js';
 
 startLogging(); // console output also goes to <storage>/logs
@@ -107,6 +108,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[data] ${db.sites.map(s => `${s.name}: ${of(db.cameras, s)} cameras, ${of(db.rules, s)} rules, ${of(db.alerts, s)} alerts, ${of(faceDb.people, s)} enrolled people`).join('; ')}. User accounts: ${db.users.length}.`);
   announceSetup(); // says how the first administrator account is made, while there is none
   purgeGoneSites(); // data of sites deleted before deleting took it along
+  startAlerts(); // first: the sweeps of the next two then take the files of the alerts that went
   startAnalyzer();
   startClips();
   startRelay();
