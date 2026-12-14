@@ -1,7 +1,9 @@
 // AI worker. Detection runs in stages, the cheap ones first, so the vision model is asked only when it is worth it:
 //  1. Motion, on this PC, free (motion.js MotionGate): every camera with AI on is followed at 1 frame a second, and
-//     a frame goes on only when something in the picture really moves (or the heartbeat is due); while a person is
-//     in view, the smallest movement is enough (OCCUPIED_MOTION). Frames with no usable picture are not sent.
+//     a frame goes on only when something in the picture really moves (or a heartbeat is set and due: off by
+//     default, so a still camera makes no AI call); while a person is in view, the smallest movement is enough
+//     (OCCUPIED_MOTION). Frames with no usable picture are not sent. A look whose AI call failed is made again
+//     with the same frame (RETRIES), so an API error does not lose the movement.
 //  2. First look, one AI call: the frame plus the camera's active rules go to a vision model. Its JSON reply becomes
 //     an "observation" (searchable scene description with objects) and a verdict per rule. This look is fast: it
 //     does not think when a second look checks its matches (analysis.fastFirstLook).
@@ -23,8 +25,8 @@ import path from 'node:path';
 import { db, observations, saveObs, uid, siteSettings, camDetect } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES } from './config.js';
 import { follow, latestFrame, grabOnce, sourceFor } from './stream.js';
-import { chat, parseJson, hasKey } from './openrouter.js';
-import { grid, MotionGate } from './motion.js';
+import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
+import { grid, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
@@ -42,6 +44,10 @@ const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than th
 const SEQ_BEFORE = [6000, 3000], SEQ_AFTER = [3000, 6000];
 const RECENT_MS = 9000;      // each worker keeps its camera's frames this long before the frame of a look, for the "before" frames
 const PEAK_MAX_MS = 30e3;    // a look uses the frame of the strongest movement since the last look, when it is no older than this
+const RETRIES = 2;           // a look whose AI call failed is made again with its frame this many times, each at the camera's next interval
+const RETRY_MAX_MS = 60e3;   // …while that frame is no older than this
+const MOTION_GAP_MS = 10e3;  // movement after this long without any is a new motion event (the per-camera count)
+const CONTINUOUS_BLANK_SEC = 300; // continuous mode with no heartbeat set: a camera with no usable picture is still looked at this often
 // The frames that follow a look's frame (look = { t, after }): the first one at about each SEQ_AFTER time after it.
 const addAfter = (look, f) => { if (look.after.length < SEQ_AFTER.length && f.t - look.t >= SEQ_AFTER[look.after.length] - 500) look.after.push(f); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -208,7 +214,7 @@ async function verifyMatch(cam, jpeg, t, rule, evidence, model, around) {
   const when = f => f.t === t ? 'the flagged frame' : `${Math.max(1, Math.round(Math.abs(f.t - t) / 1000))} s ${f.t < t ? 'before' : 'after'} it`;
   const seq = shots.length > 1 ? `You get ${shots.length} pictures of this camera in time order: ${shots.map((f, i) => `picture ${i + 1} is ${when(f)}`).join(', ')}. Judge them together: a rule about an action (taking, hiding, leaving, falling, hitting) is met only when the pictures show the action or its result, such as where the item or the cash went; a rule about a state (a weapon, flames, a spill) by the flagged frame, the others showing whether it is real. One picture that merely looks like it, with the others showing normal activity, is not a match.\n` : '';
   const { text } = await chat({
-    siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
 ${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at one frame flagged the alert rule below. You are the second reviewer: operators stop trusting a system that sends false alarms, so confirm only what the picture${shots.length > 1 ? 's' : ''} really show${shots.length > 1 ? '' : 's'}; a real event that is clearly visible must still be confirmed. ${seq}Decide on your own whether the rule is really met. First find the most likely harmless explanation of what you see (normal work, a normal purchase, an ordinary object): if it fits the picture${shots.length > 1 ? 's' : ''} as well as the rule does, matched=false. The first look's words are a claim to check, not a fact. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. A person's look, clothing or posture alone never meets a rule. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
 Reply with JSON only: {"evidence": "what you see for or against the rule", "harmless": "the most likely harmless explanation, and what in the picture${shots.length > 1 ? 's' : ''} speaks for or against it", "seen": true|false (true only when the decisive act or object the rule names is itself visible in the picture${shots.length > 1 ? 's' : ''}: for an action, the action happening or its visible result; for a state, the object or condition itself. false when you conclude it from a pose, from what is missing or not in view, from the first look's words, or from what probably happened), "matched": true|false (never true when seen is false), "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}. ${CONFIDENCE_SCALE}` }],
@@ -273,7 +279,7 @@ async function zoomPlates(cam, objects, model) {
       const region = [x0, y0, Math.min(1, x + w * (1 + ZOOM_PAD)) - x0, Math.min(1, y + h * (1 + ZOOM_PAD)) - y0];
       const { jpeg } = await grabOnce(sourceFor(cam, cam.ai?.stream === 'snapshot' ? 'snapshot' : 'main'), { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
       const { text } = await chat({
-        siteId: cam.siteId, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
+        siteId: cam.siteId, camId: cam.id, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
         messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear"}` }]
       });
       const v = parseJson(text);
@@ -295,7 +301,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
   const groups = zoneGroups(rules, cam.id);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved) }],
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved) }],
     images: [await drawZones(jpeg, groups)], json: true, model: model || undefined,
     // The fast first look: no thinking when there is nothing to decide (no rules) or a second look checks the matches.
     think: !(rules.length === 0 || (st.analysis.fastFirstLook && det.verifyMatches)),
@@ -413,11 +419,16 @@ function onFrame(cam, w, jpeg, g) {
   const d = camDetect(cam);
   let blank = false;
   const at = w.lastFrameAt = Date.now();
+  // How much of the picture must move for a look: the camera's threshold, or the smallest real movement while
+  // someone is in view.
+  const gate = w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold;
   try {
     // The strongest movement since the last look, where it was, and its frame: the one the look is given.
-    const m = w.gate.update(g || grid(jpeg));
+    const m = w.gate.update(g || grid(jpeg), SENSITIVITY[d.motionSensitivity]);
     blank = m.blank;
     if (m.score >= w.motion) { w.motion = m.score; w.box = m.box; w.peak = blank ? null : { t: at, jpeg }; }
+    // Motion events, for the camera's status: movement over the gate, counted once per stretch of movement.
+    if (!blank && m.score >= gate) { if (at - w.lastMotionAt > MOTION_GAP_MS) w.motionEvents++; w.lastMotionAt = at; }
   } catch { blank = true; } // a frame that cannot be decoded has no usable picture: it waits for the heartbeat like a blank one
   // Frames for the second look: the last seconds' frames (back to before the strongest movement), and the ones that
   // follow a look while it runs.
@@ -429,23 +440,27 @@ function onFrame(cam, w, jpeg, g) {
   const interval = d.motionGate && w.quiet && !strong ? Math.min(base * (1 + w.quiet), Math.max(base, QUIET_MAX_MS)) : base;
   const now = Date.now(), urgent = !!w.urgent && now - w.lastRun >= URGENT_GAP_MS;
   if (w.busy || (!urgent && now - w.lastRun < interval) || !hasKey(cam.siteId)) return;
-  const heartbeatDue = now - w.lastRun >= d.heartbeatSec * 1000;
-  // Monitoring mode "on motion": a still picture is skipped until the heartbeat. "Continuous" looks every interval.
-  // A frame with no usable picture (motion.js blankFrame: a covered lens, a black or broken frame) waits for the
-  // heartbeat in both modes, and is never the frame an urgent look uses.
+  // The heartbeat: 0 = none, so on motion a still camera makes no AI call at all.
+  const beatSec = d.heartbeatSec || (d.motionGate ? 0 : CONTINUOUS_BLANK_SEC);
+  const heartbeatDue = beatSec > 0 && now - w.lastRun >= beatSec * 1000;
+  // Monitoring mode "on motion": a still picture is skipped (until the heartbeat, when one is set). "Continuous"
+  // looks every interval. A frame with no usable picture (motion.js blankFrame: a covered lens, a black or broken
+  // frame) waits for the heartbeat in both modes, and is never the frame an urgent look uses.
   if (blank && !heartbeatDue) { w.skipped++; return; }
-  const gate = w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold;
-  if (!urgent && !heartbeatDue && d.motionGate && w.motion < gate) { w.skipped++; return; }
+  // A look whose AI call failed is owed again with its frame, while that frame is recent enough.
+  if (w.retry && now - w.retry.t > RETRY_MAX_MS) w.retry = null;
+  if (!urgent && !heartbeatDue && !w.retry && d.motionGate && w.motion < gate) { w.skipped++; return; }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
   const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
   const hint = w.urgent || '';
   // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
   const moved = w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
   // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
-  // newest frame by the time the look is due). The newest frame when the tracker asked for the look, when nothing
-  // moved enough (heartbeat, continuous mode), or when that movement is too long ago.
-  const shot = !urgent && w.peak && w.motion >= gate && now - w.peak.t <= PEAK_MAX_MS ? w.peak : { t: now, jpeg };
-  w.busy = true; w.lastRun = now; w.motion = 0; w.box = null; w.peak = null; w.agent = slot.name; w.urgent = ''; st.busy++;
+  // newest frame by the time the look is due). Without newer movement, the frame of the look that failed (retry).
+  // The newest frame when the tracker asked for the look, when nothing moved enough (heartbeat, continuous mode),
+  // or when that movement is too long ago.
+  const shot = urgent ? { t: now, jpeg } : w.peak && w.motion >= gate && now - w.peak.t <= PEAK_MAX_MS ? w.peak : w.retry || { t: now, jpeg };
+  w.busy = true; w.lastRun = now; w.motion = 0; w.box = null; w.peak = null; w.retry = null; w.agent = slot.name; w.urgent = ''; st.busy++;
   const started = Date.now();
   // The frames nearest to 6 s and 3 s before that frame (a snapshot camera has one, 5 s before).
   const before = [...new Set(SEQ_BEFORE.map(ms => w.recent.filter(f => f.t <= shot.t - 1000 && Math.abs(f.t - (shot.t - ms)) <= 2500).sort((a, b) => Math.abs(a.t - (shot.t - ms)) - Math.abs(b.t - (shot.t - ms)))[0]).filter(Boolean))];
@@ -459,10 +474,12 @@ function onFrame(cam, w, jpeg, g) {
       // Nothing in view that anyone asked about: one more quiet look in a row.
       w.occupied = !!(o.people || o.rules.length || o.objects.some(x => x.rules.length));
       w.quiet = w.occupied || o.vehicles ? 0 : Math.min(QUIET_STEPS, w.quiet + 1);
-      w.error = ''; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
+      w.error = ''; w.fails = 0; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
     })
     .catch(e => {
-      w.error = e.message; st.errors++; st.lastError = e.message;
+      w.error = e.message; w.errors++; st.errors++; st.lastError = e.message;
+      // The movement is not lost with the failed call: the same frame is looked at again at the next interval.
+      if (++w.fails <= RETRIES) w.retry = shot;
       stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
       // Rate limited: this agent rests and the camera is due again at once, so another agent takes its next frame.
       if (e.status === 429 || /rate.?limit|too many requests|quota/i.test(e.message)) { st.restUntil = Date.now() + RATE_LIMIT_REST; w.lastRun = 0; }
@@ -523,15 +540,31 @@ export function reconcile() {
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { lastRun: 0, busy: false, motion: 100, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, recent: [], look: null, peak: null };
+    const w = { lastRun: 0, busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, lastMotionAt: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, recent: [], look: null, peak: null };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
 }
 
+// After a settings or camera save (api.js): how many of the site's AI cameras are analyzed with the settings as they
+// are now, and why each of the others is not. Call it after reconcile().
+export function applyReport(siteId) {
+  const cfg = siteSettings(siteId), key = hasKey(siteId), manual = cfg.agents.mode !== 'auto', on = cfg.agents.slots.filter(s => s.enabled), idle = [];
+  let running = 0;
+  for (const c of db.cameras) {
+    if (c.siteId !== siteId || !c.ai?.enabled) continue;
+    const reason = c.enabled === false ? 'the camera is disabled' : !cfg.analysis.enabled ? 'AI analysis is switched off' : !key ? 'no AI key is set'
+      : manual && !on.length ? 'no agent is on' : manual && !on.some(s => covers(s, c)) ? 'no agent that is on watches it' : !workers.has(c.id) ? 'its AI worker did not start' : '';
+    if (reason) idle.push({ id: c.id, name: c.name, reason }); else running++;
+  }
+  return { running, idle };
+}
+
 // One site's AI status: its switch and key, its agents and plan, and the workers of its cameras. A camera's error is
 // its last AI call's; its stream's trouble is apart: streamError (cleared when the stream is live again) and
 // lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
+// Per camera also: its motion (motionEvents since the server started, lastMotionAt), its looks (runs, skipped,
+// errors, retry: a failed look is owed again) and today's AI calls made for it (usage: openrouter.js camUsageToday).
 export function aiStatus(siteId) {
   const cfg = siteSettings(siteId), stats = statsOf(siteId), states = cfg.agents.slots.map(s => [s.id, agentState(siteId, s.id)]);
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId;
@@ -540,7 +573,7 @@ export function aiStatus(siteId) {
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected, verifyHeld: stats.held,
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
-    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
+    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, motionEvents: w.motionEvents, lastMotionAt: w.lastMotionAt, onMotion: camDetect(db.cameras.find(c => c.id === id)).motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
   };
 }
 

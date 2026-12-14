@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, siteSettings, siteUsage, initSite, cleanDetect, mergeSection } from './db.js';
+import { db, observations, faceDb, saveDb, commitDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, VERSION } from './config.js';
 import { clipDays } from './clips.js';
@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
@@ -36,6 +36,12 @@ const find = (list, id) => list.find(x => x.id === id);
 // api()). Each site is independent, so settings, rules, watchlists, cases, search and AI calls act on that site only.
 const siteId = req => String(req.query.siteId || '');
 const needSite = (req, res) => find(db.sites, siteId(req)) || (bad(res, 'Pick a site first (the site button in the sidebar).'), null);
+// A settings or camera change is confirmed only once db.json is written (db.js commitDb). When the write fails,
+// undo() puts the old values back, so memory and disk still agree, and the request is answered with the error.
+function commit(res, undo) {
+  try { commitDb(); return true; }
+  catch (e) { undo(); bad(res, `Not saved: the database file could not be written (${e.code || e.message}). Nothing was changed. Check the storage folder (Settings → Local storage) and save again.`, 500); return false; }
+}
 const keepSecret = (incoming, old) => (incoming === undefined || incoming === '' || incoming === '********' ? old : incoming);
 // A masked URL coming back from the browser keeps the stored password.
 
@@ -435,6 +441,8 @@ function applyCamera(cam, body) {
 // The AI's frame source must exist: "Recorder snapshots" needs an HTTP snapshot URL (stream.js snapshotUrl).
 const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam)
   ? 'AI is set to "Recorder snapshots" but this camera has no snapshot URL: pick the sub or main stream, or set a snapshot URL.' : '');
+// Makes a record equal to another one, keeping the object itself (other modules hold on to camera records).
+const replaceWith = (obj, src) => { for (const k of Object.keys(obj)) delete obj[k]; Object.assign(obj, src); };
 const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.filter(c => sc(req).cam(c.id)).map(c => pubCamera(c, req.auth))));
 api.post('/cameras', (req, res) => {
@@ -453,17 +461,23 @@ api.put('/cameras/:id', (req, res) => {
   if (aiSourceProblem(next)) return bad(res, aiSourceProblem(next));
   if (next.recorderId !== cam.recorderId && !recorderOk(req, next)) return bad(res, 'Not found', 404);
   const before = CAM_SOURCE(cam);
-  if (next.siteId !== cam.siteId) { if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404); unlinkCameras([cam.id]); } // its old site's rules, agents and faces forget it
-  Object.assign(cam, next); saveDb();
+  const moved = next.siteId !== cam.siteId, old = structuredClone(cam), links = moved && structuredClone({ rules: db.rules, siteSettings: db.siteSettings });
+  if (moved) { if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404); unlinkCameras([cam.id]); } // its old site's rules, agents and faces forget it
+  replaceWith(cam, next);
+  if (!commit(res, () => { replaceWith(cam, old); if (links) Object.assign(db, links); })) return;
   if (before !== CAM_SOURCE(cam)) restartCamera(cam.id);
-  reconcile(); res.json(pubCamera(cam, req.auth));
+  reconcile(); res.json({ ...pubCamera(cam, req.auth), applied: applyReport(cam.siteId) });
 });
-api.put('/cameras', (req, res) => { // bulk AI toggle etc.
+// Bulk change (AI on or off for all). skipped: the cameras that were left as they are, each with the reason.
+api.put('/cameras', (req, res) => {
+  const old = structuredClone(db.cameras), skipped = [];
   for (const u of req.body.updates || []) {
     const cam = sc(req).cam(u.id) && find(db.cameras, u.id), next = cam && applyCamera(structuredClone(cam), u);
-    if (next && !aiSourceProblem(next) && next.siteId === cam.siteId && next.recorderId === cam.recorderId) Object.assign(cam, next); // switches, never a move
+    const problem = !next ? 'Camera not found' : next.siteId !== cam.siteId || next.recorderId !== cam.recorderId ? 'A bulk change cannot move a camera.' : aiSourceProblem(next); // switches, never a move
+    if (problem) skipped.push({ id: u.id, name: cam?.name || '', error: problem }); else replaceWith(cam, next);
   }
-  saveDb(); reconcile(); res.json(db.cameras.filter(c => sc(req).cam(c.id)).map(c => pubCamera(c, req.auth)));
+  if (!commit(res, () => { db.cameras.forEach(c => { const o = find(old, c.id); if (o) replaceWith(c, o); }); })) return;
+  reconcile(); res.json({ ok: true, skipped });
 });
 // Rules and their zones (unless rules is false), AI agents and face recognition (of every site) forget these
 // cameras. The caller saves.
@@ -783,22 +797,28 @@ api.get('/analytics', (req, res) => {
   const daily = Object.fromEntries(dayList.map(d => [d, { people: 0, vehicles: 0, frames: 0, alerts: 0, peak: 0 }]));
   const hourly = Array.from({ length: 24 }, () => ({ people: 0, frames: 0 }));
   const heat = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ people: 0, frames: 0 })));
-  const perCam = {};
+  const perCam = {}, camRow = id => perCam[id] || (perCam[id] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 });
   for (const o of obs) {
     const d = daily[dayKey(o.t)]; const dt = new Date(o.t);
     if (d) { d.people += o.people; d.vehicles += o.vehicles; d.frames++; d.peak = Math.max(d.peak, o.people); }
     hourly[dt.getHours()].people += o.people; hourly[dt.getHours()].frames++;
     const hc = heat[(dt.getDay() + 6) % 7][dt.getHours()]; hc.people += o.people; hc.frames++;
-    const pc = perCam[o.camId] || (perCam[o.camId] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 });
+    const pc = camRow(o.camId);
     pc.frames++; pc.people += o.people; pc.vehicles += o.vehicles; pc.peak = Math.max(pc.peak, o.people);
   }
   const byRule = {};
   for (const a of alerts) {
     if (daily[dayKey(a.time)]) daily[dayKey(a.time)].alerts++;
     byRule[a.title] = (byRule[a.title] || 0) + 1;
-    (perCam[a.camId] || (perCam[a.camId] = { frames: 0, people: 0, vehicles: 0, alerts: 0, peak: 0 })).alerts++;
+    camRow(a.camId).alerts++;
   }
-  res.json({ days: dayList, daily, hourly, heat, perCam, byRule, totals: { frames: obs.length, alerts: alerts.length, suspicious: alerts.filter(a => a.verdict === 'suspicious').length }, usage: sc(req).site(site) ? siteUsage(site) : null });
+  // AI calls made for each camera in the period (openrouter.js track: byDay[day].cams; its days are UTC dates).
+  const usage = siteUsage(site), from = since.toISOString().slice(0, 10), whole = sc(req).site(site); // the site's totals are for those who see the whole site
+  for (const [d, day] of Object.entries(usage.byDay)) if (d >= from) for (const [id, c] of Object.entries(day.cams || {})) {
+    if (!sc(req).cam(id) || (!db.cameras.some(x => x.id === id && x.siteId === site) && !perCam[id])) continue;
+    const pc = camRow(id); pc.calls = (pc.calls || 0) + c.calls; pc.tokens = (pc.tokens || 0) + c.tokens; pc.cost = (pc.cost || 0) + c.cost;
+  }
+  res.json({ days: dayList, daily, hourly, heat, perCam, byRule, totals: { frames: obs.length, alerts: alerts.length, suspicious: alerts.filter(a => a.verdict === 'suspicious').length }, usage: whole ? usage : null });
 });
 
 // ---------- settings ----------
@@ -806,74 +826,103 @@ api.get('/analytics', (req, res) => {
 // the server's (Settings → Security, admin.js). Each part of a site's settings has its own permission.
 const SECTION_PERM = { openrouter: 'ai.configure', providers: 'ai.configure', analysis: 'ai.configure', agents: 'ai.configure', faces: 'watchlist.configure', clips: 'recordings.configure', notifications: 'notifications.configure' };
 api.get('/settings', (req, res) => res.json(pubSettings(siteId(req), req.auth)));
+// Saves the sections that are sent, in this order: check, store in memory, write db.json (commit: a failed write
+// puts everything back and answers with the error), and only then apply (streams, agents, face engine, workers).
+// rev: the revision of the settings the page was filled from; a save made from older ones is refused (409), so a
+// page that was open while the settings changed elsewhere cannot put its old values back.
+// The answer is the settings as stored (the page compares them with what it sent) plus applied: the AI cameras
+// that run with them now, and why the others do not (analyzer.js applyReport).
 api.put('/settings', (req, res) => {
-  const b = req.body, site = find(db.sites, siteId(req));
-  if (Object.keys(b).some(k => !SECTION_PERM[k] || !req.auth.can(SECTION_PERM[k]))) return denied(res);
-  if (!site) return bad(res, 'Pick a site first (the site button in the sidebar).');
-  const s = siteSettings(site.id), ownCam = id => find(db.cameras, id)?.siteId === site.id;
-  if (b.openrouter) {
-    const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'thinkingTokens', 'referer']);
-    if (typeof b.openrouter.apiKey === 'string' && !b.openrouter.apiKey.startsWith('********')) o.apiKey = b.openrouter.apiKey.trim();
-    Object.assign(s.openrouter, o);
-    s.openrouter.maxTokens = Number(s.openrouter.maxTokens) || DEFAULTS.openrouter.maxTokens;
-    s.openrouter.temperature = Number(s.openrouter.temperature) || 0;
-    s.openrouter.thinking = !!s.openrouter.thinking;
-    s.openrouter.thinkingTokens = Math.min(4096, Math.max(128, Math.round(Number(s.openrouter.thinkingTokens)) || DEFAULTS.openrouter.thinkingTokens));
+  const b = req.body || {}, site = find(db.sites, siteId(req)), sections = Object.keys(b).filter(k => k !== 'rev');
+  if (sections.some(k => !SECTION_PERM[k] || !req.auth.can(SECTION_PERM[k]))) return denied(res);
+  if (!site && sections.length) return bad(res, 'Pick a site first (the site button in the sidebar).');
+  const s = site && siteSettings(site.id);
+  if (sections.length && b.rev != null && Number(b.rev) !== (s.rev || 0))
+    return bad(res, 'Not saved: these settings were changed somewhere else (another tab or device) after this page loaded them. The page now shows the current settings: make your change again and save.', 409);
+  const old = s && structuredClone(s), undo = () => { if (site) db.siteSettings[site.id] = old; };
+  const problems = [], after = []; // after: what a stored change needs done to take effect, run once it is on disk
+  if (sections.length) {
+    const cams = db.cameras.filter(c => c.siteId === site.id), ownCam = id => cams.some(c => c.id === id);
+    if (b.openrouter) {
+      const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'thinkingTokens', 'referer']);
+      if (typeof b.openrouter.apiKey === 'string' && !b.openrouter.apiKey.startsWith('********')) o.apiKey = b.openrouter.apiKey.trim();
+      if ('model' in o && !String(o.model || '').trim()) delete o.model; // the default vision model is never empty: every agent set to Default uses it
+      Object.assign(s.openrouter, o);
+      for (const k of ['model', 'chatModel', 'referer']) s.openrouter[k] = String(s.openrouter[k] ?? '').trim();
+      s.openrouter.maxTokens = Math.min(200000, Math.max(100, Math.round(Number(s.openrouter.maxTokens)) || old.openrouter.maxTokens));
+      s.openrouter.temperature = Math.min(2, Math.max(0, Number(s.openrouter.temperature) || 0));
+      s.openrouter.thinking = !!s.openrouter.thinking; s.openrouter.jsonMode = !!s.openrouter.jsonMode;
+      s.openrouter.thinkingTokens = Math.min(4096, Math.max(128, Math.round(Number(s.openrouter.thinkingTokens)) || old.openrouter.thinkingTokens));
+    }
+    // Direct providers: a masked key (********1234) means "keep the saved one".
+    if (b.providers) for (const p of Object.keys(PROVIDERS)) {
+      const v = b.providers[p]; if (!v) continue;
+      const t = s.providers[p];
+      if (typeof v.apiKey === 'string' && !v.apiKey.startsWith('********')) t.apiKey = v.apiKey.trim();
+      if (p === 'openai') { t.baseUrl = String(v.baseUrl || '').trim().replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl; t.label = String(v.label || '').trim().slice(0, 40); }
+    }
+    if (b.openrouter || b.providers) after.push(() => resetModels(site.id));
+    // Monitoring. Every camera reads it at its next frame (db.js camDetect); only the frame width is built into a
+    // running AI stream, so the streams of the cameras whose width changed are restarted (not those with their own).
+    if (b.analysis) {
+      const widths = new Map(cams.map(c => [c.id, camDetect(c).frameWidth]));
+      const { motionGateV, motionOnlyV, heartbeatSec, ...input } = b.analysis; // the upgrade marks are the server's
+      mergeSection(s.analysis, DEFAULTS.analysis, input, SETTING_LIMITS.analysis);
+      for (const k of ['defaultIntervalSec', 'noRuleIntervalSec', 'frameWidth', 'retentionDays', 'maxObservations']) s.analysis[k] = Math.round(s.analysis[k]);
+      if (heartbeatSec !== undefined && heartbeatSec !== '') s.analysis.heartbeatSec = cleanHeartbeat(heartbeatSec); // 0 = no heartbeat
+      if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
+      after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));
+    }
+    // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
+    if (b.agents) {
+      if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;
+      if (b.agents.maxAgents !== undefined) s.agents.maxAgents = Math.min(AGENT_SLOTS, Math.max(1, Math.round(Number(b.agents.maxAgents)) || s.agents.maxAgents));
+    }
+    if (Array.isArray(b.agents?.slots)) for (const a of b.agents.slots) {
+      const slot = s.agents.slots.find(x => x.id === a?.id); if (!slot) continue;
+      slot.name = String(a.name || '').trim().slice(0, 40) || slot.name;
+      slot.enabled = !!a.enabled;
+      slot.model = String(a.model || '').trim();
+      slot.cameraIds = (Array.isArray(a.cameraIds) ? a.cameraIds : []).map(String).filter(ownCam);
+      slot.calls = Math.min(10, Math.max(1, Math.round(Number(a.calls)) || 1));
+    }
+    if (b.faces) {
+      const stream = () => JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]), before = stream();
+      mergeSection(s.faces, DEFAULTS.faces, b.faces, SETTING_LIMITS.faces);
+      if (!['main', 'sub'].includes(s.faces.stream)) s.faces.stream = old.faces.stream;
+      s.faces.cameraIds = s.faces.cameraIds.filter(ownCam);
+      for (const k of ['frameWidth', 'workers', 'minFacePx', 'alertCooldownSec', 'sightingGapSec', 'retentionDays']) s.faces[k] = Math.round(s.faces[k]);
+      after.push(() => {
+        if ('enabled' in b.faces) audit(`${site.name}: face recognition ${s.faces.enabled ? 'on' : 'off'}`);
+        if (stream() !== before) restartProfile('face', cams.map(c => c.id));
+        restartFaces();
+      });
+    }
+    if (b.clips) {
+      mergeSection(s.clips, DEFAULTS.clips, b.clips, SETTING_LIMITS.clips);
+      for (const k of ['clipSeconds', 'extendedSeconds', 'preSeconds', 'retentionDays']) s.clips[k] = Math.round(s.clips[k]);
+      s.clips.preSeconds = Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5); // the clip must reach past the alert's frame
+      if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = old.clips.stream;
+      if ('enabled' in b.clips) after.push(() => audit(`${site.name}: alert video clips ${s.clips.enabled ? 'on' : 'off'}`));
+    }
+    if (b.notifications) {
+      const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);
+      if (typeof b.notifications.telegramToken === 'string' && b.notifications.telegramToken !== '********') n.telegramToken = b.notifications.telegramToken.trim();
+      if ('browser' in n) n.browser = !!n.browser;
+      if ('minSeverity' in n && !SEVERITIES.includes(n.minSeverity)) problems.push(`Send alerts at or above: pick one of ${SEVERITIES.join(', ')}.`);
+      for (const k of ['webhookUrl', 'telegramChatId']) if (k in n) n[k] = String(n[k] ?? '').trim();
+      if (n.webhookUrl && !/^https?:\/\/\S+$/i.test(n.webhookUrl)) problems.push('Webhook URL: it must start with http:// or https://.');
+      Object.assign(s.notifications, n);
+    }
+    s.rev = (s.rev || 0) + 1;
+    // The interval, the mode and the agents change what the cameras ask of the agents: the automatic plan is made again.
+    after.push(() => { replan(site.id); audit(`${site.name}: settings updated`); });
   }
-  // Direct providers: a masked key (********1234) means "keep the saved one".
-  if (b.providers) for (const p of Object.keys(PROVIDERS)) {
-    const v = b.providers[p]; if (!v) continue;
-    const t = s.providers[p];
-    if (typeof v.apiKey === 'string' && !v.apiKey.startsWith('********')) t.apiKey = v.apiKey.trim();
-    if (p === 'openai') { t.baseUrl = String(v.baseUrl || '').trim().replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl; t.label = String(v.label || '').trim().slice(0, 40); }
-    resetModels(site.id);
-  }
-  // Monitoring: the interval and mode change what the cameras ask of the agents, so the automatic plan is made again.
-  if (b.analysis) {
-    const width = s.analysis.frameWidth;
-    mergeSection(s.analysis, DEFAULTS.analysis, b.analysis); s.analysis.defaultIntervalSec = Math.max(5, s.analysis.defaultIntervalSec); replan(site.id);
-    if (s.analysis.frameWidth !== width) restartProfile('ai'); // the AI's streams are scaled to it by ffmpeg
-  }
-  // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
-  if (b.agents) {
-    if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;
-    if (b.agents.maxAgents !== undefined) s.agents.maxAgents = Math.min(AGENT_SLOTS, Math.max(1, Math.round(Number(b.agents.maxAgents)) || AGENT_SLOTS));
-    replan(site.id);
-  }
-  if (Array.isArray(b.agents?.slots)) for (const a of b.agents.slots) {
-    const slot = s.agents.slots.find(x => x.id === a?.id); if (!slot) continue;
-    slot.name = String(a.name || '').trim().slice(0, 40) || slot.name;
-    slot.enabled = !!a.enabled;
-    slot.model = String(a.model || '').trim();
-    slot.cameraIds = (Array.isArray(a.cameraIds) ? a.cameraIds : []).map(String).filter(ownCam);
-    slot.calls = Math.min(10, Math.max(1, Math.round(Number(a.calls)) || 1));
-  }
-  if (b.faces) {
-    const before = JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]);
-    mergeSection(s.faces, DEFAULTS.faces, b.faces);
-    if (!['main', 'sub'].includes(s.faces.stream)) s.faces.stream = 'main';
-    s.faces.cameraIds = s.faces.cameraIds.filter(ownCam);
-    s.faces.matchThreshold = Math.min(0.9, Math.max(0.25, s.faces.matchThreshold));
-    if ('enabled' in b.faces) audit(`${site.name}: face recognition ${s.faces.enabled ? 'on' : 'off'}`);
-    s.faces.workers = Math.min(8, Math.max(0, Math.round(s.faces.workers) || 0));
-    if (JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]) !== before) restartProfile('face');
-    restartFaces();
-  }
-  if (b.clips) {
-    mergeSection(s.clips, DEFAULTS.clips, b.clips);
-    s.clips.clipSeconds = Math.min(30, Math.max(15, Math.round(s.clips.clipSeconds)));
-    s.clips.extendedSeconds = Math.min(60, Math.max(45, Math.round(s.clips.extendedSeconds)));
-    s.clips.preSeconds = Math.min(s.clips.clipSeconds - 5, Math.max(0, Math.round(Number(b.clips.preSeconds ?? s.clips.preSeconds)) || 0)); // 0 = the clip starts at the alert's frame (mergeSection would turn 0 into the default)
-    s.clips.retentionDays = Math.min(365, Math.max(1, s.clips.retentionDays));
-    if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = DEFAULTS.clips.stream;
-    if ('enabled' in b.clips) audit(`${site.name}: alert video clips ${s.clips.enabled ? 'on' : 'off'}`);
-  }
-  if (b.notifications) {
-    const n = pick(b.notifications, ['browser', 'minSeverity', 'webhookUrl', 'telegramChatId']);
-    if (typeof b.notifications.telegramToken === 'string' && b.notifications.telegramToken !== '********') n.telegramToken = b.notifications.telegramToken.trim();
-    Object.assign(s.notifications, n);
-  }
-  audit(`${site.name}: settings updated`); reconcile(); res.json(pubSettings(site.id, req.auth));
+  if (problems.length) { undo(); return bad(res, 'Not saved. ' + problems.join(' ')); }
+  if (!commit(res, undo)) return;
+  for (const fn of after) fn();
+  reconcile();
+  res.json({ ...pubSettings(site?.id || '', req.auth), applied: site ? applyReport(site.id) : null });
 });
 // Check a direct provider's key (and base URL) from the form before saving: lists its models.
 api.post('/ai/providers/:p/test', async (req, res) => {
@@ -897,11 +946,10 @@ api.post('/openrouter/test', async (req, res) => {
 api.post('/notifications/test', async (req, res) => {
   const { notifyAlert } = await import('./events.js');
   const site = needSite(req, res); if (!site) return;
-  const n = siteSettings(site.id).notifications;
   const fake = { id: 'test', siteId: site.id, time: Date.now(), severity: 'critical', title: 'Test alert', summary: 'This is a test notification from DFS Camera Monitoring.' };
-  const saved = n.minSeverity; n.minSeverity = 'info';
-  try { await notifyAlert(fake, { name: 'Test camera' }, site, null); } finally { n.minSeverity = saved; }
-  broadcast('alert-test', fake); res.json({ ok: true });
+  // To every channel that is set up, whatever the minimum severity; results: [{ channel, ok, error }] (none set up: []).
+  const results = await notifyAlert(fake, { name: 'Test camera' }, site, null, { webhook: true, telegram: true });
+  broadcast('alert-test', fake); res.json({ ok: true, results });
 });
 api.get('/rules/active/:camId', (req, res) => { const cam = sc(req).cam(req.params.camId) && find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 

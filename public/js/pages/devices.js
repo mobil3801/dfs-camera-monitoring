@@ -1,7 +1,7 @@
 // DVR / NVR & Cameras: connect recorders (brand templates, ONVIF, auto-detect), scan and import
 // channels, add standalone cameras (RTSP, MJPEG, snapshot URL, file, test pattern), per-camera AI settings
 // (AI frames from the sub/main stream, or the recorder's HTTP snapshots for remote or slow links).
-import { $, esc, ic, S, api, reload, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy, aiInterval } from '../core.js';
+import { $, esc, ic, S, api, reload, storedDiff, savedToast, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy, aiInterval, SENSITIVITY_OPTS } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { vidTile, sync } from '../video.js';
 
@@ -130,11 +130,20 @@ function camerasTab(view) {
   <section class="card flush"><div class="tablewrap"><table><thead><tr><th>Camera</th><th>Status</th><th>Source</th><th>Area</th><th>AI analysis</th><th>Every</th><th></th></tr></thead><tbody>${cams.map(c => { const a = S.ai.cameras?.[c.id]; return `<tr>
     <td><b>${esc(c.name)}</b><br><span class="muted small">${esc(siteOf(c.siteId)?.name || '')}</span></td><td>${st(c)}${[c.live?.error || a?.streamError, a?.lastFrameAt && Date.now() - a.lastFrameAt > 15000 && `AI stream: no pictures for ${Math.round((Date.now() - a.lastFrameAt) / 1000)} s`, a?.error && `AI: ${a.error}`].filter(Boolean).map(x => `<br><span class="small" style="color:var(--crit)">${esc(x).slice(0, 120)}</span>`).join('')}</td>
     <td class="small">${src(c)}</td><td>${esc(c.area)}</td>
-    <td><label class="sw"><input type="checkbox" data-chg="cam-ai" data-id="${c.id}" ${c.ai?.enabled ? 'checked' : ''} aria-label="AI for ${esc(c.name)}"><span></span></label>${a ? `<br><span class="muted small">${a.runs} runs · ${a.skipped} skipped (no motion)${a.lastRun ? ' · ' + ago(a.lastRun) : ''}</span>` : ''}</td>
+    <td><label class="sw"><input type="checkbox" data-chg="cam-ai" data-id="${c.id}" ${c.ai?.enabled ? 'checked' : ''} aria-label="AI for ${esc(c.name)}"><span></span></label>${a ? `<br><span class="muted small">${camAi(a)}</span>` : ''}</td>
     <td class="mono">${a?.intervalSec || aiInterval(c)}s</td>
     <td style="white-space:nowrap"><button class="btn sm" data-act="cam-edit" data-id="${c.id}">${ic('edit', 'sm')} Edit</button> <button class="iconbtn sm" data-act="cam-del" data-id="${c.id}" aria-label="Delete">${ic('trash', 'sm')}</button></td></tr>`; }).join('') || `<tr><td colspan="7"><div class="empty">No cameras at this site. <a href="#devices">Add a DVR/NVR</a>, <button class="btn sm" data-act="cam-new">add a camera</button> or <button class="btn sm" data-act="cam-demo">add a test pattern</button>.</div></td></tr>`}</tbody></table></div></section>
-  <p class="muted small">AI cost control: each AI camera sends at most one frame every “Every” seconds, and only when something in its picture moves (motion gate) or the heartbeat is due; a camera no alert rule is watching is looked at less often. Change the defaults in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
+  <p class="muted small">AI cost control: each AI camera is watched for movement on this PC and sends at most one frame every “Every” seconds, only while something in its picture moves (or a heartbeat is set and due); a camera no alert rule is watching is looked at less often. Under AI analysis: what the camera is doing, its motion events since the server started, and the AI calls made for it today. Change the settings in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
 }
+
+// One camera's AI lines (server/analyzer.js aiStatus): what it is doing, its motion, its looks, today's AI calls for it.
+// '' while the page is newer than the running server (no usage in its status yet: the server restarts after an update).
+const camAi = a => !a.usage ? '' : [
+  a.busy ? 'Analyzing now' : a.retry ? 'Failed look, trying again' : !a.onMotion ? 'Continuous' : a.lastMotionAt && Date.now() - a.lastMotionAt < 15000 ? 'Motion' : 'Waiting for motion',
+  `${a.motionEvents} motion event${a.motionEvents === 1 ? '' : 's'}${a.lastMotionAt ? ', last ' + ago(a.lastMotionAt) : ''}`,
+  `${a.runs} looks${a.lastRun ? ', last ' + ago(a.lastRun) : ''} · ${a.skipped} frames skipped`,
+  `Today: ${a.usage.calls} AI call${a.usage.calls === 1 ? '' : 's'}${a.usage.errors ? ` (${a.usage.errors} failed)` : ''} · ${a.usage.tokens.toLocaleString()} tokens${a.usage.cost ? ` · $${a.usage.cost.toFixed(3)}` : ''}`
+].join('<br>');
 
 function camForm(c = {}) {
   const t = c.sourceType || 'rtsp';
@@ -167,14 +176,15 @@ function camForm(c = {}) {
 // The camera's own detection settings (camera.ai.detect; server/db.js camDetect): each one left empty or on "Site
 // setting" follows Settings → AI models → Monitoring, whose value the field shows as its placeholder.
 function detectForm(c) {
-  const d = c.ai?.detect || {}, a = S.settings.analysis, n = Object.keys(d).length;
+  const d = c.ai?.detect || {}, a = S.settings.analysis, n = Object.values(d).filter(v => v !== '' && v != null).length; // a re-rendered form passes its fields, empty ones too
   const sel = (name, cur, opts) => `<select name="${name}">${opts.map(([v, l]) => `<option value="${v}" ${(cur || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
   const num = (name, cur, site, attrs) => `<input type="number" name="${name}" value="${cur ?? ''}" placeholder="${site}" ${attrs}>`;
   return `<details class="camdetect" ${n ? 'open' : ''}><summary>Detection settings for this camera${n ? ` (${n} of its own)` : ' (all from the site)'}</summary>
     <div class="formgrid" style="margin-top:10px">
       <label class="f">Monitoring mode${sel('d_mode', d.mode, [['', `Site setting (${a.motionGate ? 'on motion' : 'continuous'})`], ['motion', 'On motion'], ['continuous', 'Continuous']])}</label>
       <label class="f">Motion threshold (% of picture moving)${num('d_motionThreshold', d.motionThreshold, a.motionThreshold, 'min="0.1" max="50" step="0.1"')}<small>Lower for small or distant people (a far doorway, a parking lot); higher for a busy or noisy picture.</small></label>
-      <label class="f">Heartbeat (s)${num('d_heartbeatSec', d.heartbeatSec, a.heartbeatSec, 'min="30"')}</label>
+      <label class="f">Motion sensitivity${sel('d_sensitivity', d.sensitivity, [['', `Site setting (${a.motionSensitivity})`], ...SENSITIVITY_OPTS])}</label>
+      <label class="f">Heartbeat (s)${num('d_heartbeatSec', d.heartbeatSec, a.heartbeatSec > 0 ? a.heartbeatSec : 'off', 'min="0"')}<small>0 = no AI call on this camera without motion.</small></label>
       <label class="f">Minimum confidence (%)${num('d_minConfidence', d.minConfidence ? Math.round(d.minConfidence * 100) : null, 'each rule\'s own', 'min="30" max="95" step="5"')}<small>No rule alerts on this camera below it. Raise it for a dark, blurry or far-away picture that gives false alarms.</small></label>
       <label class="f">Double-check alerts${sel('d_verify', d.verify, [['', `Site setting (${a.verifyMatches ? 'on' : 'off'})`], ['on', 'On'], ['off', 'Off']])}</label>
       <label class="f">Frame width sent to AI (px)${num('d_frameWidth', d.frameWidth, a.frameWidth, 'min="320" max="1920" step="64"')}<small>Wider for a wide or distant view; narrower for a close-up saves tokens.</small></label>
@@ -187,7 +197,7 @@ function aiStreams(c, t) {
     list.push(['snapshot', 'Recorder snapshots (low bandwidth, remote links)']);
   return list;
 }
-const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', detect: { mode: o.d_mode, verify: o.d_verify, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', detect: { mode: o.d_mode, verify: o.d_verify, sensitivity: o.d_sensitivity, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
 onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
 onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
 onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); sync(); });
@@ -202,20 +212,31 @@ onAct('cam-test', async t => {
 });
 onForm('cam', async (fd, f) => {
   const body = camBody(f);
-  if (f.dataset.id) await api('/cameras/' + f.dataset.id, { method: 'PUT', body }); else await api('/cameras', { body });
-  closeModal(); toast('Camera saved'); again();
+  const got = f.dataset.id ? await api('/cameras/' + f.dataset.id, { method: 'PUT', body }) : await api('/cameras', { body });
+  // What the server stored of the camera's own AI settings, and whether the camera is analyzed with them now.
+  const idle = got.applied?.idle.find(x => x.id === got.id);
+  savedToast('Camera saved.', storedDiff({ intervalSec: body.ai.intervalSec, detect: body.ai.detect }, { intervalSec: got.ai?.intervalSec, detect: got.ai?.detect || {} }), f,
+    idle ? `AI is on for it but it is not analyzed: ${idle.reason}.` : '');
+  closeModal(); again();
 });
 onAct('cam-del', async t => { const c = camOf(t.dataset.id); if (!confirm(`Delete camera ${c.name}? Its alerts stay.`)) return; await api('/cameras/' + c.id, { method: 'DELETE' }); again(); });
 onAct('cam-demo', async () => { await api('/cameras', { body: { name: 'Test pattern ' + (S.cameras.filter(c => c.sourceType === 'demo').length + 1), siteId: S.site, sourceType: 'demo', area: 'Inside' } }); toast('Test camera added'); await reload(); drawShell(); location.hash = '#live'; });
+// The switch shows what is saved: when the save fails it goes back, with the reason.
 onChange('cam-ai', async t => {
-  if (t.checked && !S.ai.hasKey) toast('AI will start once an AI provider key is set in Settings → AI models');
-  await api('/cameras/' + t.dataset.id, { method: 'PUT', body: { ai: { enabled: t.checked } } }); await reload();
+  t.disabled = true;
+  try {
+    await api('/cameras/' + t.dataset.id, { method: 'PUT', body: { ai: { enabled: t.checked } } });
+    if (t.checked && !S.ai.hasKey) toast('AI will start once an AI provider key is set in Settings → AI models');
+    await reload();
+  } catch (e) { t.checked = !t.checked; toast(e.message, 'error'); }
+  finally { t.disabled = false; }
 });
-onAct('ai-all', async t => {
-  const on = t.dataset.v === '1';
-  await api('/cameras', { method: 'PUT', body: { updates: S.cameras.filter(c => c.siteId === S.site).map(c => ({ id: c.id, ai: { enabled: on } })) } });
-  again();
-});
+onAct('ai-all', t => busy(t, async () => {
+  const on = t.dataset.v === '1', cams = S.cameras.filter(c => c.siteId === S.site);
+  const { skipped = [] } = await api('/cameras', { method: 'PUT', body: { updates: cams.map(c => ({ id: c.id, ai: { enabled: on } })) } });
+  toast(`AI ${on ? 'on' : 'off'} for ${cams.length - skipped.length} of ${cams.length} cameras.` + (skipped.length ? ` Not changed: ${skipped.map(x => `${x.name || x.id} (${x.error})`).join('; ')}` : ''), skipped.length ? 'error' : 'plain', skipped.length ? 12000 : 5000);
+  await again();
+}));
 
 // ---------- ONVIF discovery ----------
 function discoverTab(view) {

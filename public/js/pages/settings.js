@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
 // appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, aiInterval, siteOf, modal, closeModal, can, canPage } from '../core.js';
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, aiInterval, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
@@ -89,16 +89,18 @@ async function ai(el) {
 
   <section class="card stack" id="moncard" data-mon="${a.motionGate ? 'motion' : 'continuous'}"><div class="hd"><h3>${ic('cameras', 'sm')} Monitoring</h3></div>
     <p class="muted" style="margin:0">How the AI watches this site's cameras. Every agent follows what is set here, on every camera that has AI turned on.</p>
+    ${ownDetectNote()}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${a.enabled ? 'checked' : ''}><span></span></span> AI analysis running: master switch. Off stops every AI call on all cameras; live view keeps working.</label>
     <label class="ck"><input type="radio" name="monMode" value="continuous" ${a.motionGate ? '' : 'checked'}> <span><b>Continuous</b>: every camera is analyzed at every interval, around the clock, whether its picture moves or not. Nothing is skipped; the most AI calls.</span></label>
-    <label class="ck"><input type="radio" name="monMode" value="motion" ${a.motionGate ? 'checked' : ''}> <span><b>On motion</b>: a camera is analyzed at its interval only while its picture changes, and a still camera once per heartbeat. Saves most AI calls in quiet scenes.</span></label>
-    <div class="formgrid"><label class="f">Analyze every (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: how often one camera is looked at, at most. Shorter catches more and costs more calls; 5 s is the shortest.')}</label>
+    <label class="ck"><input type="radio" name="monMode" value="motion" ${a.motionGate ? 'checked' : ''}> <span><b>On motion</b>: every camera is watched for movement on this PC, for free, and the AI is called only while its picture moves. A still camera makes no AI call (unless you set a heartbeat below).</span></label>
+    <div class="formgrid"><label class="f">Analyze every (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: how often one camera is looked at, at most. It is also the wait between two AI calls while a camera keeps moving, so one long movement is not sent again and again. Shorter catches more and costs more calls; 5 s is the shortest.')}</label>
       <label class="f">Interval applies to<select name="cameraIntervals"><option value="" ${a.cameraIntervals ? '' : 'selected'}>All cameras (the interval set here)</option><option value="1" ${a.cameraIntervals ? 'selected' : ''}>Each camera's own interval</option></select>${hint('Affects: where a camera\'s interval comes from. <i>Each camera\'s own</i> uses the value under DVR / NVR &amp; Cameras → edit camera → Analyze every; this one is then only for cameras without one.')}</label>
       <label class="f">Frame width sent to AI (px)<input type="number" name="frameWidth" min="320" max="1920" step="64" value="${a.frameWidth}">${hint('Affects: picture size of every AI call. Wider shows more detail (faces, plates, labels) but costs more tokens and time.')}</label>
       <label class="f">Keep frames and observations (days)<input type="number" name="retentionDays" min="1" max="90" value="${a.retentionDays}">${hint('Affects: AI Search and storage space. Pictures that belong to alerts are kept.')}</label></div>
     <div class="formgrid"><label class="f">Cameras without an alert rule: analyze every (s)<input type="number" name="noRuleIntervalSec" min="5" value="${a.noRuleIntervalSec}">${hint('Affects: cameras no alert rule is watching at the moment (none set for them, or outside the rule\'s hours). Their looks only feed AI Search, so they can be rarer. At or below the interval above = no difference.')}</label></div>
-    <div class="formgrid motion-only"><label class="f">Motion threshold (% of picture moving)<input type="number" name="motionThreshold" min="0.1" max="50" step="0.1" value="${a.motionThreshold}">${hint('Affects: <i>On motion</i> mode. How much of the picture must really move (grain, flicker and brightness changes are filtered out). Lower = more sensitive, for small or distant people; higher = only big movement counts. 0.5 suits most cameras. While a person is in view, any real movement keeps the camera being analyzed.')}</label>
-      <label class="f">Heartbeat: analyze at least every (s)<input type="number" name="heartbeatSec" min="30" value="${a.heartbeatSec}">${hint('Affects: quiet cameras. Even with no motion, each camera is analyzed at least this often.')}</label></div>
+    <div class="formgrid motion-only"><label class="f">Motion threshold: smallest moving area (% of picture)<input type="number" name="motionThreshold" min="0.1" max="50" step="0.1" value="${a.motionThreshold}">${hint('Affects: <i>On motion</i> mode. How much of the picture must really move (grain, flicker and brightness changes are filtered out). Lower = smaller movement counts, for small or distant people; higher = only big movement counts. 0.5 suits most cameras. While a person is in view, any real movement keeps the camera being analyzed.')}</label>
+      <label class="f">Motion sensitivity<select name="motionSensitivity">${SENSITIVITY_OPTS.map(([v, l]) => `<option value="${v}" ${a.motionSensitivity === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint('Affects: <i>On motion</i> mode. How strongly a part of the picture must change to count as moving. <i>High</i> for dark or low-contrast pictures; <i>Low</i> when shadows, reflections or screens cause AI calls.')}</label>
+      <label class="f">Heartbeat: analyze a still camera every (s)<input type="number" name="heartbeatSec" min="0" value="${a.heartbeatSec}">${hint('Affects: still cameras. <b>0 = off</b>: no AI call without motion. Set 30 or more to have every camera looked at this often even when nothing moves (a lens that was covered, something that appeared without movement).')}</label></div>
     <label class="ck"><span class="sw"><input type="checkbox" name="verifyMatches" ${a.verifyMatches ? 'checked' : ''}><span></span></span> Double-check alerts: when a rule matches, the AI takes a second, stricter look at that frame together with the frames a few seconds before and after it, and alerts only when they confirm it. Far fewer false alarms; one extra call only per match, and the alert comes a few seconds later.</label>
     <label class="ck"><span class="sw"><input type="checkbox" name="fastFirstLook" ${a.fastFirstLook ? 'checked' : ''}><span></span></span> Fast first look: with Double-check on, the first look at each frame answers without thinking and only the double-check thinks. About half the time and fewer tokens per frame; the first look flags a little more, and the double-check sorts it out.</label>
     <label class="ck"><span class="sw"><input type="checkbox" name="plateZoom" ${a.plateZoom ? 'checked' : ''}><span></span></span> Zoomed plate reading: each vehicle the AI finds is cut out of the camera's full-size picture and its license plate is read from that close-up. Far fewer wrong plates; one extra call per newly seen vehicle (a parked car is read again every 10 minutes).</label>
@@ -113,6 +115,12 @@ async function ai(el) {
   const onInput = e => { if (e.target.form !== f) return; if (e.target.name === 'agMode') $('#agcard').dataset.mode = e.target.value; if (e.target.name === 'monMode') $('#moncard').dataset.mon = e.target.value; if (e.target.name?.endsWith('_cam')) { const d = e.target.closest('details'); d.querySelector('summary').textContent = camSummary(d.querySelectorAll('input:checked').length); } draw(); };
   document.addEventListener('input', onInput); window.addEventListener('dfs:status', draw);
   return () => { document.removeEventListener('input', onInput); window.removeEventListener('dfs:status', draw); };
+}
+
+// Cameras with detection settings of their own (camera.ai.detect): those come before the Monitoring card's.
+function ownDetectNote() {
+  const own = camsOfSite().filter(c => c.ai?.enabled && Object.keys(c.ai.detect || {}).length);
+  return own.length ? `<div class="note small"><b>${own.length} camera${own.length === 1 ? ' has' : 's have'} detection settings of ${own.length === 1 ? 'its' : 'their'} own</b>, which come before the ones here: ${own.map(c => esc(c.name)).join(', ')}. To make ${own.length === 1 ? 'it' : 'them'} follow this card, clear them in <a href="#devices/cameras">DVR / NVR &amp; Cameras</a> → Edit → Detection settings.</div>` : '';
 }
 
 // One direct provider's fields; names and key pages come from the server (providers.js PROVIDERS, S.aiProviders).
@@ -199,7 +207,7 @@ function drawManualCapacity(f, slots, aiCams) {
       ${lost.length ? `<div style="margin-top:6px"><b>Not covered by any agent, so never analyzed:</b> ${lost.map(c => esc(c.name)).join(', ')}. Tick them on an agent or set one agent to all cameras.</div>` : ''}</div>`;
 }
 function drawCost(f, aiCams, master) {
-  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? '; quiet scenes cost one call per heartbeat' : ', moving or not'}. Agents change who answers, not how many calls are made. Check real spend in Analytics → AI usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
+  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? (+f.heartbeatSec.value > 0 ? '; a still camera costs one call per heartbeat' : '; a still camera costs nothing') : ', moving or not'}. Agents change who answers, not how many calls are made. Check real spend in Analytics → AI usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
 }
 
 // Quick setups for the agent table. They only fill the form: Save applies them.
@@ -286,15 +294,15 @@ onAct('or-test', async t => {
     out.innerHTML = r.ok ? `<div class="note info">✓ ${r.key ? 'Key works' : 'Model works'}${r.key?.label ? ` (${esc(r.key.label)})` : ''}. Model <span class="mono">${esc(r.model)}</span> replied “${esc(String(r.reply).trim().slice(0, 40))}”.${r.key?.limit != null ? ` Credit limit $${r.key.limit}, used $${Number(r.key.usage || 0).toFixed(2)}.` : r.key?.usage != null ? ` Used $${Number(r.key.usage).toFixed(2)}.` : ''}</div>` : `<div class="note err">${esc(r.error)}</div>`;
   });
 });
-onForm('set-ai', async fd => {
+onForm('set-ai', async (fd, f) => {
   const b = Object.fromEntries(fd);
-  await api('/settings', { method: 'PUT', body: {
+  const r = await saveSettings({
     providers: Object.fromEntries(Object.keys(S.aiProviders).map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
     openrouter: { apiKey: b.apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, thinking: fd.get('thinking') === 'on', thinkingTokens: b.thinkingTokens, jsonMode: fd.get('jsonMode') === 'on' },
-    analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, verifyMatches: fd.get('verifyMatches') === 'on', fastFirstLook: fd.get('fastFirstLook') === 'on', noRuleIntervalSec: b.noRuleIntervalSec, plateZoom: fd.get('plateZoom') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, heartbeatSec: b.heartbeatSec },
+    analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, verifyMatches: fd.get('verifyMatches') === 'on', fastFirstLook: fd.get('fastFirstLook') === 'on', noRuleIntervalSec: b.noRuleIntervalSec, plateZoom: fd.get('plateZoom') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
     agents: { mode: fd.get('agMode'), maxAgents: b.maxAgents, slots: S.settings.agents.slots.map(g => ({ id: g.id, enabled: fd.get(`${g.id}_on`) === 'on', name: fd.get(`${g.id}_name`), model: fd.get(`${g.id}_model`), cameraIds: fd.getAll(`${g.id}_cam`), calls: fd.get(`${g.id}_calls`) })) }
-  } });
-  await reload(); drawShell(); toast('AI settings saved'); window.dispatchEvent(new Event('hashchange'));
+  });
+  savedToast('AI settings saved.', r.notes, f, appliedText(r.applied)); drawShell(); window.dispatchEvent(new Event('hashchange'));
 });
 
 // ---------- notifications ----------
@@ -319,8 +327,16 @@ onAct('notif-perm', async t => {
   await Notification.requestPermission(); t.textContent = permLabel();
   if (Notification.permission === 'denied') toast(UNBLOCK, 'error');
 });
-onAct('notif-test', async t => busy(t, async () => { await api('/notifications/test', { body: {} }); toast('Test alert sent to the configured channels'); }));
-onForm('set-notif', async fd => { await api('/settings', { method: 'PUT', body: { notifications: { browser: fd.get('browser') === 'on', minSeverity: fd.get('minSeverity'), webhookUrl: fd.get('webhookUrl'), telegramToken: fd.get('telegramToken'), telegramChatId: fd.get('telegramChatId') } } }); await reload(); toast('Notification settings saved'); });
+// The test goes to the saved channels (save first) and says what each one answered.
+onAct('notif-test', async t => busy(t, async () => {
+  const { results = [] } = await api('/notifications/test', { body: {} }), failed = results.filter(r => !r.ok);
+  toast(!results.length ? 'Test alert shown in this app. No webhook or Telegram is saved for this site, so nothing was sent out.'
+    : results.map(r => `${r.channel === 'webhook' ? 'Webhook' : 'Telegram'}: ${r.ok ? 'delivered' : `failed (${r.error})`}.`).join(' '), failed.length ? 'error' : 'plain', 10000);
+}));
+onForm('set-notif', async (fd, f) => {
+  const r = await saveSettings({ notifications: { browser: fd.get('browser') === 'on', minSeverity: fd.get('minSeverity'), webhookUrl: fd.get('webhookUrl'), telegramToken: fd.get('telegramToken'), telegramChatId: fd.get('telegramChatId') } });
+  savedToast('Notification settings saved.', r.notes, f);
+});
 
 // ---------- sites ----------
 function sites(el) {
@@ -394,9 +410,9 @@ function clipsCard() {
       <label class="f">Keep clips (days)<input type="number" name="retentionDays" min="1" max="365" value="${c.retentionDays}" ${c.retentionLocked ? 'readonly title="Fixed on this server (CLIP_DAYS)"' : ''}>${c.retentionLocked ? hint(`Fixed at ${c.retentionDays} days on this server`) : ''}</label></div>
     <div class="row"><button class="btn primary">Save clip settings</button></div></form>`;
 }
-onForm('set-clips', async fd => {
-  await api('/settings', { method: 'PUT', body: { clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), clipSeconds: fd.get('clipSeconds'), extended: fd.get('extended') === 'on', extendedSeconds: fd.get('extendedSeconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } } });
-  await reload(); toast('Clip settings saved');
+onForm('set-clips', async (fd, f) => {
+  const r = await saveSettings({ clips: { enabled: fd.get('enabled') === 'on', preSeconds: fd.get('preSeconds'), clipSeconds: fd.get('clipSeconds'), extended: fd.get('extended') === 'on', extendedSeconds: fd.get('extendedSeconds'), stream: fd.get('stream'), retentionDays: fd.get('retentionDays') } });
+  savedToast('Clip settings saved.', r.notes, f); window.dispatchEvent(new Event('hashchange')); // the form shows the values as stored
 });
 
 const startMove = async (body, verb) => {

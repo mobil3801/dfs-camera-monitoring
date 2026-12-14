@@ -68,6 +68,8 @@ export const camOf = id => S.cameras.find(c => c.id === id);
 export const shownCams = (cams = S.cameras) => S.cameras.some(c => c.sourceType !== 'demo' && c.enabled !== false) ? cams.filter(c => c.sourceType !== 'demo') : cams;
 // Seconds between two AI looks at a camera, as the server works it out (analyzer.js camIntervalSec). a: the site's
 // monitoring settings, or the unsaved ones of the settings form.
+// Motion sensitivity choices (server/motion.js SENSITIVITY), for the Monitoring card and a camera's own setting.
+export const SENSITIVITY_OPTS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
 export const aiInterval = (c, a = S.settings.analysis) => (a?.cameraIntervals && c.ai?.intervalSec) || +a?.defaultIntervalSec || 20;
 export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.siteId === site));
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
@@ -149,6 +151,61 @@ export async function reload() {
   localStorage.setItem('dfs.site', S.site);
   return S;
 }
+
+// ---------- saving settings ----------
+// The one way a section of the selected site's settings is saved (PUT /settings; server/api.js). The server stores
+// it, writes its database and applies it before it answers, and refuses a save made from settings that changed
+// somewhere else since this page loaded them (rev): the page then shows the current ones. Resolves to
+// { notes, applied }: notes: every value the server stored differently from what was sent (storedDiff); applied:
+// the AI cameras that run with the settings now and why the others do not (server/analyzer.js applyReport).
+export async function saveSettings(body) {
+  let got;
+  try { got = await api('/settings', { method: 'PUT', body: { ...body, rev: S.settings.rev } }); }
+  catch (e) {
+    if (e.status === 409) { closeModal(); await reload(); window.dispatchEvent(new Event('hashchange')); }
+    throw e;
+  }
+  await reload();
+  return { notes: storedDiff(body, got), applied: got.applied };
+}
+// What the server stored differently from what a save sent: [{ path, key, sent, stored }] (stored undefined: the
+// server does not know that setting). Keys and other secrets come back masked and are left out; records in a list
+// (the AI agents) are matched by id; a field left empty that the server has no value for is the same.
+const SECRET = /apiKey|token|password/i;
+export function storedDiff(sent, got, path = '') {
+  const out = [];
+  for (const [k, v] of Object.entries(sent || {})) {
+    const g = got?.[k], p = path ? `${path}.${k}` : k;
+    if (SECRET.test(k) || v === undefined) continue;
+    if (Array.isArray(v)) {
+      if (v.some(x => x && typeof x === 'object')) v.forEach(x => out.push(...storedDiff(x, (g || []).find(y => y.id === x.id), `${p}.${x.id}`)));
+      else if (String([...v].sort()) !== String([...(g || [])].sort())) out.push({ path: p, key: k, sent: v, stored: g });
+    } else if (v && typeof v === 'object') out.push(...storedDiff(v, g, p));
+    else if (!(v === '' && g == null) && !(typeof g === 'number' ? Number(v) === g : typeof g === 'boolean' ? !!v === g : String(v ?? '').trim() === String(g ?? ''))) out.push({ path: p, key: k, sent: v, stored: g });
+  }
+  return out;
+}
+// A note's field as the form names it: the text its label starts with, else the setting's path. The field is named
+// like the setting, or "<agent id>_<key>" (the agents table), or "d_<key>" (a camera's detection settings).
+function labelOf(form, n) {
+  const parts = n.path.split('.'), names = [`${parts.at(-2)}_${n.key === 'cameraIds' ? 'cam' : n.key}`, `d_${n.key}`, n.key];
+  for (const name of names) {
+    const el = form?.elements[name], label = (el instanceof RadioNodeList ? el[0] : el)?.closest?.('label'), first = label?.firstChild;
+    const text = (first?.nodeType === 3 ? first.textContent : '').split(/[:(]/)[0].trim();
+    if (text) return text;
+    if (el && name !== n.key) return `${form.elements[`${parts.at(-2)}_name`]?.value || parts.at(-2)}: ${n.key}`; // an agent's row has no labels
+  }
+  return n.path;
+}
+const shown = v => Array.isArray(v) ? (v.length ? v.join(', ') : 'none') : v === '' ? 'empty' : String(v);
+// The message after a save: what was saved (and applied), then every value the server stored differently, by the
+// name of its field in the form. Call it while the form is still on the page.
+export function savedToast(what, notes = [], form = null, applied = '') {
+  const lines = notes.map(n => `${labelOf(form, n)}: ${n.stored === undefined ? 'not applied, the running server does not know this setting (restart the app so it runs this version).' : `saved as ${shown(n.stored)}, not ${shown(n.sent)}.`}`);
+  toast([what, applied, ...lines].filter(Boolean).join(' '), notes.some(n => n.stored === undefined) ? 'error' : 'plain', lines.length || applied ? 12000 : 5000);
+}
+// applyReport (server/analyzer.js) in words.
+export const appliedText = a => !a ? '' : `${a.running} AI camera${a.running === 1 ? ' runs' : 's run'} with these settings now.` + (a.idle.length ? ` Not analyzed: ${a.idle.map(c => `${c.name} (${c.reason})`).join('; ')}.` : '');
 
 // ---------- actions (event delegation) ----------
 const acts = {}, chgs = {}, forms = {};

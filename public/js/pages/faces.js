@@ -1,6 +1,6 @@
 // Faces: every person the face recognition has seen (server/faces.js), the face watchlist, uploaded reference
 // photos, and the face recognition settings. A watchlist person raises a critical alert when seen again.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce } from '../core.js';
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast } from '../core.js';
 import { setTop } from '../app.js';
 
 const F = { filter: 'all', q: '' };
@@ -93,14 +93,16 @@ async function toJpeg(file, max = 1600) {
 }
 
 const redraw = async () => { if ($('#fgrid')) { const r = await load(); grid(r); $('#fstatus').innerHTML = statusCard(r.status); } };
-async function saveSettings(faces) {
-  S.settings = await api('/settings', { method: 'PUT', body: { faces } });
+// Face recognition settings go through the one settings save (core.js saveSettings).
+async function saveFaces(faces) {
+  const r = await saveSettings({ faces });
   await redraw();
+  return r;
 }
 
 onAct('face-filter', t => { F.filter = t.dataset.v; document.querySelectorAll('[data-act="face-filter"]').forEach(b => b.classList.toggle('on', b === t)); redraw(); });
 onAct('face-open', t => openPerson(t.dataset.id));
-onChange('faces-on', async t => { try { await saveSettings({ enabled: t.checked }); toast(t.checked ? 'Face recognition is on' : 'Face recognition is off'); } catch (e) { t.checked = !t.checked; toast(e.message, 'error'); } });
+onChange('faces-on', async t => { try { await saveFaces({ enabled: t.checked }); toast(t.checked ? 'Face recognition is on' : 'Face recognition is off'); } catch (e) { t.checked = !t.checked; toast(e.message, 'error'); } });
 onForm('face', async (fd, f) => {
   await api('/faces/' + f.dataset.id, { method: 'PUT', body: { name: fd.get('name'), list: fd.get('list'), note: fd.get('note'), severity: fd.get('severity'), watch: fd.get('watch') === 'on' } });
   closeModal(); toast('Saved'); redraw();
@@ -154,10 +156,10 @@ function camHint(c) {
   return info?.small ? ` <span class="pill warning">${info.w}×${info.h}: too small for faces</span>` : '';
 }
 onAct('face-cams', t => t.closest('form').querySelectorAll('input[name=cam]').forEach(x => { x.checked = !!t.dataset.v; }));
-onForm('face-settings', async fd => {
+onForm('face-settings', async (fd, f) => {
   const cams = fd.getAll('cam');
   if (!cams.length) throw new Error('Tick at least one camera, or turn face recognition off on the Faces page.');
   // Every camera ticked is saved as "all", so cameras added later are watched too.
-  await saveSettings({ cameraIds: cams.length === camsOfSite().length ? [] : cams, stream: fd.get('stream'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), retentionDays: fd.get('retentionDays'), workers: fd.get('workers') });
-  closeModal(); toast('Settings saved');
+  const r = await saveFaces({ cameraIds: cams.length === camsOfSite().length ? [] : cams, stream: fd.get('stream'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), retentionDays: fd.get('retentionDays'), workers: fd.get('workers') });
+  savedToast('Face recognition settings saved.', r.notes, f); closeModal();
 });

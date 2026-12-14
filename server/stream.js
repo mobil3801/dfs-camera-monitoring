@@ -395,9 +395,11 @@ export function restartCamera(camId) {
   for (const p of [...pipelines.values()]) if (p.camId === camId) { p.stop(); p.emit('closed'); }
 }
 
-// Restart every pipeline of one profile (after the settings it reads changed, e.g. the face stream's fps).
-export function restartProfile(profile) {
-  for (const p of [...pipelines.values()]) if (p.profileName === profile) { p.stop(); p.emit('closed'); }
+// Restart the pipelines of one profile for these cameras (after the settings they read changed: the AI's frame
+// width, the face stream's fps). Other cameras' pipelines keep running.
+export function restartProfile(profile, camIds) {
+  const ids = new Set(camIds);
+  for (const p of [...pipelines.values()]) if (p.profileName === profile && ids.has(p.camId)) { p.stop(); p.emit('closed'); }
 }
 
 // Latest frame for a camera: reuse a running pipeline's frame when no older than maxAgeMs, otherwise grab one (from

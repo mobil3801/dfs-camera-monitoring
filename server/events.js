@@ -38,12 +38,14 @@ export function broadcast(type, data) {
 
 // Fan an alert out to the external channels of its site's notification settings. Never throws.
 // only: the channels a rule's text asked for ({ telegram, webhook }); they are used whatever the minimum severity.
+// Resolves to what was tried: [{ channel: 'webhook' | 'telegram', ok, error }] (the test alert shows it).
 export async function notifyAlert(alert, cam, site, jpeg, only = null) {
   const n = siteSettings(alert.siteId).notifications;
-  if (!only && sevRank(alert.severity) < sevRank(n.minSeverity)) return;
+  if (!only && sevRank(alert.severity) < sevRank(n.minSeverity)) return [];
   const text = `[${alert.severity.toUpperCase()}] ${alert.title}\n${site?.name || ''} · ${cam?.name || ''}\n${new Date(alert.time).toLocaleString()}\n${alert.summary || ''}`;
-  const jobs = [];
-  if (n.webhookUrl && (!only || only.webhook)) jobs.push(fetch(n.webhookUrl, {
+  const jobs = [], channels = [];
+  const send = (channel, job) => { channels.push(channel); jobs.push(job); };
+  if (n.webhookUrl && (!only || only.webhook)) send('webhook', fetch(n.webhookUrl, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
     body: JSON.stringify({ type: 'alert', text, alert, camera: cam && { id: cam.id, name: cam.name }, site: site && { id: site.id, name: site.name } })
   }));
@@ -53,12 +55,12 @@ export async function notifyAlert(alert, cam, site, jpeg, only = null) {
       const fd = new FormData();
       fd.append('chat_id', n.telegramChatId); fd.append('caption', text.slice(0, 1000));
       fd.append('photo', new Blob([jpeg], { type: 'image/jpeg' }), 'alert.jpg');
-      jobs.push(fetch(`${base}/sendPhoto`, { method: 'POST', body: fd, signal: AbortSignal.timeout(15000) }));
+      send('telegram', fetch(`${base}/sendPhoto`, { method: 'POST', body: fd, signal: AbortSignal.timeout(15000) }));
     } else {
-      jobs.push(fetch(`${base}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: n.telegramChatId, text }), signal: AbortSignal.timeout(15000) }));
+      send('telegram', fetch(`${base}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: n.telegramChatId, text }), signal: AbortSignal.timeout(15000) }));
     }
   }
-  const results = await Promise.allSettled(jobs);
-  results.filter(r => r.status === 'rejected' || (r.value && !r.value.ok))
-    .forEach(r => console.warn('[notify] delivery failed:', r.reason?.message || r.value?.status));
+  const results = (await Promise.allSettled(jobs)).map((r, i) => ({ channel: channels[i], ok: r.status === 'fulfilled' && r.value.ok, error: r.status === 'rejected' ? r.reason?.message || 'failed' : r.value.ok ? '' : `HTTP ${r.value.status}` }));
+  results.filter(r => !r.ok).forEach(r => console.warn('[notify] delivery failed:', r.channel, r.error));
+  return results;
 }

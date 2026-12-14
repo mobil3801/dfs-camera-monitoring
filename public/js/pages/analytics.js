@@ -1,5 +1,5 @@
 // Analytics computed from AI observations: people/vehicle trends, busiest hours, alerts by type,
-// per-camera table and OpenRouter usage.
+// per-camera table (with the AI calls made for each camera) and AI usage.
 import { esc, ic, S, api, camOf, siteOf, areaChart, onAct } from '../core.js';
 import { setTop } from '../app.js';
 
@@ -16,7 +16,8 @@ export default {
     const hourAvg = a.hourly.map(h => h.frames ? h.people / h.frames : 0), peakH = hourAvg.indexOf(Math.max(...hourAvg));
     const maxHeat = Math.max(0.01, ...a.heat.flat().map(c => c.frames ? c.people / c.frames : 0));
     const rules = Object.entries(a.byRule).sort((x, y) => y[1] - x[1]), maxR = Math.max(1, ...rules.map(r => r[1]));
-    const u = a.usage, today = u.byDay[new Date().toISOString().slice(0, 10)] || { calls: 0, cost: 0, tokens: 0 };
+    // usage is the whole site's: null for a user who sees only some of its cameras.
+    const u = a.usage, today = u?.byDay[new Date().toISOString().slice(0, 10)] || { calls: 0, cost: 0, tokens: 0 };
     view.innerHTML = `<div class="toolbar"><div class="seg">${[7, 14, 30].map(d => `<button class="${days === d ? 'on' : ''}" data-act="an-days" data-v="${d}">Last ${d}d</button>`).join('')}</div><div class="seg">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts']].map(([k, l]) => `<button class="${metric === k ? 'on' : ''}" data-act="an-metric" data-v="${k}">${l}</button>`).join('')}</div></div>
     <div class="kpis">
       <div class="kpi"><div><small>Total ${metric}</small><b>${tot.toLocaleString()}</b><span>Summed over AI frames, last ${days} days</span></div><i>${ic('watchlist', 'sm')}</i></div>
@@ -29,12 +30,12 @@ export default {
       <section class="card"><div class="hd"><h3>Busiest hours by weekday</h3><span class="muted small">average people in view</span></div><div class="tablewrap"><div class="heat" style="min-width:560px"><span></span>${Array.from({ length: 24 }, (_, h) => `<span>${h % 3 === 0 ? h : ''}</span>`).join('')}${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d, di) => `<span>${d}</span>` + a.heat[di].map((c, h) => { const v = c.frames ? c.people / c.frames : 0; return `<i style="opacity:${(0.06 + v / maxHeat * 0.94).toFixed(2)}" title="${d} ${h}:00 · ${v.toFixed(1)} avg people · ${c.frames} frames"></i>`; }).join('')).join('')}</div></div></section>
       <section class="card"><div class="hd"><h3>Alerts by type</h3><span class="muted small">${a.totals.alerts} total · ${a.totals.suspicious} suspicious</span></div><div class="bars">${rules.map(([n, v]) => `<div><span>${esc(n)}</span><span class="b" style="width:${v / maxR * 100}%"></span><span class="mono">${v}</span></div>`).join('') || '<div class="empty">No alerts in this period.</div>'}</div></section>
     </div>
-    <section class="card" style="margin-top:14px"><div class="hd"><h3>Cameras</h3></div><div class="tablewrap"><table><thead><tr><th>Camera</th><th>AI frames</th><th>Avg people</th><th>Peak people</th><th>Vehicles seen</th><th>Alerts</th></tr></thead><tbody>${Object.entries(a.perCam).map(([id, c]) => `<tr><td>${esc(camOf(id)?.name || 'Deleted camera')}</td><td class="mono">${c.frames}</td><td class="mono">${c.frames ? (c.people / c.frames).toFixed(1) : 0}</td><td class="mono">${c.peak}</td><td class="mono">${c.vehicles}</td><td class="mono">${c.alerts}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">No data yet.</td></tr>'}</tbody></table></div></section>
-    <section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="muted small">${esc(siteOf(S.site)?.name || '')}: calls made with this site's AI keys</span></div><div class="kpis" style="margin:0">
+    <section class="card" style="margin-top:14px"><div class="hd"><h3>Cameras</h3></div><div class="tablewrap"><table><thead><tr><th>Camera</th><th>AI frames</th><th>Avg people</th><th>Peak people</th><th>Vehicles seen</th><th>Alerts</th><th>AI calls</th><th>Tokens</th><th>Cost</th></tr></thead><tbody>${Object.entries(a.perCam).map(([id, c]) => `<tr><td>${esc(camOf(id)?.name || 'Deleted camera')}</td><td class="mono">${c.frames}</td><td class="mono">${c.frames ? (c.people / c.frames).toFixed(1) : 0}</td><td class="mono">${c.peak}</td><td class="mono">${c.vehicles}</td><td class="mono">${c.alerts}</td><td class="mono">${(c.calls || 0).toLocaleString()}</td><td class="mono">${(c.tokens || 0).toLocaleString()}</td><td class="mono">$${(c.cost || 0).toFixed(3)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">No data yet.</td></tr>'}</tbody></table></div></section>
+    ${u ? `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="muted small">${esc(siteOf(S.site)?.name || '')}: calls made with this site's AI keys</span></div><div class="kpis" style="margin:0">
       <div class="kpi"><div><small>AI calls today</small><b>${today.calls}</b><span>${today.errors || 0} errors</span></div></div>
       <div class="kpi"><div><small>Cost today</small><b>$${(today.cost || 0).toFixed(3)}</b><span>${(today.tokens || 0).toLocaleString()} tokens</span></div></div>
       <div class="kpi"><div><small>All-time calls</small><b>${u.calls.toLocaleString()}</b><span>${u.errors} errors</span></div></div>
-      <div class="kpi"><div><small>All-time cost</small><b>$${u.cost.toFixed(2)}</b><span>${(u.promptTokens + u.completionTokens).toLocaleString()} tokens</span></div></div></div></section>`;
+      <div class="kpi"><div><small>All-time cost</small><b>$${u.cost.toFixed(2)}</b><span>${(u.promptTokens + u.completionTokens).toLocaleString()} tokens</span></div></div></div></section>` : ''}`;
   }
 };
 const again = () => window.dispatchEvent(new Event('hashchange'));
