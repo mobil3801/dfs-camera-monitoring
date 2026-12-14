@@ -1,11 +1,11 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
 // appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, aiInterval, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, camOf, aiInterval, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
 const SECTIONS = [
-  ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency and cost controls', 'ai', () => can('ai.configure')],
+  ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency, cost controls and the usage the providers report', 'ai', () => can('ai.configure')],
   ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder', () => canPage('devices')],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell', () => can('notifications.view')],
   ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site', () => can('settings.view')],
@@ -105,10 +105,12 @@ async function ai(el) {
     <label class="ck"><span class="sw"><input type="checkbox" name="fastFirstLook" ${a.fastFirstLook ? 'checked' : ''}><span></span></span> Fast first look: with Double-check on, the first look at each frame answers without thinking and only the double-check thinks. About half the time and fewer tokens per frame; the first look flags a little more, and the double-check sorts it out.</label>
     <label class="ck"><span class="sw"><input type="checkbox" name="plateZoom" ${a.plateZoom ? 'checked' : ''}><span></span></span> Zoomed plate reading: each vehicle the AI finds is cut out of the camera's full-size picture and its license plate is read from that close-up. Far fewer wrong plates; one extra call per newly seen vehicle (a parked car is read again every 10 minutes).</label>
     <div id="agcost"></div><div id="aiengine" class="muted small" style="margin-top:8px"></div></section>
-  <div class="row"><button class="btn primary">Save AI settings</button></div></form>`;
+  <div class="row"><button class="btn primary">Save AI settings</button></div></form>${S.me.admin ? `
+  <section class="card stack" id="aiusage" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="sp"></span><button type="button" class="btn sm" data-act="usage-refresh">${ic('refresh', 'sm')} Refresh</button></div>
+    <div id="usagebody" class="stack"><span class="muted">Reading the usage…</span></div></section>` : ''}`;
   const f = $('form[data-form="set-ai"]');
   const draw = () => { if (f.isConnected) { slots.forEach(g => { $('#agst-' + g.id).innerHTML = agentStatus(f, g); }); drawAuto(f); drawCapacity(f); drawEngine(); } };
-  draw();
+  draw(); if (S.me.admin) loadUsage();
   if (models) fillModels();
   else api('/openrouter/models').then(list => { models = list; if (f.isConnected) { fillModels(); fillAgentModels(); } })
     .catch(e => { if (f.isConnected) $('#agmodelcount').textContent = `(model list not loaded: ${e.message})`; });
@@ -215,7 +217,7 @@ function drawManualCapacity(f, slots, aiCams) {
       ${lost.length ? `<div style="margin-top:6px"><b>Not covered by any agent, so never analyzed:</b> ${lost.map(c => esc(c.name)).join(', ')}. Tick them on an agent or set one agent to all cameras.</div>` : ''}</div>`;
 }
 function drawCost(f, aiCams, master) {
-  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? (+f.heartbeatSec.value > 0 ? '; a still camera costs one call per heartbeat' : '; a still camera costs nothing') : ', moving or not'}. Agents change who answers, not how many calls are made. Check real spend in Analytics → AI usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
+  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? (+f.heartbeatSec.value > 0 ? '; a still camera costs one call per heartbeat' : '; a still camera costs nothing') : ', moving or not'}. Agents change who answers, not how many calls are made. ${S.me.admin ? 'Real spend is under <b>AI usage</b> below.' : ''}${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
 }
 
 // Quick setups for the agent table. They only fill the form: Save applies them.
@@ -312,6 +314,116 @@ onForm('set-ai', async (fd, f) => {
   });
   savedToast('AI settings saved.', r.notes, f, appliedText(r.applied)); drawShell(); window.dispatchEvent(new Event('hashchange'));
 });
+
+// ---------- AI usage ----------
+// Only what the providers report (server: GET /api/ai/usage); nothing here is estimated. The account part is read
+// live from OpenRouter with the site's key. The calls are the site's own, as counted from every provider reply per
+// UTC day, camera and model: the filters and the grouping only choose which of those rows are added up. The card is
+// the administrators' only, like every AI usage figure (server: api.js siteTotals).
+let usage = null; // the last answer: { at, key, keyError, rows, allTime }
+const ANY = '*', NONE = '-'; // filter values: everything; calls without a camera, or counted without their model
+const uf = { from: '', to: '', model: ANY, cam: ANY, prov: ANY, group: 'day' };
+const isNum = v => typeof v === 'number';
+const money = n => '$' + Number(n).toFixed(Math.abs(n) >= 1 ? 2 : 4);
+const count = n => Number(n || 0).toLocaleString();
+const kpi = (label, value, sub = '') => `<div class="kpi"><div><small>${label}</small><b>${value}</b><span>${sub}</span></div></div>`;
+// The direct provider a row's model belongs to ("google:…"), none for an OpenRouter model.
+const directOf = r => r.model == null ? undefined : Object.keys(S.aiProviders).find(p => r.model.startsWith(p + ':'));
+const rowProvider = r => r.model == null ? '' : providerName({ provider: directOf(r) });
+// Direct providers send no cost with their replies: such calls have none to show.
+const noCost = r => !!directOf(r) && !r.cost;
+const camCell = id => id ? esc(camOf(id)?.name || 'Deleted camera') : '<span class="muted">No camera (search, reports, Ask AI)</span>';
+const modelCell = m => m == null ? '<span class="muted">Not recorded (counted by an earlier version)</span>' : `<span class="mono">${esc(m)}</span>`;
+const USAGE_COLS = { day: ['Day (UTC)', r => r.day], camId: ['Camera', r => camCell(r.camId)], model: ['Model', r => modelCell(r.model) + (r.model == null ? '' : ` <span class="pill">${esc(rowProvider(r))}</span>`)] };
+const USAGE_GROUPS = [['day', 'Day'], ['model', 'Model'], ['camId', 'Camera'], ['day,model', 'Day and model'], ['day,camId,model', 'Day, camera and model']];
+const USAGE_SUMS = ['calls', 'errors', 'promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens', 'tokens', 'cost'];
+const USAGE_MAX_ROWS = 500;
+
+async function loadUsage() {
+  const site = S.site;
+  try { const u = await api('/ai/usage'); if (site !== S.site) return; usage = u; drawUsage(); }
+  catch (e) { const el = $('#usagebody'); if (el) el.innerHTML = `<div class="note err">The usage could not be read: ${esc(e.message)}</div>`; }
+}
+
+// The OpenRouter account as GET /key reports it for the site's key. A field OpenRouter did not send is left out.
+function usageAccount({ key: k, keyError, at }) {
+  if (keyError) return `<div class="note err"><b>OpenRouter did not report on this site's key:</b> ${esc(keyError)}</div>`;
+  if (!k) return `<div class="note info">This site has no OpenRouter key, so there is no OpenRouter account to read. Google, Anthropic and OpenAI-compatible servers report no spend or limits for an API key; the calls and tokens they reported are in the table below.</div>`;
+  const fr = k.free_model_daily_requests, b = k.effective_budget, when = t => fmt(Date.parse(t));
+  const tiles = [
+    isNum(k.usage_daily) && kpi('Spent today', money(k.usage_daily), 'current UTC day'),
+    isNum(k.usage_weekly) && kpi('Spent this week', money(k.usage_weekly), 'UTC week, from Monday'),
+    isNum(k.usage_monthly) && kpi('Spent this month', money(k.usage_monthly), 'UTC month'),
+    isNum(k.usage) && kpi('Spent, all time', money(k.usage), 'by this key'),
+    isNum(k.limit) ? kpi('Credit limit of the key', money(k.limit), `${isNum(k.limit_remaining) ? money(k.limit_remaining) + ' left, ' : ''}${k.limit_reset ? `resets ${esc(k.limit_reset)}` : 'never resets'}`)
+      : k.limit === null && kpi('Credit limit of the key', 'None', 'the key has no limit of its own'),
+    fr && isNum(fr.used) && isNum(fr.limit) && kpi('Free-model requests today', `${count(fr.used)} / ${count(fr.limit)}`, isNum(fr.remaining) ? `${count(fr.remaining)} left until midnight UTC` : ''),
+    isNum(k.byok_usage) && k.byok_usage > 0 && kpi('Through your own provider keys', money(k.byok_usage), 'all time (BYOK)')
+  ].filter(Boolean).join('');
+  const facts = [
+    k.is_free_tier === true ? 'Free tier: no credits bought yet' : k.is_free_tier === false ? 'Credits have been bought on this account' : '',
+    k.expires_at ? `the key expires ${when(k.expires_at)}` : '',
+    b && isNum(b.remaining_usd) ? `the limit that blocks requests first: ${esc(b.scope)}, ${money(b.remaining_usd)} of ${money(b.limit_usd)} left${b.resets_at ? `, resets ${when(b.resets_at)}` : ''}` : ''
+  ].filter(Boolean).join(' · ');
+  const budgets = (k.budgets || []).length ? `<div class="tablewrap"><table><thead><tr><th>Budget</th><th>Limit</th><th>Spent</th><th>Left</th><th>Resets</th></tr></thead><tbody>${k.budgets.map(x =>
+    `<tr><td>${esc(x.scope)}</td><td class="mono small">${money(x.limit_usd)}</td><td class="mono small">${money(x.spend_usd)}</td><td class="mono small">${money(x.remaining_usd)}</td><td class="small">${x.resets_at ? `${when(x.resets_at)}${x.reset_interval ? ` (${esc(x.reset_interval)})` : ''}` : 'never'}</td></tr>`).join('')}</tbody></table></div>` : '';
+  return `<div class="muted small"><b>OpenRouter account</b>, read from OpenRouter with this site's key${k.label ? ` <span class="mono">${esc(k.label)}</span>` : ''} at ${fmt(at)}. This is what OpenRouter charged the key, for everything that uses it (every site and app with the same key).</div>
+    <div class="kpis" style="margin:0">${tiles}</div>
+    ${facts ? `<div class="muted small">${facts}</div>` : ''}${budgets}
+    <div class="muted small">OpenRouter gives an API key neither the account's credit balance nor its list of calls per model: both need a management key. The models, tokens and calls below are this site's own, as each reply reported them.</div>`;
+}
+
+function drawUsage() {
+  const el = $('#usagebody'); if (!el || !usage) return;
+  const rows = usage.rows, uniq = fn => [...new Set(rows.map(fn))].sort(), days = uniq(r => r.day), a = usage.allTime;
+  const opts = list => list.map(([v, t]) => `<option value="${esc(v)}">${t}</option>`).join('');
+  const select = (k, label, list) => `<label class="f">${label}<select data-uf="${k}" data-chg="usage-filter">${opts(list)}</select></label>`;
+  const day = (k, label) => `<label class="f">${label}<input type="date" data-uf="${k}" data-chg="usage-filter" min="${days[0]}" max="${days.at(-1)}"></label>`;
+  el.innerHTML = `${usageAccount(usage)}
+    <div class="hd" style="margin-top:8px"><h3>This site's AI calls</h3><span class="sp"></span>${rows.length ? '<button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button>' : ''}</div>
+    ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From (UTC day)')}${day('to', 'To (UTC day)')}
+      ${select('model', 'Model', [[ANY, 'All models'], ...uniq(r => r.model ?? NONE).map(m => [m, m === NONE ? 'Not recorded (earlier version)' : esc(m)])])}
+      ${select('cam', 'Camera', [[ANY, 'All cameras and other calls'], ...uniq(r => r.camId || NONE).map(c => [c, c === NONE ? 'No camera (search, reports, Ask AI)' : esc(camOf(c)?.name || 'Deleted camera')])])}
+      ${select('prov', 'Provider', [[ANY, 'All providers'], ...uniq(rowProvider).filter(Boolean).map(p => [p, esc(p)])])}
+      ${select('group', 'One row per', USAGE_GROUPS)}</div>
+    <div id="usageres"></div>
+    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a UTC day, as at OpenRouter. Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}`;
+  // The filters as they were (a refresh keeps them); one that names something no longer in the list shows everything.
+  for (const i of el.querySelectorAll('[data-uf]')) { i.value = uf[i.dataset.uf]; if (i.selectedIndex < 0) i.value = ANY; }
+  drawUsageRows();
+}
+
+function drawUsageRows() {
+  const box = $('#usageres'); if (!box) return;
+  for (const i of document.querySelectorAll('[data-uf]')) uf[i.dataset.uf] = i.value;
+  const list = usage.rows.filter(r => (!uf.from || r.day >= uf.from) && (!uf.to || r.day <= uf.to) && (uf.model === ANY || (r.model ?? NONE) === uf.model)
+    && (uf.cam === ANY || (r.camId || NONE) === uf.cam) && (uf.prov === ANY || rowProvider(r) === uf.prov));
+  // known: calls whose model and token kinds were recorded; unpriced: calls a provider sent no cost for.
+  const blank = () => ({ ...Object.fromEntries(USAGE_SUMS.map(k => [k, 0])), known: 0, unpriced: 0 });
+  const add = (g, r) => { for (const k of USAGE_SUMS) g[k] += r[k] || 0; if (r.model != null) g.known += r.calls; if (noCost(r)) g.unpriced += r.calls; };
+  const fields = uf.group.split(','), groups = new Map(), total = blank();
+  for (const r of list) {
+    const key = fields.map(f => r[f] ?? '').join('\n');
+    if (!groups.has(key)) groups.set(key, { ...blank(), row: r });
+    add(groups.get(key), r); add(total, r);
+  }
+  const sorted = [...groups.values()].sort((x, y) => (fields[0] === 'day' ? y.row.day.localeCompare(x.row.day) : 0) || y.calls - x.calls);
+  const cost = g => g.calls && g.unpriced === g.calls ? '<span class="muted">not reported</span>' : money(g.cost) + (g.unpriced ? ` <span class="muted small">+ ${count(g.unpriced)} calls with no cost reported</span>` : '');
+  const cells = g => [count(g.calls), g.errors ? `<span style="color:var(--crit)">${count(g.errors)}</span>` : '0',
+    ...(g.known ? [g.promptTokens, g.completionTokens, g.reasoningTokens, g.cachedTokens].map(count) : ['—', '—', '—', '—']), count(g.tokens), cost(g)].map(c => `<td class="mono small">${c}</td>`).join('');
+  const old = total.calls - total.known;
+  box.innerHTML = `<div class="kpis" style="margin:12px 0">${kpi('AI calls', count(total.calls), `${count(total.errors)} failed`)}
+      ${kpi('Tokens', count(total.tokens), total.known ? `${count(total.promptTokens)} input, ${count(total.completionTokens)} output` : '')}
+      ${kpi('Cost', total.calls && total.unpriced === total.calls ? 'Not reported' : money(total.cost), total.unpriced ? `${count(total.unpriced)} calls with no cost reported` : 'as charged by OpenRouter')}</div>
+    ${!list.length ? '<div class="note info">No call matches these filters.</div>' : `<div class="tablewrap" style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr>${fields.map(f => `<th>${USAGE_COLS[f][0]}</th>`).join('')}<th>Calls</th><th>Failed</th><th>Input tokens</th><th>Output tokens</th><th>of which thinking</th><th>Cached input</th><th>All tokens</th><th>Cost</th></tr></thead>
+      <tbody>${sorted.slice(0, USAGE_MAX_ROWS).map(g => `<tr>${fields.map(f => `<td>${USAGE_COLS[f][1](g.row)}</td>`).join('')}${cells(g)}</tr>`).join('')}
+      <tr style="font-weight:600"><td colspan="${fields.length}">Total of ${count(sorted.length)} row${sorted.length === 1 ? '' : 's'}</td>${cells(total)}</tr></tbody></table></div>
+    ${sorted.length > USAGE_MAX_ROWS ? `<div class="muted small">The first ${USAGE_MAX_ROWS} rows are listed; the total covers all ${count(sorted.length)}. Narrow the filters to see the rest.</div>` : ''}
+    ${old > 0 ? `<div class="muted small">${count(old)} of these calls were counted by an earlier version, without their model or the kind of token: they are in Calls, Failed, All tokens and Cost only.</div>` : ''}`}`;
+}
+onChange('usage-filter', drawUsageRows);
+onAct('usage-refresh', t => busy(t, loadUsage));
+onAct('usage-clear', () => { Object.assign(uf, { from: '', to: '', model: ANY, cam: ANY, prov: ANY }); drawUsage(); });
 
 // ---------- notifications ----------
 function notifications(el) {

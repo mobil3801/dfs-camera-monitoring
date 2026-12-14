@@ -90,19 +90,45 @@ export const usageDay = () => new Date().toISOString().slice(0, 10);
 const newCount = () => ({ calls: 0, errors: 0, tokens: 0, cost: 0 });
 export const camUsageToday = (siteId, camId) => siteUsage(siteId).byDay[usageDay()]?.cams?.[camId] || newCount();
 // camId: the camera the call was made for (its looks, second looks and plate close-ups), counted per day under cams.
-function track(siteId, usage, ok, camId) {
+// model: the model the provider's reply names, or the one asked for when the call failed. Every call is also counted
+// per day under by[camId or ''][model], with the token kinds the reply reports: the rows of usageRows.
+function track(siteId, usage, ok, camId, model) {
   const u = siteUsage(siteId), day = usageDay();
   u.calls++; if (!ok) u.errors++;
   const d = u.byDay[day] || (u.byDay[day] = newCount());
   const counts = [d]; if (camId) { d.cams ||= {}; counts.push(d.cams[camId] ||= newCount()); }
+  const by = ((d.by ||= {})[camId || ''] ||= {})[model] ||= { ...newCount(), promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0 };
+  counts.push(by);
   for (const c of counts) { c.calls++; if (!ok) c.errors++; }
   if (usage) {
     u.promptTokens += usage.prompt_tokens || 0; u.completionTokens += usage.completion_tokens || 0;
     for (const c of counts) c.tokens += usage.total_tokens || 0;
     if (typeof usage.cost === 'number') { u.cost += usage.cost; for (const c of counts) c.cost += usage.cost; }
+    by.promptTokens += usage.prompt_tokens || 0; by.completionTokens += usage.completion_tokens || 0;
+    by.reasoningTokens += usage.completion_tokens_details?.reasoning_tokens || 0; by.cachedTokens += usage.prompt_tokens_details?.cached_tokens || 0;
   }
   const days = Object.keys(u.byDay).sort(); while (days.length > 60) delete u.byDay[days.shift()];
   saveDb(2000);
+}
+
+// The site's AI calls of the days kept (60), for Settings → AI models → AI usage: one row per UTC day, camera
+// ('' = a call for no camera: search, reports, Ask AI) and model, exactly as counted from the providers' replies
+// (track). Nothing is estimated. Calls counted before models were recorded come as rows with model null: their
+// calls, errors, tokens and cost are known, their model and the split into input and output tokens are not.
+const COUNTED = ['calls', 'errors', 'tokens', 'cost'];
+const rest = (total, parts) => Object.fromEntries(COUNTED.map(k => [k, Math.max(0, (total[k] || 0) - parts.reduce((n, p) => n + (p[k] || 0), 0))]));
+export function usageRows(siteId) {
+  const rows = [];
+  for (const [day, d] of Object.entries(siteUsage(siteId).byDay)) {
+    const totals = { ...(d.cams || {}), '': rest(d, Object.values(d.cams || {})) };
+    for (const [camId, total] of Object.entries(totals)) {
+      const known = Object.entries(d.by?.[camId] || {});
+      for (const [model, c] of known) rows.push({ day, camId, model, ...c });
+      const old = rest(total, known.map(([, c]) => c));
+      if (old.calls) rows.push({ day, camId, model: null, ...old });
+    }
+  }
+  return rows;
 }
 
 // messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. model: an OpenRouter id
@@ -120,10 +146,11 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
   const { provider, id } = splitModel(model || cfg.model);
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
   const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
+  const asked = provider === 'openrouter' ? id : `${provider}:${id}`;
   let out;
   try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
-  catch (e) { track(siteId, null, false, camId); e.message = `${label}: ${e.message}`; throw e; }
-  track(siteId, out.usage, true, camId);
+  catch (e) { track(siteId, null, false, camId, asked); e.message = `${label}: ${e.message}`; throw e; }
+  track(siteId, out.usage, true, camId, out.model || asked);
   // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
   if (!out.text.trim()) {
     const used = out.usage?.completion_tokens, thought = out.usage?.completion_tokens_details?.reasoning_tokens;
@@ -160,9 +187,14 @@ export function parseJson(text) {
   return JSON.parse(t.slice(s, e + 1));
 }
 
+// What OpenRouter reports for a key (GET /key): its label, spend of today, this week, this month and all time,
+// credit limit and budgets, and today's free-model requests. key: an unsaved key (tests); none = the site's.
 export async function testKey(siteId, key) {
   const res = await fetch(`${BASE}/key`, { headers: headers(siteId, key), signal: AbortSignal.timeout(15000) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
   return data.data || data;
 }
+// The same for the site's saved key, read live for the usage page (askers at the same moment share one request);
+// null for a site without an OpenRouter key.
+export const keyInfo = siteId => openRouterKey(siteId) ? once(`key:${siteId}`, () => testKey(siteId)) : Promise.resolve(null);

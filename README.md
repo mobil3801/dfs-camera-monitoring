@@ -352,8 +352,20 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     otherwise cut the answer off: a frame's cash box or rule verdicts missing. Models that do not think stop at the
     end of their answer, so the extra room costs nothing. No direct provider's API lists prices: a Google, Anthropic or OpenAI model that is also in
     OpenRouter's public list takes its list price, vision flag and missing limits from there (`withListInfo`, shown
-    as "list price"), any other model shows "your plan". The usage page counts direct providers' tokens and calls,
-    not dollars.
+    as "list price"), any other model shows "your plan". Direct providers send no cost with their replies, so
+    their calls and tokens are counted, not dollars.
+  - **AI usage** (**Settings → AI models → AI usage**, `GET /api/ai/usage`; administrators only, like every AI usage figure) shows only
+    what the providers report; nothing is estimated, and a number a provider did not send is shown as missing,
+    never as zero. Its top part is OpenRouter's `GET /key` for the site's saved key (`keyInfo`), read live when
+    the page opens and on **Refresh**: spend of today, this week, this month and all time (UTC), the key's credit
+    limit and budgets, and today's free-model requests. That is the key's spend, by everything that uses the key.
+    OpenRouter gives an API key neither the account's credit balance nor its activity per model (both need a
+    management key), so models, tokens and calls are the site's own: `track` counts every call per UTC day,
+    camera and model (`siteUsage.byDay[day].by[<camId or ''>][<model>]`: calls, errors, input, output, thinking
+    and cached tokens, and the cost OpenRouter charged), under the model the reply names (the one asked for when
+    the call failed), for 60 days. `usageRows` lists them; calls counted before models were recorded come as rows
+    without a model. The page filters them by day range, model, camera and provider, and adds them up per day,
+    model, camera, day and model, or all three.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
   about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256. Each watched camera
@@ -481,7 +493,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Alert rules and watchlist plates | `siteId` on each rule and plate in `db.json`; a rule watches cameras of its own site only |
 | People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
 | Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications | `siteSettings[<siteId>]` in `db.json` |
-| AI usage counters (calls, tokens, cost) | `siteUsage[<siteId>]` in `db.json` |
+| AI usage counters (calls, tokens, cost; each day also per camera, and per camera and model) | `siteUsage[<siteId>]` in `db.json` |
 
 - **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
   site of the camera (analysis, agents, faces, clips), of the alert (notifications) or of the request
@@ -568,7 +580,7 @@ is kept per site, and every page shows and changes the selected site only:
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
   After a save the page says when the camera has AI on but is not analyzed, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode); on motion, the
-  motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and a still camera costs nothing (or one call per heartbeat, when one is set). Real spend is in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
+  motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and a still camera costs nothing (or one call per heartbeat, when one is set). Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
   would alert (never more than one per rule cooldown, and none while a rejected match is held back).
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
@@ -835,7 +847,7 @@ server/
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
-  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared), OpenRouter calls, merged model list, usage tracking
+  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while)
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
@@ -864,6 +876,7 @@ test/
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
+  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, calls from before models were recorded, a refused key
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing, zoomed pictures of one object (`zoomImg`)

@@ -13,7 +13,7 @@ import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
-import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
+import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
@@ -109,7 +109,7 @@ const ROUTES = [
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
   ['GET', '/vehicles', ['events.view']], ['GET', '/vehicles/:plate', ['events.view']], ['GET', '/analytics', ['analytics.view']],
   ['GET', '/settings', ANY], ['PUT', '/settings', SITE_CONFIG, 'site'],
-  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'],
+  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'],
   ['POST', '/notifications/test', ['notifications.configure'], 'site'],
   ['GET', '/storage', ['settings.view']], ['GET', '/storage/browse', ['settings.configure']], ['POST', '/storage/check', ['settings.configure']], ['POST', '/storage/move', ['settings.configure']]
 ].map(([method, route, perms, site]) => ({ method, re: new RegExp('^' + route.replace(/:\w+/g, '[^/]+') + '$'), perms, site }));
@@ -974,6 +974,18 @@ api.post('/openrouter/test', async (req, res) => {
     const r = await chat({ siteId: site, key, model: req.body.model || undefined, maxTokens: 20, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] });
     res.json({ ok: true, key: info && { label: info.label, usage: info.usage, limit: info.limit, freeTier: info.is_free_tier }, reply: r.text, model: r.model });
   } catch (e) { res.json({ ok: false, error: e.message }); }
+});
+// AI usage of the site, for Settings → AI models: what OpenRouter reports for the saved key, read live with it
+// (key; keyError when OpenRouter refused or could not be reached), and the site's own calls per day, camera and
+// model as the providers' replies counted them (rows, 60 days; allTime: since the site's counters began). Only
+// reported numbers: nothing is estimated or filled in. Like every AI usage figure, the administrators' only (siteTotals).
+api.get('/ai/usage', async (req, res) => {
+  const site = needSite(req, res); if (!site) return;
+  if (!siteTotals(req, site.id)) return denied(res);
+  let key = null, keyError = '';
+  try { key = await keyInfo(site.id); } catch (e) { keyError = e.message; }
+  const { calls, errors, promptTokens, completionTokens, cost } = siteUsage(site.id);
+  res.json({ at: Date.now(), key, keyError, rows: usageRows(site.id), allTime: { calls, errors, promptTokens, completionTokens, cost } });
 });
 api.post('/notifications/test', async (req, res) => {
   const { notifyAlert } = await import('./events.js');
