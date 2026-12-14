@@ -1,7 +1,7 @@
 // Analytics computed from AI observations: people/vehicle trends, busiest hours, alerts by type,
-// per-camera table (with the AI calls made for each camera; administrators only: the server sends a.perCam to no
-// one else) and AI usage. It covers the cameras face recognition watches and no others: the server decides which
-// (a.cameras; server/faces.js watchesFaces).
+// per-camera table (with the AI calls made for each camera) and AI usage; those two are for administrators only:
+// the server sends a.perCam and a.usage to no one else. It covers the cameras face recognition watches and no
+// others: the server decides which (a.cameras; server/faces.js watchesFaces).
 import { esc, ic, S, api, camOf, siteOf, areaChart, onAct, canPage } from '../core.js';
 import { setTop } from '../app.js';
 
@@ -28,8 +28,8 @@ function draw(view) {
   const hourAvg = a.hourly.map(h => h.frames ? h.people / h.frames : 0), peakH = hourAvg.indexOf(Math.max(...hourAvg));
   const maxHeat = Math.max(0.01, ...a.heat.flat().map(c => c.frames ? c.people / c.frames : 0));
   const rules = Object.entries(a.byRule).sort((x, y) => y[1] - x[1]), maxR = Math.max(1, ...rules.map(r => r[1]));
-  // usage is the whole site's: null for a user who sees only some of its cameras. perCam: null for a user who is
-  // not an administrator, who gets no Cameras table.
+  // usage (the whole site's AI calls and cost) and perCam are null for a user who is not an administrator, who
+  // gets no AI usage card and no Cameras table.
   const u = a.usage, today = u?.byDay[new Date().toISOString().slice(0, 10)] || { calls: 0, cost: 0, tokens: 0 };
   view.innerHTML = `${none && `<div style="margin-bottom:12px">${none}</div>`}<div class="toolbar"><div class="seg">${[7, 14, 30].map(d => `<button class="${days === d ? 'on' : ''}" data-act="an-days" data-v="${d}">Last ${d}d</button>`).join('')}</div><div class="seg">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts']].map(([k, l]) => `<button class="${metric === k ? 'on' : ''}" data-act="an-metric" data-v="${k}">${l}</button>`).join('')}</div><span class="sp"></span>${none ? '' : `<span class="muted small">The ${a.cameras.length === 1 ? 'camera' : `${a.cameras.length} cameras`} face recognition watches</span>`}</div>
     <div class="kpis">

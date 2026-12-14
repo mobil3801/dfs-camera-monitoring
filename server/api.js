@@ -172,7 +172,9 @@ api.get('/bootstrap', (req, res) => {
   });
 });
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
-  usage: req.auth.can('analytics.view') && sc(req).site(siteId(req)) ? siteUsage(siteId(req)) : undefined }));
+  usage: siteTotals(req, siteId(req)) }));
+// A site's AI calls, tokens and cost (its usage counters), as a page may show them: the administrators' only.
+function siteTotals(req, site) { return req.auth.admin ? siteUsage(site) : null; }
 
 // ---------- sites ----------
 api.post('/sites', (req, res) => {
@@ -811,9 +813,8 @@ api.get('/analytics', async (req, res) => {
   const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - days + 1);
   const cameras = db.cameras.filter(c => c.siteId === site && watchesFaces(c) && sc(req).cam(c.id)).map(c => c.id);
   const a = await once('analytics:' + digest(site, days, +since, cameras), () => analytics(site, days, since, new Set(cameras)), ANALYTICS_KEEP_MS);
-  // The per-camera table (each camera's counts, AI calls and cost) is the administrators'; the site's AI totals are
-  // for those who see the whole site.
-  res.json({ ...a, perCam: req.auth.admin ? a.perCam : null, cameras, usage: sc(req).site(site) ? siteUsage(site) : null });
+  // The per-camera table (each camera's counts, AI calls and cost) and the site's AI totals are the administrators'.
+  res.json({ ...a, perCam: req.auth.admin ? a.perCam : null, cameras, usage: siteTotals(req, site) });
 });
 // One pass over the stored looks and one over the alerts, each record of another camera dropped before any work.
 function analytics(site, days, since, ids) {

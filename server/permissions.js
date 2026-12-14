@@ -49,7 +49,7 @@ export const MODULES = [
     configure: 'Change face recognition settings',
     manage: all('faces and watchlists') } },
   { id: 'analytics', label: 'Analytics', group: 'Investigation', actions: {
-    view: 'See analytics and AI usage',
+    view: 'See analytics (its AI usage and per-camera table are shown to administrators only)',
     manage: all('analytics') } },
   { id: 'notifications', label: 'Notifications', group: 'System', actions: {
     view: 'See the notification channels',
