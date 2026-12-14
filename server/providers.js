@@ -153,7 +153,12 @@ export function sendDirect(siteId, provider, req) {
   return SENDERS[provider](req, providerConfig(siteId, provider));
 }
 
-// A provider's models, in the shape of openrouter.js listModels (no prices: those depend on the provider's plan).
+// The maker of a provider's models as OpenRouter's list names it ("google/…"), to look their list prices up there
+// (openrouter.js withListInfo). Empty for an OpenAI-compatible server that is not OpenAI: its models are its own.
+export const listVendor = (siteId, p) => p !== 'openai' ? p : /api\.openai\.com/.test(openaiBase(providerConfig(siteId, p))) ? 'openai' : '';
+
+// A provider's models as its own API lists them for the key, in the shape of openrouter.js listModels. No provider
+// lists prices; listModels adds them from OpenRouter's list where the model is there too.
 // over: an unsaved key or base URL from the settings form, to test it.
 export async function providerModels(siteId, p, over) {
   const c = providerConfig(siteId, p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
@@ -169,11 +174,11 @@ export async function providerModels(siteId, p, over) {
   if (p === 'google') {
     const data = await google(c, 'models?pageSize=1000');
     return (data.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
-      .map(m => tag({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, context: m.inputTokenLimit, vision: /gemini/i.test(m.name) }));
+      .map(m => tag({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, context: m.inputTokenLimit, maxOutput: m.outputTokenLimit, vision: /gemini/i.test(m.name) }));
   }
   if (p === 'anthropic') {
     const out = [];
-    for await (const m of anthropicClient(c).models.list()) out.push(tag({ id: m.id, name: m.display_name || m.id, context: m.max_input_tokens, vision: true }));
+    for await (const m of anthropicClient(c).models.list()) out.push(tag({ id: m.id, name: m.display_name || m.id, context: m.max_input_tokens, maxOutput: m.max_tokens, vision: true }));
     return out;
   }
   return [];

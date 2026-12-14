@@ -1,9 +1,9 @@
 // AI client for the whole app, with the keys and models of one site (siteId, db.js siteSettings): chat() sends every AI call, to OpenRouter (one key, hundreds of models, through its
 // OpenAI-compatible chat completions endpoint) or, for a model id "openai:…", "google:…" or "anthropic:…", straight
-// to that provider (providers.js). listModels() merges OpenRouter's live list with the set-up providers' models.
+// to that provider (providers.js). listModels() lists the models of every provider the site has a key for.
 import { saveDb, siteSettings, siteUsage } from './db.js';
 import { APP_NAME } from './config.js';
-import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders } from './providers.js';
+import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders, listVendor } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 const modelCache = new Map(); // siteId -> { at, list }: each site lists the models of its own providers
@@ -23,15 +23,22 @@ const openRouterKey = siteId => !!(siteSettings(siteId).openrouter.apiKey || pro
 // Any AI provider set up for the site: OpenRouter or a direct one.
 export const hasKey = siteId => openRouterKey(siteId) || readyProviders(siteId).length > 0;
 
-// Every model the app can use: OpenRouter's live list (public, with prices) plus each set-up provider's models.
-// A provider that fails is left out of the list (and logged) instead of failing it.
+// Every model the site's keys can use: OpenRouter's live list when the site has an OpenRouter key, plus the models
+// each set-up provider lists for its own key. OpenRouter's list is public and is always read, as the price list for
+// the direct providers' models (withListInfo). A provider that fails is left out (and logged) instead of failing
+// the list.
 export async function listModels(siteId, force = false) {
   const cached = modelCache.get(siteId);
   if (!force && cached && Date.now() - cached.at < 3600e3 && cached.list.length) return cached.list;
   const ready = readyProviders(siteId), jobs = [openRouterModels(), ...ready.map(p => providerModels(siteId, p))];
   const got = await Promise.allSettled(jobs), list = [];
-  got.forEach((r, i) => { if (r.status === 'fulfilled') list.push(...r.value); else console.warn('[ai] model list', i ? PROVIDERS[ready[i - 1]]?.label : 'OpenRouter', r.reason?.message); });
-  if (!list.length && got[0].status === 'rejected') throw got[0].reason;
+  const useOpenRouter = openRouterKey(siteId), ref = got[0].status === 'fulfilled' ? got[0].value : [];
+  got.forEach((r, i) => {
+    if (r.status === 'rejected') console.warn('[ai] model list', i ? PROVIDERS[ready[i - 1]]?.label : 'OpenRouter', r.reason?.message);
+    else if (i) list.push(...withListInfo(r.value, ref, listVendor(siteId, ready[i - 1])));
+    else if (useOpenRouter) list.push(...r.value);
+  });
+  if (!list.length && useOpenRouter && got[0].status === 'rejected') throw got[0].reason;
   list.sort((a, b) => a.name.localeCompare(b.name));
   modelCache.set(siteId, { at: Date.now(), list });
   return list;
@@ -43,12 +50,35 @@ async function openRouterModels() {
   if (!res.ok) throw new Error(`OpenRouter models: HTTP ${res.status}`);
   const { data } = await res.json();
   return data.map(m => ({
-    id: m.id, name: m.name, context: m.context_length, provider: 'openrouter', priced: true,
+    id: m.id, name: m.name, context: m.context_length, maxOutput: m.top_provider?.max_completion_tokens || 0, provider: 'openrouter', priced: true,
     vision: (m.architecture?.input_modalities || []).includes('image') || /image/.test(m.architecture?.modality || ''),
     promptPrice: Number(m.pricing?.prompt || 0) * 1e6,       // USD per 1M input tokens
     completionPrice: Number(m.pricing?.completion || 0) * 1e6,
     imagePrice: Number(m.pricing?.image || 0)
   }));
+}
+// A model's name as both lists can be compared: "claude-sonnet-4-5-20250929" (the provider's id) and
+// "claude-sonnet-4.5" (OpenRouter's, after the vendor) give the same.
+const plainId = id => id.toLowerCase().replace(/\./g, '-');
+const undated = id => plainId(id).replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, '');
+// Fills in what a provider's own model list does not tell (prices, context, reply limit, whether it sees images)
+// from the same model in OpenRouter's list (ref), which carries the provider's list prices. vendor: the model's
+// maker as OpenRouter names it (providers.js listVendor); a model that is not in the list stays as it came.
+function withListInfo(models, ref, vendor) {
+  if (!vendor || !ref.length) return models;
+  const exact = new Map(), loose = new Map();
+  for (const r of ref) {
+    if (!r.id.startsWith(vendor + '/') || r.id.includes(':')) continue; // ":free" and other variants have their own prices
+    const id = plainId(r.id.slice(vendor.length + 1));
+    exact.set(id, r);
+    if (!loose.has(undated(id)) || undated(id) === id) loose.set(undated(id), r);
+  }
+  return models.map(m => {
+    const id = m.id.slice(m.id.indexOf(':') + 1), r = exact.get(plainId(id)) || loose.get(undated(id));
+    if (!r) return m;
+    const price = r.promptPrice || r.completionPrice ? { promptPrice: r.promptPrice, completionPrice: r.completionPrice, imagePrice: r.imagePrice, priced: true, listPrice: true } : {};
+    return { ...m, ...price, vision: r.vision, context: m.context || r.context, maxOutput: m.maxOutput || r.maxOutput };
+  });
 }
 
 function track(siteId, usage, ok) {

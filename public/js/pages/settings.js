@@ -42,23 +42,24 @@ const ASSUMED_MS = 6000; // time per AI call for an agent that has not run yet
 async function ai(el) {
   const o = S.settings.openrouter, pv = S.settings.providers, a = S.settings.analysis, ag = S.settings.agents, slots = ag.slots;
   if (modelsSite !== S.site) { models = null; modelsSite = S.site; }
+  const pvKeys = Object.values(pv).filter(p => p.apiKey).length;
   el.innerHTML = `${siteNote('AI keys, models, agents and analysis settings')}<form data-form="set-ai" class="stack">
   <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} OpenRouter connection</h3><span class="sp"></span><a class="btn sm" href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get an API key ↗</a></div>
     <p class="muted" style="margin:0">One OpenRouter key gives access to hundreds of models (Google Gemini, OpenAI GPT, Anthropic Claude, Qwen-VL, Llama, Mistral…). Camera analysis needs a model that accepts <b>images</b>.</p>
     <label class="f">API key<input type="password" name="apiKey" value="${esc(o.apiKey)}" placeholder="sk-or-v1-…" autocomplete="off">${hint(o.keyFromEnv ? 'Affects: every OpenRouter model. Now read from the OPENROUTER_API_KEY environment variable; a key saved here takes priority.' : 'Affects: every OpenRouter model (all agents, search, reports, Ask AI that use one). Stored on this server only (database/db.json in the storage folder); the browser only sees the last 4 characters.')}</label></section>
 
-  <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} Other AI providers</h3></div>
+  <section class="card"><details class="fold"><summary><h3>${ic('ai', 'sm')} Other AI providers</h3> <span class="muted small">${pvKeys ? `${pvKeys} key${pvKeys === 1 ? '' : 's'} saved` : 'No keys saved'}</span></summary><div class="stack">
     <p class="muted" style="margin:0">Use a provider's own API key instead of (or next to) OpenRouter. Once a key is saved, that provider's models appear in every model list below, marked with its name, and are called directly. Leave a key empty to not use that provider. Stored on this server only; the browser sees the last 4 characters.</p>
     ${providerBlock('openai', S.aiProviders.openai.label, 'sk-…', `<label class="f">Name<input name="pv_openai_label" value="${esc(pv.openai.label)}" placeholder="OpenAI" maxlength="40">${hint('Shown in the model lists, e.g. OpenAI, Groq, Ollama.')}</label><label class="f">Base URL<input name="pv_openai_baseUrl" value="${esc(pv.openai.baseUrl)}" class="mono" placeholder="https://api.openai.com/v1">${hint('Any server with the OpenAI chat completions API: https://api.openai.com/v1, https://api.groq.com/openai/v1, http://localhost:11434/v1 (Ollama, no key needed), http://localhost:1234/v1 (LM Studio).')}</label>`)}
     ${providerBlock('google', S.aiProviders.google.label, 'AIza…')}
     ${providerBlock('anthropic', S.aiProviders.anthropic.label, 'sk-ant-…')}
-  </section>
+  </div></details></section>
 
   <section class="card stack"><div class="hd"><h3>${ic('ai', 'sm')} Models</h3></div>
     <div class="formgrid"><label class="f">Default vision model<select name="model" class="agmodel" data-nodefault="1" data-chg="default-model">${agentModelOptions(o.model, false)}</select>${hint('Affects: every agent whose model is <i>Default</i>, plus <b>Analyze</b> and <b>Ask AI</b> on a camera. Must accept images. Picking one asks whether the agents should use it too.')}</label>
       <label class="f">Text model<input name="chatModel" list="mlist-all" value="${esc(o.chatModel)}" class="mono" placeholder="(same as default vision model)">${hint('Affects: AI Search re-ranking, incident reports and site-wide Ask AI. Empty = the default vision model.')}</label></div>
     <datalist id="mlist-all"></datalist>
-    <div id="mbrowse"><div class="row"><button type="button" class="btn sm" data-act="models-load">${ic('refresh', 'sm')} Browse models</button><span class="muted small">Shows every model of OpenRouter (live, with prices) and of the providers set up above, to compare models. The agents' model lists load by themselves.</span></div></div>
+    <div id="mbrowse"><div class="row"><button type="button" class="btn sm" data-act="models-load">${ic('refresh', 'sm')} Browse models</button><span class="muted small">Shows the models of every provider that has an API key above, read live with that key: prices, context and reply limit, to compare models. The agents' model lists load by themselves.</span></div></div>
     <details><summary class="small"><b>Reply options</b> (rarely changed)</summary><div class="stack" style="margin-top:10px">
       <div class="formgrid"><label class="f">Max output tokens<input type="number" name="maxTokens" min="100" value="${o.maxTokens}">${hint('Affects: every AI call. The longest reply a model may write; never below 4096, so thinking models do not run out before answering. A higher limit can cost more.')}</label>
         <label class="f">Thinking limit (tokens)<input type="number" name="thinkingTokens" min="128" max="4096" step="1" value="${o.thinkingTokens}">${hint('Affects: OpenRouter models that think before answering, in this site only. The most tokens one call may spend thinking (128–4096), on top of the reply. Thinking is paid as output and slows every call: lower it if the AI falls behind the cameras, raise it for harder rules.')}</label>
@@ -116,9 +117,11 @@ const providerBlock = (p, title, ph, extra = '') => `<fieldset><legend>${esc(tit
   <div id="pvtest-${p}"></div></div></fieldset>`;
 // The provider a model id belongs to, as the lists label it ("anthropic:claude-opus-5-5" -> Anthropic Claude).
 const providerName = m => !S.aiProviders[m.provider] ? 'OpenRouter' : m.provider === 'openai' && S.settings.providers.openai.label || S.aiProviders[m.provider].label;
-// Price of a model as the model lists show it. Direct providers have no price list: it depends on your plan with them.
+// Price of a model as the model lists show it. A direct provider's model has its list price when the server found
+// one (m.listPrice, openrouter.js withListInfo); otherwise it depends on your plan with the provider.
 const modelPrice = m => m.priced === false ? 'your plan' : m.promptPrice || m.completionPrice ? `$${m.promptPrice.toFixed(2)} / $${m.completionPrice.toFixed(2)}` : 'free';
-// An agent's model dropdown: Default, then every OpenRouter model (vision free, vision paid, text-only). A saved
+// An agent's model dropdown: Default, then each direct provider's models and OpenRouter's (vision free, vision
+// paid, text-only), for the providers that have a key. A saved
 // model that is not in the list stays selectable.
 function agentModelOptions(cur, withDefault = true) {
   const opt = (v, t) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
@@ -244,11 +247,13 @@ onAct('ag-split', () => {
   agChanged(`${cams.length} cameras split between ${on.length} agents.`);
 });
 
+const tokens = n => n ? n.toLocaleString() : '—';
 function fillModels(filter = '', visionOnly = true) {
   const list = models.filter(m => (!visionOnly || m.vision) && (!filter || (m.id + ' ' + m.name + ' ' + providerName(m)).toLowerCase().includes(filter.toLowerCase())));
   $('#mlist-all').innerHTML = models.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
   $('#mbrowse').innerHTML = `<div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="Filter models (gemini, gpt, claude, qwen, anthropic…)" value="${esc(filter)}" style="flex:1" data-chg="models-filter"><label class="ck"><input type="checkbox" id="mvision" ${visionOnly ? 'checked' : ''} data-chg="models-filter"> Vision only</label><span class="muted small">${list.length} models</span></div>
-  <div class="tablewrap" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Model</th><th>Input / output per 1M tokens</th><th>Context</th><th></th></tr></thead><tbody>${list.slice(0, 300).map(m => `<tr><td><b>${esc(m.name)}</b> <span class="pill">${esc(providerName(m))}</span><br><span class="mono muted small">${esc(m.id)}</span>${m.vision ? ' <span class="pill accent">vision</span>' : ''}</td><td class="mono small">${modelPrice(m)}</td><td class="mono small">${(m.context || 0).toLocaleString()}</td><td style="white-space:nowrap">${m.vision ? `<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="model">Use as default</button> ` : ''}<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="chatModel">Use for text</button></td></tr>`).join('')}</tbody></table></div>`;
+  ${models.length ? '' : '<div class="note info small" style="margin-bottom:8px">No API key is saved yet. Add an OpenRouter key or another provider\'s key above and save: its models are then listed here.</div>'}
+  <div class="tablewrap" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Model</th><th>Input / output per 1M tokens</th><th>Context</th><th>Max reply</th><th></th></tr></thead><tbody>${list.slice(0, 300).map(m => `<tr><td><b>${esc(m.name)}</b> <span class="pill">${esc(providerName(m))}</span><br><span class="mono muted small">${esc(m.id)}</span>${m.vision ? ' <span class="pill accent">vision</span>' : ''}</td><td class="mono small">${modelPrice(m)}${m.listPrice ? '<br><span class="muted">list price</span>' : ''}</td><td class="mono small">${tokens(m.context)}</td><td class="mono small">${tokens(m.maxOutput)}</td><td style="white-space:nowrap">${m.vision ? `<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="model">Use as default</button> ` : ''}<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="chatModel">Use for text</button></td></tr>`).join('')}</tbody></table></div>`;
 }
 onAct('models-load', async t => busy(t, async () => { models = await api('/openrouter/models'); fillModels(); fillAgentModels(); }));
 onChange('models-filter', () => fillModels($('#mfilter').value, $('#mvision').checked));

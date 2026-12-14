@@ -247,7 +247,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   `/api/status` reports each agent's runs, average call time, errors and rest; each observation records its agent.
   The settings page shows the agents' capacity (frames a minute) against what the AI cameras ask for (in manual mode
   also the AI cameras no agent covers). The default vision model and each agent's model are dropdowns of
-  OpenRouter's full live model list (vision free, vision paid with prices, text-only). **Copy to…** gives one
+  the live model list of every provider with a saved key (direct providers first, then OpenRouter: vision free,
+  vision paid with prices, text-only). **Copy to…** gives one
   agent's model to the agents ticked in a dialog; picking a new default vision model opens the same dialog to set
   the agents to *Default*. Upgrading from a single model turns agent 1 on with the
   old *Max AI calls at the same time* as its calls at once.
@@ -261,7 +262,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   ("Snapshot only"); Analyze now and Ask AI then take their frame from the snapshot too.
 - **AI client** (`server/openrouter.js` `chat()`, every AI call goes through it): an error (not an empty
   observation) when a reply has no text, with the reason (reply limit used up), usage tracking, and one model list
-  (`listModels`) for every dropdown. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
+  (`listModels`) for every dropdown and for **Browse models**: only the providers the site has a key for, each
+  read live with that key (OpenRouter's models need an OpenRouter key; with no key at all the list is empty and
+  says so), with price, context and reply limit per model. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
   provider with its own key (**Settings → AI models → Other AI providers**, `settings.providers`, `server/providers.js`,
   each with a **Test** button that lists its models); any other id is an OpenRouter model.
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
@@ -282,8 +285,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     `reasoning` when a model refuses one of them (`sendOpenAI`). Every provider gets at least 4096 output tokens (`replyRoom` in
     `providers.js`, whatever **Max output tokens** says), as thinking models think inside that limit and would
     otherwise cut the answer off: a frame's cash box or rule verdicts missing. Models that do not think stop at the
-    end of their answer, so the extra room costs nothing. Direct providers have no price list: the model lists show "your plan" and the usage page
-    counts their tokens and calls, not dollars.
+    end of their answer, so the extra room costs nothing. No direct provider's API lists prices: a Google, Anthropic or OpenAI model that is also in
+    OpenRouter's public list takes its list price, vision flag and missing limits from there (`withListInfo`, shown
+    as "list price"), any other model shows "your plan". The usage page counts direct providers' tokens and calls,
+    not dollars.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
   about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256. Each watched camera
