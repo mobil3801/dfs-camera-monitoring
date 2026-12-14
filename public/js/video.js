@@ -19,7 +19,8 @@ const RELAY_STALL_MS = 10000;          // a playing relay tile with no data this
 
 export const keyOf = (camId, profile = 'sub') => `${camId}|${profile}`;
 
-export function vidTile(cam, { profile = 'sub', tools = true, overlay = true, label = true } = {}) {
+// extraTools: buttons of the page that shows the tile, put before the fullscreen button.
+export function vidTile(cam, { profile = 'sub', tools = true, overlay = true, label = true, extraTools = '' } = {}) {
   if (!cam) return '<div class="vid"><div class="st">Camera not found</div></div>';
   const k = keyOf(cam.id, profile);
   return `<div class="vid" data-key="${k}" data-cam="${cam.id}" data-profile="${profile}" ${overlay ? 'data-ov="1"' : ''}>
@@ -29,7 +30,7 @@ export function vidTile(cam, { profile = 'sub', tools = true, overlay = true, la
     <div class="st"><span><span class="spin"></span><br>Connecting…</span></div>
     <span class="aitag" hidden></span>
     ${label ? `<span class="cap"><i class="dot wait"></i>${esc(cam.name)}</span>` : ''}
-    ${tools ? `<div class="tools"><button data-act="cam-snap" data-id="${cam.id}" title="Save snapshot">Snapshot</button>${S.ai.hasKey ? `<button data-act="cam-analyze" data-id="${cam.id}" title="Run AI on this frame now">Analyze</button><button data-act="ask-cam" data-id="${cam.id}" title="Ask AI about this camera">Ask AI</button>` : ''}<button data-act="cam-full" data-id="${cam.id}" title="Fullscreen">${ic('expand', 'sm')}</button></div>` : ''}
+    ${tools ? `<div class="tools"><button data-act="cam-snap" data-id="${cam.id}" title="Save snapshot">Snapshot</button>${S.ai.hasKey ? `<button data-act="cam-analyze" data-id="${cam.id}" title="Run AI on this frame now">Analyze</button><button data-act="ask-cam" data-id="${cam.id}" title="Ask AI about this camera">Ask AI</button>` : ''}${extraTools}<button data-act="cam-full" data-id="${cam.id}" title="Fullscreen">${ic('expand', 'sm')}</button></div>` : ''}
   </div>`;
 }
 
@@ -221,6 +222,13 @@ export function noteObservation(o) {
 
 window.addEventListener('dfs:dom', () => sync());
 window.addEventListener('resize', () => paintOverlays());
+// A click or tap on a tile shows its tools and hides the other tiles' (a touch screen has no hover: app.css).
+document.addEventListener('click', e => {
+  if (e.target.closest('.vid .tools')) return;
+  const v = e.target.closest('.vid');
+  document.querySelectorAll('.vid.tools-on').forEach(x => { if (x !== v) x.classList.remove('tools-on'); });
+  v?.classList.toggle('tools-on');
+});
 // A hidden tab streams nothing (saves the site's upload); coming back reconnects everything.
 document.addEventListener('visibilitychange', () => sync(true));
 setInterval(paintOverlays, 5000);

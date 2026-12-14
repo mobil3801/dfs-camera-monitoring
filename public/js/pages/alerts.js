@@ -38,6 +38,7 @@ export async function alertList(view, id, page) {
       <span class="sp"></span>${!marked() && AF.status === 'open' && list.length ? '<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div>
     <div class="split"><div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || EMPTY()}</div><div id="adetail"></div></div>`;
   detail();
+  if (id) showDetail();
   const onNew = e => { if (!marked() && e.detail.siteId === S.site && AF.status !== 'resolved') { list.unshift(e.detail); $('#alist')?.insertAdjacentHTML('afterbegin', alertItem(e.detail)); } };
   // A clip finishing (clips.js) or another console changing the alert.
   const onUpdate = e => replace(e.detail);
@@ -45,6 +46,9 @@ export async function alertList(view, id, page) {
   window.addEventListener('dfs:alert-update', onUpdate);
   return () => { window.removeEventListener('dfs:alert', onNew); window.removeEventListener('dfs:alert-update', onUpdate); };
 }
+
+// One column (narrow screen, app.css): the detail is under the whole list, so bring it on screen.
+const showDetail = () => { const d = $('#adetail'), l = $('#alist'); if (d && l && d.offsetTop > l.offsetTop) d.scrollIntoView({ block: 'start' }); };
 
 let fullId = null; // the alert whose extended video is playing instead of its alert clip (the clip-full button)
 function detail() {
@@ -95,7 +99,7 @@ const replace = a => {
 async function countOpen() { const r = await api('/alerts?status=open&limit=1'); S.counts.openAlerts = r.total; drawBell(); drawNav(); }
 
 // An alert of the list on screen opens beside it; any other one (bell, dashboard) opens on the page that holds it.
-onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); detail(); } else location.hash = '#alerts/' + t.dataset.id; });
+onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); detail(); showDetail(); } else location.hash = '#alerts/' + t.dataset.id; });
 onAct('clip-full', () => { fullId = fullId === AF.sel ? null : AF.sel; detail(); });
 onAct('al-status', t => { AF.status = t.dataset.v; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });
 onChange('al-f', t => { AF[t.dataset.k] = t.value; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });

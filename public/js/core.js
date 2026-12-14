@@ -142,11 +142,11 @@ export function toast(text, kind = 'plain', ms = 5000) {
 export function popover(anchor, html) {
   const r = anchor.getBoundingClientRect();
   const root = $('#poproot');
-  root.innerHTML = `<div class="pop" style="top:${Math.round(r.bottom + 6)}px;${r.left > innerWidth / 2 ? `right:${Math.round(innerWidth - r.right)}px` : `left:${Math.round(r.left)}px`}">${html}</div>`;
+  root.innerHTML = `<div class="pop" style="--top:${Math.round(r.bottom + 6)}px;top:var(--top);${r.left > innerWidth / 2 ? `right:${Math.round(innerWidth - r.right)}px` : `left:${Math.round(r.left)}px`}">${html}</div>`;
   setTimeout(() => document.addEventListener('click', function off(e) { if (!e.target.closest('.pop') || e.target.closest('.pop [data-act]')) { root.innerHTML = ''; document.removeEventListener('click', off, true); } }, true));
   return root.firstElementChild;
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#poproot').innerHTML = ''; } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#poproot').innerHTML = ''; document.body.classList.remove('nav-open'); } });
 
 // ---------- small shared renderers ----------
 export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;

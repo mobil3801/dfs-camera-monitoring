@@ -146,6 +146,10 @@ onAct('toast-open', t => { t.closest('.toast').remove(); location.hash = '#alert
 
 // ---------- global actions ----------
 onAct('nav-toggle', () => document.body.classList.toggle('nav-open'));
+// The drawer (narrow screens) closes on a tap beside it and on any of its links, the current page's too.
+const closeNav = () => document.body.classList.remove('nav-open');
+onAct('nav-close', closeNav);
+document.addEventListener('click', e => { if (e.target.closest('#nav a')) closeNav(); });
 onAct('side-collapse', () => { document.body.classList.toggle('side-mini'); pref('mini', document.body.classList.contains('side-mini')); });
 onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>`));
 // Another site: its own rules, settings, AI status and counts are loaded before the page is drawn again.
@@ -218,6 +222,7 @@ window.addEventListener('dfs:login', () => showLogin());
   const theme = pref('theme') || 'system';
   if (theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
   if (pref('mini')) document.body.classList.add('side-mini');
+  if (!document.fullscreenEnabled) document.body.classList.add('no-fs'); // iPhone: no fullscreen for a page element, so no button for it
   const sess = await api('/session');
   if (!sess.authed) return showLogin(sess.remoteLocked);
   await reload();
