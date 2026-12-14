@@ -845,7 +845,8 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
 - **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
 - `Caddyfile`: besides https, Caddy compresses what it sends (zstd or gzip: the console's scripts and the API's
   JSON shrink to about a fifth on a phone's connection); not the event stream `/api/events`, whose events must
-  leave at once.
+  leave at once. An update that changes the `Caddyfile` restarts Caddy (the script compares the file with the one
+  the running Caddy has; https is away for a few seconds).
 - **Update**: by itself within a minute of a `git push` (see *Automatic updates*); by hand with
   `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, backs the database up, rebuilds, restarts).
   **Logs**: `docker compose logs -f app`.

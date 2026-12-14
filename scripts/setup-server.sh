@@ -116,6 +116,12 @@ docker tag dfs-camera-app:latest dfs-camera-app:replaced 2>/dev/null || true
 
 echo "[5/5] Building and starting the app"
 docker compose up -d --build --remove-orphans
+# Caddy reads its Caddyfile when it starts, and a running container still sees the file as it was before `git pull`
+# replaced it: when the two differ, Caddy is started anew (https is away for a few seconds).
+if ! docker compose exec -T caddy cat /etc/caddy/Caddyfile 2>/dev/null | cmp -s - Caddyfile; then
+  echo "  The Caddyfile changed: restarting Caddy"
+  docker compose restart caddy
+fi
 # The build this one replaced stays as dfs-camera-app:previous (a run that built nothing new keeps the one before).
 image() { docker image inspect -f '{{.Id}}' "dfs-camera-app:$1" 2>/dev/null || true; }
 if [ -n "$(image replaced)" ]; then
