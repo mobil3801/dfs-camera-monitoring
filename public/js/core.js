@@ -131,8 +131,11 @@ new MutationObserver(list => { for (const m of list) for (const n of m.addedNode
 // Every call carries the selected site (?siteId=): each site is independent, and the server answers and acts for that
 // site only (settings, rules, watchlists, cases, search, AI). A path that names a siteId itself keeps its own.
 const withSite = path => /[?&]siteId=/.test(path) ? path : `${path}${path.includes('?') ? '&' : '?'}siteId=${encodeURIComponent(S.site)}`;
+// TAB: this tab's own name, sent with every call. The server puts it on the 'config' event a change of this tab
+// causes, so the tab that made a change does not load it again (app.js syncConfig).
+export const TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
 export async function api(path, opts = {}) {
-  const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: {} };
+  const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'X-Client': TAB } };
   if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
   // A network failure (server stopped or restarting) gives the browser's bare "Failed to fetch": say what it means.
   const res = await fetch('/api' + (/^\/(admin|me|auth|session|login|logout)\b/.test(path) ? path : withSite(path)), o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
@@ -166,6 +169,7 @@ export async function saveSettings(body) {
     throw e;
   }
   await reload();
+  window.dispatchEvent(new Event('dfs:saved')); // the form's values are the stored ones again (app.js editing)
   return { notes: storedDiff(body, got), applied: got.applied };
 }
 // What the server stored differently from what a save sent: [{ path, key, sent, stored }] (stored undefined: the

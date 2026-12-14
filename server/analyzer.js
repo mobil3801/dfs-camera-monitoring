@@ -20,14 +20,20 @@
 // camera; an agent that hits a rate limit rests a minute and the frame goes to another one.
 // Every site is independent: a camera is analyzed with its own site's settings, agents, AI keys, rules and plate
 // watchlist (db.js siteSettings), and each site has its own agent plan and status.
+// All of it runs here, on the server, and nowhere else: one worker per camera (the workers map: reconcile never
+// starts a second one for a camera), started with the server and kept running whether or not a browser is open.
+// Browsers never analyze anything; they get each result once it is made (events.js broadcast), all the same one.
+// Analyze now is shared too (analyzeNow). reconcile also watches each worker's health (a look that never ends, an
+// AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, observations, saveObs, uid, siteSettings, camDetect } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES } from './config.js';
-import { follow, latestFrame, grabOnce, sourceFor } from './stream.js';
+import { follow, latestFrame, grabOnce, sourceFor, restartProfile } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
-import { broadcast, notifyAlert } from './events.js';
+import { broadcast, notifyAlert, clientCount } from './events.js';
+import { once, digest, sharedStats } from './shared.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { noteLook, onMovement } from './track.js';
@@ -48,6 +54,14 @@ const RETRIES = 2;           // a look whose AI call failed is made again with i
 const RETRY_MAX_MS = 60e3;   // …while that frame is no older than this
 const MOTION_GAP_MS = 10e3;  // movement after this long without any is a new motion event (the per-camera count)
 const CONTINUOUS_BLANK_SEC = 300; // continuous mode with no heartbeat set: a camera with no usable picture is still looked at this often
+// Worker health (reconcile). A look takes one AI call (at most 90 s, providers.js) plus second looks; one that has
+// not ended after LOOK_STUCK_MS is given up, so the camera is looked at again. A worker whose AI stream has sent no
+// frame for STREAM_STALE_MS gets a new stream (stream.js restarts a stream that fails, but not one that could not
+// be set up at all, such as a recorder's viewer that was not ready).
+const LOOK_STUCK_MS = 15 * 60e3, STREAM_STALE_MS = 120e3;
+const MANUAL_REUSE_MS = 5000; // Analyze now: a result this fresh is everyone's answer (analyzeNow)
+const READ_KEEP_MS = 3600e3;  // a rule text's reading is kept this long (readRuleText)
+const startedAt = Date.now();
 // The frames that follow a look's frame (look = { t, after }): the first one at about each SEQ_AFTER time after it.
 const addAfter = (look, f) => { if (look.after.length < SEQ_AFTER.length && f.t - look.t >= SEQ_AFTER[look.after.length] - 500) look.after.push(f); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -76,7 +90,10 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // mark on the video, which channels to notify, and whether to alert at all. Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
 const READ_V = 2; // raise when the prompt below changes what a reading means: enabled rules are then read again
-export async function readRuleText(text, siteId) {
+// The same text is read once (for an hour), however many rules or saves carry it.
+export const readRuleText = (text, siteId) => once('read:' + digest(siteId, text, READ_V, siteSettings(siteId).openrouter.chatModel), () => readText(text, siteId), READ_KEEP_MS)
+  .then(a => ({ ...a, notify: a.notify && { ...a.notify } })); // each rule keeps its own copy
+async function readText(text, siteId) {
   const cfg = siteSettings(siteId).openrouter;
   const { text: out } = await chat({
     siteId, json: true, model: cfg.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, cfg.maxTokens || 0),
@@ -401,11 +418,10 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   return { observation: obs, alerts };
 }
 
-// Manual "Analyze now" from the UI.
-export async function analyzeNow(cam) {
-  const jpeg = await latestFrame(cam, { width: camDetect(cam).frameWidth });
-  return analyze(cam, jpeg, { manual: true });
-}
+// Manual "Analyze now" from the UI: one look per camera, whoever asks. Users who press it for the same camera at the
+// same moment (or within MANUAL_REUSE_MS of its answer) all get that one look's result; its observation reaches
+// every other browser as an event, like any look's.
+export const analyzeNow = cam => once(`look:${cam.id}`, async () => analyze(cam, await latestFrame(cam, { width: camDetect(cam).frameWidth }), { manual: true }), MANUAL_REUSE_MS);
 
 // Seconds between two looks at a camera, at most: its interval (camDetect), or the longer noRuleIntervalSec while
 // no alert rule (and no plate watchlist) is watching it, when its looks only feed AI Search.
@@ -460,7 +476,7 @@ function onFrame(cam, w, jpeg, g) {
   // The newest frame when the tracker asked for the look, when nothing moved enough (heartbeat, continuous mode),
   // or when that movement is too long ago.
   const shot = urgent ? { t: now, jpeg } : w.peak && w.motion >= gate && now - w.peak.t <= PEAK_MAX_MS ? w.peak : w.retry || { t: now, jpeg };
-  w.busy = true; w.lastRun = now; w.motion = 0; w.box = null; w.peak = null; w.retry = null; w.agent = slot.name; w.urgent = ''; st.busy++;
+  w.busy = true; w.lookAt = w.lastRun = now; w.motion = 0; w.box = null; w.peak = null; w.retry = null; w.agent = slot.name; w.urgent = ''; st.busy++;
   const started = Date.now();
   // The frames nearest to 6 s and 3 s before that frame (a snapshot camera has one, 5 s before).
   const before = [...new Set(SEQ_BEFORE.map(ms => w.recent.filter(f => f.t <= shot.t - 1000 && Math.abs(f.t - (shot.t - ms)) <= 2500).sort((a, b) => Math.abs(a.t - (shot.t - ms)) - Math.abs(b.t - (shot.t - ms)))[0]).filter(Boolean))];
@@ -484,7 +500,10 @@ function onFrame(cam, w, jpeg, g) {
       // Rate limited: this agent rests and the camera is due again at once, so another agent takes its next frame.
       if (e.status === 429 || /rate.?limit|too many requests|quota/i.test(e.message)) { st.restUntil = Date.now() + RATE_LIMIT_REST; w.lastRun = 0; }
     })
-    .finally(() => { w.busy = false; st.busy--; if (w.look === look) w.look = null; });
+    .finally(w.release = release);
+  // Once only: the watchdog (reconcile) gives up a look that never ends, and the look may still end later.
+  let released = false;
+  function release() { if (released) return; released = true; w.busy = false; st.busy--; if (w.look === look) w.look = null; }
 }
 
 const agentState = (siteId, id) => { const k = `${siteId}:${id}`; return agents.get(k) || agents.set(k, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(k); };
@@ -540,9 +559,21 @@ export function reconcile() {
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { lastRun: 0, busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, lastMotionAt: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, recent: [], look: null, peak: null };
+    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, lastMotionAt: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, recent: [], look: null, peak: null };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
+  }
+  // Health: every worker must keep getting frames and must finish its looks.
+  const now = Date.now();
+  for (const [id, w] of workers) {
+    if (w.busy && now - w.lookAt > LOOK_STUCK_MS) {
+      w.release?.(); w.stuck++; w.error = `A look did not end within ${LOOK_STUCK_MS / 60e3} minutes and was given up`;
+      console.warn('[ai] watchdog: look given up,', db.cameras.find(c => c.id === id)?.name || id);
+    }
+    if (now - Math.max(w.lastFrameAt, w.since) > STREAM_STALE_MS) {
+      w.since = now; w.restarts++; restartProfile('ai', [id]);
+      console.warn('[ai] watchdog: no frames, AI stream restarted,', db.cameras.find(c => c.id === id)?.name || id);
+    }
   }
 }
 
@@ -564,16 +595,21 @@ export function applyReport(siteId) {
 // its last AI call's; its stream's trouble is apart: streamError (cleared when the stream is live again) and
 // lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
 // Per camera also: its motion (motionEvents since the server started, lastMotionAt), its looks (runs, skipped,
-// errors, retry: a failed look is owed again) and today's AI calls made for it (usage: openrouter.js camUsageToday).
+// errors, retry: a failed look is owed again), its health (restarts: its AI stream was started anew after sending
+// nothing; stuck: looks given up) and today's AI calls made for it (usage: openrouter.js camUsageToday).
+// engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now
+// (they only receive), requests that were answered by another's call (joined) or by a kept result (reused:
+// shared.js), and how long it has run.
 export function aiStatus(siteId) {
   const cfg = siteSettings(siteId), stats = statsOf(siteId), states = cfg.agents.slots.map(s => [s.id, agentState(siteId, s.id)]);
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId;
   return {
+    engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000) },
     enabled: cfg.analysis.enabled, hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected, verifyHeld: stats.held,
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
-    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, motionEvents: w.motionEvents, lastMotionAt: w.lastMotionAt, onMotion: camDetect(db.cameras.find(c => c.id === id)).motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
+    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, lastMotionAt: w.lastMotionAt, onMotion: camDetect(db.cameras.find(c => c.id === id)).motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
   };
 }
 

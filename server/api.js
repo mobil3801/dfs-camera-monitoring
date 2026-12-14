@@ -17,6 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './ope
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
+import { once, digest } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -116,6 +117,17 @@ api.use((req, res, next) => {
   if (!rule) return bad(res, 'Not found', 404);
   if (rule.perms && !req.auth.can(...rule.perms)) return denied(res);
   if (id && find(db.sites, id) && !(rule.site ? req.auth.scope.site(id) : req.auth.scope.sees(id))) return denied(res);
+  next();
+});
+// AI and camera settings live here, on the server, and nowhere else. A change to how a site is set up (its settings,
+// cameras, rules, plate watchlist, recorders, or the sites themselves) is applied to the running engine by its route
+// and told to every open browser as a 'config' event, so all of them show the same settings (public/js/app.js
+// syncConfig). by: the tab that made the change (the X-Client header, core.js), which already shows it.
+const CONFIG_PATHS = /^\/(settings|cameras|rules|plates|recorders|sites)(\/|$)/, NOT_CONFIG = /\/(test|scan|analyze|connect)$/;
+api.use((req, res, next) => {
+  if (req.method !== 'GET' && CONFIG_PATHS.test(req.path) && !NOT_CONFIG.test(req.path)) res.on('finish', () => {
+    if (res.statusCode < 300) broadcast('config', { siteId: req.path.startsWith('/sites') ? '' : siteId(req), what: req.path.split('/')[1], by: String(req.get('x-client') || '').slice(0, 40) });
+  });
   next();
 });
 api.use('/admin', admin);
@@ -616,10 +628,14 @@ api.post('/alerts/resolve-all', (req, res) => {
 });
 api.delete('/alerts/:id', (req, res) => { const a = alertOf(req, res); if (!a) return; db.alerts = db.alerts.filter(x => x !== a); audit(`Alert deleted: ${a.title}`); res.json({ ok: true }); });
 
-// AI-written incident report -> case.
+// AI-written incident report -> case. One report per alert: users who ask for it at the same moment get the same
+// case from one AI call (shared.js once).
 api.post('/alerts/:id/report', async (req, res) => {
   const a = alertOf(req, res); if (!a) return;
-  const existing = db.cases.find(c => c.alertId === a.id); if (existing) return res.json(existing);
+  res.json(await once(`report:${a.id}`, () => writeReport(a)));
+});
+async function writeReport(a) {
+  const existing = db.cases.find(c => c.alertId === a.id); if (existing) return existing;
   const cam = find(db.cameras, a.camId), site = find(db.sites, a.siteId);
   let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${new Date(a.time).toLocaleString()}.\n${a.summary}`;
   if (hasKey(a.siteId)) {
@@ -630,8 +646,9 @@ api.post('/alerts/:id/report', async (req, res) => {
     } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
   }
   const c = { id: uid('k_'), type: 'report', title: `${a.title} · ${cam?.name || ''}`, notes, alertId: a.id, siteId: a.siteId, status: 'open', created: Date.now() };
-  db.cases.unshift(c); a.log.push({ t: Date.now(), msg: 'Report created' }); audit(`Report created: ${c.title}`); res.json(c);
-});
+  db.cases.unshift(c); a.log.push({ t: Date.now(), msg: 'Report created' }); audit(`Report created: ${c.title}`);
+  return c;
+}
 
 // ---------- observations, search ----------
 const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags, rules: o.rules || [] });
@@ -658,9 +675,12 @@ api.post('/search', async (req, res) => {
     const cands = (scored.length ? scored.map(x => x.o) : pool.slice(0, 80)).slice(0, 80);
     if (cands.length) {
       try {
-        const r = await chat({ siteId: site, json: true, model: siteSettings(site).openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
-          messages: [{ role: 'user', content: `A security operator searches recorded camera frames for: "${q}".\nHere are frame descriptions (id: text). Return JSON {"matches":[{"id":"...","score":0-1}]} listing only frames that truly match, best first.\n` + cands.map(o => `${o.id}: ${o.description} [${o.tags.join(', ')}] ${o.objects.map(x => x.label + ' ' + x.attributes).join('; ')}`).join('\n') }] });
-        const m = parseJson(r.text).matches || [];
+        // The same search over the same frames (another user, a repeated search) is ranked once and kept a minute.
+        const m = await once('search:' + digest(site, q.trim().toLowerCase(), cands.map(o => o.id)), async () => {
+          const r = await chat({ siteId: site, json: true, model: siteSettings(site).openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
+            messages: [{ role: 'user', content: `A security operator searches recorded camera frames for: "${q}".\nHere are frame descriptions (id: text). Return JSON {"matches":[{"id":"...","score":0-1}]} listing only frames that truly match, best first.\n` + cands.map(o => `${o.id}: ${o.description} [${o.tags.join(', ')}] ${o.objects.map(x => x.label + ' ' + x.attributes).join('; ')}`).join('\n') }] });
+          return parseJson(r.text).matches || [];
+        }, 60e3);
         const ranked = m.map(x => ({ o: cands.find(c => c.id === x.id), score: Number(x.score) || 0.5 })).filter(x => x.o);
         // Keep the keyword matches when the model finds nothing better.
         if (ranked.length || !scored.length) { scored = ranked; aiUsed = true; } else aiError = 'AI found no stronger matches; showing keyword matches';

@@ -11,6 +11,7 @@ import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
 import { watchWindow, windowFrame } from './wincap.js';
+import { once } from './shared.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js).
@@ -402,7 +403,8 @@ export function restartProfile(profile, camIds) {
   for (const p of [...pipelines.values()]) if (p.profileName === profile && ids.has(p.camId)) { p.stop(); p.emit('closed'); }
 }
 
-// Latest frame for a camera: reuse a running pipeline's frame when no older than maxAgeMs, otherwise grab one (from
+// Latest frame for a camera: reuse a running pipeline's frame when no older than maxAgeMs, otherwise grab one (one
+// grab for everyone who asks within 2 s; from
 // the recorder's snapshot when the AI uses snapshots: over a remote link that is often the only part that works).
 // stream 'ai': grab from the stream the AI reads (a sub stream connects and decodes much faster than the main one).
 export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main' } = {}) {
@@ -412,7 +414,8 @@ export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream =
   }
   if (best) return best.lastFrame;
   const from = cam.ai?.stream === 'snapshot' ? 'snapshot' : stream === 'ai' ? cam.ai?.stream || 'sub' : 'main';
-  const { jpeg } = await grabOnce(sourceFor(cam, from), { width });
+  // Several askers at the same moment (a snapshot in two browsers, Ask AI, Analyze now) share one grab.
+  const { jpeg } = await once(`grab:${cam.id}:${from}:${width}`, () => grabOnce(sourceFor(cam, from), { width }), 2000);
   return jpeg;
 }
 

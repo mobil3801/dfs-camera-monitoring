@@ -3,6 +3,7 @@
 // to that provider (providers.js). listModels() lists the models of every provider the site has a key for.
 import { saveDb, siteSettings, siteUsage } from './db.js';
 import { APP_NAME } from './config.js';
+import { once, digest } from './shared.js';
 import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders, listVendor } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
@@ -27,9 +28,12 @@ export const hasKey = siteId => openRouterKey(siteId) || readyProviders(siteId).
 // each set-up provider lists for its own key. OpenRouter's list is public and is always read, as the price list for
 // the direct providers' models (withListInfo). A provider that fails is left out (and logged) instead of failing
 // the list.
-export async function listModels(siteId, force = false) {
+export function listModels(siteId, force = false) {
   const cached = modelCache.get(siteId);
-  if (!force && cached && Date.now() - cached.at < 3600e3 && cached.list.length) return cached.list;
+  if (!force && cached && Date.now() - cached.at < 3600e3 && cached.list.length) return Promise.resolve(cached.list);
+  return once(`models:${siteId}`, () => fetchModels(siteId)); // several settings pages opening at once fetch one list
+}
+async function fetchModels(siteId) {
   const ready = readyProviders(siteId), jobs = [openRouterModels(), ...ready.map(p => providerModels(siteId, p))];
   const got = await Promise.allSettled(jobs), list = [];
   const useOpenRouter = openRouterKey(siteId), ref = got[0].status === 'fulfilled' ? got[0].value : [];
@@ -106,7 +110,12 @@ function track(siteId, usage, ok, camId) {
 // (tests). siteId: the site whose keys, models and usage counters the call uses. think: false = this call does not
 // think, whatever the site's Thinking switch says (the analyzer's fast first look). camId: the camera the call is
 // for, when it is for one (usage per camera).
-export async function chat({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
+// The same request asked again while it is still being answered (two users, two tabs, a double click) is sent once:
+// every asker gets that one answer, and it is counted once (shared.js once).
+export function chat(o = {}) {
+  return once('chat:' + digest(o.siteId, o.model || '', o.messages, !!o.json, o.maxTokens ?? null, o.temperature ?? null, o.key || '', o.think !== false, ...(o.images || [])), () => send(o));
+}
+async function send({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };

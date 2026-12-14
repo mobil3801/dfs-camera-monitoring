@@ -63,7 +63,7 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
                       ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
                                                                                 └─► AI worker (1 fps, motion gate)
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (remote/slow links)
-AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE, webhook, Telegram
+AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
 ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
@@ -166,6 +166,33 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
   device has them) at the host and ONVIF/HTTP port. Editing the recorder updates the login and address of its
   imported cameras.
+- **One AI engine, on the server** (`server/analyzer.js`, `server/shared.js`, `server/events.js`): every AI call
+  is made by the server and none by a browser, so what the AI costs depends on the cameras (their movement and
+  interval) and never on how many users, browsers, tabs or devices are open.
+  - *One worker per camera*: `reconcile` keeps exactly one worker and one `ai` stream for each AI camera (and
+    never a second one), started with the server and running whether or not anyone is signed in. One server per
+    data folder (`server/instance.js`), so a restart or a second start never analyzes a camera twice; alert
+    cooldowns are read from the stored alerts, so a restart does not repeat an alert.
+  - *One result for everyone*: each look's observation, alerts, marks and face sightings are made once and sent
+    to every connected browser over the event stream (`/api/events`, `broadcast`), the same record to all, each
+    by its permissions and camera scope. A browser that connects (or reconnects) later gets each camera's newest
+    observation of the last 10 minutes at once, from memory, with no AI call.
+  - *No call twice* (`once` in `server/shared.js`, the one guard): the same request asked again while it runs
+    gets the running call's answer, and some answers are kept a short while. It covers every AI call (`chat` in
+    `server/openrouter.js`: identical model, prompt and pictures), **Analyze now** (one look per camera for
+    everyone who presses it at that moment or within 5 s), AI Search's re-rank (same search over the same frames:
+    1 minute), an alert's incident report (one per alert), a rule text's reading (1 hour), the model list, and a
+    one-off frame grab (2 s). The Settings page counts what this saved.
+  - *Settings in one place*: AI settings, cameras and rules are stored and applied on the server. Every change
+    to them (`/api/settings`, `cameras`, `rules`, `plates`, `recorders`, `sites`) goes out as a `config` event;
+    each open page then loads them and draws itself again (`syncConfig` in `public/js/app.js`), after the user
+    has finished what they were editing. The tab that made the change is named on the event (`X-Client`) and
+    skips it.
+  - *Health*: every 5 s `reconcile` checks each worker. A look that has not ended after 15 minutes is given up
+    (`stuck`), and a worker whose AI stream has sent no frame for 2 minutes gets a new stream (`restarts`);
+    a stream that fails or stalls is already restarted by `server/stream.js` with a backoff. Both counts are in
+    `/api/status` per camera, with the engine's summary (`ai.engine`: workers, browsers connected, `joined`,
+    `reused`), which **Settings → AI models** shows under the agents.
 - **AI worker** (`server/analyzer.js`): detection runs in stages, the free one first. For each AI camera it decodes a 1 fps
   stream (or polls a snapshot every 5 s) and measures motion on this PC (`MotionGate` in `server/motion.js`): each
   frame is a 64×36 grid of mean brightness, compared with a background the gate keeps per camera. A cell counts as
@@ -433,7 +460,8 @@ is kept per site, and every page shows and changes the selected site only:
   applies them and answers. When the write fails, the old settings are put back and the save is answered with the
   error, so the page never says "saved" for something that is not on disk. Each site's settings carry a revision
   (`rev`): a save made from a page that loaded older settings (another tab or device saved since) is refused and
-  the page shows the current ones. The answer is the settings as stored plus `applied` (`applyReport` in
+  the page shows the current ones. Every other open page is told of the change (`config` event) and loads the new
+  settings by itself, see *One AI engine, on the server*. The answer is the settings as stored plus `applied` (`applyReport` in
   `server/analyzer.js`): how many AI cameras run with them now, and why each of the others does not. The page
   names every value the server stored differently from what was entered (`storedDiff`). A camera save
   (`PUT /api/cameras/:id`, the bulk AI switch) is written and confirmed the same way.
@@ -744,12 +772,13 @@ server/
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
-  openrouter.js     AI client: chat() for every AI call, OpenRouter calls, merged model list, usage tracking
+  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared), OpenRouter calls, merged model list, usage tracking
+  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while)
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
-  events.js         Server-Sent Events (with the running build for page auto-reload), webhook and Telegram notifications
+  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build for page auto-reload), webhook and Telegram notifications
   deploy.js         Automatic update after a git push: fetch, fast-forward, syntax check, restart
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
@@ -770,6 +799,7 @@ scripts/
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
 public/
   index.html, css/app.css
   js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing

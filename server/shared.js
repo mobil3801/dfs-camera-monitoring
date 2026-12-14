@@ -1,0 +1,36 @@
+// One piece of work per key, whoever asks for it: the server's one guard against doing (and paying for) the same
+// thing twice because several users, tabs or devices asked at the same moment. once(key, fn, ttlMs):
+//  - while fn runs for a key, every further caller gets that same promise (joined), and
+//  - for ttlMs after it resolved, callers get its result without running anything (reused; 0 = not kept).
+// A failure is never kept: the next caller tries again. The result is shared, so callers must not change it.
+// Used by every AI call (openrouter.js chat), Analyze now and the rule reader (analyzer.js), AI Search and incident
+// reports (api.js), the model list (openrouter.js) and one-off frame grabs (stream.js latestFrame).
+import crypto from 'node:crypto';
+
+const flights = new Map(); // key -> the promise of the work that is running
+const kept = new Map();    // key -> { until, value }
+// Since the server started: callers that got a running call's result, and callers that got a kept one.
+export const sharedStats = { joined: 0, reused: 0 };
+
+export function once(key, fn, ttlMs = 0) {
+  const hit = kept.get(key);
+  if (hit) { if (hit.until > Date.now()) { sharedStats.reused++; return Promise.resolve(hit.value); } kept.delete(key); }
+  const running = flights.get(key);
+  if (running) { sharedStats.joined++; return running; }
+  const p = (async () => fn())().then(value => {
+    if (ttlMs > 0) {
+      if (kept.size > 500) { const now = Date.now(); for (const [k, v] of kept) if (v.until <= now) kept.delete(k); }
+      kept.set(key, { until: Date.now() + ttlMs, value });
+    }
+    return value;
+  }).finally(() => flights.delete(key));
+  flights.set(key, p);
+  return p;
+}
+
+// A short key for any values (texts, numbers, objects, image buffers): equal values give the same key.
+export function digest(...parts) {
+  const h = crypto.createHash('sha1');
+  for (const p of parts) { h.update(Buffer.isBuffer(p) ? p : JSON.stringify(p) ?? ''); h.update('\0'); }
+  return h.digest('hex');
+}

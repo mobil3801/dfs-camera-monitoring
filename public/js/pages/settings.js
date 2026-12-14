@@ -104,10 +104,10 @@ async function ai(el) {
     <label class="ck"><span class="sw"><input type="checkbox" name="verifyMatches" ${a.verifyMatches ? 'checked' : ''}><span></span></span> Double-check alerts: when a rule matches, the AI takes a second, stricter look at that frame together with the frames a few seconds before and after it, and alerts only when they confirm it. Far fewer false alarms; one extra call only per match, and the alert comes a few seconds later.</label>
     <label class="ck"><span class="sw"><input type="checkbox" name="fastFirstLook" ${a.fastFirstLook ? 'checked' : ''}><span></span></span> Fast first look: with Double-check on, the first look at each frame answers without thinking and only the double-check thinks. About half the time and fewer tokens per frame; the first look flags a little more, and the double-check sorts it out.</label>
     <label class="ck"><span class="sw"><input type="checkbox" name="plateZoom" ${a.plateZoom ? 'checked' : ''}><span></span></span> Zoomed plate reading: each vehicle the AI finds is cut out of the camera's full-size picture and its license plate is read from that close-up. Far fewer wrong plates; one extra call per newly seen vehicle (a parked car is read again every 10 minutes).</label>
-    <div id="agcost"></div></section>
+    <div id="agcost"></div><div id="aiengine" class="muted small" style="margin-top:8px"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>`;
   const f = $('form[data-form="set-ai"]');
-  const draw = () => { if (f.isConnected) { slots.forEach(g => { $('#agst-' + g.id).innerHTML = agentStatus(f, g); }); drawAuto(f); drawCapacity(f); } };
+  const draw = () => { if (f.isConnected) { slots.forEach(g => { $('#agst-' + g.id).innerHTML = agentStatus(f, g); }); drawAuto(f); drawCapacity(f); drawEngine(); } };
   draw();
   if (models) fillModels();
   else api('/openrouter/models').then(list => { models = list; if (f.isConnected) { fillModels(); fillAgentModels(); } })
@@ -152,6 +152,14 @@ function agentModelOptions(cur, withDefault = true) {
 function fillAgentModels() {
   document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value, !sel.dataset.nodefault); });
   $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision)`;
+}
+
+// The server's one AI engine (analyzer.js aiStatus engine): what runs, who listens, and what sharing saved.
+function drawEngine() {
+  const e = S.ai.engine, mine = Object.values(S.ai.cameras || {}); if (!e) return;
+  const restarts = mine.reduce((n, c) => n + (c.restarts || 0) + (c.stuck || 0), 0), saved = e.joined + e.reused;
+  $('#aiengine').textContent = `AI engine: runs on this server only, one worker per camera (${mine.length} here, ${e.workers} on the server), with or without a browser open. ${e.viewers} browser${e.viewers === 1 ? '' : 's'} connected now; every browser gets the same results and adds no AI calls.`
+    + (saved ? ` ${saved} repeated request${saved === 1 ? ' was' : 's were'} answered from a shared result.` : '') + (restarts ? ` ${restarts} automatic recover${restarts === 1 ? 'y' : 'ies'} of a camera's AI worker.` : '');
 }
 
 // Live state of one agent from /status (analyzer.js aiStatus).

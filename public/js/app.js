@@ -1,6 +1,6 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { sync, noteObservation, noteTrack } from './video.js';
 import dashboard from './pages/dashboard.js';
@@ -64,7 +64,7 @@ export async function render() {
   const [route, ...params] = hash.split('/');
   const page = ROUTES[route] || dashboard, open = !ROUTES[route] || canPage(route);
   if (typeof cleanup === 'function') cleanup();
-  cleanup = null; current = hash;
+  cleanup = null; current = hash; dirty = false;
   document.body.classList.remove('nav-open');
   drawNav(); drawSite();
   setTop({ title: page.title, crumb: '' });
@@ -98,16 +98,36 @@ function startEvents() {
   on('track', noteTrack);
   on('hello', d => { if (!build) build = d.build; else if (d.build !== build) loadUpdate(); });
   on('observation', o => { noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
+  es.addEventListener('config', ev => syncConfig(JSON.parse(ev.data)));
+}
+// Is someone in the middle of something on this page? A dialog is open, a field has the cursor, or a form of the
+// page was changed and not saved yet (dirty: cleared when the page is drawn again or a settings save went through).
+let dirty = false;
+document.addEventListener('input', e => { if (e.target.closest?.('#view form, #modalroot')) dirty = true; }, true);
+window.addEventListener('dfs:saved', () => { dirty = false; });
+const editing = () => !document.hidden && (dirty || $('#modalroot').firstChild || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName));
+// Settings, cameras or rules were changed in another tab, browser or device (the server's 'config' event): this
+// page loads them and draws itself again, so every browser shows what the server runs with. Someone who is editing
+// finishes first: until then the page keeps the values it was filled from, and the server refuses a settings save
+// made from them (core.js saveSettings).
+let syncTimer = null;
+function syncConfig(d) {
+  if (d.by === TAB || syncTimer) return;
+  if (editing()) toast('Settings were changed on another device. This page shows them when you finish here.', 'plain', 8000);
+  syncTimer = setInterval(async () => {
+    if (editing()) return;
+    clearInterval(syncTimer); syncTimer = null;
+    try { await reload(); drawShell(); await refresh(); } catch { /* offline: the next change or page shows them */ }
+  }, 400);
 }
 // The server restarted with new code (after a git push, see server/deploy.js): load it, on the same page of the
 // console. Someone typing or in a dialog finishes first; a tab in the background updates at once.
 function loadUpdate() {
   if (updating) return;
   updating = true;
-  const busy = () => !document.hidden && ($('#modalroot').firstChild || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName));
-  if (!busy()) return location.reload();
+  if (!editing()) return location.reload();
   toast('A new version is ready. This page loads it when you finish here.', 'plain', 10000);
-  setInterval(() => { if (!busy()) location.reload(); }, 2000);
+  setInterval(() => { if (!editing()) location.reload(); }, 2000);
 }
 function alertToast(a) {
   const cam = camOf(a.camId);
