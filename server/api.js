@@ -25,6 +25,7 @@ import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
+import { clock, dayOf, addDays, dayStart, fmtFull, fmtT } from '../public/js/time.js';
 import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
 
 export const api = express.Router();
@@ -657,11 +658,11 @@ api.post('/alerts/:id/report', async (req, res) => {
 async function writeReport(a) {
   const existing = db.cases.find(c => c.alertId === a.id); if (existing) return existing;
   const cam = find(db.cameras, a.camId), site = find(db.sites, a.siteId);
-  let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${new Date(a.time).toLocaleString()}.\n${a.summary}`;
+  let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${fmtFull(a.time)}.\n${a.summary}`;
   if (hasKey(a.siteId)) {
     try {
       const img = a.frame && fs.existsSync(path.join(FRAMES_DIR, a.frame)) ? [fs.readFileSync(path.join(FRAMES_DIR, a.frame))] : [];
-      const r = await chat({ siteId: a.siteId, messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${new Date(a.time).toLocaleString()}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, model: siteSettings(a.siteId).openrouter.chatModel || undefined, maxTokens: 700, temperature: 0.2 });
+      const r = await chat({ siteId: a.siteId, messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${fmtFull(a.time)}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, model: siteSettings(a.siteId).openrouter.chatModel || undefined, maxTokens: 700, temperature: 0.2 });
       notes = r.text.trim() || notes;
     } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
   }
@@ -720,7 +721,7 @@ api.post('/ask', async (req, res) => {
   const scope = observations.items.filter(o => o.t >= since && sc(req).rec(o) && (cam ? o.camId === cam.id : o.siteId === site)).slice(0, 60);
   const camName = id => find(db.cameras, id)?.name || id;
   const alerts = req.auth.can('alerts.view') ? db.alerts.filter(a => sc(req).rec(a) && (cam ? a.camId === cam.id : a.siteId === site)).slice(0, 15) : [];
-  const ctx = `Current time: ${new Date().toLocaleString()}.\nCameras: ${db.cameras.filter(c => c.siteId === site && sc(req).cam(c.id)).map(c => `${c.name} (${c.area}${c.ai?.enabled ? ', AI on' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${new Date(o.t).toLocaleTimeString()} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${new Date(a.time).toLocaleString()} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
+  const ctx = `Current time: ${fmtFull()}.\nCameras: ${db.cameras.filter(c => c.siteId === site && sc(req).cam(c.id)).map(c => `${c.name} (${c.area}${c.ai?.enabled ? ', AI on' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${fmtT(o.t)} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${fmtFull(a.time)} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
   let images = [];
   if (cam) { try { images = [await latestFrame(cam, { width: 1024 })]; } catch (e) { return bad(res, `Could not get a frame from ${cam.name}: ${e.message}`, 502); } }
   try {
@@ -857,16 +858,15 @@ api.get('/vehicles/:plate', (req, res) => {
 const ANALYTICS_KEEP_MS = 30e3;
 api.get('/analytics', async (req, res) => {
   const days = Math.min(90, Number(req.query.days) || 7), site = siteId(req);
-  const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - days + 1);
+  const first = addDays(dayOf(), 1 - days); // the period's first day (New York days, public/js/time.js); it ends with today
   const cameras = db.cameras.filter(c => c.siteId === site && watchesFaces(c) && sc(req).cam(c.id)).map(c => c.id);
-  const a = await once('analytics:' + digest(site, days, +since, cameras), () => analytics(site, days, since, new Set(cameras)), ANALYTICS_KEEP_MS);
+  const a = await once('analytics:' + digest(site, days, first, cameras), () => analytics(site, days, first, new Set(cameras)), ANALYTICS_KEEP_MS);
   // The per-camera table (each camera's counts, AI calls and cost) and the site's AI totals are the administrators'.
   res.json({ ...a, perCam: req.auth.admin ? a.perCam : null, cameras, usage: siteTotals(req, site) });
 });
 // One pass over the stored looks and one over the alerts, each record of another camera dropped before any work.
-function analytics(site, days, since, ids) {
-  const from = +since, dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const dayList = Array.from({ length: days }, (_, i) => dayKey(new Date(from + i * 864e5 + 3600e3)));
+function analytics(site, days, first, ids) {
+  const from = dayStart(first), dayList = Array.from({ length: days }, (_, i) => addDays(first, i));
   const daily = Object.fromEntries(dayList.map(d => [d, { people: 0, vehicles: 0, frames: 0, alerts: 0, peak: 0 }]));
   const hourly = Array.from({ length: 24 }, () => ({ people: 0, frames: 0 }));
   const heat = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ people: 0, frames: 0 })));
@@ -875,24 +875,23 @@ function analytics(site, days, since, ids) {
   if (!ids.size) return { days: dayList, daily, hourly, heat, perCam, byRule, totals };
   for (const o of observations.items) {
     if (o.t < from || !ids.has(o.camId) || o.siteId !== site) continue;
-    const dt = new Date(o.t), d = daily[dayKey(dt)], h = dt.getHours();
+    const c = clock(o.t), d = daily[c.date], h = c.hour;
     if (d) { d.people += o.people; d.vehicles += o.vehicles; d.frames++; d.peak = Math.max(d.peak, o.people); }
     hourly[h].people += o.people; hourly[h].frames++;
-    const hc = heat[(dt.getDay() + 6) % 7][h]; hc.people += o.people; hc.frames++;
+    const hc = heat[(c.weekday + 6) % 7][h]; hc.people += o.people; hc.frames++;
     const pc = camRow(o.camId);
     pc.frames++; pc.people += o.people; pc.vehicles += o.vehicles; pc.peak = Math.max(pc.peak, o.people);
     totals.frames++;
   }
   for (const a of db.alerts) {
     if (a.time < from || !ids.has(a.camId) || a.siteId !== site) continue;
-    const d = daily[dayKey(new Date(a.time))];
+    const d = daily[dayOf(a.time)];
     if (d) d.alerts++;
     byRule[a.title] = (byRule[a.title] || 0) + 1;
     camRow(a.camId).alerts++;
     totals.alerts++; if (a.verdict === 'suspicious') totals.suspicious++;
   }
-  // AI calls made for each of these cameras in the period (openrouter.js track: byDay[day].cams; its days are UTC dates).
-  const first = since.toISOString().slice(0, 10);
+  // AI calls made for each of these cameras in the period (openrouter.js track: byDay[day].cams, the same New York days).
   for (const [d, day] of Object.entries(siteUsage(site).byDay)) if (d >= first) for (const [id, c] of Object.entries(day.cams || {})) {
     if (!ids.has(id)) continue;
     const pc = camRow(id); pc.calls = (pc.calls || 0) + c.calls; pc.tokens = (pc.tokens || 0) + c.tokens; pc.cost = (pc.cost || 0) + c.cost;

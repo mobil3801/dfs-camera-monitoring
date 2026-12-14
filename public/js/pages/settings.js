@@ -318,7 +318,7 @@ onForm('set-ai', async (fd, f) => {
 // ---------- AI usage ----------
 // Only what the providers report (server: GET /api/ai/usage); nothing here is estimated. The account part is read
 // live from OpenRouter with the site's key. The calls are the site's own, as counted from every provider reply per
-// UTC day, camera and model: the filters and the grouping only choose which of those rows are added up. The card is
+// day (a New York day), camera and model: the filters and the grouping only choose which of those rows are added up. The card is
 // the administrators' only, like every AI usage figure (server: api.js siteTotals).
 let usage = null; // the last answer: { at, key, keyError, rows, allTime }
 const ANY = '*', NONE = '-'; // filter values: everything; calls without a camera, or counted without their model
@@ -334,7 +334,7 @@ const rowProvider = r => r.model == null ? '' : providerName({ provider: directO
 const noCost = r => !!directOf(r) && !r.cost;
 const camCell = id => id ? esc(camOf(id)?.name || 'Deleted camera') : '<span class="muted">No camera (search, reports, Ask AI)</span>';
 const modelCell = m => m == null ? '<span class="muted">Not recorded (counted by an earlier version)</span>' : `<span class="mono">${esc(m)}</span>`;
-const USAGE_COLS = { day: ['Day (UTC)', r => r.day], camId: ['Camera', r => camCell(r.camId)], model: ['Model', r => modelCell(r.model) + (r.model == null ? '' : ` <span class="pill">${esc(rowProvider(r))}</span>`)] };
+const USAGE_COLS = { day: ['Day', r => r.day], camId: ['Camera', r => camCell(r.camId)], model: ['Model', r => modelCell(r.model) + (r.model == null ? '' : ` <span class="pill">${esc(rowProvider(r))}</span>`)] };
 const USAGE_GROUPS = [['day', 'Day'], ['model', 'Model'], ['camId', 'Camera'], ['day,model', 'Day and model'], ['day,camId,model', 'Day, camera and model']];
 const USAGE_SUMS = ['calls', 'errors', 'promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens', 'tokens', 'cost'];
 const USAGE_MAX_ROWS = 500;
@@ -381,13 +381,13 @@ function drawUsage() {
   const day = (k, label) => `<label class="f">${label}<input type="date" data-uf="${k}" data-chg="usage-filter" min="${days[0]}" max="${days.at(-1)}"></label>`;
   el.innerHTML = `${usageAccount(usage)}
     <div class="hd" style="margin-top:8px"><h3>This site's AI calls</h3><span class="sp"></span>${rows.length ? '<button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button>' : ''}</div>
-    ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From (UTC day)')}${day('to', 'To (UTC day)')}
+    ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From')}${day('to', 'To')}
       ${select('model', 'Model', [[ANY, 'All models'], ...uniq(r => r.model ?? NONE).map(m => [m, m === NONE ? 'Not recorded (earlier version)' : esc(m)])])}
       ${select('cam', 'Camera', [[ANY, 'All cameras and other calls'], ...uniq(r => r.camId || NONE).map(c => [c, c === NONE ? 'No camera (search, reports, Ask AI)' : esc(camOf(c)?.name || 'Deleted camera')])])}
       ${select('prov', 'Provider', [[ANY, 'All providers'], ...uniq(rowProvider).filter(Boolean).map(p => [p, esc(p)])])}
       ${select('group', 'One row per', USAGE_GROUPS)}</div>
     <div id="usageres"></div>
-    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a UTC day, as at OpenRouter. Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}`;
+    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a New York day (OpenRouter's own figures above are for UTC days). Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}`;
   // The filters as they were (a refresh keeps them); one that names something no longer in the list shows everything.
   for (const i of el.querySelectorAll('[data-uf]')) { i.value = uf[i.dataset.uf]; if (i.selectedIndex < 0) i.value = ANY; }
   drawUsageRows();

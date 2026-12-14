@@ -41,7 +41,8 @@ const call = async (method, url, body) => {
   return { status: res.status, data: await res.json() };
 };
 const usage = async () => (await call('GET', `/api/ai/usage?siteId=${site}`)).data;
-const today = new Date().toISOString().slice(0, 10);
+const { dayOf } = await import('../public/js/time.js');
+const today = dayOf(); // calls are counted under New York days
 
 before(async () => {
   await new Promise(r => ai.listen(AI_PORT, '127.0.0.1', r));

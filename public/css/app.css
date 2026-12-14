@@ -33,7 +33,15 @@ nav a.sub{padding-left:34px;font-size:13.5px}
  body.side-mini #app{grid-template-columns:68px minmax(0,1fr)}
  body.side-mini nav h6,body.side-mini nav a span,body.side-mini .brand div,body.side-mini .sitebtn span,body.side-mini .sitebtn em,body.side-mini .me div,body.side-mini nav a.sub{display:none}
  body.side-mini .brand{flex-direction:column}
+ body.side-mini .nyclock{padding:8px 2px;text-align:center}
+ body.side-mini .nyclock small,body.side-mini .nyclock span{display:none}
+ body.side-mini .nyclock b{font-size:11px}
 }
+/* The sidebar's clock: New York time, the zone of every date and time in the console (js/time.js). */
+.nyclock{margin-top:auto;padding:10px 14px;border-top:1px solid var(--line);display:block;line-height:1.35}
+.nyclock small{display:block;color:var(--muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+.nyclock b{font-size:13px;font-weight:600}
+.nyclock+.me{margin-top:0}
 .me{margin-top:auto;padding:12px 14px;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;font-size:13px}
 .me .av{width:34px;height:34px;border-radius:50%;background:var(--surface2);display:grid;place-items:center;font-weight:600;font-size:12px;color:var(--muted);flex:none}
 .me small{display:block;color:var(--muted);font-size:12px}

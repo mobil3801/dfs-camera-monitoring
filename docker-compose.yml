@@ -3,7 +3,9 @@
 #   DOMAIN        the address people open, for example cameras.example.com (its DNS A record points at this server)
 #   REDIRECT_FROM optional: another name that leads to DOMAIN, for example www.example.com (its DNS points here too)
 #   APP_PASSWORD  asked for once, when the first administrator account is created (README "Security")
-#   TZ            the store's time zone, for example America/Chicago (alert times use local time)
+#   TZ            the project's time zone, New York: setup-server.sh writes it from public/js/time.js (ZONE), the one
+#                 place that names it. It is the clock of the container's own tools; the app sets the same zone
+#                 for itself and the programs it starts (server/config.js)
 #   TRUST_CLOUDFLARE  optional: 1 when DOMAIN is proxied by Cloudflare, so the visitor's address is read from its
 #                 CF-Connecting-IP header (server/auth.js clientOf). Leave it unset otherwise: anyone can send that header
 #   STORAGE_PATH  folder on the server's big disk for the database, images and alert clips
@@ -20,7 +22,7 @@ services:
     mem_limit: ${APP_MEMORY:-0}
     environment:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
-      TZ: ${TZ:-UTC}
+      TZ: ${TZ:-}
       TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-}
     volumes:
       - ${STORAGE_PATH:-/srv/dfs-camera}:/data

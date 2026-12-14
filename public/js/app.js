@@ -1,7 +1,7 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
 // version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack } from './video.js';
@@ -49,6 +49,11 @@ function drawNav() {
   // Only the pages the user may open (core.js PAGE_PERMS); a group with none of them is left out.
   $('#nav').innerHTML = NAV.map(([g, items]) => [g, items.filter(([k]) => canPage(k))]).filter(([, items]) => items.length).map(([g, items]) => `<h6>${g}</h6>` + items.map(([k, label, icon]) =>
     `<a href="#${k}" class="${k === r ? 'on' : ''}" title="${label}">${ic(icon)}<span>${label}</span>${k === 'alerts' && S.counts.openAlerts ? `<span class="bdg">${S.counts.openAlerts}</span>` : ''}</a>`).join('')).join('');
+}
+// The sidebar's clock: New York time, the zone of every date and time in the console, whatever this device's own
+// clock is set to (time.js).
+function drawClock() {
+  $('#nyclock').innerHTML = `<small>${ZONE_NAME}</small><b><span>${fmtWD()} · </span>${fmtHMZ()}</b>`;
 }
 function drawBell() {
   const n = S.counts.openAlerts || 0;
@@ -220,7 +225,7 @@ onAct('logout', async () => { await api('/logout', { body: {} }); location.reloa
 onAct('cam-snap', async t => {
   const cam = camOf(t.dataset.id);
   const res = await fetch(`/api/cameras/${t.dataset.id}/snapshot?w=1920`); if (!res.ok) return toast('Snapshot failed', 'error');
-  const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = `${cam?.name || 'camera'}-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`; a.click();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = `${cam?.name || 'camera'}-${fileStamp()}.jpg`; a.click();
 });
 onAct('cam-analyze', async t => {
   t.disabled = true; t.textContent = 'Analyzing…';
@@ -280,6 +285,7 @@ window.addEventListener('dfs:me', async () => { await reload(); drawShell(); });
   drawShell();
   startEvents();
   setInterval(checkStream, 15000); onWake(checkStream);
+  drawClock(); setInterval(drawClock, 5000); onWake(drawClock);
   if (!location.hash) location.hash = S.cameras.length || !canPage('devices') ? '#dashboard' : '#devices';
   render().then(restoreScroll);
   // Keep online counts and AI status fresh, while the page is on screen (a hidden tab or a phone in a pocket asks

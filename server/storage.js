@@ -19,6 +19,7 @@ import {
   STORAGE_DIR, DB_DIR, FRAMES_DIR, LOGS_DIR
 } from './config.js';
 import { processName } from './instance.js';
+import { dayOf, stamp, fileStamp } from '../public/js/time.js';
 
 const WIN = process.platform === 'win32';
 const LOG_DAYS = 30;
@@ -141,13 +142,13 @@ export function initStorage() {
 }
 
 // ---------- logs ----------
-const dayOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// One file per New York day; each line starts with its New York time ('2026-12-14T09:05:33-05:00').
 function logLine(level, args) {
-  const now = new Date();
-  try { fs.appendFileSync(path.join(LOGS_DIR, `server-${dayOf(now)}.log`), `${now.toISOString()} ${level} ${util.format(...args)}\n`); } catch { /* a log line is never worth a crash */ }
+  const now = Date.now();
+  try { fs.appendFileSync(path.join(LOGS_DIR, `server-${dayOf(now)}.log`), `${stamp(now)} ${level} ${util.format(...args)}\n`); } catch { /* a log line is never worth a crash */ }
 }
 function pruneLogs() {
-  const cutoff = dayOf(new Date(Date.now() - LOG_DAYS * 864e5));
+  const cutoff = dayOf(Date.now() - LOG_DAYS * 864e5);
   try { for (const f of fs.readdirSync(LOGS_DIR)) { const d = /^server-(\d{4}-\d\d-\d\d)\.log$/.exec(f)?.[1]; if (d && d < cutoff) fs.rmSync(path.join(LOGS_DIR, f), { force: true }); } } catch { /* none yet */ }
 }
 // Console output also goes to the storage folder's logs, kept LOG_DAYS days.
@@ -245,7 +246,7 @@ async function copyOne(from, to, rel, created) {
 
 // The target's own storage subfolders are kept aside in replaced-<time>/ (mode 'replace'), never deleted.
 function setAside(dir) {
-  const aside = path.join(dir, `replaced-${new Date().toISOString().replace(/[:.]/g, '-')}`), moved = [];
+  const aside = path.join(dir, `replaced-${fileStamp()}`), moved = [];
   for (const [f] of Object.values(STORAGE_LAYOUT)) {
     const p = path.join(dir, f);
     if (!fs.existsSync(p)) continue;

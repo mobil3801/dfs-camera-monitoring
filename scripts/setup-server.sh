@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Sets up DFS Camera Monitoring on a rented Linux server (Ubuntu or Debian), see README "Run on a rented server".
 # Run as root from the app's folder:   bash scripts/setup-server.sh
-# It installs Docker when missing, asks for the address, time zone and a setup password (kept in .env, never
-# printed), closes every port but SSH and the web ports, and starts the app with docker compose. Run it again after
+# It installs Docker when missing, asks for the address and a setup password (kept in .env, never printed), sets
+# the server's clock to the project's time zone (New York), closes every port but SSH and the web ports, and starts
+# the app with docker compose. Run it again after
 # `git pull` to update: it keeps .env and the data, backs the database up, rebuilds and restarts. It also sets up a
 # timer that does this by itself within a minute of every `git push` (README "Automatic updates"): the timer runs
 # this script with --auto.
@@ -23,6 +24,10 @@ if [ "${1:-}" = --auto ]; then
 fi
 
 [ "$(id -u)" = 0 ] || { echo "Run this as root (sudo bash scripts/setup-server.sh)."; exit 1; }
+
+# The project's one time zone, read from the line that sets it for the app and its pages, so it is named in one place.
+ZONE=$(sed -n "s/^export const ZONE = '\(.*\)';.*/\1/p" public/js/time.js)
+[ -n "$ZONE" ] || { echo "No time zone found in public/js/time.js (export const ZONE = '...')."; exit 1; }
 
 # --rollback: the build that ran before the last update runs again (every update keeps it as
 # dfs-camera-app:previous, and the build it replaces as dfs-camera-app:undone). Automatic updates stop, or the
@@ -60,10 +65,6 @@ if [ ! -f .env ]; then
   DOMAIN=${DOMAIN:-$fallback}
   [ -n "$DOMAIN" ] || { echo "An address is needed."; exit 1; }
   read -rp "Another name that should lead to it, for example www.$DOMAIN (its DNS points here too) [none]: " REDIRECT_FROM
-  zone=$(cat /etc/timezone 2>/dev/null || echo UTC)
-  read -rp "Time zone of the store, for example America/New_York [$zone]: " TZ_IN
-  TZ_IN=${TZ_IN:-$zone}
-  [ -e "/usr/share/zoneinfo/$TZ_IN" ] || { echo "Unknown time zone: $TZ_IN"; exit 1; }
   read -rp "Folder for the database, images and alert clips (on the big disk) [/srv/dfs-camera]: " STORAGE_PATH
   STORAGE_PATH=${STORAGE_PATH:-/srv/dfs-camera}
   while :; do
@@ -77,11 +78,18 @@ if [ ! -f .env ]; then
   done
   umask 077
   # Single quotes keep docker compose from reading $ in the password as a variable.
-  printf "DOMAIN=%s\nTZ=%s\nSTORAGE_PATH=%s\nAPP_PASSWORD='%s'\n" "$DOMAIN" "$TZ_IN" "$STORAGE_PATH" "$PW" > .env
+  printf "DOMAIN=%s\nSTORAGE_PATH=%s\nAPP_PASSWORD='%s'\n" "$DOMAIN" "$STORAGE_PATH" "$PW" > .env
   [ -z "$REDIRECT_FROM" ] || printf "REDIRECT_FROM=%s\n" "$REDIRECT_FROM" >> .env
   unset PW PW2
 else
   echo "[2/5] Keeping the settings in .env"
+fi
+# Time zone: .env's TZ (the containers' clock, docker-compose.yml) and the server's own clock (date, journalctl,
+# file times) both show the project's zone. An .env written before the zone was fixed may name another: corrected here.
+grep -qx "TZ=$ZONE" .env || { sed -i '/^TZ=/d' .env; printf "TZ=%s\n" "$ZONE" >> .env; }
+if command -v timedatectl >/dev/null 2>&1 && [ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "$ZONE" ]; then
+  timedatectl set-timezone "$ZONE" || { echo "The server's clock could not be set to $ZONE (timedatectl set-timezone)."; exit 1; }
+  echo "  The server's clock now shows $ZONE time"
 fi
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
@@ -105,7 +113,7 @@ fi
 echo "[4/5] Backing up the database"
 if [ -f "$STORAGE_PATH/database/db.json" ]; then
   mkdir -p "$STORAGE_PATH/backups"; chmod 700 "$STORAGE_PATH/backups"
-  backup="$STORAGE_PATH/backups/$(date -u +%Y%m%d-%H%M%S)-before-$(git rev-parse --short HEAD 2>/dev/null || echo update).tar.gz"
+  backup="$STORAGE_PATH/backups/$(date +%Y%m%d-%H%M%S)-before-$(git rev-parse --short HEAD 2>/dev/null || echo update).tar.gz"
   if (umask 077; tar -czf "$backup" -C "$STORAGE_PATH" $(cd "$STORAGE_PATH" && ls database/db.json database/faces.json database/observations.json 2>/dev/null) -C "$PWD" .env); then
     ls -1t "$STORAGE_PATH/backups"/*.tar.gz | tail -n +15 | xargs -r rm -f   # the newest 14 are kept
     echo "  $backup"

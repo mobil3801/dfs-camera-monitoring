@@ -2,7 +2,7 @@
 // per-camera table (with the AI calls made for each camera) and AI usage; those two are for administrators only:
 // the server sends a.perCam and a.usage to no one else. It covers the cameras face recognition watches and no
 // others: the server decides which (a.cameras; server/faces.js watchesFaces).
-import { esc, ic, S, api, camOf, siteOf, areaChart, onAct, canPage } from '../core.js';
+import { esc, ic, S, api, camOf, siteOf, areaChart, onAct, canPage, fmtDay, dayOf } from '../core.js';
 import { setTop } from '../app.js';
 
 let days = 7, metric = 'people', data = null, root = null;
@@ -23,14 +23,14 @@ export default {
 function draw(view) {
   const a = data, none = noCoverage(a);
   const vals = a.days.map(d => metric === 'alerts' ? a.daily[d].alerts : metric === 'vehicles' ? a.daily[d].vehicles : a.daily[d].people);
-  const labels = a.days.map(d => new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+  const labels = a.days.map(fmtDay);
   const tot = vals.reduce((x, y) => x + y, 0), pk = vals.indexOf(Math.max(...vals));
   const hourAvg = a.hourly.map(h => h.frames ? h.people / h.frames : 0), peakH = hourAvg.indexOf(Math.max(...hourAvg));
   const maxHeat = Math.max(0.01, ...a.heat.flat().map(c => c.frames ? c.people / c.frames : 0));
   const rules = Object.entries(a.byRule).sort((x, y) => y[1] - x[1]), maxR = Math.max(1, ...rules.map(r => r[1]));
   // usage (the whole site's AI calls and cost) and perCam are null for a user who is not an administrator, who
   // gets no AI usage card and no Cameras table.
-  const u = a.usage, today = u?.byDay[new Date().toISOString().slice(0, 10)] || { calls: 0, cost: 0, tokens: 0 };
+  const u = a.usage, today = u?.byDay[dayOf()] || { calls: 0, cost: 0, tokens: 0 };
   view.innerHTML = `${none && `<div style="margin-bottom:12px">${none}</div>`}<div class="toolbar"><div class="seg">${[7, 14, 30].map(d => `<button class="${days === d ? 'on' : ''}" data-act="an-days" data-v="${d}">Last ${d}d</button>`).join('')}</div><div class="seg">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts']].map(([k, l]) => `<button class="${metric === k ? 'on' : ''}" data-act="an-metric" data-v="${k}">${l}</button>`).join('')}</div><span class="sp"></span>${none ? '' : `<span class="muted small">The ${a.cameras.length === 1 ? 'camera' : `${a.cameras.length} cameras`} face recognition watches</span>`}</div>
     <div class="kpis">
       <div class="kpi"><div><small>Total ${metric}</small><b>${tot.toLocaleString()}</b><span>Summed over AI frames, last ${days} days</span></div><i>${ic('watchlist', 'sm')}</i></div>

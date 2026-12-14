@@ -2,6 +2,7 @@
 // finds is made once on the server and sent from here to every connected browser; browsers only listen.
 import { db, observations, siteSettings } from './db.js';
 import { sevRank, BUILD, VERSION } from './config.js';
+import { fmtFull } from '../public/js/time.js';
 
 // One entry per open event stream: { res, live }. live() (auth.js authOf) says who the stream belongs to now, or null
 // once their session ended.
@@ -69,7 +70,7 @@ export function broadcast(type, data) {
 export async function notifyAlert(alert, cam, site, jpeg, only = null) {
   const n = siteSettings(alert.siteId).notifications;
   if (!only && sevRank(alert.severity) < sevRank(n.minSeverity)) return [];
-  const text = `[${alert.severity.toUpperCase()}] ${alert.title}\n${site?.name || ''} · ${cam?.name || ''}\n${new Date(alert.time).toLocaleString()}\n${alert.summary || ''}`;
+  const text = `[${alert.severity.toUpperCase()}] ${alert.title}\n${site?.name || ''} · ${cam?.name || ''}\n${fmtFull(alert.time)}\n${alert.summary || ''}`;
   const jobs = [], channels = [];
   const send = (channel, job) => { channels.push(channel); jobs.push(job); };
   if (n.webhookUrl && (!only || only.webhook)) send('webhook', fetch(n.webhookUrl, {

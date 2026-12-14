@@ -6,6 +6,10 @@ import net from 'node:net';
 import tls from 'node:tls';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { clock, stamp } from '../public/js/time.js';
+
+// An email's Date header, in New York time: 'Mon, 14 Dec 2026 09:05:33 -0500'.
+export const mailDate = (ms = Date.now()) => new Date(ms + clock(ms).offset * 60e3).toUTCString().replace('GMT', stamp(ms).slice(-6).replace(':', ''));
 
 const TIMEOUT = 20000;
 export const mailReady = cfg => !!(cfg.smtpHost && cfg.smtpFrom);
@@ -71,7 +75,7 @@ export async function sendMail(cfg, { to, subject, text }) {
     await cmd('DATA', 354);
     const b64 = s => `=?UTF-8?B?${Buffer.from(clean(s)).toString('base64')}?=`;
     const head = [
-      `From: ${clean(cfg.smtpFrom)}`, `To: <${to}>`, `Subject: ${b64(subject)}`, `Date: ${new Date().toUTCString()}`,
+      `From: ${clean(cfg.smtpFrom)}`, `To: <${to}>`, `Subject: ${b64(subject)}`, `Date: ${mailDate()}`,
       `Message-ID: <${crypto.randomUUID()}@${from.split('@')[1]}>`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64'
     ];
     const body = Buffer.from(String(text)).toString('base64').match(/.{1,76}/g) || [];

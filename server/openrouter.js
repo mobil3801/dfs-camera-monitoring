@@ -4,6 +4,7 @@
 import { saveDb, siteSettings, siteUsage } from './db.js';
 import { APP_NAME } from './config.js';
 import { once, digest } from './shared.js';
+import { dayOf } from '../public/js/time.js';
 import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders, listVendor } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
@@ -85,8 +86,8 @@ function withListInfo(models, ref, vendor) {
   });
 }
 
-// The day a call is counted under (siteUsage.byDay), and one camera's counters of today ({ calls, errors, tokens, cost }).
-export const usageDay = () => new Date().toISOString().slice(0, 10);
+// The day a call is counted under (siteUsage.byDay): a New York day, like every day in the project. And one camera's counters of today ({ calls, errors, tokens, cost }).
+export const usageDay = () => dayOf();
 const newCount = () => ({ calls: 0, errors: 0, tokens: 0, cost: 0 });
 export const camUsageToday = (siteId, camId) => siteUsage(siteId).byDay[usageDay()]?.cams?.[camId] || newCount();
 // camId: the camera the call was made for (its looks, second looks and plate close-ups), counted per day under cams.
@@ -111,7 +112,7 @@ function track(siteId, usage, ok, camId, model) {
   saveDb(2000);
 }
 
-// The site's AI calls of the days kept (60), for Settings → AI models → AI usage: one row per UTC day, camera
+// The site's AI calls of the days kept (60), for Settings → AI models → AI usage: one row per day, camera
 // ('' = a call for no camera: search, reports, Ask AI) and model, exactly as counted from the providers' replies
 // (track). Nothing is estimated. Calls counted before models were recorded come as rows with model null: their
 // calls, errors, tokens and cost are known, their model and the split into input and output tokens are not.

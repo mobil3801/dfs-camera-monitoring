@@ -37,6 +37,7 @@ import { tempPath, commitTemp, removeStored } from './storage.js';
 import { broadcast } from './events.js';
 import { marksBetween } from './track.js';
 import { faceCameraIds } from './faces.js';
+import { fmtT } from '../public/js/time.js';
 
 const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a second for two minutes)
 
@@ -238,7 +239,7 @@ export function recordClip(alert) {
 // Why a cut has no video, by what is known: nothing was recorded at all (with the stream's state), or the recording
 // has video but not of these seconds (and whether they lie before it, after it, or in a stall).
 function noVideo(camId, rec, from, to) {
-  const clock = t => new Date(t).toLocaleTimeString(), first = rec.frames[0]?.t, last = rec.frames.at(-1)?.t;
+  const clock = fmtT, first = rec.frames[0]?.t, last = rec.frames.at(-1)?.t;
   if (rec.frames.length < 2) {
     const s = cameraStatus(camId);
     return `No video was recorded: the camera's ${rec.stream} stream sent no pictures (stream ${s.status}${s.error ? ': ' + s.error : ''}${s.lastFrameAt ? ', last picture at ' + clock(s.lastFrameAt) : ''}).`;

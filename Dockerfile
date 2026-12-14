@@ -3,7 +3,7 @@
 # Node.js 26 (the current long-term-support line) on Debian 13, whose ffmpeg is 7.1.
 FROM node:26-trixie-slim
 
-# tzdata: alert times use local time (TZ in .env). ca-certificates: HTTPS to AI providers and GitHub. ffmpeg: the
+# tzdata: the container's clock is the project's time zone, New York (TZ in .env, public/js/time.js). ca-certificates: HTTPS to AI providers and GitHub. ffmpeg: the
 # ffmpeg-static package's Linux build crashes on a hostname lookup, so cameras addressed by name need the system one.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata ffmpeg \
   && rm -rf /var/lib/apt/lists/*

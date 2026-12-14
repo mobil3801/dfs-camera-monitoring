@@ -1,9 +1,9 @@
 // AI Search: natural-language search over everything the vision model has described,
 // with optional AI re-ranking through OpenRouter.
-import { $, esc, ic, S, api, camOf, siteOf, frameUrl, fmt, localDate, onAct, onForm, modal, drawBoxes, camOptions } from '../core.js';
+import { $, esc, ic, S, api, camOf, siteOf, frameUrl, fmt, dayOf, dayStart, dayEnd, onAct, onForm, modal, drawBoxes, camOptions } from '../core.js';
 import { setTop } from '../app.js';
 
-const SQ = { q: '', camId: 'all', from: localDate(Date.now() - 6 * 864e5), to: localDate(Date.now()), ai: true, res: null };
+const SQ = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), ai: true, res: null };
 
 export default {
   title: 'AI Search',
@@ -29,7 +29,7 @@ function results() {
 
 async function run() {
   $('#sres').innerHTML = '<div class="empty"><span class="spin"></span> Searching…</div>';
-  SQ.res = await api('/search', { body: { q: SQ.q, siteId: S.site, camId: SQ.camId, from: new Date(SQ.from + 'T00:00').getTime(), to: new Date(SQ.to + 'T23:59:59').getTime(), ai: SQ.ai } });
+  SQ.res = await api('/search', { body: { q: SQ.q, siteId: S.site, camId: SQ.camId, from: dayStart(SQ.from), to: dayEnd(SQ.to), ai: SQ.ai } });
   $('#sres').innerHTML = results();
 }
 onForm('search', async fd => { Object.assign(SQ, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')), ai: fd.get('ai') === 'on' }); await run(); });

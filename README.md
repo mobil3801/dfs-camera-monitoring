@@ -360,7 +360,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     the page opens and on **Refresh**: spend of today, this week, this month and all time (UTC), the key's credit
     limit and budgets, and today's free-model requests. That is the key's spend, by everything that uses the key.
     OpenRouter gives an API key neither the account's credit balance nor its activity per model (both need a
-    management key), so models, tokens and calls are the site's own: `track` counts every call per UTC day,
+    management key), so models, tokens and calls are the site's own: `track` counts every call per day (a New York day),
     camera and model (`siteUsage.byDay[day].by[<camId or ''>][<model>]`: calls, errors, input, output, thinking
     and cached tokens, and the cost OpenRouter charged), under the model the reply names (the one asked for when
     the call failed), for 60 days. `usageRows` lists them; calls counted before models were recorded come as rows
@@ -440,6 +440,18 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **No around-the-clock recording**: the app saves alert video clips only (above); a DVR/NVR keeps its own recording.
   A `recordings/` folder left in the storage folder by an earlier version is not used, listed or cleaned up any more:
   delete it by hand when its files are no longer wanted.
+- **New York time everywhere** (`public/js/time.js`, the one module for dates and times; the pages and the server
+  both import it): every date and time a person reads is New York time (`ZONE = 'America/New_York'`), whatever
+  zone the viewer's phone or computer or the server's own clock is set to: the pages (alerts, playback, logs,
+  charts, the clock at the foot of the sidebar, which names the zone: EST or EDT), alert notifications, incident reports,
+  account emails' `Date`, the time the AI is told, and the server log's lines and daily files. Every day boundary
+  is a New York day too: an alert rule's hours (*Only between*), Analytics' days, hours and weekdays, the AI usage
+  days, and the date filters of AI Search, Vehicles and AI usage (a day there runs from New York midnight to
+  midnight, 23 or 25 hours when the clocks change). Stored times stay milliseconds since 1970. The server makes
+  the zone its process's own (`process.env.TZ` in `server/config.js`), so ffmpeg and go2rtc run in it as well; on
+  a rented server `scripts/setup-server.sh` reads the same `ZONE` line for the server's clock and the containers
+  (see *Run on a rented server*). To move the project to another zone, change that one line. Only OpenRouter's own
+  account figures (spend of today, this week, this month) stay UTC: they are OpenRouter's days.
 - **System health** (`server/metrics.js`, **Admin Panel → System**, permission `security.view`): every 10 s the
   server measures itself: CPU and load, memory (the host's and its own), free space on the storage disk, how long
   its one thread was held up (`monitorEventLoopDelay`: under 50 ms is smooth; at 250 ms pages and video feel it),
@@ -800,8 +812,9 @@ cd /opt/dfs-camera
 bash scripts/setup-server.sh
 ```
 
-`scripts/setup-server.sh` installs Docker when it is missing, asks for the address, the store's time zone, the
-storage folder and a setup password (`APP_PASSWORD`), writes them to `.env` (readable by root only), turns the
+`scripts/setup-server.sh` installs Docker when it is missing, asks for the address, the
+storage folder and a setup password (`APP_PASSWORD`), writes them to `.env` (readable by root only), sets the
+server's clock to New York time, turns the
 firewall on, backs the database up, and runs `docker compose up -d --build`. Point the domain's DNS A record at the
 server first; without a domain the script offers `<server-ip>.sslip.io`.
 
@@ -830,7 +843,10 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   the script asks for it, or add `REDIRECT_FROM=www.example.com` to `.env` (its DNS must point at the server too)
   and run the script again; that name then redirects to `https://<DOMAIN>`. The app's image has a fixed name (`dfs-camera-app`). The app's own port is not published, so every
   outside request needs a sign-in. The first visit asks for `APP_PASSWORD` from `.env` to create the administrator account; after that it is not used.
-- **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
+- **Time zone**: New York, for everything (see *New York time everywhere*). Every run of the script reads `ZONE`
+  from `public/js/time.js`, sets the server's own clock to it (`timedatectl set-timezone`: `date`, `journalctl`
+  and file times in a shell then show New York time) and writes it to `.env` as `TZ`, the clock of the
+  containers' own tools; an `.env` that names another zone is corrected. The backups' names carry New York time.
 - **Behind Cloudflare**: when the address is proxied by Cloudflare, add `TRUST_CLOUDFLARE=1` to `.env` and run the
   script again, so sign-in limits and the audit log see each visitor's own address (see *Security*). Leave it out
   otherwise.
@@ -882,7 +898,7 @@ scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
   bump-version.js   One version bump per push: raises the patch version on the first commit since the last push
   hooks/pre-commit  Git hook that runs bump-version.js (git config core.hooksPath scripts/hooks, set by npm install)
-  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password, memory limit), firewall, database backup, docker compose up, update timer, --rollback
+  setup-server.sh   Rented Linux server setup: Docker, .env (address, setup password, memory limit), the server's clock (New York time), firewall, database backup, docker compose up, update timer, --rollback
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer (npm test)
@@ -890,9 +906,11 @@ test/
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
+  time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, calls from before models were recorded, a refused key
 public/
   index.html, css/app.css
+  js/time.js        New York time, the project's one clock: the zone, days and their limits, every date and time format; imported by the pages and by the server
   js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing, zoomed pictures of one object (`zoomImg`)
   js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client
   js/app.js         Shell, router, SSE (with a watchdog for a dead stream), Ask AI drawer, when an update has to wait (`working`)

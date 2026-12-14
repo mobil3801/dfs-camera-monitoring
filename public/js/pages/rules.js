@@ -1,5 +1,5 @@
 // Alert rules: plain-language conditions the vision model checks on every analyzed frame.
-import { $, esc, ic, S, api, camOf, camsOfSite, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap } from '../core.js';
+import { $, esc, ic, S, api, camOf, camsOfSite, camChecks, onAct, onChange, onForm, modal, closeModal, toast, cap, ZONE_NAME } from '../core.js';
 import { setTop } from '../app.js';
 
 const ICON = { shoplift: 'cases', grazing: 'cases', cash: 'zap', intrusion: 'shield', behavior: 'user', weapon: 'shield', fire: 'fire', abandoned: 'cases', crowd: 'watchlist', unattended: 'user', spill: 'zap', keyword: 'search' };
@@ -117,7 +117,7 @@ function ruleForm(r) {
     <div class="formgrid"><label class="f">Severity<select name="severity">${['info', 'warning', 'critical'].map(s => `<option ${r.severity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
       <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
       <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" min="0" value="${r.cooldownSec ?? 180}"></label></div>
-    <div class="formgrid"><label class="f">Schedule<select name="mode" data-chg="rule-mode"><option value="always" ${hrs ? '' : 'selected'}>Always (24 hours)</option><option value="hours" ${hrs ? 'selected' : ''}>Only between</option></select></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>From<input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>To<input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
+    <div class="formgrid"><label class="f">Schedule<select name="mode" data-chg="rule-mode"><option value="always" ${hrs ? '' : 'selected'}>Always (24 hours)</option><option value="hours" ${hrs ? 'selected' : ''}>Only between</option></select></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>From <small>${ZONE_NAME}</small><input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>To <small>${ZONE_NAME}</small><input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
     ${camChecks('cam', r.cameraIds || [], 'Cameras (none checked = every camera with AI on)', c => c.ai?.enabled ? '' : ' <span class="muted small">(AI off)</span>')}
     ${zoneField(r.cameraIds || [])}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled !== false ? 'checked' : ''}><span></span></span> Enabled</label>

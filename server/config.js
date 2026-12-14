@@ -4,6 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegStatic from 'ffmpeg-static';
+import { ZONE } from '../public/js/time.js';
+
+// The whole project runs on New York time (public/js/time.js). This makes it the zone of this process and of the
+// programs it starts (ffmpeg, go2rtc), whatever the machine's own clock is set to.
+process.env.TZ = ZONE;
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The version this process runs: read once at start, so code pulled later does not change it until a restart.

@@ -4,11 +4,11 @@
 // the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up and the whole frame with the vehicle marked.
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, ago, localDate, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, ago, dayOf, dayStart, dayEnd, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
 import { setTop } from '../app.js';
 
-const V = { q: '', camId: 'all', from: localDate(Date.now() - 6 * 864e5), to: localDate(Date.now()), items: [] };
-const range = () => `siteId=${S.site}&camId=${V.camId}&from=${new Date(V.from + 'T00:00').getTime()}&to=${new Date(V.to + 'T23:59:59').getTime()}`;
+const V = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), items: [] };
+const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
 // The picture of a sighting, width px wide: its plate close-up zoomed in on the plate (half the plate's size as
 // margin, the AI places it roughly; the whole close-up when it gave no place), else the frame zoomed in on the vehicle.

@@ -1,6 +1,6 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, and the security and audit log (server/admin.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, ago, copyText, areaChart } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
@@ -67,7 +67,6 @@ const SYS_CHARTS = [['cpu', 'CPU %'], ['mem', 'Memory %'], ['loop', 'Thread dela
 const USE = { ai: 'AI frames', rec: 'Alert clip video', sub: 'Grid and tracking (JPEG)', main: 'HD view (JPEG)', face: 'Face recognition' };
 const gb = n => (n == null ? '—' : (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB');
 const upTime = ms => { const m = Math.round(ms / 60e3); return m < 90 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
-const hhmm = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 const browserName = ua => `${/iPhone|iPad/.test(ua) ? 'iOS ' : /Android/.test(ua) ? 'Android ' : /Windows/.test(ua) ? 'Windows ' : /Mac OS/.test(ua) ? 'Mac ' : ''}${/Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'browser'}`;
 let sysTimer = null, sysChart = 'cpu';
 async function system(el) {
@@ -92,7 +91,7 @@ async function system(el) {
         ${kpi('Running', upTime(Date.now() - h.startedAt), `v${esc(h.version)} · Node ${esc(h.node)}`, 'check')}
       </div>
       <section class="card"><div class="hd"><h3>Last hour</h3><span class="sp"></span><div class="seg syscharts">${SYS_CHARTS.map(([k, l]) => `<button class="${sysChart === k ? 'on' : ''}" data-act="sys-chart" data-v="${k}">${l}</button>`).join('')}</div></div>
-        ${areaChart(pts.map(x => x[sysChart] ?? 0), pts.map(x => hhmm(x.t)), { h: 200 })}</section>
+        ${areaChart(pts.map(x => x[sysChart] ?? 0), pts.map(x => fmtHM(x.t)), { h: 200 })}</section>
       <div class="dgrid" style="margin-top:14px">
         <section class="card"><div class="hd"><h3>${ic('live', 'sm')} Video streams</h3><span class="muted small">one ffmpeg per camera and use, shared by everyone</span></div>
           <div class="bars">${Object.entries(by).map(([k, v]) => `<div><span>${USE[k] || esc(k)}</span><span class="b" style="width:${v.live / Math.max(1, v.n) * 100}%"></span><span class="mono">${v.live}/${v.n}</span></div>`).join('') || '<div class="empty">No stream is running.</div>'}</div>

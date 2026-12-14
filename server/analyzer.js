@@ -40,6 +40,7 @@ import { heldVideo } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { noteLook, onMovement } from './track.js';
 import { zoneGroups, drawZones, zoneText } from './zones.js';
+import { clock, fmtFull } from '../public/js/time.js';
 
 const workers = new Map();   // camId -> worker state
 const agents = new Map();    // "<siteId>:<agent id>" -> { busy, runs, errors, avgMs, restUntil, lastError }
@@ -183,11 +184,12 @@ function recentObs(camId, n = 3, maxAgeMs = 600e3) {
 const truthy = v => v === true || /^(true|yes|1)$/i.test(String(v ?? '').trim());
 const conf = v => { let n = Number(v) || 0; if (n > 1) n /= 100; return Math.max(0, Math.min(1, n)); };
 
-export function scheduleActive(rule, now = new Date()) {
+// A rule's hours ('Only between' in the rule form) are New York time.
+export function scheduleActive(rule, now = Date.now()) {
   const s = rule.schedule || { mode: 'always' };
   if (s.mode !== 'hours') return true;
   const mins = t => { const [h, m] = String(t || '0:0').split(':').map(Number); return h * 60 + (m || 0); };
-  const cur = now.getHours() * 60 + now.getMinutes(), a = mins(s.start), b = mins(s.end);
+  const c = clock(now), cur = c.hour * 60 + c.minute, a = mins(s.start), b = mins(s.end);
   return a <= b ? cur >= a && cur < b : cur >= a || cur < b;
 }
 
@@ -202,7 +204,7 @@ function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '') {
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
-  return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${new Date().toLocaleString()}.
+  return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
 ${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. That is only the reason for this look, not evidence: marked things move all the time in normal work. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}
 Return JSON with exactly these keys:
 {
@@ -236,7 +238,7 @@ async function verifyMatch(cam, jpeg, t, rule, evidence, model, around) {
   const when = f => f.t === t ? 'the flagged frame' : `${Math.max(1, Math.round(Math.abs(f.t - t) / 1000))} s ${f.t < t ? 'before' : 'after'} it`;
   const seq = shots.length > 1 ? `You get ${shots.length} pictures of this camera in time order: ${shots.map((f, i) => `picture ${i + 1} is ${when(f)}`).join(', ')}. Judge them together: a rule about an action (taking, hiding, leaving, falling, hitting) is met only when the pictures show the action or its result, such as where the item or the cash went; a rule about a state (a weapon, flames, a spill) by the flagged frame, the others showing whether it is real. One picture that merely looks like it, with the others showing normal activity, is not a match.\n` : '';
   const { text } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${fmtFull()}.
 ${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at one frame flagged the alert rule below. You are the second reviewer: operators stop trusting a system that sends false alarms, so confirm only what the picture${shots.length > 1 ? 's' : ''} really show${shots.length > 1 ? '' : 's'}; a real event that is clearly visible must still be confirmed. ${seq}Decide on your own whether the rule is really met. First find the most likely harmless explanation of what you see (normal work, a normal purchase, an ordinary object): if it fits the picture${shots.length > 1 ? 's' : ''} as well as the rule does, matched=false. The first look's words are a claim to check, not a fact. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. A person's look, clothing or posture alone never meets a rule. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
 Reply with JSON only: {"evidence": "what you see for or against the rule", "harmless": "the most likely harmless explanation, and what in the picture${shots.length > 1 ? 's' : ''} speaks for or against it", "seen": true|false (true only when the decisive act or object the rule names is itself visible in the picture${shots.length > 1 ? 's' : ''}: for an action, the action happening or its visible result; for a state, the object or condition itself. false when you conclude it from a pose, from what is missing or not in view, from the first look's words, or from what probably happened), "matched": true|false (never true when seen is false), "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}. ${CONFIDENCE_SCALE}` }],

@@ -1,5 +1,5 @@
 // Dashboard: shortcuts, live view widget, recent open alerts, 7-day detections.
-import { ic, S, api, camsOfSite, alertItem, areaChart, can, canPage } from '../core.js';
+import { ic, S, api, camsOfSite, alertItem, areaChart, can, canPage, fmtDay } from '../core.js';
 import { gridToolbar, renderGrid } from './grid.js';
 import { noCoverage } from './analytics.js';
 
@@ -23,7 +23,7 @@ export default {
         <section class="card flush" ${canPage('live') ? '' : 'hidden'}><div class="hd"><h3>${ic('live', 'sm')} Live View</h3><span class="sp"></span>${gridToolbar('dash')}</div>
           <div style="padding:10px" id="dashgrid"></div>
           <div class="livebar">${ic('cameras', 'sm')}<b>${cams.length} cameras</b><span class="muted">·</span><span><i class="dot"></i> ${cams.filter(c => c.live?.status !== 'error').length} online</span><span class="muted">·</span><span>${ic('ai', 'sm')} AI on ${aiOn}</span><span class="sp"></span><a class="btn sm" href="#live">Open Live View</a></div></section>
-        ${an ? `<section class="card"><div class="hd"><h3>${ic('analytics', 'sm')} People seen by AI, last 7 days</h3><span class="sp"></span><a class="btn sm" href="#analytics">Analytics</a></div>${noCoverage(an) || areaChart(an.days.map(d => an.daily[d].people), an.days.map(d => new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })))}</section>` : ''}
+        ${an ? `<section class="card"><div class="hd"><h3>${ic('analytics', 'sm')} People seen by AI, last 7 days</h3><span class="sp"></span><a class="btn sm" href="#analytics">Analytics</a></div>${noCoverage(an) || areaChart(an.days.map(d => an.daily[d].people), an.days.map(fmtDay))}</section>` : ''}
       </div>
       <div class="stack">
         ${al ? `<section class="card"><div class="hd"><h3>${ic('alerts', 'sm')} Recent Alerts</h3><span class="sp"></span><a class="btn sm" href="#alerts">All alerts</a></div><div class="alist" id="dashalerts">${al.items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts. Alerts appear when an enabled rule matches on an AI camera.</div>'}</div></section>` : ''}
