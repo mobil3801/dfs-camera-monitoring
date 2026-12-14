@@ -26,13 +26,19 @@ export function discover(timeoutMs = 3500) {
       found.set(rinfo.address, { address: rinfo.address, xaddr: x, name: pick('name').replace(/_/g, ' '), hardware: pick('hardware'), port: Number(new URL(x).port) || 80 });
       } catch { /* skip this reply */ }
     });
-    sock.on('error', () => { try { sock.close(); } catch { /* ignore */ } resolve([...found.values()]); });
+    // The socket is closed once (the time is up, or it failed) and nothing is sent on it after that: a send on a
+    // closed socket throws, and from a timer that would take the server down.
+    let open = true, again = null;
+    const finish = () => { if (!open) return; open = false; clearTimeout(again); try { sock.close(); } catch { /* ignore */ } resolve([...found.values()]); };
+    const probe = () => { if (!open) return; try { sock.send(msg, 3702, '239.255.255.250'); } catch { finish(); } };
+    sock.on('error', finish);
     sock.bind(0, () => {
-      sock.setBroadcast(true);
-      sock.send(msg, 3702, '239.255.255.250');
-      setTimeout(() => sock.send(msg, 3702, '239.255.255.250'), 600);
+      try { sock.setBroadcast(true); } catch { return finish(); }
+      probe();
+      again = setTimeout(probe, 600);
     });
-    setTimeout(() => { try { sock.close(); } catch { /* ignore */ } resolve([...found.values()]); }, timeoutMs);
+    // Listen for 1 to 15 seconds, whatever was asked for.
+    setTimeout(finish, Math.min(15000, Math.max(1000, Number(timeoutMs) || 3500)));
   });
 }
 

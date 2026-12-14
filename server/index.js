@@ -26,7 +26,9 @@ app.use('/api', api);
 app.use('/frames', frames);
 app.use('/clips', clips);
 app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
-app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: err.message }); });
+// A request the client got wrong (malformed or oversized JSON: the body parser sets 400 or 413) is answered as such;
+// only a fault of the server is logged and answered 500.
+app.use((err, req, res, next) => { const code = err.status >= 400 && err.status < 500 ? err.status : 500; if (code === 500) console.error(err); res.status(code).json({ error: err.message }); });
 
 const server = http.createServer(app);
 
@@ -50,12 +52,14 @@ wss.on('connection', (ws, req) => {
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     const a = allowed();
-    if (!a || m.op !== 'sub' || !Array.isArray(m.items)) return;
+    if (!a || m?.op !== 'sub' || !Array.isArray(m.items)) return; // anything else a client sends is ignored, never an error
     const want = new Map();
     for (const it of m.items.slice(0, 64)) {
-      if (!db.cameras.some(c => c.id === it.camId) || !a.scope.cam(it.camId)) continue;
+      if (!it || typeof it !== 'object' || !db.cameras.some(c => c.id === it.camId) || !a.scope.cam(it.camId)) continue;
       const profile = it.profile === 'main' ? 'main' : 'sub';
-      want.set(`${it.camId}|${profile}`, { ...it, profile });
+      // key: the client's own name for the tile. It goes back in front of every frame behind one length byte
+      // (send above), so only a short string is taken.
+      want.set(`${it.camId}|${profile}`, { camId: it.camId, profile, key: typeof it.key === 'string' ? it.key.slice(0, 80) : '' });
     }
     for (const [k, un] of subs) if (!want.has(k)) { un(); subs.delete(k); }
     for (const [k, it] of want) if (!subs.has(k)) {

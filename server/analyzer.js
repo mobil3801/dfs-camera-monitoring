@@ -586,11 +586,15 @@ export function cleanup() {
   observations.items = observations.items.filter(o => o.t >= (cuts.get(o.siteId) ?? oldest) || keep.has(o.frame));
   saveObs();
   if (!fs.existsSync(FRAMES_DIR)) return;
-  for (const dir of fs.readdirSync(FRAMES_DIR)) {
+  // Camera folders only: a file put next to them (Thumbs.db) is left alone. This runs from a timer, where an error
+  // would stop the server, so a folder that cannot be listed is skipped.
+  let dirs; try { dirs = fs.readdirSync(FRAMES_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return; }
+  for (const dir of dirs) {
     const full = path.join(FRAMES_DIR, dir);
     if (full === FACES_DIR) continue; // face crops have their own retention (faces.js)
     const cutoff = cuts.get(db.cameras.find(c => c.id === dir)?.siteId) ?? oldest;
-    for (const f of fs.readdirSync(full)) {
+    let files; try { files = fs.readdirSync(full); } catch { continue; }
+    for (const f of files) {
       const t = parseInt(f, 10);
       if (t < cutoff && !keep.has(`${dir}/${f}`)) fs.rmSync(path.join(full, f), { force: true });
     }

@@ -133,7 +133,8 @@ export const maskUrl = u => String(u || '').replace(URL_PW, '//$1:***@').replace
 export const unmaskUrl = (incoming, old) => {
   if (!incoming || !String(incoming).includes('***') || !old) return incoming;
   const pw = URL_PW.exec(old)?.[2] ?? QS_PW.exec(old)?.[1] ?? '';
-  return String(incoming).replace(':***@', `:${pw}@`).replace(/password=\*\*\*/i, `password=${pw}`);
+  // Replacer functions: in a replacement string "$$", "$&" and the like are patterns, and passwords contain "$".
+  return String(incoming).replace(':***@', () => `:${pw}@`).replace(/password=\*\*\*/i, () => `password=${pw}`);
 };
 
 // Point a device-reported stream or snapshot URI (ONVIF) at the address, port and login the user configured.

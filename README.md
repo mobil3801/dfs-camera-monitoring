@@ -603,7 +603,13 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   a route missing from it is closed to everyone) and `server/admin.js` guards its own; handlers filter by camera
   access; the event stream, the video WebSockets, `/frames` and `/clips` check the same. The pages hide what a
   user may not use (`can`, `PAGE_PERMS`, `CONTROL_PERMS` in `public/js/core.js`, from the permissions the server
-  sends), which is convenience only.
+  sends), which is convenience only. `/api/status` lists pipelines, tracks and AI workers of the user's cameras
+  only. A `/frames` or `/clips` path with a `.` or `..` part or a hidden separator is answered 404, so the folder
+  that is checked is the folder that is served.
+- **Input is checked on the server.** An alert's status (`open`, `resolved`) and verdict (`safe`, `suspicious`)
+  and a case's status (`open`, `closed`) and type (`report`, `investigation`, `suspect`) take only those values
+  (400 otherwise); a list's `limit` is a positive number or the list's default; a body that is not JSON is
+  answered 400; the video WebSocket ignores every message that is not a subscription.
 - **No privilege escalation** (`server/admin.js`): nobody but an administrator can give the Administrator role,
   touch an administrator's account or change roles that hold more than they do; a user manager can only give
   roles, permissions and camera access they have themselves, and cannot change their own roles; the last active

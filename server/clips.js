@@ -241,9 +241,12 @@ export function cleanupClips() {
   }
   if (changed) saveDb();
   let dirs; try { dirs = fs.readdirSync(VIDEOS_DIR, { withFileTypes: true }).filter(d => d.isDirectory()); } catch { return; }
-  for (const d of dirs) for (const f of fs.readdirSync(path.join(VIDEOS_DIR, d.name))) {
-    const full = path.join(VIDEOS_DIR, d.name, f);
-    try { if (!refs.has(`${d.name}/${f}`) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full, { force: true }); } catch { /* gone */ }
+  for (const d of dirs) {
+    let files; try { files = fs.readdirSync(path.join(VIDEOS_DIR, d.name)); } catch { continue; } // removed meanwhile
+    for (const f of files) {
+      const full = path.join(VIDEOS_DIR, d.name, f);
+      try { if (!refs.has(`${d.name}/${f}`) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full, { force: true }); } catch { /* gone */ }
+    }
   }
 }
 

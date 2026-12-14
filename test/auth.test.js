@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
+import { WebSocket } from 'ws';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-auth-test-'));
 const PORT = 18000 + Math.floor(Math.random() * 2000);
@@ -34,6 +36,8 @@ function client(from) {
 }
 const admin = client(), bob = client(), anon = client();
 const ids = {};
+// A request whose path goes out as written (fetch tidies ".." away before sending).
+const rawGet = (urlPath, cookie) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: PORT, path: urlPath, headers: { Cookie: cookie } }, res => { res.resume(); resolve(res.statusCode); }).on('error', reject));
 const login = (c, username, password, extra = {}) => c.post('/api/login', { username, password, ...extra });
 const newUser = async (username, roleIds, access) => (await admin.post('/api/admin/users', { username, email: `${username}@example.com`, name: username, roleIds, access, mode: 'password', password: PW, confirm: PW })).data.user;
 
@@ -159,6 +163,15 @@ test('camera-level access: other cameras, their alerts and events do not exist f
   assert.equal((await bob.put('/api/alerts/a_front', { status: 'resolved' })).status, 200);
   assert.equal(db.alerts.find(x => x.id === 'a_back').status, 'open');
   assert.equal((await bob.get(`/frames/${b.id}/1.jpg`)).status, 404);
+  // The same for a picture that exists, also when the path starts at the user's own camera and climbs out of it.
+  const { FRAMES_DIR } = await import('../server/config.js');
+  fs.mkdirSync(path.join(FRAMES_DIR, b.id), { recursive: true }); fs.writeFileSync(path.join(FRAMES_DIR, b.id, '1.jpg'), 'jpg');
+  assert.equal(await rawGet(`/frames/${b.id}/1.jpg`, admin.cookie()), 200);
+  for (const u of [`/frames/${a.id}/../${b.id}/1.jpg`, `/frames/${a.id}/%2e%2e/${b.id}/1.jpg`, `/frames/${a.id}/..%2f${b.id}/1.jpg`, `/frames/${a.id}/..%5c${b.id}/1.jpg`]) assert.equal(await rawGet(u, bob.cookie()), 404, u);
+  // Server status: only the user's cameras, in every part of it.
+  const st = (await bob.get('/api/status')).data;
+  for (const k of Object.keys({ ...st.tracks, ...st.ai.cameras })) assert.equal(k, a.id);
+  for (const pl of st.pipelines) assert.equal(pl.key.split(':')[0], a.id);
   // What belongs to the whole site (its rules) needs the whole site.
   assert.equal((await bob.put('/api/rules/' + db.rules[0].id, { enabled: false })).status, 404);
   await admin.put('/api/admin/users/' + ids.bob, { access: { all: false, siteIds: [site], cameraIds: [] } });
@@ -273,4 +286,39 @@ test('administrator recovery needs a file on the server and the code from its lo
   assert.equal((await admin.get('/api/bootstrap')).status, 401); // its old sessions ended
   assert.equal((await login(admin, 'owner', PW2)).status, 200);
   assert.equal((await anon.get('/api/session')).data.setup, undefined); // closed again
+});
+
+test('input the pages never send is refused, and the server stays up', async () => {
+  // The video socket: anything that is not a subscription is ignored.
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Cookie: admin.cookie() } });
+  await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
+  for (const m of ['null', '5', '"sub"', '{"op":"sub","items":[null,7,{"camId":{},"key":{}}]}']) ws.send(m);
+  await new Promise(r => setTimeout(r, 300));
+  ws.close();
+  assert.equal((await admin.get('/api/session')).status, 200);
+  // A body that is not JSON is the sender's mistake (400), not a server fault (500).
+  const res = await fetch(BASE + '/api/cases', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: admin.cookie() }, body: '{"title":' });
+  assert.equal(res.status, 400);
+  // A list's limit: a positive number, else the default.
+  for (const [q, n] of [['1', 1], ['-1', 2], ['abc', 2], ['0', 2]]) assert.equal((await admin.get('/api/alerts?siteId=&limit=' + q)).data.items.length, n, 'limit=' + q);
+  assert.equal((await admin.get('/api/observations?limit=-5')).status, 200);
+  // Status, verdict and type: only the values the pages know are stored.
+  const bad = '<img src=x onerror=alert(1)>', site = db.sites[0].id;
+  assert.equal((await admin.put('/api/alerts/a_back', { status: bad })).status, 400);
+  assert.equal((await admin.put('/api/alerts/a_back', { verdict: bad })).status, 400);
+  assert.equal(db.alerts.find(x => x.id === 'a_back').status, 'open');
+  assert.equal((await admin.post('/api/cases?siteId=' + site, { title: 'Till short', type: bad })).status, 400);
+  const k = (await admin.post('/api/cases?siteId=' + site, { title: 'Till short', type: 'suspect' })).data;
+  assert.equal(k.type, 'suspect'); assert.equal(k.status, 'open');
+  assert.equal((await admin.put('/api/cases/' + k.id, { status: bad })).status, 400);
+  assert.equal((await admin.put('/api/cases/' + k.id, { type: bad })).status, 400);
+  assert.equal((await admin.put('/api/cases/' + k.id, { status: 'closed', notes: 'Counted twice' })).data.status, 'closed');
+  // A saved password with "$" in it comes back as it was when a masked address is saved again.
+  const { maskUrl, unmaskUrl } = await import('../server/brands.js');
+  for (const u of ['rtsp://admin:pa$$w0rd$&x@10.0.0.5:554/s1', 'http://10.0.0.5/snap.cgi?user=a&password=a$$b$1']) assert.equal(unmaskUrl(maskUrl(u), u), u);
+  // Old pictures: a file beside the camera folders does not stop the clean-up.
+  const { FRAMES_DIR } = await import('../server/config.js');
+  fs.writeFileSync(path.join(FRAMES_DIR, 'Thumbs.db'), 'x');
+  (await import('../server/analyzer.js')).cleanup();
+  assert.ok(fs.existsSync(path.join(FRAMES_DIR, 'Thumbs.db')));
 });

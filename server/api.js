@@ -42,6 +42,8 @@ function commit(res, undo) {
   try { commitDb(); return true; }
   catch (e) { undo(); bad(res, `Not saved: the database file could not be written (${e.code || e.message}). Nothing was changed. Check the storage folder (Settings → Local storage) and save again.`, 500); return false; }
 }
+// A list's ?limit=: a positive whole number up to max, else the list's default.
+const lim = (v, def, max = 5000) => { const n = Math.floor(Number(v)); return n > 0 ? Math.min(n, max) : def; };
 const keepSecret = (incoming, old) => (incoming === undefined || incoming === '' || incoming === '********' ? old : incoming);
 // A masked URL coming back from the browser keeps the stored password.
 
@@ -126,6 +128,10 @@ const alertOf = (req, res) => { const a = find(db.alerts, req.params.id); if (a 
 const wholeSite = (req, res, id) => sc(req).site(id) || (denied(res), false);
 // A camera may only use a recorder (its address and login) of a site the user has whole.
 const recorderOk = (req, cam) => { const r = cam.recorderId && find(db.recorders, cam.recorderId); return !r || sc(req).site(r.siteId); };
+// What the server keeps per camera id (tracks, AI workers), for the cameras this user may see only.
+const ownCams = (req, byCam) => Object.fromEntries(Object.entries(byCam || {}).filter(([id]) => sc(req).cam(id)));
+// A site's AI status (analyzer.js aiStatus) with only this user's cameras in it.
+const aiOf = (req, id) => { const s = aiStatus(id); return { ...s, cameras: ownCams(req, s.cameras) }; };
 
 api.get('/events', sseHandler);
 
@@ -138,11 +144,11 @@ api.get('/bootstrap', (req, res) => {
     version: VERSION, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
     // Without ai.view: only what the video pages need to draw the AI's marks (core.js ruleMarks).
     rules: db.rules.filter(r => r.siteId === id).map(r => (a.can('ai.view') ? r : pick(r, ['id', 'siteId', 'name', 'enabled', 'cameraIds', 'severity']))),
-    ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiStatus(id), aiProviders: PROVIDERS,
+    ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: PROVIDERS,
     counts: { openAlerts: a.can('alerts.view') ? db.alerts.filter(x => x.siteId === id && x.status === 'open' && s.rec(x)).length : 0 }, relay: relayStatus()
   });
 });
-api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiStatus(siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats(), tracks: trackStatus(),
+api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
   usage: req.auth.can('analytics.view') && sc(req).site(siteId(req)) ? siteUsage(siteId(req)) : undefined }));
 
 // ---------- sites ----------
@@ -575,17 +581,22 @@ api.delete('/rules/:id', (req, res) => {
 });
 
 // ---------- alerts ----------
+// The values the pages know. A stored status, verdict or type is shown and filtered on as it is, so nothing else is kept.
+const ALERT_STATUS = ['open', 'resolved'], ALERT_VERDICTS = ['safe', 'suspicious'], CASE_STATUS = ['open', 'closed'], CASE_TYPES = ['report', 'investigation', 'suspect'];
+// The first field of a form that has a value outside its list, as an error message ('' when all are fine).
+const notOneOf = (body, lists) => Object.entries(lists).filter(([k, list]) => body?.[k] !== undefined && body[k] !== null && body[k] !== '' && !list.includes(body[k])).map(([k, list]) => `The ${k} is one of: ${list.join(', ')}.`)[0] || '';
 api.get('/alerts', (req, res) => {
   // marked=0: only alerts without a verdict (the Alerts page); marked=1: only marked ones (Playback). Newest first.
-  const { siteId: site, status, severity, ruleId, camId, limit = 200, since, marked } = req.query;
+  const { siteId: site, status, severity, ruleId, camId, since, marked } = req.query;
   const list = db.alerts.filter(a => sc(req).rec(a) && (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
     && (marked === undefined || !!a.verdict === (marked === '1'))
     && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
     && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
-  res.json({ total: list.length, items: list.slice(0, Number(limit)) });
+  res.json({ total: list.length, items: list.slice(0, lim(req.query.limit, 200)) });
 });
 api.put('/alerts/:id', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
+  const wrong = notOneOf(req.body, { verdict: ALERT_VERDICTS, status: ALERT_STATUS }); if (wrong) return bad(res, wrong);
   if (req.body.verdict) {
     a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (it moves from Alerts to Playback)
     a.log.push({ t: Date.now(), msg: `Marked ${req.body.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` });
@@ -625,8 +636,8 @@ api.post('/alerts/:id/report', async (req, res) => {
 // ---------- observations, search ----------
 const obsView = o => ({ id: o.id, t: o.t, camId: o.camId, siteId: o.siteId, frame: o.frame, description: o.description, people: o.people, vehicles: o.vehicles, objects: o.objects, tags: o.tags, rules: o.rules || [] });
 api.get('/observations', (req, res) => {
-  const { camId, siteId: site, from = 0, to = Date.now() + 1, limit = 500 } = req.query;
-  const items = observations.items.filter(o => sc(req).rec(o) && (!camId || o.camId === camId) && (!site || o.siteId === site) && o.t >= +from && o.t <= +to).slice(0, +limit).map(obsView);
+  const { camId, siteId: site, from = 0, to = Date.now() + 1 } = req.query;
+  const items = observations.items.filter(o => sc(req).rec(o) && (!camId || o.camId === camId) && (!site || o.siteId === site) && o.t >= +from && o.t <= +to).slice(0, lim(req.query.limit, 500)).map(obsView);
   res.json(items);
 });
 
@@ -696,7 +707,7 @@ api.get('/faces', (req, res) => {
   const list = faceDb.people.filter(p => p.siteId === site && seesPerson(req, p) && (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
     && (!s || [displayName(p), p.list, p.note].some(x => String(x || '').toLowerCase().includes(s))))
     .sort((a, b) => (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt));
-  res.json({ status: facesStatus(site), total: list.length, items: list.slice(0, Number(req.query.limit) || 300).map(p => personOut(req, p)) });
+  res.json({ status: facesStatus(site), total: list.length, items: list.slice(0, lim(req.query.limit, 300)).map(p => personOut(req, p)) });
 });
 api.get('/faces/:id', (req, res) => { const p = sitePerson(req); p ? res.json(personOut(req, p, true)) : bad(res, 'Not found', 404); });
 api.put('/faces/:id', (req, res) => {
@@ -735,7 +746,9 @@ const caseOf = (req, res) => { const c = find(db.cases, req.params.id); if (c &&
 api.get('/cases', (req, res) => res.json(db.cases.filter(c => c.siteId === siteId(req) && seesCase(req, c))));
 api.post('/cases', (req, res) => {
   const site = needSite(req, res); if (!site) return;
-  const c = { id: uid('k_'), status: 'open', created: Date.now(), type: 'report', ...pick(req.body, ['type', 'title', 'notes', 'alertId']), siteId: site.id };
+  const wrong = notOneOf(req.body, { type: CASE_TYPES }); if (wrong) return bad(res, wrong);
+  const c = { id: uid('k_'), status: 'open', created: Date.now(), ...pick(req.body, ['type', 'title', 'notes', 'alertId']), siteId: site.id };
+  c.type ||= 'report';
   if (!c.title) return bad(res, 'Title is required');
   if (c.alertId && !sc(req).rec(find(db.alerts, c.alertId))) delete c.alertId;
   if (!seesCase(req, c)) return denied(res);
@@ -743,7 +756,10 @@ api.post('/cases', (req, res) => {
 });
 api.put('/cases/:id', (req, res) => {
   const c = caseOf(req, res); if (!c) return;
-  Object.assign(c, pick(req.body, ['title', 'notes', 'status', 'type'])); saveDb(); res.json(c);
+  const wrong = notOneOf(req.body, { type: CASE_TYPES, status: CASE_STATUS }); if (wrong) return bad(res, wrong);
+  const f = pick(req.body, ['title', 'notes', 'status', 'type']);
+  for (const k of ['status', 'type']) if (!f[k]) delete f[k]; // an empty value keeps what the case has
+  Object.assign(c, f); saveDb(); res.json(c);
 });
 api.delete('/cases/:id', (req, res) => { const c = caseOf(req, res); if (!c) return; db.cases = db.cases.filter(x => x !== c); audit(`Case deleted: ${c.title}`); res.json({ ok: true }); });
 api.get('/plates', (req, res) => res.json(db.plates.filter(p => p.siteId === siteId(req))));
@@ -779,7 +795,7 @@ api.get('/vehicles', (req, res) => {
     by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, cams: new Set([s.camId]) });
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
-  res.json({ total: items.length, items: items.slice(0, Math.min(+req.query.limit || 500, 2000)) });
+  res.json({ total: items.length, items: items.slice(0, lim(req.query.limit, 500, 2000)) });
 });
 api.get('/vehicles/:plate', (req, res) => {
   const items = plateSightings(req).filter(s => s.plate === req.params.plate);
@@ -976,7 +992,11 @@ function storedFiles(dirNow, perms) {
   let cur = null;
   r.use(requireAuth);
   r.use((req, res, next) => {
-    let [, top, sub] = req.path.split('/'); try { top = decodeURIComponent(top || ''); sub = decodeURIComponent(sub || ''); } catch { top = ''; }
+    // The folder checked here must be the folder served: express.static resolves ".." after this check, so a path
+    // with a "." or ".." part, or a part that hides a separator (%2F, a backslash), is refused.
+    let parts = null; try { parts = req.path.split('/').map(decodeURIComponent); } catch { /* a malformed escape */ }
+    if (!parts || parts.some(p => p === '.' || p === '..' || /[\\/\0]/.test(p))) return bad(res, 'Not found', 404);
+    const [, top = '', sub = ''] = parts;
     const a = req.auth, s = a.scope, person = top === 'faces' && faceDb.people.find(p => p.id === sub);
     const ok = (!perms || a.can(...perms)) && (top === 'faces' ? person && a.can('watchlist.view', 'alerts.view') && seesPerson(req, person)
       : s.all || s.cam(top) || db.alerts.some(x => x.camId === top && s.rec(x))); // a deleted camera's alerts keep their pictures
