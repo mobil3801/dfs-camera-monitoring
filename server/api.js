@@ -25,8 +25,6 @@ import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
-import { viewerOf, viewerStatus, viewerSource, connect as connectViewer } from './viewer.js';
-import { darkShare } from './motion.js';
 import { facesStatus, restartFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
 
 export const api = express.Router();
@@ -53,10 +51,8 @@ const keepSecret = (incoming, old) => (incoming === undefined || incoming === ''
 
 // ---------- public views ----------
 // snapshot: the recorder has an HTTP snapshot URL, so its cameras can use "Recorder snapshots" for AI.
-// viewer: the state of a cloud recorder's viewer app (viewer.js).
 const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined,
-  snapshot: r.brand === 'onvif' ? !!r.onvifChannels?.some(c => c.snap) : !!recorderUrl(r, 1, 'snapshot'),
-  viewer: viewerOf(r) ? viewerStatus(r.id) : undefined });
+  snapshot: r.brand === 'onvif' ? !!r.onvifChannels?.some(c => c.snap) : !!recorderUrl(r, 1, 'snapshot') });
 // relay: which profiles the browser can play through go2rtc (relay.js); others use JPEG frames.
 // Someone who may watch a camera but not see its setup (no cameras.view) gets what the video pages need, without addresses.
 const pubCamera = (c, a) => ({ ...(a.can('cameras.view')
@@ -99,7 +95,7 @@ const ROUTES = [
   ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
-  ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/connect', ['cameras.edit']], ['POST', '/recorders/:id/import', ['cameras.create']],
+  ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/import', ['cameras.create']],
   ['POST', '/onvif/discover', ['cameras.create']],
   ['GET', '/cameras', ANY], ['POST', '/cameras', ['cameras.create']], ['POST', '/cameras/test', CAM_SETUP], ['PUT', '/cameras', ['cameras.edit']], ['PUT', '/cameras/:id', ['cameras.edit']],
   ['DELETE', '/cameras/:id', ['cameras.delete']], ['GET', '/cameras/:id/snapshot', ['live.view', 'ai.edit', 'cameras.view']], ['POST', '/cameras/:id/analyze', ['ai.edit']],
@@ -235,14 +231,12 @@ function normRecorder(body, old = {}) {
 }
 // Phone apps (Tigersecu, XMeye, TUTK/Kalay, Danale…) connect through the maker's cloud with a device ID such as
 // 5XA75FDJ1TXB63P6111A. That closed P2P protocol is not usable here: the server needs an address it can reach,
-// so the error gives the brand's remote-access steps (brands.js remoteSteps). A viewer brand logs in by that ID.
+// so the error gives the brand's remote-access steps (brands.js remoteSteps).
 function cloudIdProblem(host, brand) {
   const h = String(host || '');
-  if (BRANDS[brand]?.viewer) return '';
   if (!/^[A-Za-z0-9]{15,32}$/.test(h) || !/\d/.test(h) || !/[A-Za-z]/.test(h)) return '';
   return `"${h}" is the recorder's cloud (P2P) ID from its phone app. That cloud is closed to other software, so this server connects to the recorder directly. `
-    + 'From outside the store: ' + remoteSteps(brand).map((s, i) => `${i + 1}) ${s}`).join(' ')
-    + ' Or run this app on a PC at the store and enter the recorder\'s local IP (no port forwarding needed).';
+    + 'From outside the store: ' + remoteSteps(brand).map((s, i) => `${i + 1}) ${s}`).join(' ');
 }
 api.get('/recorders', (req, res) => res.json(db.recorders.filter(r => sc(req).site(r.siteId)).map(pubRecorder)));
 // A recorder by its id, for someone who has its whole site.
@@ -314,18 +308,6 @@ api.post('/recorders/test', async (req, res) => {
   const ch = Number(req.body.channel) || 1;
   const out = { host: rec.host, steps: [] };
   if (cloudIdProblem(rec.host, rec.brand)) { out.error = cloudIdProblem(rec.host, rec.brand); out.steps.push({ ok: false, msg: 'Host is a cloud ID, not an address' }); return res.json(out); }
-  // Cloud recorder: start and log in the maker's viewer on this PC, then capture its window.
-  if (viewerOf(rec)) {
-    const st = await connectViewer({ ...rec, id: rec.id || 'test' }, { force: true });
-    out.steps.push({ ok: st.state === 'connected', msg: st.msg });
-    if (st.state !== 'connected') { out.error = st.msg; return res.json(out); }
-    try {
-      const { jpeg, info } = await grabOnce({ type: 'window', url: st.title }, { width: 640, timeoutMs: 15000 });
-      out.ok = true; out.thumb = thumb(jpeg); out.stream = info;
-      out.steps.push({ ok: true, msg: `Captured the window "${st.title}"` });
-    } catch (e) { out.error = e.message; out.steps.push({ ok: false, msg: e.message }); }
-    return res.json(out);
-  }
   if (rec.brand === 'onvif') {
     try {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
@@ -385,19 +367,6 @@ api.post('/recorders/:id/scan', async (req, res) => {
     } catch (e) { return bad(res, e.message); }
   }
   const list = Array.from({ length: rec.channels }, (_, i) => i + 1);
-  // Cloud recorder: each channel is a tile of the viewer's grid; the viewer's "no camera" placeholder is near black.
-  if (viewerOf(rec)) {
-    const st = await connectViewer(rec, { force: true });
-    if (st.state !== 'connected') return bad(res, st.msg);
-    const results = await mapLimit(list, 4, async ch => {
-      try {
-        const { jpeg } = await grabOnce(viewerSource(rec, ch), { width: 320, timeoutMs: 10000 });
-        const empty = darkShare(jpeg) > 60;
-        return { channel: ch, ok: !empty, thumb: thumb(jpeg), error: empty ? 'No camera on this channel' : undefined, imported: imported.has(ch) };
-      } catch (e) { return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) }; }
-    });
-    return res.json({ channels: results });
-  }
   // Hikvision/ANNKE hybrid DVRs and older NVRs number IP cameras after the analog inputs (D1 = N+1) or from 33.
   // Those extra channels are probed too and listed only when they have video.
   const extra = rec.brand === 'hikvision' && rec.kind === 'dvr'
@@ -415,13 +384,6 @@ api.post('/recorders/:id/scan', async (req, res) => {
     }
   });
   res.json({ channels: results.filter(r => r.ok || r.channel <= rec.channels) });
-});
-
-// Cloud recorder: start / log in / restore its viewer now (the Reconnect button).
-api.post('/recorders/:id/connect', async (req, res) => {
-  const rec = recOf(req, res); if (!rec) return;
-  if (!viewerOf(rec)) return bad(res, 'Only cloud (UID) recorders have a viewer to reconnect');
-  res.json(await connectViewer(rec, { force: true }));
 });
 
 // Create cameras from recorder channels. body.ai ({ enabled, stream }) turns AI on for them right away;
@@ -455,7 +417,7 @@ async function mapLimit(items, n, fn) {
 api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));
 
 // ---------- cameras ----------
-const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'crop', 'transport', 'enabled', 'notes'];
+const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'transport', 'enabled', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
     ai: { enabled: false, intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
@@ -476,7 +438,7 @@ const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam
   ? 'AI is set to "Recorder snapshots" but this camera has no snapshot URL: pick the sub or main stream, or set a snapshot URL.' : '');
 // Makes a record equal to another one, keeping the object itself (other modules hold on to camera records).
 const replaceWith = (obj, src) => { for (const k of Object.keys(obj)) delete obj[k]; Object.assign(obj, src); };
-const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
+const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.filter(c => sc(req).cam(c.id)).map(c => pubCamera(c, req.auth))));
 api.post('/cameras', (req, res) => {
   const cam = applyCamera(newCamera({ siteId: req.body.siteId || siteId(req) || db.sites[0]?.id }), req.body);

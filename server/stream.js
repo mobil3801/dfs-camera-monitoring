@@ -9,8 +9,6 @@ import { FFMPEG as ffmpegPath } from './config.js';
 import { db, siteSettings, camDetect } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
-import { viewerOf, viewerSource } from './viewer.js';
-import { watchWindow, windowFrame } from './wincap.js';
 import { once } from './shared.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
@@ -65,7 +63,6 @@ export function sourceFor(cam, stream = 'main') {
     case 'recorder': {
       const rec = db.recorders.find(r => r.id === cam.recorderId);
       if (!rec) throw new Error('Recorder not found for this camera');
-      if (viewerOf(rec)) return viewerSource(rec, Number(cam.channel) || 1);
       const url = recorderUrl(rec, Number(cam.channel) || 1, stream)
         || (stream === 'sub' ? recorderUrl(rec, Number(cam.channel) || 1, 'main') : null);
       if (!url) throw new Error('No stream URL');
@@ -77,7 +74,6 @@ export function sourceFor(cam, stream = 'main') {
     case 'snapshot': return { type: 'snapshot', url: cam.url };
     case 'file': return { type: 'file', url: cam.url };
     case 'demo': return { type: 'demo', url: 'testsrc2' };
-    case 'window': return { type: 'window', url: cam.url, crop: cam.crop };
     default: throw new Error('Unknown source type ' + cam.sourceType);
   }
 }
@@ -94,19 +90,9 @@ function inputArgs(src, keyOnly = false) {
     case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
-    // A window on this PC's desktop (Windows only), by its exact title: e.g. a vendor viewer such as TIGERSECU CMS
-    // logged in to a DVR through the vendor's cloud. wincap.js captures the whole window (other windows may cover
-    // it, it must not be minimized) and the pipeline writes those JPEGs to ffmpeg's stdin, which crops the tile.
-    case 'window': return ['-f', 'image2pipe', '-use_wallclock_as_timestamps', '1', '-c:v', 'mjpeg', '-i', 'pipe:0'];
+    case 'jpeg': return ['-f', 'image2pipe', '-use_wallclock_as_timestamps', '1', '-c:v', 'mjpeg', '-i', 'pipe:0']; // one JPEG on stdin (grabOnce)
     default: throw new Error('Unsupported input ' + src.type);
   }
-}
-// The part of a captured window to keep (crop in percent of the window: x, y, w, h), as an ffmpeg filter prefix.
-function cropFilter(src) {
-  const c = src?.type === 'window' && src.crop;
-  if (!c || !(+c.w > 0 && +c.h > 0) || (+c.w >= 100 && +c.h >= 100)) return '';
-  const f = v => Math.max(0, Math.min(100, +v || 0)) / 100;
-  return `crop=trunc(iw*${f(c.w)}/2)*2:trunc(ih*${f(c.h)}/2)*2:iw*${f(c.x)}:ih*${f(c.y)},`;
 }
 // keyOnly: keyframes arrive unevenly, so instead of fps= (which repeats a frame to fill the gaps) keep at most one
 // frame per 1/fps seconds and pass them on as they come.
@@ -123,7 +109,7 @@ function cropFilter(src) {
 // here instead. It reads H.264 and H.265.
 const COPY_ARGS = ['-map', '0:v:0', '-c', 'copy', '-bsf:v', 'filter_units=remove_types=63', '-f', 'mpegts', '-mpegts_flags', '+pat_pmt_at_frames', '-flush_packets', '1', 'pipe:4'];
 function outputArgs(fps, width, q, src, keyOnly = false, gray = null) {
-  const pick = `${cropFilter(src)}${keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`}`;
+  const pick = keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`;
   const vfr = keyOnly ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
   if (!gray) return ['-an', '-sn', '-dn', '-vf', `${pick},scale='min(${width},iw)':-2`, ...jpeg];
   return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]scale='min(${width},iw)':-2[jo];[g]scale=${gray[0]}:${gray[1]}:flags=area,format=gray[go]`,
@@ -186,16 +172,15 @@ class JpegSplitter {
 // size but at least `width` wide and at most twice that (the AI's zoomed plate read, analyzer.js zoomPlates). It
 // waits for a keyframe: the first frames of a stream joined mid-way decode to a gray picture.
 export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null } = {}) {
-  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'window' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
-  if (src.type === 'window') return windowFrame(src.url, timeoutMs).then(full => ffmpegOnce(src, width, timeoutMs, full, region));
+  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
   return ffmpegOnce(src, width, timeoutMs, null, region);
 }
-// input: the frame to feed on stdin (window sources, and a fetched snapshot to cut a region from).
+// input: the frame to feed on stdin (a fetched snapshot to cut a region from).
 function ffmpegOnce(src, width, timeoutMs, input = null, region = null) {
   return new Promise((resolve, reject) => {
     const size = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src, !!region).filter(a => a !== '-re'),
-      '-frames:v', '1', '-an', '-vf', `${cropFilter(src)}${size}`, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
+      '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const out = []; let err = '';
     const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);
@@ -272,7 +257,7 @@ class Pipeline extends EventEmitter {
   }
   // gray: the frame's grayscale picture when ffmpeg made it (PROFILES gray), else null.
   frame(buf, gray = null) {
-    this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0; this.srcError = '';
+    this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
     if (this.status !== 'live') this.setStatus('live');
     this.emit('frame', buf, gray);
   }
@@ -280,7 +265,7 @@ class Pipeline extends EventEmitter {
   // started, so what follows does not continue what came before. A pipeline that makes no pictures is alive by it.
   video(chunk, first) {
     this.bytes += chunk.length; this.copyFails = 0;
-    if (PROFILES[this.profileName].copy) { this.lastFrameAt = Date.now(); this.retry = 0; this.srcError = ''; if (this.status !== 'live') this.setStatus('live'); }
+    if (PROFILES[this.profileName].copy) { this.lastFrameAt = Date.now(); this.retry = 0; if (this.status !== 'live') this.setStatus('live'); }
     this.emit('video', chunk, first);
   }
   // What this pipeline reads and makes, by the settings as they are now: { prof, src, copy, plan }. plan names all
@@ -342,20 +327,10 @@ class Pipeline extends EventEmitter {
       p.stdio[3].on('error', () => {});
     }
     let err = '';
-    this.srcError = '';
-    if (src.type === 'window') {
-      // Whole-window frames from wincap.js into ffmpeg; a frame is dropped while ffmpeg is still busy with two.
-      p.stdin.on('error', () => {});
-      try {
-        this.unwatch = watchWindow(src.url, prof.fps, jpeg => { if (this.proc === p && p.stdin.writableLength < 2 * jpeg.length) p.stdin.write(jpeg); },
-          msg => { if (this.proc === p) { this.srcError = msg; this.setStatus('error', msg); } });
-      } catch (e) { p.kill('SIGKILL'); this.proc = null; return this.setStatus('error', e.message); }
-    }
     p.stdout.on('data', d => split.push(d));
     p.stderr.on('data', d => { err += d; if (err.length > 8000) err = err.slice(-4000); });
     p.on('error', e => this.setStatus('error', e.message));
     p.on('close', () => {
-      this.unwatch?.(); this.unwatch = null;
       if (this.proc !== p) return;
       this.proc = null;
       if (this.stopped) return;
@@ -366,7 +341,7 @@ class Pipeline extends EventEmitter {
         noCopy.add(`${cam.id}:${prof.stream}`);
         console.warn(`[stream] ${cam.name}: the ${prof.stream} stream's compressed video cannot be kept for alert clips (${explainError(err)}); its clips are made of JPEG frames instead`);
       }
-      this.setStatus('error', this.srcError || (this.stalled ? `No video from the device for ${STALL_MS / 1000} s; reconnecting.` : explainError(err || 'stream ended')));
+      this.setStatus('error', this.stalled ? `No video from the device for ${STALL_MS / 1000} s; reconnecting.` : explainError(err || 'stream ended'));
       this.scheduleRestart();
     });
   }
@@ -381,7 +356,7 @@ class Pipeline extends EventEmitter {
   // does not always fire, so a pipeline without a frame for STALL_MS is killed and restarts with backoff.
   // Not while a window source reports why it has no picture (minimized, closed): ffmpeg is only waiting for it.
   checkStall() {
-    if (!this.proc || this.srcError || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
+    if (!this.proc || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
     this.stalled = true; streamCounts.stalls++; this.proc.kill('SIGKILL');
   }
   // Failed snapshots wait with the same backoff as ffmpeg restarts: polling a wrong password several times a
@@ -422,7 +397,6 @@ class Pipeline extends EventEmitter {
   }
   stop() {
     this.stopped = true;
-    this.unwatch?.(); this.unwatch = null;
     clearTimeout(this.restartTimer); clearTimeout(this.snapTimer); clearTimeout(this.idleTimer);
     if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGKILL'); }
     if (pipelines.get(this.key) === this) pipelines.delete(this.key);

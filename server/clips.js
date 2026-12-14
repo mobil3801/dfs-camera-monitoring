@@ -6,7 +6,7 @@
 //   decoded while no alert is raised, and a camera whose AI reads the clips' stream sends it over the AI's own
 //   connection (stream.js videoProfile): one connection and one ffmpeg per camera for the AI and its clips. A cut
 //   starts at a keyframe (tsCut) and is decoded only then, when the clip is made;
-// - any other source (MJPEG, a file, a captured window, the test pattern, a stream whose video ffmpeg cannot pass
+// - any other source (MJPEG, a file, the test pattern, a stream whose video ffmpeg cannot pass
 //   on): the JPEG frames of the shared 'main' or 'sub' pipeline of stream.js.
 // When an alert is raised (makeAlert, for every kind of alert) two videos are cut from one recording:
 // - the alert clip: clipSeconds (15-30) of the incident, from preSeconds before the alert's frame; saved as soon as
@@ -14,7 +14,7 @@
 // - the extended video (settings.clips.extended): extendedSeconds (45-60) around the same moment, the same time
 //   added before and after the alert clip; the alert page's Extended video button plays it.
 // ffmpeg encodes each to H.264 MP4, which plays in every browser. Compressed video carries its own timing; JPEG
-// frames reach the server unevenly (a busy DVR or PC sends them in bursts, or fewer than the stream's rate), so
+// frames reach the server unevenly (a busy DVR sends them in bursts, or fewer than the stream's rate), so
 // they are laid on an even timeline first (evenFrames): either way a video plays at the speed things happened. Files: <storage>/videos/<camId>/<t>.mp4 and <t>-full.mp4, written through
 // storage.js (temporary file, then renamed; never over a file). Another alert on the same camera while it records
 // joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it (by

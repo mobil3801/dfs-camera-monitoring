@@ -78,7 +78,7 @@ async function start() {
     console.warn('go2rtc stopped:', lastError);
     clearTimeout(restartTimer); restartTimer = setTimeout(launch, 5000);
   });
-  // Wait up to 10 s for its API; a slow start (busy PC, antivirus scan at logon) keeps being checked every 5 s.
+  // Wait up to 10 s for its API; a slow start (a busy machine) keeps being checked every 5 s.
   const pingOk = async () => { try { return (await fetch(`http://127.0.0.1:${port}/api`, { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; } };
   for (let i = 0; i < 40 && proc === p && !ready; i++) { await new Promise(r => setTimeout(r, 250)); ready = await pingOk(); }
   if (ready) { lastError = ''; return; }

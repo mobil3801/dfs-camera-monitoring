@@ -110,15 +110,6 @@ export function blankFrame(g) {
   return false;
 }
 
-// Percent of a frame that is near black (0-100). A viewer's placeholder for a channel with no camera (TIGERSECU CMS:
-// its logo on black) is about 80 %; camera pictures, night views included, stay under about 20 %.
-export function darkShare(buf) {
-  const g = grid(buf);
-  let n = 0;
-  for (const v of g) if (v < 15) n++;
-  return (n / g.length) * 100;
-}
-
 // A JPEG at most `width` pixels wide (box-averaged), or the same buffer when it already fits.
 export function fitWidth(buf, width) {
   const img = decode(buf);

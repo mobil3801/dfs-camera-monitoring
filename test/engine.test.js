@@ -13,7 +13,7 @@ import { WebSocket } from 'ws';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-engine-test-'));
 const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
-Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', AUTO_UPDATE: '0', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, OPENROUTER_API_KEY: 'test-key' });
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, OPENROUTER_API_KEY: 'test-key' });
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
 const realLog = console.log; console.log = () => {};

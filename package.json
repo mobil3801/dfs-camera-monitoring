@@ -1,13 +1,12 @@
 {
   "name": "dfs-camera-monitoring",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "AI security camera monitoring console: DVR/NVR/ONVIF/RTSP cameras, live grid, AI alerts and search through OpenRouter vision models, local face recognition with a face watchlist.",
   "private": true,
   "type": "module",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "tunnel": "cloudflared tunnel --no-autoupdate --url http://localhost:8080",
     "get-go2rtc": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/get-go2rtc.ps1",
     "dev": "node --watch server/index.js",
     "check": "node --check server/index.js",

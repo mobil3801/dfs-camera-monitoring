@@ -27,7 +27,7 @@ export function providerConfig(siteId, p, over = {}) {
   const key = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : c.apiKey || '';
   return { ...c, apiKey: key, baseUrl: String(over.baseUrl || c.baseUrl || '').trim().replace(/\/$/, '') };
 }
-// Configured = can be called: a key (an OpenAI-compatible server on this PC, such as Ollama, may need only an address).
+// Configured = can be called: a key (an OpenAI-compatible server beside this one, such as Ollama, may need only an address).
 export const providerReady = (siteId, p) => { const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey; };
 export const readyProviders = siteId => Object.keys(PROVIDERS).filter(p => providerReady(siteId, p));
 

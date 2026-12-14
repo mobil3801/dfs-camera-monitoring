@@ -339,7 +339,7 @@ export async function storageStatus() {
 }
 
 const SKIP_DIRS = new Set(['$recycle.bin', 'system volume information', 'windows', 'programdata', '$windows.~bt', 'recovery', 'node_modules']);
-// The folder picker: subfolders of p on this PC (drives when p is empty on Windows).
+// The folder picker: subfolders of p on the server (drives when p is empty on Windows).
 export async function browse(p) {
   if (!p) {
     if (WIN) {

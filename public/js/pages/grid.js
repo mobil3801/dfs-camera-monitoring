@@ -1,5 +1,5 @@
 // Camera grid shared by the dashboard widget and the Live View page: layouts 1/4/9/16, paging,
-// per-slot camera pickers, SD/HD switch (SD = sub stream, the default: light on the link and the PC; HD = main
+// per-slot camera pickers, SD/HD switch (SD = sub stream, the default: light on the link and the server; HD = main
 // stream), AI overlay, focus on double click or the tile's Focus button (always HD). The layout sets the columns
 // (class c1-c4); app.css shows at most two on a narrow screen.
 import { esc, ic, S, camOf, camsOfSite, pref, onAct, onChange } from '../core.js';

@@ -5,13 +5,16 @@ An AI security camera monitoring console for one or more sites. It connects to D
 vision model on [OpenRouter](https://openrouter.ai), or straight from an OpenAI-compatible server, Google Gemini
 or Anthropic Claude with their own keys, to describe scenes, raise alerts from plain-language
 rules, search past footage by description, and answer questions about the cameras. Face recognition runs
-locally on the server PC: it lists everyone the cameras see and alerts on a face watchlist.
+locally on the server: it lists everyone the cameras see and alerts on a face watchlist.
 
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
 dashboard, live view, playback of marked alerts, alerts with snapshot and verdict, AI search, case
 management, watchlist, faces, vehicles, analytics, alert rules and settings.
 
 ## Quick start
+
+The live system runs on a rented Linux server (*Run on a rented server (Docker)* below); nothing runs on a PC.
+A copy on a computer is for development and tests only:
 
 ```powershell
 npm install
@@ -29,8 +32,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 
 1. **DVR / NVR & Cameras → Add DVR / NVR** (also on **Live View**): pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
-   channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). Only the phone
-   app's cloud ID (UID) of a Tigersecu DVR? Pick *Tigersecu by cloud ID* and enter the UID instead (Windows). No hardware
+   channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). No hardware
    yet? Use **Add a test-pattern camera** (test patterns are hidden from every camera view and picker once a real
    camera is on; DVR / NVR & Cameras still lists them). For a recorder reached over the internet (port forward,
    DDNS), also enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
@@ -53,7 +55,6 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Asked for once, as proof of ownership, when the first administrator account is created (see *Security*); not used after that |
 | `FFMPEG_PATH` | the `ffmpeg-static` package's binary | The ffmpeg every module runs (`FFMPEG` in `server/config.js`); the Docker image sets Debian's `/usr/bin/ffmpeg` |
-| `AUTO_UPDATE` | on | `0` turns off the automatic update after a `git push` (see *Automatic updates*); on a rented server it goes in `.env` |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
 
 ## How it works
@@ -120,61 +121,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   The console does not play a DVR/NVR's own recording. The host field also accepts `host:port`, which
   sets the RTSP port, and refuses a phone app's cloud (P2P) device ID such as `5XA75FDJ1TXB63P6111A`
   (Tigersecu, XMeye, TUTK/Kalay apps) for RTSP brands: that closed cloud protocol is not supported, so the error
-  lists the brand's remote-access steps instead (a Tigersecu DVR can use its UID through the cloud recorder type
-  below). Every brand has those steps (`remoteSteps` in `brands.js`), shown on the
+  lists the brand's remote-access steps instead. Every brand has those steps (`remoteSteps` in `brands.js`), shown on the
   recorder form under **Connecting from outside the store**: a fixed IP, DDNS, router port forwarding of RTSP 554
-  (and the HTTP port for AI snapshots), or this app on a store PC. Channel scans of Hikvision/ANNKE DVRs also look
+  (and the HTTP port for AI snapshots). Channel scans of Hikvision/ANNKE DVRs also look
   for IP cameras numbered after the analog inputs (N+1…) or from 33, and list them when they have video.
 - **Tigersecu** (from the Tigersecu Super HD DVR manual): RTSP `rtsp://user:pass@host:554/main_N` and `/sub_N`
   with N = channel − 1 (0–15), TCP only; no documented HTTP snapshot, so remote AI uses the sub stream. The phone
   app's UID/QR login is Tigersecu's closed P2P cloud. For remote access the DVR enables DDNS with the free
   SwiftConn.com service (Network → DDNS, user and password empty), which gives it a `*.swiftconn.com` hostname,
   and the store router forwards TCP 554 to the DVR; that hostname is then the recorder's host here.
-- **Cloud (UID) recorders** (`brands.js` `viewer`, `server/viewer.js`, Windows only): brand *Tigersecu by cloud
-  ID (UID), through TIGERSECU CMS on this PC*. Host = the phone app's UID, Port = the app's port (80). The app
-  runs Tigersecu's own PC viewer, TIGERSECU CMS, which logs in by the UID through Tigersecu's cloud and shows the
-  channels in a grid; each channel's camera captures its tile (the window source below, tile =
-  `ceil(√channels)` columns, 16 channels = 4 × 4), with the bar CMS draws across the bottom of each tile (the
-  channel's name and its record, search and sound icons): CMS paints it into the picture and has no setting to hide
-  it. For pictures without it, stream the DVR directly instead ("Tigersecu Super HD DVR" over RTSP, below).
-  `viewer.js`:
-  - installs CMS once into `bin/viewers/tigersecu/` from `https://download.tigersecu.com/cms-win.zip` and keeps it
-    only when its exe has a valid code signature from its maker (Definitely Win Corp.);
-  - finds the window (processes `TIGERSECU CMS*`; logged in = title `<alias> - TIGERSECU_CMS …`, matched by the
-    recorder's name as alias, or the only logged-in window when there is one such recorder) and saves its title
-    on the recorder (`windowTitle`), restarting the cameras when it changes;
-  - at the login screen, with the recorder's password saved, fills Host, Port, User, Password and Alias (= the
-    recorder name) and presses Connect (`scripts/viewer-window.ps1`: Win32 `WM_SETTEXT` / `BM_CLICK`; the
-    password goes over stdin, never a command line); a failed automatic login is retried at most every 10
-    minutes, *Reconnect* retries now;
-  - every 20 s, for recorders with enabled cameras: starts CMS when it is closed, logs in, restores the window
-    when minimized (`SW_SHOWNOACTIVATE`, the focus stays where it is), and on the next round grows a window
-    smaller than its screen to the screen (`fill`: top left on the screen's corner, as big as Windows allows, no
-    focus or z-order change) and restarts that recorder's cameras so they crop the bigger tiles (16 channels on
-    1920 × 1080: about 480 × 265 px a tile instead of 340 × 192 at CMS's own size);
-  - a logged-in CMS whose window shows only black for a minute (`wincap.js blankFor`) is closed, started and logged
-    in again when the recorder's password is saved, at most once per 10 minutes (`close` in
-    `scripts/viewer-window.ps1`); without a saved password the recorder's status says to close it and log in.
-  The DVR password should be saved on the recorder: without it the app cannot log CMS in after it was closed.
-  *Test connection* starts and logs in the viewer and captures the window; *Scan channels* captures each tile and
-  marks tiles that are about 80 % near black (CMS's logo placeholder for a channel without a camera,
-  `motion.js darkShare` > 60 %) as "No camera". The recorder card shows the viewer's state and a *Reconnect*
-  button (`POST /api/recorders/:id/connect`). The CMS video stream itself (`/cgi-bin/net_video.cgi` through its
-  local tunnel) is scrambled by the DVR's encryption chip, so window capture is the way in.
-- **Window capture** (`sourceType: 'window'`, Windows only): for a recorder that only its maker's app can reach,
-  the camera captures the maker's PC viewer window on this PC (cloud recorders above build this source for
-  their channels; a camera can also use it directly with a window title and crop). `server/wincap.js` runs one
-  capture helper per window title (`scripts/window-capture.ps1`: Win32 `PrintWindow` with `PW_RENDERFULLCONTENT`,
-  client area, JPEG frames on stdout) and every camera of that window shares it, so a 16-channel viewer is captured
-  once, at the highest rate any of its cameras' profiles needs (AI 1 fps, grid 6, HD 15; at most 15). Each camera's
-  ffmpeg gets the whole-window JPEGs on stdin and keeps one channel's tile: `camera.crop` = `{x, y, w, h}` in
-  percent of the window (a 4×4 grid tile is 25 × 25). Other windows may cover the viewer; it must stay open and not
-  minimized (the camera then shows "Window not found" or "The window is minimized"), and the server must run in
-  the logged-in desktop session (not as a service). A window that is all black for 20 s (checked every 5 s,
-  `motion.js darkShare`) counts as showing no picture: its cameras report that as an error and get no frames, so
-  live view, the AI and faces never work on black pictures; frames resume by themselves when a picture is back.
-  Quality is the viewer's tile size (cloud recorders keep the viewer as big as the screen, above). Live view, snapshots and the AI all use
-  the capture.
 - **ONVIF** (`server/onvif.js`): WS-Discovery on the LAN and stream URI lookup with WS-Security digest auth;
   multi-channel NVRs are grouped by video source (largest profile = main, smallest = sub). Stream URIs are
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
@@ -208,7 +163,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     `/api/status` per camera, with the engine's summary (`ai.engine`: workers, browsers connected, `joined`,
     `reused`), which **Settings → AI models** shows under the agents.
 - **AI worker** (`server/analyzer.js`): detection runs in stages, the free one first. For each AI camera it decodes a 1 fps
-  stream (or polls a snapshot every 5 s) and measures motion on this PC (`MotionGate` in `server/motion.js`): each
+  stream (or polls a snapshot every 5 s) and measures motion on the server (`MotionGate` in `server/motion.js`): each
   frame is a 64×36 grid of mean brightness, compared with a background the gate keeps per camera. A cell counts as
   moving only when it differs from the background by clearly more than that cell's own usual noise (night grain,
   compression, a flickering screen and a swaying branch raise their cells' bar), after the whole picture's
@@ -326,7 +281,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   once (at most one per 8 s, past the interval and the motion gate), with the movement in the prompt ("the cash
   marked at the middle left ... moved to ...") as the reason for the look only, not as evidence: the AI judges the frame by the rules, and a match is an alert
   with the usual second look, cooldown and notifications. The AI only sees the cash as well as the picture shows
-  it: on a recorder viewer's grid tile a bill is a few pixels, so marks and tracking are rough there.
+  it: in a small or distant picture a bill is a few pixels, so marks and tracking are rough there.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
@@ -406,8 +361,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   merge two entries of the same person, or remove a sighting that is someone else (its signatures go too).
   After an error (a failed model download, a crashed worker) it tries again every minute.
   The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
-  a recorder viewer's grid tiles (cloud recorders) show faces only at about 15-30 px, so set *Smallest face* to 20
-  for such cameras (faces then
+  where faces are only about 15-30 px, set *Smallest face* to 20 (faces then
   come mostly from cameras at head height; overhead cameras rarely see one).
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
@@ -416,7 +370,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   **RTSP camera** its own compressed video (H.264/H.265 in MPEG-TS packets, from the pipeline `videoProfile` in
   `server/stream.js` names, see *Streams*): nothing is decoded while no alert is raised, the video keeps the
   camera's own pictures and sharpness, and it takes about 0.1–0.6 MB a second of memory; for **any other
-  source** (MJPEG, a file, a captured window, the test pattern, or a stream whose video ffmpeg cannot pass on) the JPEG frames of the shared `sub` (6 fps) or `main`
+  source** (MJPEG, a file, the test pattern, or a stream whose video ffmpeg cannot pass on) the JPEG frames of the shared `sub` (6 fps) or `main`
   (15 fps) pipeline. At most 450 MB per camera and 2 GB for all cameras together, shared equally: JPEG frames too
   big for their share are kept at fewer pictures a second, so the buffer still reaches back to the alert's moment
   and only the clip's first seconds are less smooth; the server log says so. Compressed video can only be cut at a
@@ -429,7 +383,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the alert's frame, saved as soon as its seconds are recorded; and, with *Save the extended video* on (the
   default), the **extended video**, *Extended video length* (45–60 s, default 60) of the full incident: the alert
   clip with the same time added before and after it. Compressed video carries its own timing; JPEG frames are laid on an even timeline at the stream's rate first (`evenFrames`:
-  frames arrive in bursts or fewer than the rate from a busy DVR or PC, so a gap repeats the frame before it and the
+  frames arrive in bursts or fewer than the rate from a busy DVR, so a gap repeats the frame before it and the
   video plays at the speed things happened). ffmpeg encodes each cut to H.264 MP4, at most 640 px wide from the sub-stream and 1280 px from the main stream (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
   (by at most one alert clip's length); a video that came out shorter than asked, froze where the camera's stream stalled, or starts after the alert's moment says so in the alert's activity log; an alert with no video in its own seconds (the stream stalled) gets the video the recording does have as its clip, and only with none at all the clip fails, with a reason that says what is known (nothing recorded and the stream's state, or which seconds the recording holds); the alert list marks such an alert "no video"; at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
@@ -542,7 +496,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting and add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera (with the AI calls, tokens and cost of each camera), and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status, AI toggle and each camera's AI state (analyzing, motion, waiting for motion), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, motion, waiting for motion), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
@@ -597,7 +551,7 @@ is kept per site, and every page shows and changes the selected site only:
   local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). With *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all: a clip then starts when its alert is raised.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
-  at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small PC. It needs faces of 40+ pixels:
+  at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
   a camera close to the door or counter at its main stream. Matching accuracy depends on angle, light and
   resolution: check watchlist alerts before acting on them.
 - Face recognition is biometric data, regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin.
@@ -605,7 +559,7 @@ is kept per site, and every page shows and changes the selected site only:
 
 ## Local storage
 
-Everything the app records goes into one **storage folder** on the PC running it, chosen in **Settings → Local
+Everything the app records goes into one **storage folder** on the server, chosen in **Settings → Local
 storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfolder per kind (`STORAGE_LAYOUT` in
 `server/config.js` is the one list):
 
@@ -625,7 +579,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   to save*): a failed write there is reported and undone.
 - **Reading**: a damaged JSON file is renamed to `<file>.corrupt-<time>` (never overwritten) and its `.bak` is
   loaded instead; a file that exists but cannot be read stops the start, so it is never saved over.
-- **Changing the folder** (Browse lists the folders of that PC): the card shows the current folder, and the
+- **Changing the folder** (Browse lists the server's folders): the card shows the current folder, and the
   *New folder* box starts with it as an editable value. The new folder must be writable, outside the app
   folder (a new version of the app replaces it) and outside the current storage folder, with enough free space. The files are copied
   in the background (each to a `.part` file, size checked, then renamed; never over an existing file) while the
@@ -705,33 +659,11 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   (no other website can show the console inside its own page) and `Referrer-Policy: same-origin`
   (`server/index.js`); on a rented server Caddy adds `Strict-Transport-Security` (https only, for a year).
 
-## Access from anywhere (Cloudflare Tunnel)
-
-The server needs ffmpeg, a long-running WebSocket and a disk, so serverless hosts (Vercel, Netlify) and shared
-web hosting cannot run it. Run it on a rented Linux server (*Run on a rented server* below; the DVR/NVR must be
-reachable from the internet) or on an always-on PC — ideally one on the same network as the DVR/NVR — published
-with a Cloudflare Tunnel, which gives an `https://` address without opening router ports:
-
-```powershell
-winget install --id Cloudflare.cloudflared -e
-npm start
-npm run tunnel
-```
-
-`npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
-tunnel restarts. For a permanent address, use a domain in a free Cloudflare account: in **Zero Trust → Networks →
-Tunnels** create a *Cloudflared* tunnel, add a public hostname (for example `cameras.example.com`) with service
-`HTTP` → `localhost:8080`, and run it yourself with `cloudflared tunnel run --token <token>`. Create the
-administrator account first, and set **Settings → Security → Public address** to the tunnel's address so emailed
-links lead there.
-
-The app does not install itself on a PC or set up the tunnel: there is no installer, no tunnel page and no
-Updates page in Settings. It updates from git (next section).
-
 ## Automatic updates (after `git push`)
 
-A `git push` to the branch a copy follows (its upstream, normally `origin/main`) reaches that copy and every
-browser that has the console open, on a PC, tablet or phone, within about a minute, with nothing to click.
+A `git push` to the branch the server follows (its upstream, normally `origin/main`) reaches the server and every
+browser that has the console open, on a PC, tablet or phone, within about a minute, with nothing to click. A copy
+started with `npm start` on a computer (development, tests) does not update itself.
 
 - **Every push is a new version**: the version is `package.json`'s `version` and nothing else. A git hook
   (`scripts/hooks/pre-commit`, which runs `scripts/bump-version.js`) raises its patch number by one, in
@@ -742,17 +674,7 @@ browser that has the console open, on a PC, tablet or phone, within about a minu
   `scripts/hooks`: `npm install` sets it (`prepare` in `package.json`; without git, as in the Docker image, it
   does nothing). A commit made with `--no-verify`, or on GitHub's website, gets no bump.
 
-- **A copy run from a git clone** (`npm start`; `server/deploy.js`): every minute the app runs `git fetch`. When
-  the upstream commit is not the one it started on, it fast-forwards the clone to it (`npm install` when
-  `package-lock.json` changed), checks the server files for syntax errors (`node --check`; on an error the old
-  code keeps running) and restarts: a new copy of the server is started and the old one ends (`restart` in
-  `server/index.js`). The clone the pushes come from is already at that commit, so it only restarts. Commits
-  that are not pushed change nothing. The restarted server no longer belongs to the terminal that started the
-  first one; its output is in the storage folder's `logs/`. A clone with local commits or changes that cannot be
-  fast-forwarded stays as it is (the log says why). Off with `AUTO_UPDATE=0`, under `npm run dev` (`node --watch`
-  restarts on changed files itself) and without a `.git` folder or an upstream branch. The repository must be
-  readable without a prompt (public, or with saved git credentials).
-- **A rented server (Docker)**: the container has no git, so `scripts/setup-server.sh` sets up a systemd timer on
+- **The server (Docker)**: `scripts/setup-server.sh` sets up a systemd timer on
   the host (`dfs-camera-update.timer`) that runs `setup-server.sh --auto` every minute: `git fetch`, and on a new
   commit a fast-forward, a backup of the database, `docker compose up -d --build` and the health check (see *Run
   on a rented server*: *Backup before every update*, *Going back after an update*). `AUTO_UPDATE=0` in `.env` and
@@ -791,12 +713,13 @@ browser that has the console open, on a PC, tablet or phone, within about a minu
 
 ## Run on a rented server (Docker)
 
-For a console that does not depend on a PC staying on: a Linux server (Ubuntu or Debian) with Docker. The
+This is how the live system runs: a Linux server (Ubuntu or Debian) with Docker. The app needs ffmpeg, a
+long-running WebSocket and a disk, so serverless hosts (Vercel, Netlify) and shared web hosting cannot run it. The
 recorders must be reachable from the internet (a public hostname or IP with the RTSP port forwarded, see
-*Connecting from outside the store* on the recorder form); cloud (UID) recorders and window capture need Windows
-and do not work there.
+*Connecting from outside the store* on the recorder form): the server connects to them directly, and a phone
+app's cloud ID (UID) cannot be used.
 
-**The server saves alert clips only**, like every install: there is no around-the-clock recording.
+**The server saves alert clips only**: there is no around-the-clock recording.
 
 **Size it by the cameras.** An AI camera downloads the stream its AI reads all day (a sub-stream 0.3–1 Mbps, a
 main stream 2–6 Mbps) and decodes only its keyframes (a few percent of a CPU core); its alert clips come from the
@@ -850,10 +773,6 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
 - **Update**: by itself within a minute of a `git push` (see *Automatic updates*); by hand with
   `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, backs the database up, rebuilds, restarts).
   **Logs**: `docker compose logs -f app`.
-- **Bring the data from a PC**: stop the app on the PC, then copy the storage folder's subfolders (not `logs/`, and not an old `recordings/` folder: nothing reads it) into the server's storage folder before the first start,
-  for example from PowerShell in the storage folder:
-  `tar -cf - database images videos models | ssh root@<server> "mkdir -p /srv/dfs-camera && tar -xf - -C /srv/dfs-camera"`.
-  Do not copy `data/storage.json`: on the server the storage folder is `/data` itself.
 
 ## Project layout
 
@@ -862,7 +781,6 @@ server/
   index.js          HTTP server, WebSocket video multiplexer, /live upgrade routing
   web.js            The console's own files: the uncached page, its files under the running build's address (/b/<BUILD>/), cache rules
   relay.js          go2rtc manager and /live bridge (smooth live video)
-  zip.js            Zip reader for the viewer downloads
   api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
@@ -878,11 +796,8 @@ server/
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while)
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
-  viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
-  wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings, problems reported by browsers (Admin Panel > System)
-  deploy.js         Automatic update after a git push: fetch, fast-forward, syntax check, restart
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
@@ -899,8 +814,6 @@ scripts/
   bump-version.js   One version bump per push: raises the patch version on the first commit since the last push
   hooks/pre-commit  Git hook that runs bump-version.js (git config core.hooksPath scripts/hooks, set by npm install)
   setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password, memory limit), firewall, database backup, docker compose up, update timer, --rollback
-  viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
-  window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder (npm test)

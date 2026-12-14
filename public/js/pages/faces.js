@@ -42,8 +42,8 @@ function statusCard(st) {
       <b>Face recognition</b><span class="pill ${st.status === 'ready' ? 'ok' : st.status === 'error' ? 'critical' : ''}">${STATUS[st.status] || esc(st.status)}</span>
       <span class="sp"></span><span class="muted small">${f.enabled ? `Watching ${watching}${st.workers ? ` with ${st.workers} thread${st.workers === 1 ? '' : 's'}` : ''} · ${st.frames} frames checked · ${st.detections} faces found${st.lastFaceAt ? ` · last ${ago(st.lastFaceAt)}` : ''}` : 'Turn on to start finding faces on your cameras.'} · ${st.people} people, ${st.watched} on the watchlist</span></div>
     ${st.error ? `<div class="note err" style="margin-top:10px">${esc(st.error)}</div>` : ''}
-    ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Connect these cameras over RTSP or use their main stream; a recorder viewer window shows each camera only as a small tile.</div>` : ''}
-    <p class="muted small" style="margin:10px 0 0">Recognition runs on this PC: faces are never sent to an AI service. Face recognition is biometric data and is regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin. Code 22-1201 signage rules). Check your local law and post any notice it requires.</p></section>`;
+    ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Use these cameras' main stream.</div>` : ''}
+    <p class="muted small" style="margin:10px 0 0">Recognition runs on the server: faces are never sent to an AI service. Face recognition is biometric data and is regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin. Code 22-1201 signage rules). Check your local law and post any notice it requires.</p></section>`;
 }
 
 function grid(r) {

@@ -155,7 +155,7 @@ function alertToast(a) {
 }
 
 // Alert sound: the one sound every alert plays (also in a background tab), at full volume (a limiter keeps the
-// chime at the top of the range without distorting; the PC's own volume still applies). Browsers start audio
+// chime at the top of the range without distorting; the device's own volume still applies). Browsers start audio
 // only after a click or key press on the page, so the first one unlocks it. Info and warning alerts play a
 // rising three-note chime; critical alerts play an urgent high-low call three times, then the chime. A rule
 // that says "silent" / "do not notify" (notify.browser false) plays none.

@@ -92,7 +92,7 @@ async function ai(el) {
     ${ownDetectNote()}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${a.enabled ? 'checked' : ''}><span></span></span> AI analysis running: master switch. Off stops every AI call on all cameras; live view keeps working.</label>
     <label class="ck"><input type="radio" name="monMode" value="continuous" ${a.motionGate ? '' : 'checked'}> <span><b>Continuous</b>: every camera is analyzed at every interval, around the clock, whether its picture moves or not. Nothing is skipped; the most AI calls.</span></label>
-    <label class="ck"><input type="radio" name="monMode" value="motion" ${a.motionGate ? 'checked' : ''}> <span><b>On motion</b>: every camera is watched for movement on this PC, for free, and the AI is called only while its picture moves. A still camera makes no AI call (unless you set a heartbeat below).</span></label>
+    <label class="ck"><input type="radio" name="monMode" value="motion" ${a.motionGate ? 'checked' : ''}> <span><b>On motion</b>: every camera is watched for movement on the server, for free, and the AI is called only while its picture moves. A still camera makes no AI call (unless you set a heartbeat below).</span></label>
     <div class="formgrid"><label class="f">Analyze every (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: how often one camera is looked at, at most. It is also the wait between two AI calls while a camera keeps moving, so one long movement is not sent again and again. Shorter catches more and costs more calls; 5 s is the shortest.')}</label>
       <label class="f">Interval applies to<select name="cameraIntervals"><option value="" ${a.cameraIntervals ? '' : 'selected'}>All cameras (the interval set here)</option><option value="1" ${a.cameraIntervals ? 'selected' : ''}>Each camera's own interval</option></select>${hint('Affects: where a camera\'s interval comes from. <i>Each camera\'s own</i> uses the value under DVR / NVR &amp; Cameras → edit camera → Analyze every; this one is then only for cameras without one.')}</label>
       <label class="f">Frame width sent to AI (px)<input type="number" name="frameWidth" min="320" max="1920" step="64" value="${a.frameWidth}">${hint('Affects: picture size of every AI call. Wider shows more detail (faces, plates, labels) but costs more tokens and time.')}</label>
@@ -395,7 +395,7 @@ async function storage(el, st) {
     ${moving ? `<div class="stack"><div class="row"><span class="spin"></span> ${MOVING[j.state]} to <span class="mono">${esc(j.to)}</span>: ${j.done} of ${j.files} files (${esc(j.copiedText)} of ${esc(j.totalText)})</div>
       <progress max="${j.total || 1}" value="${j.copied || 0}" style="width:100%"></progress><p class="muted small" style="margin:0">The cameras, AI and alerts keep running; new files are saved in the old folder until the switch and then in the new one.</p></div>`
     : `<form data-form="storage-move" class="stack">
-      <p class="muted" style="margin:0">A folder on this PC (the one running the app), for example on a larger drive. The current data is copied there and checked file by file, then the app switches to it at once, without a restart; the choice is kept across restarts. If anything fails, the app stays on the current folder.</p>
+      <p class="muted" style="margin:0">A folder on the server, for example on a larger drive. The current data is copied there and checked file by file, then the app switches to it at once, without a restart; the choice is kept across restarts. If anything fails, the app stays on the current folder.</p>
       <div class="f">Current folder<span class="mono" style="overflow-wrap:anywhere">${esc(st.dir)}</span></div>
       <label class="f">New folder <small>starts as the current folder: change it, or Browse</small><div class="row"><input name="dir" class="mono" style="flex:1" required value="${esc(st.dir)}" autocomplete="off"><button type="button" class="btn" data-act="storage-browse">${ic('folder', 'sm')} Browse</button>${st.isDefault ? '' : `<button type="button" class="btn ghost" data-act="storage-default" data-v="${esc(st.defaultDir)}">Default folder</button>`}</div></label>
       <label class="ck"><input type="checkbox" name="removeOld"> Remove the files from the current folder after they are copied and checked (otherwise the old copy stays as a backup)</label>
@@ -409,7 +409,7 @@ function clipsCard() {
   const c = S.settings.clips;
   return `<form data-form="set-clips" class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('playback', 'sm')} Alert video clips</h3><span class="sp"></span>${sitePill()}</div>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${c.enabled ? 'checked' : ''}><span></span></span> Record a video clip of every alert</label>
-    <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after it. Every alert gets a short <b>alert clip</b> of the incident and, when switched on below, an <b>extended video</b> of the full incident: the alert clip with the same time added before and after it, opened with the Extended video button under the alert's player. Both keep the AI's object marks, are saved as MP4 on this PC's storage and play on the alert's page and in Playback. Another alert on the same camera while it records gets its own alert clip and shares the extended video. It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
+    <p class="muted" style="margin:0">Each camera that can raise an alert keeps its last seconds of video in memory, so a clip starts before what the AI saw and continues after it. Every alert gets a short <b>alert clip</b> of the incident and, when switched on below, an <b>extended video</b> of the full incident: the alert clip with the same time added before and after it, opened with the Extended video button under the alert's player. Both keep the AI's object marks, are saved as MP4 in the server's storage and play on the alert's page and in Playback. Another alert on the same camera while it records gets its own alert clip and shares the extended video. It costs CPU and memory while buffering and encoding and, for a remote recorder, the stream's bandwidth all the time.</p>
     <div class="formgrid"><label class="f">Alert clip length (seconds)<input type="number" name="clipSeconds" min="15" max="30" value="${c.clipSeconds}">${hint('15 to 30 s: the incident scene shown with the alert')}</label>
       <label class="f">Seconds before the alert<input type="number" name="preSeconds" min="0" max="25" value="${c.preSeconds}">${hint('How much of the alert clip is from before what the AI saw')}</label>
       <label class="f">Extended video length (seconds)<input type="number" name="extendedSeconds" min="45" max="60" value="${c.extendedSeconds}">${hint('45 to 60 s: the full incident')}</label>
@@ -451,7 +451,7 @@ onAct('storage-replace', async t => {
 });
 onAct('storage-default', t => { $('form[data-form="storage-move"]').dir.value = t.dataset.v; });
 
-// Folder picker: folders on the PC running the app (server/storage.js browse).
+// Folder picker: folders on the server (server/storage.js browse).
 async function browseTo(p) {
   let r;
   try { r = await api('/storage/browse?path=' + encodeURIComponent(p)); } catch (e) {
@@ -459,7 +459,7 @@ async function browseTo(p) {
     toast(e.message, 'err'); return;
   }
   modal('Choose a folder', `<div class="stack">
-    <div class="row"><button class="btn sm" data-act="storage-dir" data-p="${esc(r.parent ?? '')}" ${r.parent === null ? 'disabled' : ''}>${ic('prev', 'sm')} Up</button><code class="mono" style="flex:1;overflow-wrap:anywhere">${esc(r.path || 'This PC')}</code></div>
+    <div class="row"><button class="btn sm" data-act="storage-dir" data-p="${esc(r.parent ?? '')}" ${r.parent === null ? 'disabled' : ''}>${ic('prev', 'sm')} Up</button><code class="mono" style="flex:1;overflow-wrap:anywhere">${esc(r.path || 'This server')}</code></div>
     <div style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:10px">${r.dirs.map(d => `<button class="btn ghost" style="display:flex;width:100%;justify-content:flex-start;border-radius:0" data-act="storage-dir" data-p="${esc(d.path)}">${ic('folder', 'sm')} ${esc(d.name)}</button>`).join('') || '<div class="empty">No subfolders</div>'}</div>
     ${r.path ? `<label class="f">New subfolder <small>optional: created inside this folder</small><input id="newsub" placeholder="DFS Camera Data" autocomplete="off"></label>
     <div class="row"><button class="btn primary" data-act="storage-pick" data-p="${esc(r.path)}">Use this folder</button></div>` : '<p class="muted small" style="margin:0">Open a drive.</p>'}</div>`);

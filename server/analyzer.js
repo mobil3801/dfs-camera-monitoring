@@ -1,5 +1,5 @@
 // AI worker. Detection runs in stages, the cheap ones first, so the vision model is asked only when it is worth it:
-//  1. Motion, on this PC, free (motion.js MotionGate): every camera with AI on is followed at 1 frame a second, and
+//  1. Motion, on the server, free (motion.js MotionGate): every camera with AI on is followed at 1 frame a second, and
 //     a frame goes on only when something in the picture really moves (or a heartbeat is set and due: off by
 //     default, so a still camera makes no AI call); while a person is in view, the smallest movement is enough
 //     (OCCUPIED_MOTION). Frames with no usable picture are not sent. A look whose AI call failed is made again
@@ -60,7 +60,7 @@ const CONTINUOUS_BLANK_SEC = 300; // continuous mode with no heartbeat set: a ca
 // Worker health (reconcile). A look takes one AI call (at most 90 s, providers.js) plus second looks; one that has
 // not ended after LOOK_STUCK_MS is given up, so the camera is looked at again. A worker whose AI stream has sent no
 // frame for STREAM_STALE_MS gets a new stream (stream.js restarts a stream that fails, but not one that could not
-// be set up at all, such as a recorder's viewer that was not ready).
+// be set up at all, such as a camera whose recorder was deleted).
 const LOOK_STUCK_MS = 15 * 60e3, STREAM_STALE_MS = 120e3;
 const MANUAL_REUSE_MS = 5000; // Analyze now: a result this fresh is everyone's answer (analyzeNow)
 const READ_KEEP_MS = 3600e3;  // a rule text's reading is kept this long (readRuleText)

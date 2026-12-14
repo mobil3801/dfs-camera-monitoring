@@ -1,4 +1,4 @@
-// Face recognition. Runs locally (no AI key, no per-frame cost, faces never leave this PC):
+// Face recognition. Runs locally (no AI key, no per-frame cost, faces never leave the server):
 // 1. Each watched camera's 'face' stream (stream.js) gives about one frame per second.
 // 2. A pool of face-worker.js threads finds the faces in it and turns each into a signature (128 numbers). Each
 //    camera always goes to the same thread (its motion check needs the previous frame).
@@ -47,7 +47,7 @@ const inFlight = new Map();       // job id -> { camId, jpeg, t, resolve, reject
 const follows = new Map();        // camId -> unsubscribe
 const camInfo = new Map();        // camId -> { w, h, faces, at }: frame size and faces found, for the Faces page
 // Frames narrower than this many smallest faces (minFacePx) rarely show a face big enough to recognize: the Faces
-// page warns about them (640 px at the default 40 px; 320 px at 20 px, which still lets a viewer's grid tile through).
+// page warns about them (640 px at the default 40 px; 320 px at 20 px).
 const MIN_USEFUL_FACES = 16;
 
 const toB64 = e => Buffer.from(e.buffer, e.byteOffset, e.byteLength).toString('base64');

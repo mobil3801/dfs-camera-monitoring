@@ -11,7 +11,7 @@ import http from 'node:http';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-update-test-'));
 const PORT = 22000 + Math.floor(Math.random() * 2000);
-Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', AUTO_UPDATE: '0' });
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1' });
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log; console.log = () => {};
