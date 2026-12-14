@@ -47,16 +47,21 @@ export function motionScore(prev, cur) {
 //    screen or a swaying branch raise that cell's own bar; a clean daylight picture keeps a low one),
 //  - after the whole picture's brightness shift is taken out (auto exposure, a cloud, a light dimming), and
 //  - has moving neighbours (a person, a car or a hand covers several cells; single cells are noise).
-// update(grid) returns { score: percent of the picture moving (0-100), box: [x, y, w, h] of the movement as
+// update(grid, sens) returns { score: percent of the picture moving (0-100), box: [x, y, w, h] of the movement as
 // fractions of the picture or null, blank: the frame has no usable picture (blankFrame; such a frame is not learned) }.
+// sens: the camera's motion sensitivity (SENSITIVITY): how far a cell must differ to count, times this. The first
+// frame is the background, not movement (score 0).
 const NOISE_START = 4, NOISE_MAX = 40, MIN_DIFF = 12, NOISE_FACTOR = 3.5, SCENE_CHANGE = 45;
+// Monitoring's "Motion sensitivity" (analysis.motionSensitivity, a camera's own detect.sensitivity): low needs a
+// stronger change per cell (ignores shadows and reflections), high a weaker one (dark or low-contrast pictures).
+export const SENSITIVITY = { low: 1.5, normal: 1, high: 0.7 };
 export class MotionGate {
   constructor() { this.bg = null; this.noise = null; }
-  update(g) {
+  update(g, sens = 1) {
     const n = g.length;
     if (!this.bg || this.bg.length !== n) {
       this.bg = Float32Array.from(g); this.noise = new Float32Array(n).fill(NOISE_START);
-      return { score: 100, box: null, blank: blankFrame(g) };
+      return { score: 0, box: null, blank: blankFrame(g) };
     }
     if (blankFrame(g)) return { score: 0, box: null, blank: true };
     const { bg, noise } = this, hist = new Uint16Array(511);
@@ -64,7 +69,7 @@ export class MotionGate {
     let shift = -255; for (let c = 0; shift < 255 && (c += hist[shift + 255]) < n / 2; shift++);
     const hot = new Uint8Array(n), diff = new Float32Array(n);
     let raw = 0;
-    for (let i = 0; i < n; i++) { diff[i] = Math.abs(g[i] - bg[i] - shift); if (diff[i] > Math.max(MIN_DIFF, NOISE_FACTOR * noise[i])) { hot[i] = 1; raw++; } }
+    for (let i = 0; i < n; i++) { diff[i] = Math.abs(g[i] - bg[i] - shift); if (diff[i] > sens * Math.max(MIN_DIFF, NOISE_FACTOR * noise[i])) { hot[i] = 1; raw++; } }
     let moving = 0, x0 = GW, y0 = GH, x1 = -1, y1 = -1;
     const keep = new Uint8Array(n);
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {

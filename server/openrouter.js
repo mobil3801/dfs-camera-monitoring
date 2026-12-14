@@ -81,15 +81,21 @@ function withListInfo(models, ref, vendor) {
   });
 }
 
-function track(siteId, usage, ok) {
-  const u = siteUsage(siteId), day = new Date().toISOString().slice(0, 10);
+// The day a call is counted under (siteUsage.byDay), and one camera's counters of today ({ calls, errors, tokens, cost }).
+const usageDay = () => new Date().toISOString().slice(0, 10);
+const newCount = () => ({ calls: 0, errors: 0, tokens: 0, cost: 0 });
+export const camUsageToday = (siteId, camId) => siteUsage(siteId).byDay[usageDay()]?.cams?.[camId] || newCount();
+// camId: the camera the call was made for (its looks, second looks and plate close-ups), counted per day under cams.
+function track(siteId, usage, ok, camId) {
+  const u = siteUsage(siteId), day = usageDay();
   u.calls++; if (!ok) u.errors++;
-  const d = u.byDay[day] || (u.byDay[day] = { calls: 0, errors: 0, tokens: 0, cost: 0 });
-  d.calls++; if (!ok) d.errors++;
+  const d = u.byDay[day] || (u.byDay[day] = newCount());
+  const counts = [d]; if (camId) { d.cams ||= {}; counts.push(d.cams[camId] ||= newCount()); }
+  for (const c of counts) { c.calls++; if (!ok) c.errors++; }
   if (usage) {
     u.promptTokens += usage.prompt_tokens || 0; u.completionTokens += usage.completion_tokens || 0;
-    d.tokens += usage.total_tokens || 0;
-    if (typeof usage.cost === 'number') { u.cost += usage.cost; d.cost += usage.cost; }
+    for (const c of counts) c.tokens += usage.total_tokens || 0;
+    if (typeof usage.cost === 'number') { u.cost += usage.cost; for (const c of counts) c.cost += usage.cost; }
   }
   const days = Object.keys(u.byDay).sort(); while (days.length > 60) delete u.byDay[days.shift()];
   saveDb(2000);
@@ -98,16 +104,17 @@ function track(siteId, usage, ok) {
 // messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. model: an OpenRouter id
 // or "<provider>:<model>" (providers.js); empty = the site's default vision model. key: an unsaved OpenRouter key
 // (tests). siteId: the site whose keys, models and usage counters the call uses. think: false = this call does not
-// think, whatever the site's Thinking switch says (the analyzer's fast first look).
-export async function chat({ siteId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
+// think, whatever the site's Thinking switch says (the analyzer's fast first look). camId: the camera the call is
+// for, when it is for one (usage per camera).
+export async function chat({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
   const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
   let out;
   try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
-  catch (e) { track(siteId, null, false); e.message = `${label}: ${e.message}`; throw e; }
-  track(siteId, out.usage, true);
+  catch (e) { track(siteId, null, false, camId); e.message = `${label}: ${e.message}`; throw e; }
+  track(siteId, out.usage, true, camId);
   // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
   if (!out.text.trim()) {
     const used = out.usage?.completion_tokens, thought = out.usage?.completion_tokens_details?.reasoning_tokens;

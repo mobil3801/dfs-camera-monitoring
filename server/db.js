@@ -42,8 +42,10 @@ const SITE_DEFAULTS = {
     cameraIntervals: false,   // false: defaultIntervalSec is every camera's interval; true: a camera's own (camera.ai.intervalSec) comes first
     motionGate: true,         // monitoring mode: true = on motion (plus the heartbeat), false = continuous (every interval, moving or not)
     motionThreshold: 0.5,     // % of the picture that must be moving (motion.js MotionGate) to spend an AI call
+    motionSensitivity: 'normal', // 'low' | 'normal' | 'high': how strongly a part of the picture must change to count as moving (motion.js SENSITIVITY)
     motionGateV: 2,           // which motion gate motionThreshold was set for (the upgrade below)
-    heartbeatSec: 300,        // analyze at least this often even without motion
+    heartbeatSec: 0,          // on motion: a still camera is analyzed this often anyway; 0 = never (AI calls only on motion)
+    motionOnlyV: 1,           // the upgrade to AI calls on motion only was done (below)
     noRuleIntervalSec: 30,    // a camera no alert rule is watching right now is looked at this often at most (its looks only feed AI Search); at or below the interval = like the others
     verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
     fastFirstLook: true,      // the first look at a frame does not think when a second look checks its matches: half the time and fewer tokens per frame
@@ -154,15 +156,28 @@ function complete(s) {
 // site from here. An unknown site gets the defaults, never stored.
 export const siteSettings = siteId => data.siteSettings[siteId] || complete({});
 // A camera's own detection settings (camera.ai.detect; DVR / NVR & Cameras → edit camera → Detection), as stored:
-// only the ones that are set, within their limits. mode: 'motion' | 'continuous'; verify: 'on' | 'off'.
+// only the ones that are set, within their limits. mode: 'motion' | 'continuous'; verify: 'on' | 'off';
+// sensitivity: 'low' | 'normal' | 'high'; heartbeatSec: 0 = no heartbeat on this camera.
+export const SENSITIVITIES = ['low', 'normal', 'high'];
+// A heartbeat as stored: 0 (off) or 30 s and up.
+export const cleanHeartbeat = v => { const n = Math.round(Number(v)) || 0; return n <= 0 ? 0 : Math.min(86400, Math.max(30, n)); };
 const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], minConfidence: [0.3, 0.95], frameWidth: [320, 1920] };
+// The limits of every number in a site's settings (api.js PUT /settings keeps a saved value inside them), by section.
+// A number without an entry is not one the settings pages can set (analysis.motionGateV, heartbeatSec: cleanHeartbeat).
+export const SETTING_LIMITS = {
+  analysis: { defaultIntervalSec: [5, 86400], noRuleIntervalSec: [5, 86400], motionThreshold: DETECT_LIMITS.motionThreshold, frameWidth: DETECT_LIMITS.frameWidth, retentionDays: [1, 90], maxObservations: [1000, 200000] },
+  faces: { fps: [0.2, 5], frameWidth: [320, 1920], workers: [0, 8], minFacePx: [20, 200], detectScore: [0.3, 0.99], matchThreshold: [0.25, 0.9], alertCooldownSec: [10, 86400], sightingGapSec: [5, 3600], retentionDays: [1, 365] },
+  clips: { preSeconds: [0, 25], clipSeconds: [15, 30], extendedSeconds: [45, 60], retentionDays: [1, 365] }
+};
 export function cleanDetect(d) {
   const out = {};
   if (['motion', 'continuous'].includes(d?.mode)) out.mode = d.mode;
   if (['on', 'off'].includes(d?.verify)) out.verify = d.verify;
+  if (SENSITIVITIES.includes(d?.sensitivity)) out.sensitivity = d.sensitivity;
   for (const [k, [lo, hi]] of Object.entries(DETECT_LIMITS)) {
     const n = Number(d?.[k]);
     if (d?.[k] !== '' && d?.[k] != null && Number.isFinite(n) && n > 0) out[k] = Math.min(hi, Math.max(lo, n));
+    else if (k === 'heartbeatSec' && d?.[k] !== '' && d?.[k] != null && n === 0) out[k] = 0;
   }
   return out;
 }
@@ -175,7 +190,8 @@ export function camDetect(cam) {
     intervalSec: (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20,
     motionGate: d.mode ? d.mode === 'motion' : !!a.motionGate,
     motionThreshold: d.motionThreshold ?? a.motionThreshold ?? SITE_DEFAULTS.analysis.motionThreshold,
-    heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 300,
+    motionSensitivity: d.sensitivity || a.motionSensitivity || 'normal',
+    heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 0,
     verifyMatches: d.verify ? d.verify === 'on' : !!a.verifyMatches,
     minConfidence: d.minConfidence || 0,
     frameWidth: d.frameWidth || a.frameWidth || 768
@@ -253,7 +269,11 @@ for (const site of data.sites) {
   // motion, so a threshold set for it (even its most sensitive, 0.5-1) would now pass far less than it did. Such a
   // site starts at the new default; thresholds below it are kept.
   const oldGate = a && a.motionGateV === undefined;
+  // Upgrade to AI calls on motion only (owner, 2026-12-13): every existing site is put on motion once, with the
+  // heartbeat off. Both stay changeable under Settings → AI models → Monitoring.
+  const motionOnly = a && a.motionOnlyV === undefined;
   data.siteSettings[site.id] = complete(s);
+  if (motionOnly) Object.assign(data.siteSettings[site.id].analysis, { motionGate: true, heartbeatSec: 0 });
   if (own) data.siteSettings[site.id].analysis.cameraIntervals = true;
   if (oldGate) data.siteSettings[site.id].analysis.motionThreshold = Math.min(data.siteSettings[site.id].analysis.motionThreshold, SITE_DEFAULTS.analysis.motionThreshold);
 }
@@ -262,6 +282,11 @@ main.save(0);
 export const db = main.data;
 export const observations = obs.data;
 export const saveDb = d => main.save(d);
+// Writes db.json now and throws when that fails (a settings save is confirmed only once it is on disk: api.js
+// commit). The retry timer then keeps trying for the other unsaved changes.
+export function commitDb() {
+  try { main.flush(true); } catch (e) { main.save(10000); throw e; }
+}
 export const saveObs = () => obs.save(15000);
 export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
