@@ -687,9 +687,12 @@ with the **release key** (ECDSA P-384). One-time setup: `npm run release -- --in
 `%USERPROFILE%\.dfs-camera\release-key.pem` (keep it secret and backed up: without it no PC accepts a new
 version) and the public key to `server/release-key.pub.pem`, which ships with the app.
 
-**On each store PC** the installer registers the *DFS Camera Update* task (administrator rights): it runs
-`scripts/update.js` at 03:00, 10 minutes after logon (a PC that was off catches up) and when **Settings → Updates →
-Update now** asks (the app writes `data\update-request.json` and starts the task). `server/updater.js`:
+**On each store PC** the installer registers the *DFS Camera Update* task (administrator rights), which runs
+`scripts/update.js`. The running app asks GitHub every 5 minutes whether the latest release changed
+(`watchReleases`) and, when a newer signed version is out and automatic updates are on, starts the task, so a PC
+that is on installs a release within about 5 minutes of it being published; the app restarts, which takes about a
+minute. The task also runs at 03:00, 10 minutes after logon (a PC that was off catches up) and when **Settings →
+Updates → Update now** asks (the app writes `data\update-request.json` and starts the task). `server/updater.js`:
 
 1. reads the latest release and accepts it only if `manifest.json`'s signature matches `server/release-key.pub.pem`
    and the version is newer; a version that failed before is skipped until a newer one is released;
@@ -733,7 +736,7 @@ server/
   auth.js           Optional PIN or password login, wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
-  updater.js        Automatic updates: check GitHub Releases, verify signature, apply, roll back
+  updater.js        Automatic updates: watch and check GitHub Releases, verify signature, apply, roll back
   release-key.pub.pem  Public key that update packages must be signed with
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text

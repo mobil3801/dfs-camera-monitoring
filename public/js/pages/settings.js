@@ -376,9 +376,9 @@ async function updates(el, u) {
     ${st.updatedAt ? `<div class="kv"><b>Last update</b> <span>${esc(st.from || '')} → ${esc(st.current || u.current)}, ${fmt(st.updatedAt)}</span></div>` : ''}
     ${busyNow ? `<div class="note info"><span class="spin"></span> ${UPDATE_STATE[st.state]}</div>` : ''}
     ${st.error ? `<div class="note err">${esc(st.error)}</div>` : ''}
-    ${!busyNow && st.available ? `<div class="note info"><b>Version ${esc(st.latest)} is available.</b> ${u.task ? (u.config.auto ? 'It installs tonight at 03:00, or now:' : 'Automatic updates are off; install it now:') : ''}</div>` : ''}
+    ${!busyNow && st.available ? `<div class="note info"><b>Version ${esc(st.latest)} is available.</b> ${u.task ? (u.config.auto ? 'It installs by itself within a few minutes, or now:' : 'Automatic updates are off; install it now:') : ''}</div>` : ''}
     ${u.task ? '' : '<div class="note">This PC has no <b>DFS Camera Update</b> task, so it does not update itself. Store PCs get it from the installer: run the installer once more on PCs set up before updates existed. On a development copy, use <span class="mono">git pull</span>.</div>'}
-    <label class="row" style="gap:8px"><input type="checkbox" data-chg="update-auto" ${u.config.auto ? 'checked' : ''} ${u.task ? '' : 'disabled'}> Install new versions automatically (every night at 03:00 and after the PC starts)</label>
+    <label class="row" style="gap:8px"><input type="checkbox" data-chg="update-auto" ${u.config.auto ? 'checked' : ''} ${u.task ? '' : 'disabled'}> Install new versions automatically (within a few minutes of a release; the app restarts for about a minute)</label>
     <div class="row"><button class="btn" data-act="update-check">Check now</button>
       ${u.task && st.available && !busyNow ? '<button class="btn primary" data-act="update-apply">Update now</button>' : ''}</div>
     <p class="muted" style="margin:0">Every PC checks <a href="https://github.com/${esc(u.config.repo)}/releases" target="_blank" rel="noopener" class="mono">github.com/${esc(u.config.repo)}/releases</a> over the internet, wherever it is. A release is installed only when its signature matches this app's release key; if the new version does not start, the previous one is restored. Settings, cameras and passwords on each PC are kept.</p></section>`;

@@ -3,7 +3,7 @@
 // 2. Bumps the version (package.json + lockfile), commits "Release vX.Y.Z", tags it and pushes.
 // 3. Builds the update package (zip of the app's code, server/installer.js appZip) and manifest.json signed with the
 //    ECDSA P-384 release key, and uploads both to a GitHub Release in package.json "updates.repo".
-// Store PCs install it at their next check (server/updater.js). --dry-run builds and verifies in dist/ only.
+// Store PCs install it within minutes (server/updater.js watchReleases). --dry-run builds and verifies in dist/ only.
 // First time on this PC: npm run release -- --init-key (creates the key pair; keep the private key safe and backed up:
 // without it no PC accepts a new version, and with it anyone could publish one).
 import crypto from 'node:crypto';
@@ -84,4 +84,4 @@ const notesFile = path.join(DIST, 'notes.md');
 fs.writeFileSync(notesFile, notes);
 must('gh', ['release', 'create', `v${version}`, '--repo', repo, '--title', `v${version}`, '--notes-file', notesFile,
   path.join(DIST, manifest.file), path.join(DIST, 'manifest.json')], 'gh release create');
-say(`\nPublished v${version}. Store PCs install it at their next check (03:00 or after a restart), or now from Settings > Updates.`);
+say(`\nPublished v${version}. Store PCs that are on install it within about 5 minutes; the others when they start.`);

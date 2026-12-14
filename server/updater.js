@@ -1,6 +1,7 @@
 // Automatic updates from GitHub Releases, for every PC set up by the store PC installer, wherever it is.
-// Each PC pulls: the "DFS Camera Update" task (setup-windows.ps1) runs scripts/update.js at 03:00 and after logon;
-// Settings > Updates can also ask for a check or an update now. A release (scripts/release.js) has an update package
+// Each PC pulls: the running app asks GitHub every few minutes whether a new release is out (watchReleases) and then
+// starts the "DFS Camera Update" task (setup-windows.ps1), which runs scripts/update.js; the task also runs at 03:00
+// and after logon, and Settings > Updates can ask for a check or an update now. A release (scripts/release.js) has an update package
 // (zip of APP_FILES) and manifest.json signed with the publisher's ECDSA P-384 key; only a package whose signature
 // matches server/release-key.pub.pem (shipped with the app) and whose SHA-256 matches the manifest is installed.
 // Applying: stop the app, move the current code to data/update/previous, put the new code in place, npm install if
@@ -53,8 +54,10 @@ export function verifyManifest(m, publicKeyPem = fs.readFileSync(KEY_FILE, 'utf8
 export function saveConfig({ auto }) { writeJson(CONFIG, { auto: !!auto }); return publicConfig(); }
 export const publicConfig = () => ({ auto: loadConfig().auto, repo: releaseRepo() });
 
-async function github(url, accept = 'application/vnd.github+json') {
-  const headers = { Accept: accept, 'User-Agent': 'dfs-camera-monitoring', 'X-GitHub-Api-Version': '2022-11-28' };
+const apiHeaders = (accept = 'application/vnd.github+json') => ({ Accept: accept, 'User-Agent': 'dfs-camera-monitoring', 'X-GitHub-Api-Version': '2022-11-28' });
+const repoOk = repo => /^[\w.-]+\/[\w.-]+$/.test(repo);
+async function github(url, accept) {
+  const headers = apiHeaders(accept);
   let r;
   try { r = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(120000) }); }
   catch (e) { throw new Error(`GitHub cannot be reached (${e.cause?.code || e.message}). Check this PC's internet connection.`); }
@@ -68,7 +71,7 @@ async function github(url, accept = 'application/vnd.github+json') {
 // Latest release, with its manifest verified. Throws a plain-language Error.
 export async function latestRelease() {
   const repo = releaseRepo();
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('No releases repository is set (package.json "updates.repo").');
+  if (!repoOk(repo)) throw new Error('No releases repository is set (package.json "updates.repo").');
   const rel = await (await github(`${API}/repos/${repo}/releases/latest`)).json();
   const asset = name => rel.assets?.find(a => a.name === name);
   const ma = asset('manifest.json');
@@ -195,4 +198,30 @@ export function requestRun(action) {
   writeJson(REQUEST, { action, at: Date.now() });
   writeStatus({ state: action === 'apply' ? 'queued' : 'checking', error: '' });
   return run('schtasks', ['/Run', '/TN', UPDATE_TASK]).status === 0;
+}
+
+// ---------- noticing a release while the app runs ----------
+// Every WATCH_MS the app asks GitHub whether the latest release changed (with the ETag of the last answer, so an
+// unchanged release is a short "not modified"). A changed one is checked (signature, version); when a newer version
+// is available and automatic updates are on, the update task is started. The same version is asked for again only
+// after RETRY_MS, so a task that could not run is retried without restarting the app in a loop.
+const WATCH_MS = 5 * 60e3, RETRY_MS = 30 * 60e3;
+export function watchReleases() {
+  let etag = '', asked = { version: '', at: 0 };
+  const tick = async () => {
+    const repo = releaseRepo();
+    if (!repoOk(repo)) return;
+    try {
+      const r = await fetch(`${API}/repos/${repo}/releases/latest`, { headers: { ...apiHeaders(), ...(etag ? { 'If-None-Match': etag } : {}) }, signal: AbortSignal.timeout(30000) });
+      await r.body?.cancel();
+      if (r.status === 200 && !(await check()).error) etag = r.headers.get('etag') || '';
+    } catch { /* offline: the next round asks again */ }
+    const s = readStatus();
+    if (!s.available || s.latest === s.badVersion || !loadConfig().auto || ['downloading', 'applying'].includes(s.state)) return;
+    if (asked.version === s.latest && Date.now() - asked.at < RETRY_MS) return;
+    asked = { version: s.latest, at: Date.now() };
+    if (requestRun('apply')) console.log(`[update] Version ${s.latest} is out; installing it now.`);
+  };
+  setTimeout(tick, 60e3).unref(); // after start-up has settled
+  setInterval(tick, WATCH_MS).unref();
 }
