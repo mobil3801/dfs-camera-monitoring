@@ -667,7 +667,13 @@ Each store PC updates itself from **GitHub Releases** of the public repository n
 (`"updates": { "repo": "mobil3801/dfs-camera-monitoring" }`). Nothing has to reach the store PCs: each one
 checks over its own internet connection, so a release reaches every location.
 
-**Publish an update** (on the publisher's PC, from a clean `main`):
+**Publish an update**: push to `main` on GitHub. The workflow `.github/workflows/release.yml` then runs
+`npm run release` there, one release at a time, and skips a `main` that already ends in a release. It signs with the
+repository secret `DFS_RELEASE_KEY`, which holds the private release key (set it with
+`gh secret set DFS_RELEASE_KEY < %USERPROFILE%\.dfs-camera\release-key.pem` from cmd; anyone who can change the
+repository's secrets or workflows can publish an update). Each release adds a *Release vX.Y.Z* commit to `main`, so
+`git pull --rebase` before the next push. The same command also works by hand on the publisher's PC, from a clean
+`main`:
 
 ```powershell
 npm run release              # patch: 1.0.0 -> 1.0.1 (also: npm run release -- minor | major)
