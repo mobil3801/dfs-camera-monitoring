@@ -172,12 +172,18 @@ export function sync(force = false) {
     if (!document.hidden) items.set(el.dataset.key, { camId: el.dataset.cam, profile: el.dataset.profile, key: el.dataset.key });
   }
   const msg = JSON.stringify({ op: 'sub', items: [...items.values()] });
-  if (msg === wantMsg && !force) return paintOverlays();
-  wantMsg = msg;
-  if (ws?.readyState === 1) ws.send(msg); else if (!ws && items.size) connect();
-  for (const k of items.keys()) { const u = lastUrl.get(k); if (u) for (const el of $$(`.vid[data-key="${CSS.escape(k)}"]`)) { el.querySelector('img').src = u; } paintStatus(k); }
+  if (msg !== wantMsg || force) {
+    wantMsg = msg;
+    if (ws?.readyState === 1) ws.send(msg); else if (!ws && items.size) connect();
+  }
+  // Tiles drawn again for the same cameras get the last frame and the stream's status too (the server sends a
+  // status only when it changes).
+  for (const k of items.keys()) { const u = lastUrl.get(k); if (u) for (const el of $$(`.vid[data-key="${CSS.escape(k)}"]`)) { if (!el.dataset.live) el.querySelector('img').src = u; } paintStatus(k); }
   paintOverlays();
 }
+
+// The Reconnect button: the tiles under root may try the relay again at once, not after RELAY_RETRY_MS.
+export function retryRelay(root) { for (const el of root.querySelectorAll('.vid[data-key]')) relayFailed.delete(el.dataset.key); }
 
 // Marks the server follows between AI looks (server/track.js, e.g. cash): camId -> { at (received), objects }.
 // While fresh they replace the last look's marks of the same label, so the mark moves with the object.

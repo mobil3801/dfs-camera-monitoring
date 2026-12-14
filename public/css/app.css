@@ -139,6 +139,7 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
 .dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;flex:none}
 .dot.err{background:#ef4444}.dot.idle{background:#9ca3af}.dot.wait{background:#f59e0b}
 .camgrid{display:grid;gap:6px}
+section.card:fullscreen{overflow:auto;border-radius:0}
 .slot{display:flex;flex-direction:column;gap:6px;min-width:0}
 .slot.vacant .vid{display:grid;place-items:center;background:var(--surface2);border:1px dashed var(--line)}
 .slot select{font-size:13px;padding:5px 8px}

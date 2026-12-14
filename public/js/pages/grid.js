@@ -2,7 +2,7 @@
 // per-slot camera pickers, SD/HD switch (SD = sub stream, the default: light on the link and the PC; HD = main
 // stream), AI overlay, focus on double click (always HD).
 import { esc, ic, S, camOf, camsOfSite, pref, onAct, onChange } from '../core.js';
-import { vidTile, sync } from '../video.js';
+import { vidTile, sync, retryRelay } from '../video.js';
 
 const LAYOUTS = [[1, 'grid1'], [4, 'grid4'], [9, 'grid9'], [16, 'grid16']];
 const grids = new Map(); // id -> { el, opts }
@@ -14,12 +14,23 @@ function state(id) {
 }
 const save = (id, st) => pref('grid.' + id, st);
 
-function slotsFor(id, st) {
-  const cams = camsOfSite().filter(c => c.enabled !== false && (st.group === 'all' || c.area === st.group));
-  let slots = (st.slots[S.site] || []).filter(x => x === '' || camOf(x));
-  if (!st.slots[S.site]) slots = cams.map(c => c.id);
+const inGroup = (c, st) => st.group === 'all' || c.area === st.group;
+const siteCams = () => camsOfSite().filter(c => c.enabled !== false); // the cameras a grid may show
+const trim = slots => { while (slots.length && slots.at(-1) === '') slots.pop(); return slots; };
+
+// The site's layout: one list shared by every group tab ('' = vacant slot), without trailing vacancies.
+function layout(st) {
+  const cams = siteCams(), ok = new Set(cams.map(c => c.id));
+  const slots = st.slots[S.site] ? st.slots[S.site].filter(x => x === '' || ok.has(x)) : cams.map(c => c.id);
   // New cameras appear in the first free slots.
   for (const c of cams) if (!slots.includes(c.id)) { const free = slots.indexOf(''); if (free >= 0) slots[free] = c.id; else slots.push(c.id); }
+  return trim(slots);
+}
+
+// What the grid shows: the layout (a group tab keeps only its cameras, in layout order), padded to whole pages.
+function slotsFor(id, st) {
+  let slots = layout(st);
+  if (st.group !== 'all') slots = slots.filter(x => x && inGroup(camOf(x), st));
   const n = st.n, need = Math.max(n, Math.ceil(slots.length / n) * n);
   while (slots.length < need) slots.push('');
   return slots;
@@ -40,10 +51,13 @@ export function renderGrid(el, id, { selectors = true } = {}) {
   const slots = slotsFor(id, st);
   const pages = Math.max(1, Math.ceil(slots.length / st.n));
   st.page = Math.min(st.page, pages - 1);
-  const focus = st.focus && camOf(st.focus) ? st.focus : null;
+  // Focus holds only for a camera this grid shows now (this site, this group, still there and switched on).
+  const focus = st.focus = st.focus && slots.includes(st.focus) ? st.focus : null;
   const show = focus ? [focus] : slots.slice(st.page * st.n, st.page * st.n + st.n);
   const cols = focus ? 1 : Math.sqrt(st.n);
-  const cams = camsOfSite();
+  const cams = siteCams().filter(c => inGroup(c, st));
+  const count = document.getElementById('gridcount-' + id);
+  if (count) count.textContent = slots.filter(Boolean).length;
   el.innerHTML = `<div class="camgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${show.map((cid, i) => {
     const cam = camOf(cid), idx = st.page * st.n + i;
     return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: focus ? 'main' : st.q }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
@@ -59,13 +73,17 @@ const redraw = id => { const g = grids.get(id); if (g?.el.isConnected) renderGri
 onAct('grid-n', t => { const st = state(t.dataset.id); st.n = +t.dataset.v; st.page = 0; st.focus = null; save(t.dataset.id, st); t.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === t)); redraw(t.dataset.id); });
 onAct('grid-page', t => { const st = state(t.dataset.id); st.page = Math.max(0, st.page + +t.dataset.v); save(t.dataset.id, st); redraw(t.dataset.id); });
 onAct('grid-unfocus', t => { const st = state(t.dataset.id); st.focus = null; save(t.dataset.id, st); redraw(t.dataset.id); });
-onAct('grid-refresh', t => { const g = grids.get(t.dataset.id); if (g) { g.el.innerHTML = ''; sync(); setTimeout(() => redraw(t.dataset.id), 300); } });
+onAct('grid-refresh', t => { const g = grids.get(t.dataset.id); if (g) { retryRelay(g.el); g.el.innerHTML = ''; sync(); setTimeout(() => redraw(t.dataset.id), 300); } });
 onAct('overlay', t => { S.overlay = !S.overlay; pref('overlay', S.overlay); t.classList.toggle('on', S.overlay); sync(); });
 onChange('grid-q', t => { const st = state(t.dataset.id); st.q = t.value; save(t.dataset.id, st); redraw(t.dataset.id); });
 onChange('grid-slot', t => {
-  const id = t.dataset.id, st = state(id), slots = slotsFor(id, st), i = +t.dataset.i;
-  const prev = slots.indexOf(t.value); if (t.value && prev >= 0) slots[prev] = slots[i];
-  slots[i] = t.value; st.slots[S.site] = slots; save(id, st); redraw(id);
+  const id = t.dataset.id, st = state(id), full = layout(st), i = +t.dataset.i, old = slotsFor(id, st)[i], v = t.value;
+  // Positions in the site's layout, so a change made under a group tab keeps the order of the other cameras.
+  const a = old ? full.indexOf(old) : st.group === 'all' ? i : -1, b = v ? full.indexOf(v) : -1;
+  if (a < 0) return redraw(id); // padding tile of a group tab: its cameras are all on screen already
+  while (full.length <= a) full.push('');
+  if (b >= 0) full[b] = full[a];
+  full[a] = v; st.slots[S.site] = trim(full); save(id, st); redraw(id);
 });
 export function setGroup(id, group) { const st = state(id); st.group = group; st.page = 0; st.focus = null; save(id, st); redraw(id); }
 export const gridGroup = id => state(id).group;
