@@ -376,3 +376,22 @@ export function areaChart(vals, labels, { h = 220 } = {}) {
   const li = vals.length - 1;
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Chart">${grid}${xl}<defs><linearGradient id="ag" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs><path d="${area}" fill="url(#ag)"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/><circle cx="${X(li)}" cy="${Y(vals[li])}" r="4.5" fill="var(--accent)"/><text x="${X(li) - 8}" y="${Y(vals[li]) - 10}" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600">${vals[li]}</text></svg>`;
 }
+
+// A stored frame shown zoomed in on one object (its box plus a margin, e.g. the vehicle a plate was read on). The
+// browser enlarges the picture it loads anyway: no second file is stored and the server does nothing for it.
+// zoomImg gives the markup: the whole frame until the picture has loaded, and when the object has no box. Every
+// such picture is fitted when it loads, on any page (load events do not bubble: caught on their way down).
+const ZOOM_PAD = 0.15;
+export const zoomImg = (frame, box, width) => `<span class="zoom"${width ? ` style="width:${width}px"` : ''}><img src="${frameUrl(frame)}" alt="" loading="lazy"${box ? ` data-box="${box.join(',')}"` : ''}></span>`;
+function fitZoom(img) {
+  const [x, y, w, h] = img.dataset.box.split(',').map(Number), W = img.naturalWidth, H = img.naturalHeight;
+  const hold = img.parentElement, A = hold.clientWidth / hold.clientHeight;
+  if (!(w > 0 && h > 0 && W && H && A)) return;
+  // The cut, in the picture's pixels: the box and its margin, grown to the holder's shape, kept inside the picture.
+  let cw = w * (1 + 2 * ZOOM_PAD) * W, ch = h * (1 + 2 * ZOOM_PAD) * H;
+  if (cw / ch < A) cw = ch * A; else ch = cw / A;
+  const k = Math.min(1, W / cw, H / ch); cw *= k; ch *= k;
+  const cx = Math.max(0, Math.min(W - cw, (x + w / 2) * W - cw / 2)), cy = Math.max(0, Math.min(H - ch, (y + h / 2) * H - ch / 2));
+  Object.assign(img.style, { width: W / cw * 100 + '%', height: H / ch * 100 + '%', left: -cx / cw * 100 + '%', top: -cy / ch * 100 + '%' });
+}
+document.addEventListener('load', e => { if (e.target.matches?.('.zoom > img[data-box]')) fitZoom(e.target); }, true);

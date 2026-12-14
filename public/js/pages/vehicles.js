@@ -1,7 +1,8 @@
 // Vehicles: every license plate the vision model has read on AI cameras (objects[].plate on the observations,
 // /api/vehicles), with how often and where each was seen, search, camera and date filters, and a link to the
-// plate watchlist.
-import { $, esc, ic, S, api, camOf, frameUrl, fmt, ago, localDate, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
+// plate watchlist. Each row's picture is the stored frame zoomed in on the vehicle (zoomImg in core.js); the
+// opened plate shows the whole frame with the vehicle marked.
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, ago, localDate, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
 import { setTop } from '../app.js';
 
 const V = { q: '', camId: 'all', from: localDate(Date.now() - 6 * 864e5), to: localDate(Date.now()), items: [] };
@@ -37,7 +38,7 @@ async function load() {
   if (!$('#vlist')) return;
   $('#vcount').textContent = `${r.total} ${r.total === 1 ? 'plate' : 'plates'}`;
   $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
-      <td style="width:120px"><img class="snap" src="${frameUrl(v.frame)}" alt="" loading="lazy" style="width:112px"></td>
+      <td style="width:168px">${zoomImg(v.frame, v.box, 160)}</td>
       <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>
       <td>${vehicle(v)}</td>
       <td>${esc(camOf(v.camId)?.name || 'Deleted camera')}${v.cams.length > 1 ? `<br><small class="muted">+${v.cams.length - 1} more</small>` : ''}</td>

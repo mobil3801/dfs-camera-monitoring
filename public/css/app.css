@@ -175,6 +175,9 @@ section.card:fullscreen{overflow:auto;border-radius:0}
 .zoneed img{display:block;width:100%;height:auto}
 .zoneed canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
 img.snap{display:block;width:100%;border-radius:8px;background:var(--video);aspect-ratio:16/9;object-fit:cover}
+/* A stored frame zoomed in on one object (zoomImg in core.js, which sets the picture's size and offset once it has loaded). */
+.zoom{display:block;position:relative;overflow:hidden;border-radius:8px;background:var(--video);aspect-ratio:16/9}
+.zoom img{position:absolute;left:0;top:0;width:100%;height:100%;max-width:none;object-fit:cover}
 
 /* ---------- dashboard ---------- */
 .shortcuts{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
