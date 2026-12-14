@@ -126,10 +126,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **AI tag** (`aiTag` in `public/js/video.js`): the small tag on a live tile says what the AI is doing with that
   camera and how old its count is. A count is the last finished look's, of a frame that was seconds old by then,
   so the tag never shows it as the present: *AI · motion · 2 ppl · 6 s ago* while the camera is in a motion event
-  (green; *analyzing* until the event's first look is in; the age counts in seconds), *AI · idle · 0 ppl* once it
-  is idle and the count is of the still picture (the still look after the event, see *AI worker* below; a look
-  made since the event ended; or a last look that saw nobody), and *AI · idle · last look 4 min ago*, with no
-  count, when the last look saw people who may have left since. The state comes from the server's `motion`
+  (the age counts in seconds; green while a look is in flight or the count is fresh). Before the event's first
+  look is in it says *analyzing* while that look is in flight, and *AI · motion · last look 12 min ago*, not
+  green, when the camera moves but is not being looked at: it waits for its interval, as a camera that no alert
+  rule covers does (`noRuleIntervalSec`). Idle, it says *AI · idle · 0 ppl* when the count is of the still
+  picture (the still look after the event, see *AI worker* below; a look made since the event ended; or a last
+  look that saw nobody), and *AI · idle · last look 4 min ago*, with no count, when the last look saw people who
+  may have left since (*analyzing* while the still look is in flight). The state comes from the server's `motion`
   events, not from a guess in the browser. A camera in continuous mode, or with AI off, shows its last look's
   count and age.
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
@@ -165,7 +168,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     to every connected browser over the event stream (`/api/events`, `broadcast`), the same record to all, each
     by its permissions and camera scope. A browser that connects (or reconnects) later gets each camera's newest
     observation of the last 10 minutes at once, from memory, with no AI call, and is told which cameras are in a
-    motion event at that moment (`motion` events, below).
+    motion event or being looked at at that moment (`motion` events, below).
   - *No call twice* (`once` in `server/shared.js`, the one guard): the same request asked again while it runs
     gets the running call's answer, and some answers are kept a short while. It covers every AI call (`chat` in
     `server/openrouter.js`: identical model, prompt and pictures), **Analyze now** (one look per camera for
@@ -209,8 +212,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   minutes later, and a movement that begins before then takes its place.
   `/api/status` has each camera's state (`eventAt`: when its event began, 0 = idle), its events since the
   server started (`motionEvents`) and the looks it has in hand (`inHand`, below); the camera list shows them.
-  Every browser is told the moment a camera's event begins and ends (`motion` events: `motionState` in
-  `server/events.js`), and the live tiles show it (*AI tag*, above). Apart from the still look, the only look an idle camera can get is a heartbeat,
+  Every browser is told the moment a camera's event begins and ends, and when a look at it begins and ends
+  (`motion` events, `{ camId, on, t, busy }`: `tell` in the analyzer, `motionState` in `server/events.js`), and
+  the live tiles show it (*AI tag*, above). Apart from the still look, the only look an idle camera can get is a heartbeat,
   when one is set (`heartbeatSec`, 0 = off, the default). An idle camera's frame ends at the motion measuring:
   with nothing moved, no look owed and no heartbeat set, its rules, interval and agents are not even worked out. `test/engine.test.js`
   shows all of it end to end on a camera whose picture the test controls: no call while still, calls while moving,
@@ -612,7 +616,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Page | What it does |
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
-| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), an AI tag per tile (in a motion event with the count and its age in seconds, or idle; `aiTag` in `public/js/video.js`), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, or idle; `aiTag` in `public/js/video.js`), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
 | Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
@@ -947,7 +951,7 @@ server/
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes
-  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's motion state (`motion`: its event began or ended), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
+  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings, problems reported by browsers (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
@@ -972,7 +976,7 @@ test/
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event begins and ends), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly) (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
 public/

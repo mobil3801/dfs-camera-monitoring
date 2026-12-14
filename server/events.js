@@ -33,8 +33,8 @@ export function sseHandler(req, res) {
     seen.add(o.camId);
     if (mayGet(a, 'observation', o)) res.write(frame('observation', o));
   }
-  // ... and the cameras that are in a motion event right now (motionState): the others are idle.
-  for (const m of inMotion.values()) if (mayGet(a, 'motion', m)) res.write(frame('motion', m));
+  // ... and the cameras that are in a motion event or being looked at right now (motionState): the others are idle.
+  for (const m of camStates.values()) if (mayGet(a, 'motion', m)) res.write(frame('motion', m));
   // The ping is an event the page can see: a page that gets none for a while knows its stream is dead (a phone back
   // from sleep, a changed network) and connects again (app.js startEvents). It also notices a session that ended:
   // the stream closes, and the page's next request shows the sign-in.
@@ -66,13 +66,17 @@ export function broadcast(type, data) {
   }
 }
 
-// A camera's motion state, as its AI worker has it (analyzer.js: in a motion event, so it is being analyzed, or
-// idle), told to the browsers when it changes: { camId, on, t } (t: when the event began or ended). The live tiles
-// show it (video.js). The cameras that are in an event are kept here, so a browser that connects later is told too.
-const inMotion = new Map(); // camId -> its 'motion' record, while the camera is in an event
-export function motionState(camId, on, t = Date.now()) {
-  const m = { camId, on, t };
-  if (on) inMotion.set(camId, m); else if (!inMotion.delete(camId)) return; // idle already: nothing to tell
+// A camera's state, as its AI worker has it (analyzer.js), told to the browsers when it changes:
+// { camId, on, t, busy }. on: in a motion event since t, else idle since t (0: it had no event yet). busy: a look
+// at it is in flight; a camera can be in an event with none (it waits for its interval), and idle with one (the
+// still look). The live tiles show it (video.js aiTag). The cameras that are in an event or being looked at are
+// kept here, so a browser that connects later is told too: every other camera is idle, with no look in flight.
+const camStates = new Map(); // camId -> its newest 'motion' record
+export function motionState(camId, on, t, busy) {
+  const was = camStates.get(camId);
+  if (was ? was.on === on && was.t === t && was.busy === busy : !on && !busy) return; // nothing new to tell
+  const m = { camId, on, t, busy };
+  if (on || busy) camStates.set(camId, m); else camStates.delete(camId);
   broadcast('motion', m);
 }
 

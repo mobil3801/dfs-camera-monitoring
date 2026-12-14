@@ -11,7 +11,8 @@
 //     (OCCUPIED_MOTION). A movement that has just begun is given a moment to come into view (SETTLE_MS). When the
 //     last look of an event saw people, the still picture after it is looked at once more (the still look, w.owesStill),
 //     so what the camera is last known to show is what it shows while idle, not the last moment of the movement. Every
-//     browser is told when a camera's event begins and ends (events.js motionState): the live tiles show it. Frames
+//     browser is told when a camera's event begins and ends, and when a look at it begins and ends (tell): the live
+//     tiles show it. Frames
 //     with no usable picture are not sent. A look whose AI call failed is made again within seconds (RETRIES):
 //     with the same frame while that is fresh or nothing has moved since, so an API error does not lose the
 //     movement, and on the newer movement otherwise (RETRY_FRESH_MS).
@@ -515,13 +516,16 @@ const lookGapMs = (cam, w, d, strong) => {
 // The camera's looks in hand at `now` (LOOKS_IN_HAND): what it had at w.creditAt, and one more per interval since.
 const inHand = (w, interval, now) => Math.min(LOOKS_IN_HAND, w.credit + (now - w.creditAt) / interval);
 
-// A real movement at `at`: the camera's motion event begins with it (eventAt: when; 0 = idle), or goes on. The
-// browsers are told when it begins, and when it ends (endEvent).
+// The camera's state for the browsers (events.js motionState): in a motion event or idle, since when, and whether
+// a look at it is in flight. Told whenever one of them changes (a worker that was taken down tells nothing more).
+const tell = (camId, w) => { if (workers.get(camId) === w) motionState(camId, !!w.eventAt, w.eventAt || w.endedAt, w.busy); };
+// A real movement at `at`: the camera's motion event begins with it (eventAt: when; 0 = idle), or goes on. It is
+// dated from the first frame of that movement, which is the frame its first look may be given (PEAK_MAX_MS).
 function inEvent(cam, w, at) {
-  if (!w.eventAt) { w.eventAt = w.movedAt || at; w.motionEvents++; motionState(cam.id, true, w.eventAt); }
+  if (!w.eventAt) { w.eventAt = Math.max(w.movedAt || at, at - PEAK_MAX_MS); w.motionEvents++; tell(cam.id, w); }
   w.lastMotionAt = at;
 }
-function endEvent(camId, w) { w.eventAt = 0; motionState(camId, false); }
+function endEvent(camId, w) { w.eventAt = 0; w.endedAt = Date.now(); tell(camId, w); }
 
 // g: the frame's motion grid from its pipeline (stream.js: ffmpeg's, or a snapshot's own); should one come without,
 // the JPEG is decoded here (NO_GRID_MS).
@@ -542,6 +546,9 @@ function onFrame(cam, w, jpeg, g) {
     // movedAt: when the movement since the last look began; hits: in how many frames it was.
     moving = !blank && m.score >= gate;
     if (moving) { w.movedAt ||= at; w.hits++; }
+    // What moved counted only while someone was in view (OCCUPIED_MOTION), and the look since then saw nobody: it
+    // is no movement now, and a later one does not begin with it.
+    else if (w.motion < gate) { w.movedAt = 0; w.hits = 0; }
   } catch { blank = true; } // a frame that cannot be decoded has no usable picture: it waits for the heartbeat like a blank one
   // Frames for the second look: the last seconds' frames (back to before the strongest movement), about one a
   // second, and the ones that follow a look while it runs.
@@ -619,6 +626,7 @@ function onFrame(cam, w, jpeg, g) {
   // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
   const moved = again ? w.retry.moved : !settled && w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
   w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.agent = slot.name; st.busy++;
+  tell(cam.id, w);
   if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; }
   const started = Date.now();
   // The frames nearest to 6 s and 3 s before that frame (a snapshot camera has one, 5 s before).
@@ -656,7 +664,7 @@ function onFrame(cam, w, jpeg, g) {
     .finally(w.release = release);
   // Once only: the watchdog (reconcile) gives up a look that never ends, and the look may still end later.
   let released = false;
-  function release() { if (released) return; released = true; w.busy = false; st.busy--; if (w.look === look) w.look = null; }
+  function release() { if (released) return; released = true; w.busy = false; st.busy--; if (w.look === look) w.look = null; tell(cam.id, w); }
 }
 
 const agentState = (siteId, id) => { const k = `${siteId}:${id}`; return agents.get(k) || agents.set(k, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(k); };
@@ -710,9 +718,9 @@ export function reconcile() {
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && c.enabled !== false && c.ai?.enabled).map(c => c.id));
   // A camera turned AI on or off: the automatic plan deals the cameras out again.
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
-  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); endEvent(id, w); }
+  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); motionState(id, false, Date.now(), false); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, recent: [], look: null, peak: null };
+    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, recent: [], look: null, peak: null };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }

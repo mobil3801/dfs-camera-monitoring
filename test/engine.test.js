@@ -3,7 +3,7 @@
 // runs on the server alone, one worker per camera, and that the number of browsers changes nothing about how many
 // AI calls are made. Then event-driven monitoring on cameras whose picture the test controls (snapshot URLs served
 // here): no AI call while the picture is still, calls while it moves, one look at the still picture once the event
-// is over and none after it, with every browser told when the event begins and ends; and, on a camera with a long
+// is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
 // and that a movement that goes on waits for the interval.
 // Run with: npm test
@@ -241,8 +241,8 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   const door = (await admin.post('/api/cameras' + q(), { name: 'Door', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/door.jpg`, ai: { enabled: true, intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   assert.ok(door.id, JSON.stringify(door));
   const state = async () => (await status()).ai.cameras[door.id];
-  // What a browser is told about this camera: its motion state (on: in an event) and its results (still: of the
-  // still picture after an event).
+  // What a browser is told about this camera: its state (on: in a motion event since t; busy: a look at it is in
+  // flight) and its results (still: of the still picture after an event).
   await admin.listen();
   const told = type => admin.events.filter(e => e.type === type && e.data.camId === door.id).map(e => e.data);
   for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
@@ -262,12 +262,16 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   st = await state();
   assert.ok(st.eventAt >= from && st.motionEvents === 1, `it is in a motion event (${JSON.stringify([st.eventAt - from, st.motionEvents])})`);
   followsInterval('Door', from, Date.now(), 'while it moves');
-  // The browsers were told when the event began, and one that connects now is told that the camera is in one.
-  assert.deepEqual(told('motion'), [{ camId: door.id, on: true, t: st.eventAt }], 'the browsers were told that the event began');
+  // The browsers were told when the event began and as each look began, and one that connects now is told that the
+  // camera is in an event.
+  let states = told('motion');
+  assert.deepEqual(states[0], { camId: door.id, on: true, t: st.eventAt, busy: false }, 'the browsers were told that the event began');
+  assert.ok(states.every(m => m.on && m.t === st.eventAt) && states.some(m => m.busy), `...and of the looks in it (${JSON.stringify(states.map(m => m.busy))})`);
   const late = browser('tab-late-door');
   await late.post('/api/login', { username: 'owner', password: PW });
   await late.listen(); await sleep(300); late.close();
-  assert.deepEqual(late.events.filter(e => e.type === 'motion' && e.data.camId === door.id).map(e => e.data), told('motion'), 'a browser that connects during the event is told too');
+  const lateTold = late.events.filter(e => e.type === 'motion' && e.data.camId === door.id).map(e => e.data);
+  assert.ok(lateTold.length >= 1 && lateTold.every(m => m.on && m.t === st.eventAt), `a browser that connects during the event is told too (${JSON.stringify(lateTold)})`);
   // They stop: the last of the movement is looked at, and the event ends. That look saw someone (the stand-in always
   // does), so the still picture is looked at once: its result is what the camera shows while it is idle.
   scenes.door.moving = false;
@@ -275,13 +279,17 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   for (let i = 0; i < 50 && !told('observation').some(o => o.still); i++) await sleep(200);
   const results = told('observation').map(o => !!o.still);
   assert.deepEqual([results.at(-1), results.filter(Boolean).length], [true, 1], `the still picture after the event was looked at, once (${JSON.stringify(results)})`);
-  assert.deepEqual(told('motion').map(m => m.on), [true, false], 'the browsers were told that the event ended');
   // Then nothing more is sent.
   const done = callsOf('Door');
   await sleep(INTERVAL * 2000 + 1000);
   st = await state();
   assert.equal(callsOf('Door') - done, 0, 'no AI call after the still look');
   assert.deepEqual([st.eventAt, st.motionEvents, st.busy], [0, 1, false], 'the event is over: idle again');
+  // The browsers were told that the event ended, and of every look as it began and ended, the still look too.
+  states = told('motion');
+  const off = states.findIndex(m => !m.on);
+  assert.ok(off > 0 && states.slice(0, off).every(m => m.on) && states.slice(off).every(m => !m.on && m.t >= states[0].t), `the browsers were told that the event ended (${JSON.stringify(states.map(m => m.on))})`);
+  assert.deepEqual([states.filter(m => m.busy).length, states.at(-1).busy, states.slice(off).some(m => m.busy)], [callsOf('Door'), false, true], 'each look was told as it began and ended, the still look while the camera was idle');
   // New movement: a new event, looked at at once.
   from = Date.now(); scenes.door.moving = true;
   for (let i = 0; i < 50 && !callsOf('Door', from); i++) await sleep(100);

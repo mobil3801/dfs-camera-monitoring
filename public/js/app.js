@@ -109,7 +109,8 @@ function startEvents() {
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('track', noteTrack);
   on('motion', noteMotion);
-  // hello opens every stream; after it the server names the cameras that are in a motion event (the others are idle).
+  // hello opens every stream; after it the server names the cameras that are in a motion event or being looked at
+  // (the others are idle).
   on('hello', d => { noteMotion(); serverBuild(d.build); });
   on('observation', o => { noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
   s.addEventListener('config', ev => syncConfig(JSON.parse(ev.data)));

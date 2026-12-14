@@ -167,7 +167,7 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
 .vid .tools button{background:#000a;color:#fff;border:0;border-radius:6px;padding:4px 7px;font-size:12px;cursor:pointer}
 .vid .tools button:hover{background:#000d}
 .vid .aitag{position:absolute;top:4px;left:4px;background:#0008;color:#cfd2ff;border-radius:4px;padding:1px 5px;font:500 9px var(--mono)}
-/* In a motion event: the AI is looking at this camera now (video.js aiTag). */
+/* The AI is on this camera now: a look is in flight, or its motion event has a fresh result (video.js aiTag). */
 .vid .aitag.on{color:#86efac}
 .dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;flex:none}
 .dot.err{background:#ef4444}.dot.idle{background:#9ca3af}.dot.wait{background:#f59e0b}
