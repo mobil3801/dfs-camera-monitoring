@@ -197,6 +197,12 @@ test('analytics covers only the cameras face recognition watches, and one answer
     assert.deepEqual(a.cameras, [front.id]); assert.deepEqual(Object.keys(a.perCam), [front.id]);
     assert.equal(a.totals.frames, 1); assert.equal(a.perCam[front.id].people, 2);
     assert.deepEqual(Object.keys(a.byRule), ['Alert on Front']);
+    // The per-camera table is the administrators': another user who may open Analytics gets the rest without it.
+    const guard = db.roles.find(r => r.id === ids.guard).permissions.slice();
+    await admin.put('/api/admin/roles/' + ids.guard, { permissions: [...guard, 'analytics.view'] });
+    const b = (await bob.get(`/api/analytics?siteId=${site}&days=7`)).data;
+    assert.equal(b.perCam, null); assert.equal(b.totals.frames, 1); assert.deepEqual(b.cameras, [front.id]);
+    await admin.put('/api/admin/roles/' + ids.guard, { permissions: guard });
     // Asked again within the keep time: the same answer, without going through the looks again.
     observations.items.unshift(look(front, 3));
     assert.equal((await get()).totals.frames, 1);
