@@ -258,11 +258,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   such as X123456C), which the Vehicles page also leaves out of older observations. In the analyzed frame (*Frame width sent to AI*) a plate is only a few dozen pixels, so with **Zoomed plate
   reading** on (**Settings → AI models → Monitoring**, `settings.analysis.plateZoom`, on by default) each vehicle
   the look found is cut out of the camera's full-size main picture (`grabOnce` with `region`, its box plus a
-  margin, at least 1024 px wide, taken at the next keyframe) and the model reads the plate from that close-up alone (`zoomPlates` in
+  margin, at least 1024 px wide) and the model reads the plate from that close-up alone (`zoomPlates` in
   `server/analyzer.js`); that reading replaces the first one, also when it is "cannot read". At most 2 vehicles a
   look (the largest), one extra AI call each; a vehicle that stays in place keeps its reading for 10 minutes (3
-  when it could not be read). The close-up is taken some seconds after the analyzed frame, so a vehicle driving
-  through may have left it: then, and when the zoom fails, the first reading stays. The gain is the camera's own
+  when it could not be read). The close-up is of the analyzed frame's own moment where the server already holds the
+  camera's main video for its alert clips (`heldVideo` in `server/clips.js`: decoded from memory, no second
+  connection to the camera); else it is fetched over a new connection, some seconds after the analyzed frame, so a
+  vehicle driving through may have left it: then, and when the zoom fails, the first reading stays. The gain is the camera's own
   resolution over the analyzed frame's (1.5x for a 1080p camera at 1280 px). Glare and darkness still limit what can be read. That is the one record of plates seen:
   the **Vehicles** page (`/api/vehicles`, `/api/vehicles/:plate`) groups the observations' plates, so plates last
   as long as the observations (AI retention). Each read plate (or, from older models, the object's attributes) is
@@ -406,11 +408,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
   the user may see), says in plain words what needs attention (`warnings`: CPU, memory, disk, a slow thread, streams
-  that deliver nothing, failing AI calls), writes a `[health]` line to the log when that changes and a summary line
+  that deliver nothing, failing AI calls), writes a `[health]` line to the log when that changes (with the name and
+  error of each stream that delivers nothing) and a summary line
   every 10 minutes. **Browsers report their own trouble** (`report` in `public/js/core.js`, `POST
   /api/client-report`): a script error, or smooth video that did not start or kept stopping on a phone, tablet or
   PC, with the user, page and browser; at most 10 a page load and 20 a minute per user, the newest 100 are shown on
   the System tab and each goes to the log as `[browser]`. Neither request keeps an idle session alive.
+  **At its start the server logs what its storage holds** (`[data]`, `server/index.js`): each site with its cameras,
+  rules, alerts and enrolled people, and the number of user accounts, so the log shows after an update or a move
+  that the right data is in place.
   **Alert clips say what they did** in the log too (`[clips]`, `update` in `server/clips.js`): the camera and alert,
   what a clip is recorded from (the stream's own compressed video or JPEG frames, and how many seconds from before
   the alert), and that it was saved or why not. On the server: `docker compose logs app`, or the hosting panel's

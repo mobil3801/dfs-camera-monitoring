@@ -4,7 +4,7 @@ import http from 'node:http';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { PORT, HOST, APP_NAME, STORAGE_DIR } from './config.js';
-import { db, flushAll } from './db.js';
+import { db, faceDb, flushAll } from './db.js';
 import { api, frames, clips } from './api.js';
 import { web } from './web.js';
 import { authOf } from './auth.js';
@@ -102,6 +102,9 @@ server.on('error', err => {
 });
 server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}, storage in ${STORAGE_DIR}`);
+  // What the storage holds, site by site: after an update or a move the log shows that the right data is in place.
+  const of = (list, site) => list.filter(x => x.siteId === site.id).length;
+  console.log(`[data] ${db.sites.map(s => `${s.name}: ${of(db.cameras, s)} cameras, ${of(db.rules, s)} rules, ${of(db.alerts, s)} alerts, ${of(faceDb.people, s)} enrolled people`).join('; ')}. User accounts: ${db.users.length}.`);
   announceSetup(); // says how the first administrator account is made, while there is none
   purgeGoneSites(); // data of sites deleted before deleting took it along
   startAnalyzer();

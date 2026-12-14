@@ -60,6 +60,9 @@ function sample() {
   return s;
 }
 
+// Every video stream with its camera: { ...pipelineStats, camId, profile, name, siteId }.
+const streams = () => pipelineStats().map(p => { const [camId, profile] = p.key.split(':'), cam = db.cameras.find(c => c.id === camId); return { ...p, camId, profile, name: cam?.name || camId, siteId: cam?.siteId }; });
+
 // What is wrong right now, in words an operator can act on ([] = all well).
 function warnings(s = samples.at(-1)) {
   if (!s) return [];
@@ -87,12 +90,11 @@ export function noteReport(user, body, ua) {
 // numbers of the other sites are left out.
 export function systemStatus(siteIds) {
   const s = samples.at(-1) || sample(), d = disk(STORAGE_DIR), day = usageDay();
-  const streams = pipelineStats().map(p => { const [camId, profile] = p.key.split(':'), cam = db.cameras.find(c => c.id === camId); return { ...p, camId, profile, name: cam?.name || camId, siteId: cam?.siteId }; });
   return {
     now: s, warnings: warnings(s), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
     host: { name: os.hostname(), platform: `${os.type()} ${os.release()}`, cores: os.cpus().length, cpuModel: os.cpus()[0]?.model || '', memTotal: os.totalmem(), node: process.version, version: VERSION, startedAt, disk: d },
     relay: relayStatus(),
-    pipelines: streams.filter(p => siteIds(p.siteId)),
+    pipelines: streams().filter(p => siteIds(p.siteId)),
     ai: db.sites.filter(x => siteIds(x.id)).map(x => {
       const a = aiStatus(x.id), u = siteUsage(x.id).byDay[day] || {}, ran = Object.values(a.agents).filter(g => g.runs);
       return { siteId: x.id, name: x.name, enabled: a.enabled && a.hasKey, cameras: Object.keys(a.cameras).length, inFlight: a.inFlight, calls: u.calls || 0, errors: u.errors || 0, cost: u.cost || 0,
@@ -108,7 +110,9 @@ export function startMetrics() {
   setInterval(() => {
     // Logged when the kind of trouble changes, not every time one of its numbers does.
     const s = sample(), w = warnings(s).join(' '), kind = w.replace(/[\d.]+/g, '#');
-    if (kind !== trouble) { if (w) console.warn(`[health] ${w}`); else console.log('[health] All well again.'); trouble = kind; }
+    // The log also names the streams that deliver nothing (the System tab lists them itself).
+    const down = s.failing ? ' Not delivering: ' + streams().filter(p => p.status === 'error').map(p => `${p.name} (${p.profile}): ${p.error || 'no error message'}`).join('; ') : '';
+    if (kind !== trouble) { if (w) console.warn(`[health] ${w}${down}`); else console.log('[health] All well again.'); trouble = kind; }
   }, SAMPLE_MS).unref();
   setInterval(() => {
     const s = samples.at(-1), since = samples.slice(-LOG_MS / SAMPLE_MS), avg = k => Math.round(since.reduce((n, x) => n + x[k], 0) / since.length);

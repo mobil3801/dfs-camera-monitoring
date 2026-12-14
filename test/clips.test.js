@@ -21,7 +21,7 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
-let FFMPEG, tsItems, tsCut;
+let FFMPEG, tsItems, tsCut, grabOnce;
 
 // ---------- the AI provider's stand-in: every look matches rule R1 ----------
 const ai = http.createServer((req, res) => {
@@ -85,6 +85,7 @@ before(async () => {
   await import('../server/index.js');
   ({ FFMPEG } = await import('../server/config.js'));
   ({ tsItems, tsCut } = await import('../server/clips.js'));
+  ({ grabOnce } = await import('../server/stream.js'));
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); break; } catch { await sleep(100); } }
   if (GO2RTC) await startRtsp();
 });
@@ -126,6 +127,11 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   assert.equal(all.err, '');
   const part = await probe(['-f', 'mpegts', '-i', 'pipe:0', '-ss', cut.ss.toFixed(3), '-t', '3'], cut.chunks);
   assert.ok(part.frames >= 27 && part.frames <= 32, `three seconds at 10 pictures a second (${part.frames})`);
+
+  // One picture of it, a part of the frame enlarged (the plate close-up): decoded from memory, as a JPEG.
+  const shot = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 320, region: [0.25, 0.25, 0.5, 0.5] });
+  assert.ok(shot.jpeg.length > 500 && shot.jpeg[0] === 0xff && shot.jpeg[1] === 0xd8, 'a JPEG of the moment asked for');
+  assert.equal(shot.info?.width, 320, "read from the video's own 320 px");
 
   // The same seconds of the second run come from the second run; seconds between the runs have no video.
   const later = tsCut(items, from + 60000, to + 60000);

@@ -83,6 +83,8 @@ export function sourceFor(cam, stream = 'main') {
 // than the sub stream did with every frame decoded. The download is the same; a frame is up to one keyframe gap old.
 const keyframesOnly = (prof, src) => !!prof.keyframes && src.type === 'rtsp';
 
+// A camera's compressed video (MPEG-TS) on stdin: an alert clip's cut (clips.js encode) or one picture of it (grabOnce).
+export const TS_INPUT = ['-fflags', '+genpts+discardcorrupt', '-f', 'mpegts', '-i', 'pipe:0'];
 function inputArgs(src, keyOnly = false) {
   const lowLatency = ['-fflags', 'nobuffer', '-flags', 'low_delay'];
   switch (src.type) {
@@ -90,6 +92,7 @@ function inputArgs(src, keyOnly = false) {
     case 'http': return ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
+    case 'ts': return [...TS_INPUT, '-ss', (src.ss || 0).toFixed(3)]; // the picture `ss` seconds into the video on stdin
     case 'jpeg': return ['-f', 'image2pipe', '-use_wallclock_as_timestamps', '1', '-c:v', 'mjpeg', '-i', 'pipe:0']; // one JPEG on stdin (grabOnce)
     default: throw new Error('Unsupported input ' + src.type);
   }
@@ -171,11 +174,13 @@ class JpegSplitter {
 // region: [x, y, w, h] as fractions of the picture: only that part of the source's full-size picture, at its own
 // size but at least `width` wide and at most twice that (the AI's zoomed plate read, analyzer.js zoomPlates). It
 // waits for a keyframe: the first frames of a stream joined mid-way decode to a gray picture.
+// A source of type 'ts' ({ chunks, ss }: compressed video the server already holds, clips.js heldVideo) is decoded
+// from memory: no connection to the camera.
 export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
-  return ffmpegOnce(src, width, timeoutMs, null, region);
+  return ffmpegOnce(src, width, timeoutMs, src.type === 'ts' ? Buffer.concat(src.chunks) : null, region);
 }
-// input: the frame to feed on stdin (a fetched snapshot to cut a region from).
+// input: what to feed on stdin (a fetched snapshot to cut a region from, or held video).
 function ffmpegOnce(src, width, timeoutMs, input = null, region = null) {
   return new Promise((resolve, reject) => {
     const size = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;

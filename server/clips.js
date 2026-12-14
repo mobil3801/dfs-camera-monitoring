@@ -32,7 +32,7 @@ import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK } from './config.js';
-import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile } from './stream.js';
+import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
 import { marksBetween } from './track.js';
@@ -161,6 +161,13 @@ function openBuffer(cam) {
   };
   b.stop = via ? follow(id, via, null, null, tsItems(add)) : follow(id, stream, jpeg => add({ t: Date.now(), data: jpeg, key: 0 }));
   return b;
+}
+// The camera's picture of the moment t, from the compressed video its pre-roll holds of that stream: a source for
+// stream.js grabOnce ({ type: 'ts', chunks, ss }), which needs no connection to the camera for it; null when no
+// such video is held (no pre-roll, one of JPEG frames or of another stream, or the video does not reach t).
+export function heldVideo(camId, t, stream = 'main') {
+  const b = buffers.get(camId), cut = b?.ts && b.stream === stream ? tsCut(b.frames, t, t + 1500) : null;
+  return cut && { type: 'ts', chunks: cut.chunks, ss: cut.ss };
 }
 // Keep a pre-roll buffer for every camera that can raise an alert, unless its site asks for no video from before
 // the alert (clipPlan lead 0); stop the others (one that is recording is kept until its recording ends). Runs every 5 s.
@@ -309,7 +316,7 @@ export function evenFrames(frames, fps) {
 function encode(cut, file, width) {
   const tmp = tempPath(file);
   const input = cut.fps ? ['-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(cut.fps), '-i', 'pipe:0']
-    : ['-fflags', '+genpts+discardcorrupt', '-f', 'mpegts', '-i', 'pipe:0', '-ss', cut.ss.toFixed(3), '-t', ((cut.t1 - cut.t0) / 1000).toFixed(3)];
+    : [...TS_INPUT, '-ss', cut.ss.toFixed(3), '-t', ((cut.t1 - cut.t0) / 1000).toFixed(3)];
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', ...input,
       '-an', '-sn', '-dn', '-vf', `${cut.fps ? '' : `fps=${TS_FPS},tpad=stop_mode=clone:stop_duration=10,`}scale='min(${width},iw)':-2,format=yuv420p`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF), '-force_key_frames', 'expr:gte(t,n_forced*2)',

@@ -35,6 +35,7 @@ import { grid, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
 import { saveFrame, makeAlert } from './alerts.js';
+import { heldVideo } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { noteLook, onMovement } from './track.js';
 import { zoneGroups, drawZones, zoneText } from './zones.js';
@@ -279,7 +280,7 @@ const overlap = (a, b) => {
   return w <= 0 || h <= 0 ? 0 : w * h / (a[2] * a[3] + b[2] * b[3] - w * h);
 };
 // Resolves true when a plate on the objects changed (they are the observation's: save it again).
-async function zoomPlates(cam, objects, model) {
+async function zoomPlates(cam, objects, model, t) {
   if (!siteSettings(cam.siteId).analysis.plateZoom) return false;
   const now = Date.now(), seen = (zoomed.get(cam.id) || []).filter(z => now - z.t < (z.plate ? ZOOM_HIT_MS : ZOOM_MISS_MS));
   zoomed.set(cam.id, seen);
@@ -297,7 +298,10 @@ async function zoomPlates(cam, objects, model) {
     try {
       const [x, y, w, h] = o.box, x0 = Math.max(0, x - w * ZOOM_PAD), y0 = Math.max(0, y - h * ZOOM_PAD);
       const region = [x0, y0, Math.min(1, x + w * (1 + ZOOM_PAD)) - x0, Math.min(1, y + h * (1 + ZOOM_PAD)) - y0];
-      const { jpeg } = await grabOnce(sourceFor(cam, cam.ai?.stream === 'snapshot' ? 'snapshot' : 'main'), { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
+      // The frame's own moment, from the main video the server already holds for the camera's clips; else (none
+      // held) a new connection to the camera, whose picture comes seconds later.
+      const src = cam.ai?.stream === 'snapshot' ? sourceFor(cam, 'snapshot') : heldVideo(cam.id, t) || sourceFor(cam, 'main');
+      const { jpeg } = await grabOnce(src, { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
       const { text } = await chat({
         siteId: cam.siteId, camId: cam.id, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
         messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear"}` }]
@@ -356,7 +360,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     if (tr) { obj.label = trackOf(tr).label; if (!obj.rules.includes(tr.id)) obj.rules.push(tr.id); followed.add(obj); }
     return obj;
   });
-  const zoom = zoomPlates(cam, objects, model); // runs while the rules below are handled
+  const zoom = zoomPlates(cam, objects, model, t); // runs while the rules below are handled
   const obs = {
     id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual,
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
