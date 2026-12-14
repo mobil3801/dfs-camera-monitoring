@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Sets up DFS Camera Monitoring on a rented Linux server (Ubuntu or Debian), see README "Run on a rented server".
 # Run as root from the app's folder:   bash scripts/setup-server.sh
-# It installs Docker when missing, asks for the address, time zone and login password (kept in .env, never
+# It installs Docker when missing, asks for the address, time zone and a setup password (kept in .env, never
 # printed), opens the web ports and starts the app with docker compose. Run it again after `git pull` to update:
-# it keeps .env and the data, rebuilds and restarts.
+# it keeps .env and the data, rebuilds and restarts. It also sets up a timer that does this by itself within a
+# minute of every `git push` (README "Automatic updates"): the timer runs this script with --auto.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# --auto (the dfs-camera-update timer): go on only when GitHub has a new commit for this branch. A commit that
+# fails to build is not tried again; the next push is.
+if [ "${1:-}" = --auto ]; then
+  [ -f .env ] || exit 0
+  git fetch --quiet || exit 0
+  [ "$(git rev-parse HEAD)" != "$(git rev-parse '@{u}')" ] || exit 0
+  git merge --quiet --ff-only '@{u}' || { echo "This copy has changes of its own, so it cannot follow GitHub. Update it by hand."; exit 0; }
+  echo "New commit $(git rev-parse --short HEAD): rebuilding"
+  exec bash scripts/setup-server.sh
+fi
 
 [ "$(id -u)" = 0 ] || { echo "Run this as root (sudo bash scripts/setup-server.sh)."; exit 1; }
 
@@ -33,7 +45,7 @@ if [ ! -f .env ]; then
   read -rp "Folder for the database, images and alert clips (on the big disk) [/srv/dfs-camera]: " STORAGE_PATH
   STORAGE_PATH=${STORAGE_PATH:-/srv/dfs-camera}
   while :; do
-    read -rsp "Login PIN (4-12 digits) or password (8+ characters): " PW; echo
+    read -rsp "Setup password, asked for once when you create the administrator account in the browser (8+ characters, or a PIN of 4-12 digits): " PW; echo
     read -rsp "Again: " PW2; echo
     [ "$PW" = "$PW2" ] || { echo "They differ."; continue; }
     if [[ "$PW" =~ ^[0-9]{4,12}$ ]] || { [[ ! "$PW" =~ ^[0-9]+$ ]] && [ ${#PW} -ge 8 ]; }; then break; fi
@@ -65,6 +77,19 @@ done
 if [ "${state:-}" != healthy ]; then
   echo "The app did not come up. Its last lines:"; docker compose logs --tail 40 app; exit 1
 fi
+
+# Automatic updates: every minute systemd runs this script with --auto (above). AUTO_UPDATE=0 in .env turns it off.
+if command -v systemctl >/dev/null 2>&1 && [ -d .git ]; then
+  if [ "${AUTO_UPDATE:-1}" = 0 ]; then
+    systemctl disable --now dfs-camera-update.timer >/dev/null 2>&1 || true
+  else
+    printf '[Unit]\nDescription=DFS Camera Monitoring: update after a git push\n\n[Service]\nType=oneshot\nWorkingDirectory=%s\nExecStart=/usr/bin/env bash scripts/setup-server.sh --auto\n' "$PWD" > /etc/systemd/system/dfs-camera-update.service
+    printf '[Unit]\nDescription=DFS Camera Monitoring: look for pushed commits every minute\n\n[Timer]\nOnBootSec=2min\nOnUnitInactiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/dfs-camera-update.timer
+    systemctl daemon-reload
+    systemctl enable --now dfs-camera-update.timer >/dev/null
+  fi
+fi
+
 echo
 echo "Running. Open https://$DOMAIN (the first visit can take a minute while the certificate is made)."
-echo "Data: $STORAGE_PATH    Logs: docker compose logs -f app    Update: git pull && bash scripts/setup-server.sh"
+echo "Data: $STORAGE_PATH    Logs: docker compose logs -f app    Updates: by itself after every git push (journalctl -u dfs-camera-update)"

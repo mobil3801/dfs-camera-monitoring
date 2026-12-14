@@ -1,6 +1,7 @@
 // Camera grid shared by the dashboard widget and the Live View page: layouts 1/4/9/16, paging,
 // per-slot camera pickers, SD/HD switch (SD = sub stream, the default: light on the link and the PC; HD = main
-// stream), AI overlay, focus on double click (always HD).
+// stream), AI overlay, focus on double click or the tile's Focus button (always HD). The layout sets the columns
+// (class c1-c4); app.css shows at most two on a narrow screen.
 import { esc, ic, S, camOf, camsOfSite, pref, onAct, onChange } from '../core.js';
 import { vidTile, sync, retryRelay } from '../video.js';
 
@@ -58,11 +59,11 @@ export function renderGrid(el, id, { selectors = true } = {}) {
   const cams = siteCams().filter(c => inGroup(c, st));
   const count = document.getElementById('gridcount-' + id);
   if (count) count.textContent = slots.filter(Boolean).length;
-  el.innerHTML = `<div class="camgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${show.map((cid, i) => {
+  el.innerHTML = `<div class="camgrid c${cols}">${show.map((cid, i) => {
     const cam = camOf(cid), idx = st.page * st.n + i;
-    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: focus ? 'main' : st.q }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
+    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: focus ? 'main' : st.q, extraTools: focus ? '' : `<button data-act="grid-focus" data-id="${id}" data-cam="${cid}" title="Focus this camera in HD">Focus</button>` }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
       ${selectors && !focus ? `<select data-chg="grid-slot" data-id="${id}" data-i="${idx}" aria-label="Camera for slot ${idx + 1}"><option value="">Select camera</option>${cams.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}</div>`;
-  }).join('')}</div>${focus ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="grid-unfocus" data-id="${id}">${ic('prev', 'sm')} Back to grid</button><span class="muted small">Double-click a tile to focus it in HD.</span></div>` : ''}`;
+  }).join('')}</div>${focus ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="grid-unfocus" data-id="${id}">${ic('prev', 'sm')} Back to grid</button><span class="muted small">Double-click a tile, or use its Focus button, to focus it in HD.</span></div>` : ''}`;
   const pg = document.getElementById('pager-' + id);
   if (pg) pg.innerHTML = !focus && pages > 1 ? `<span class="row" style="gap:4px"><button class="iconbtn sm" data-act="grid-page" data-id="${id}" data-v="-1" aria-label="Previous page">${ic('prev', 'sm')}</button><span class="mono small">${st.page + 1}/${pages}</span><button class="iconbtn sm" data-act="grid-page" data-id="${id}" data-v="1" aria-label="Next page">${ic('next', 'sm')}</button></span>` : '';
   save(id, st);
@@ -72,6 +73,7 @@ export function renderGrid(el, id, { selectors = true } = {}) {
 const redraw = id => { const g = grids.get(id); if (g?.el.isConnected) renderGrid(g.el, id, g); };
 onAct('grid-n', t => { const st = state(t.dataset.id); st.n = +t.dataset.v; st.page = 0; st.focus = null; save(t.dataset.id, st); t.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === t)); redraw(t.dataset.id); });
 onAct('grid-page', t => { const st = state(t.dataset.id); st.page = Math.max(0, st.page + +t.dataset.v); save(t.dataset.id, st); redraw(t.dataset.id); });
+onAct('grid-focus', t => { const st = state(t.dataset.id); st.focus = t.dataset.cam; save(t.dataset.id, st); redraw(t.dataset.id); });
 onAct('grid-unfocus', t => { const st = state(t.dataset.id); st.focus = null; save(t.dataset.id, st); redraw(t.dataset.id); });
 onAct('grid-refresh', t => { const g = grids.get(t.dataset.id); if (g) { retryRelay(g.el); g.el.innerHTML = ''; sync(); setTimeout(() => redraw(t.dataset.id), 300); } });
 onAct('overlay', t => { S.overlay = !S.overlay; pref('overlay', S.overlay); t.classList.toggle('on', S.overlay); sync(); });

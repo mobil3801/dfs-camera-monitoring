@@ -12,7 +12,6 @@ svg.ic.sm{width:15px;height:15px}
 
 /* ---------- shell ---------- */
 #app{display:grid;grid-template-columns:248px minmax(0,1fr);height:100%}
-body.side-mini #app{grid-template-columns:68px minmax(0,1fr)}
 aside{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;overflow:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:16px 14px 12px}
 .brand i{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;color:#fff;flex:none}
@@ -29,8 +28,12 @@ nav a:hover{background:var(--surface2)}
 nav a.on{background:var(--accent-soft);color:var(--accent);font-weight:550}
 nav a .bdg{margin-left:auto}
 nav a.sub{padding-left:34px;font-size:13.5px}
-body.side-mini nav h6,body.side-mini nav a span,body.side-mini .brand div,body.side-mini .sitebtn span,body.side-mini .sitebtn em,body.side-mini .me div,body.side-mini nav a.sub{display:none}
-body.side-mini .brand{flex-direction:column}
+/* The icon-only sidebar is a desktop layout: on a narrow screen the sidebar is a drawer with its labels. */
+@media (min-width:901px){
+ body.side-mini #app{grid-template-columns:68px minmax(0,1fr)}
+ body.side-mini nav h6,body.side-mini nav a span,body.side-mini .brand div,body.side-mini .sitebtn span,body.side-mini .sitebtn em,body.side-mini .me div,body.side-mini nav a.sub{display:none}
+ body.side-mini .brand{flex-direction:column}
+}
 .me{margin-top:auto;padding:12px 14px;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;font-size:13px}
 .me .av{width:34px;height:34px;border-radius:50%;background:var(--surface2);display:grid;place-items:center;font-weight:600;font-size:12px;color:var(--muted);flex:none}
 .me small{display:block;color:var(--muted);font-size:12px}
@@ -40,18 +43,28 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(
 .top h1{font-size:20px;margin:0;font-weight:650;white-space:nowrap;letter-spacing:-.01em}
 .top .sp{flex:1}
 .topcenter{margin-left:16px}
-#navbtn{display:none}
+#navbtn,#navshade{display:none}
 .btn.ask .askdot{width:16px;height:16px;border-radius:50%;background:conic-gradient(var(--accent),#a855f7,var(--accent));display:inline-block}
 .searchbtn kbd{font:500 11px var(--mono);background:var(--surface2);border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--muted)}
 .bell{position:relative}
 .bell b{position:absolute;top:-3px;right:-3px;min-width:17px;height:17px;border-radius:99px;background:var(--crit);color:#fff;font-size:10px;display:grid;place-items:center;padding:0 4px}
 #view{flex:1;overflow:auto;padding:18px;min-height:0;background:var(--canvas);border-top-left-radius:14px}
 @media (max-width:900px){
- #app,body.side-mini #app{grid-template-columns:1fr}
- aside{position:fixed;inset:0 auto 0 0;width:270px;z-index:30;transform:translateX(-100%);transition:transform .2s}
+ #app{grid-template-columns:1fr}
+ aside{position:fixed;inset:0 auto 0 0;width:min(270px,85vw);z-index:30;transform:translateX(-100%);transition:transform .2s}
  body.nav-open aside{transform:none;box-shadow:0 0 40px #0006}
+ body.nav-open #navshade{display:block;position:fixed;inset:0;z-index:29;background:#0b0d1499}
  #navbtn{display:inline-flex}
- .searchbtn kbd,.searchbtn span+*,.topcenter{display:none}
+ .brand .collapse{display:none}
+ /* Top bar: one row of title and icon buttons; the page's actions and its centre switch each take a row below. */
+ .top{flex-wrap:wrap;padding:8px 12px}
+ .top .ttl{flex:1 1 0;min-width:0}
+ .top h1{font-size:17px;overflow:hidden;text-overflow:ellipsis}
+ .top>.sp,.searchbtn span+*,.btn.ask span{display:none}
+ #topactions,.topcenter{order:9;flex-basis:100%;margin:0;overflow-x:auto;flex-wrap:nowrap}
+ #topactions>*,.topcenter>*{flex:none}
+ .topcenter{display:flex}
+ #topactions:empty,.topcenter:empty{display:none}
  #view{padding:12px;border-radius:0}
 }
 
@@ -135,14 +148,21 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
 .vid canvas.ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .vid .cap{position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:6px;background:#000b;color:#fff;border-radius:7px;padding:2px 8px;font-size:12px;font-weight:500;max-width:calc(100% - 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vid .st{position:absolute;inset:0;display:grid;place-items:center;color:#aab;font-size:12.5px;text-align:center;padding:16px}
-.vid .tools{position:absolute;top:6px;right:6px;display:none;gap:4px}
-.vid:hover .tools,.vid:focus-within .tools{display:flex}
+.vid .tools{position:absolute;top:6px;right:6px;display:none;gap:4px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 12px)}
+/* A click or tap on a tile pins its tools (video.js): a touch screen has no hover. */
+.vid.tools-on .tools,.vid:focus-within .tools{display:flex}
+@media (hover:hover){.vid:hover .tools{display:flex}}
+.no-fs [data-act="cam-full"],.no-fs [data-act="live-full"]{display:none}
 .vid .tools button{background:#000a;color:#fff;border:0;border-radius:6px;padding:4px 7px;font-size:12px;cursor:pointer}
 .vid .tools button:hover{background:#000d}
 .vid .aitag{position:absolute;top:4px;left:4px;background:#0008;color:#cfd2ff;border-radius:4px;padding:1px 5px;font:500 9px var(--mono)}
 .dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;flex:none}
 .dot.err{background:#ef4444}.dot.idle{background:#9ca3af}.dot.wait{background:#f59e0b}
-.camgrid{display:grid;gap:6px}
+/* Columns: the layout's own (grid.js: c1-c4), at most two on a narrow screen. */
+.camgrid{display:grid;gap:6px;grid-template-columns:repeat(var(--cols,1),minmax(0,1fr))}
+.camgrid.c2{--cols:2}.camgrid.c3{--cols:3}.camgrid.c4{--cols:4}
+@media (max-width:900px){.camgrid.c3,.camgrid.c4{--cols:2}}
+.slot{touch-action:manipulation}
 section.card:fullscreen{overflow:auto;border-radius:0}
 .slot{display:flex;flex-direction:column;gap:6px;min-width:0}
 .slot.vacant .vid{display:grid;place-items:center;background:var(--surface2);border:1px dashed var(--line)}
@@ -247,7 +267,7 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .toast.warning{border-left-color:var(--warn)}.toast.info{border-left-color:var(--info)}
 .toast img{width:110px;aspect-ratio:16/10;object-fit:cover;border-radius:6px;background:var(--video)}
 .modalbg{position:fixed;inset:0;background:#0b0d1499;display:grid;place-items:center;z-index:60;padding:16px}
-.modal{background:var(--surface);border-radius:14px;width:min(680px,100%);max-height:92vh;overflow:auto;padding:18px;box-shadow:0 20px 60px #0005}
+.modal{background:var(--surface);border-radius:14px;width:min(680px,100%);max-height:92vh;max-height:92dvh;overflow:auto;padding:18px;box-shadow:0 20px 60px #0005}
 .modal.wide{width:min(1000px,100%)}
 .campreview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;align-items:start}
 .camurls{grid-template-columns:minmax(0,2fr) minmax(0,2fr) minmax(0,1fr)}
@@ -264,11 +284,43 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .msg.user{align-self:flex-end;background:var(--accent);color:var(--accent-ink)}
 .msg.assistant{align-self:flex-start;background:var(--surface2)}
 .pop{position:fixed;z-index:58;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 40px #0003;width:min(380px,calc(100vw - 20px));max-height:70vh;overflow:auto;padding:8px}
+/* dvh: the height that is visible with a phone's address bar showing. */
+@supports (height:1dvh){.pop{max-height:min(70dvh,calc(100dvh - var(--top,0px) - 10px))}}
 .pop .it{display:flex;gap:8px;align-items:center;width:100%;padding:8px;border-radius:8px;border:0;background:none;cursor:pointer;text-align:left}
 .pop .it:hover{background:var(--surface2)}
 .pop .it.on{color:var(--accent);font-weight:600}
 .login{min-height:100%;display:grid;place-items:center;padding:16px}
 .login .card{width:min(380px,100%);padding:26px}
+.login .card:has(form[data-form="auth-setup"]),.login .card:has(form[data-form="auth-register"]){width:min(460px,100%)}
+.login h3{font-size:17px}
+/* Admin Panel (pages/admin.js): tab bar, tables that become cards on a phone, the permission matrix */
+.admtabs{display:flex;gap:4px;padding:4px;margin-bottom:14px;background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow-x:auto}
+.admtabs a{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:8px;color:var(--ink);text-decoration:none;white-space:nowrap;font-weight:500;margin:0}
+.admtabs a:hover{background:var(--surface2)}
+.admtabs a.on{background:var(--accent);color:var(--accent-ink)}
+a.kpi{color:var(--ink);text-decoration:none}
+a.kpi:hover{border-color:var(--accent)}
+.rtable td.acts{text-align:right;white-space:nowrap}
+.rtable td.acts>*{margin-left:4px;vertical-align:middle}
+.pager{margin-top:12px}
+.permtable th[scope=row]{font:500 13.5px var(--body);color:var(--ink);position:sticky;left:0;background:var(--surface);z-index:1}
+.permtable thead th:not(:first-child),.permtable td{text-align:center;width:88px}
+.permtable td{padding:0}
+.permtable td label{display:block;padding:10px;cursor:pointer}
+.permtable td.na{color:var(--muted);padding:10px}
+.permtable tr.grp th{background:var(--surface2);color:var(--muted);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;padding:6px 10px}
+@media (max-width:760px){
+ .rtable thead{display:none}
+ .rtable,.rtable tbody,.rtable tr,.rtable td{display:block;width:100%}
+ .rtable tr{padding:10px 0;border-bottom:1px solid var(--line)}
+ .rtable td{border:0;padding:3px 0;display:flex;gap:10px;align-items:baseline;min-width:0;overflow-wrap:anywhere}
+ .rtable td[data-l]::before{content:attr(data-l);flex:0 0 96px;color:var(--muted);font-size:12px}
+ .rtable td.acts{text-align:left;white-space:normal;flex-wrap:wrap;gap:6px;padding-top:8px}
+ .rtable td.acts>*{margin:0}
+ .admtabs a span{display:none}
+ .admtabs a.on span{display:inline}
+ .admtabs a{padding:9px 12px}
+}
 /* AI agents table (Settings → AI models) */
 .agtable td{vertical-align:top}
 .agmodel{min-width:240px;max-width:320px}
@@ -277,3 +329,5 @@ label.f .agmodel{max-width:none}
 .agcams summary{cursor:pointer;white-space:nowrap;padding:6px 0}
 .agcamlist{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;min-width:200px;padding:4px 0}
 @media (max-width:1100px){.dgrid,.split{grid-template-columns:1fr}}
+/* Touch screens: iOS zooms the page in on a focused field whose text is under 16px. */
+@media (pointer:coarse){input,select,textarea,.slot select,.chcard input[type=text]{font-size:16px}}

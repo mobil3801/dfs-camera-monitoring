@@ -1,12 +1,24 @@
 // Paths and process-level settings. Everything a user can change at runtime lives in the DB settings instead.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegStatic from 'ffmpeg-static';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// The app's own folder: the start lock, go2rtc, tunnel and update files, and app.log, which the installer's tasks
-// and scripts look for here. It also holds storage.json, which says where the storage folder is.
+// The version this process runs: read once at start, so code pulled later does not change it until a restart.
+export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+// Fingerprint of the code this process started with (package.json, server/, public/). The server sends it to every
+// browser when its event stream connects (events.js); a page that sees it change loads the new version (app.js).
+export const BUILD = (() => {
+  const h = crypto.createHash('sha1');
+  for (const dir of ['server', 'public']) for (const f of fs.readdirSync(path.join(ROOT, dir), { recursive: true }).sort()) {
+    const p = path.join(ROOT, dir, f);
+    if (fs.statSync(p).isFile()) h.update(f).update(fs.readFileSync(p));
+  }
+  return h.update(fs.readFileSync(path.join(ROOT, 'package.json'))).digest('hex').slice(0, 12);
+})();
+// The app's own folder: the start lock, go2rtc files and app.log. It also holds storage.json, which says where the storage folder is.
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 

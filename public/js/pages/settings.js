@@ -1,19 +1,18 @@
-// Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, local storage, security,
-// appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, aiInterval, siteOf, copyText, modal, closeModal } from '../core.js';
+// Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
+// appearance. Each section shows for the users who may read it (SECTIONS).
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, aiInterval, siteOf, modal, closeModal, can, canPage } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
+// [key, title, description, icon, who sees it (true = everyone)]
 const SECTIONS = [
-  ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency and cost controls', 'ai'],
-  ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder'],
-  ['install', 'Install on a store PC', 'One-click installer for a Windows PC on the DVR/NVR network, with remote access', 'download'],
-  ['updates', 'Updates', 'Version of this PC and automatic updates from GitHub', 'refresh'],
-  ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
-  ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site'],
-  ['storage', 'Local storage', 'Folder for alert images, videos, logs and the database', 'folder'],
-  ['security', 'Security', 'Login password for this console', 'shield'],
-  ['appearance', 'Appearance', 'Theme and display preferences', 'palette'],
-  ['audit', 'Audit log', 'Changes made in this console', 'log']
+  ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency and cost controls', 'ai', () => can('ai.configure')],
+  ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder', () => canPage('devices')],
+  ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell', () => can('notifications.view')],
+  ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site', () => can('settings.view')],
+  ['storage', 'Local storage', 'Folder for alert images, videos, logs and the database', 'folder', () => can('settings.view')],
+  ['security', 'Security', 'Registration, password rules, sessions, lockout, invitations and outgoing email', 'shield', () => can('security.view')],
+  ['appearance', 'Appearance', 'Theme and display preferences', 'palette', () => true],
+  ['audit', 'Audit log', 'Sign-ins, security events and changes made in this console (Admin Panel)', 'log', () => can('security.view')]
 ];
 // Each site has its own AI models, notifications and alert clip settings (server: db.js siteSettings);
 // those pages edit the selected site's and say so with its name. The other sections are the server's.
@@ -26,11 +25,12 @@ export default {
   title: 'Settings',
   async render(view, [sec]) {
     if (sec === 'devices') { location.hash = '#devices'; return; }
-    const meta = SECTIONS.find(s => s[0] === sec);
+    if (sec === 'audit') { location.hash = '#admin/logs'; return; } // the one log is the Admin Panel's
+    const shown = SECTIONS.filter(s => s[4]()), meta = shown.find(s => s[0] === sec);
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
-    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip settings under Local storage are those')}<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
+    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip settings under Local storage are those')}<div class="setlist">${shown.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : k === 'audit' ? 'admin/logs' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
-    return ({ ai, install, updates, notifications, sites, storage, security, appearance, audit })[sec]($('#sec'));
+    return ({ ai, notifications, sites, storage, security, appearance })[sec]($('#sec'));
   }
 };
 
@@ -297,101 +297,6 @@ onForm('set-ai', async fd => {
   await reload(); drawShell(); toast('AI settings saved'); window.dispatchEvent(new Event('hashchange'));
 });
 
-// ---------- install on a store PC ----------
-// The one-line command downloads from this page's own address (works on any PC that can open this page).
-async function install(el) {
-  const { tunnel, command, minutes } = await api('/setup?origin=' + encodeURIComponent(location.origin));
-  const localOnly = /^http:\/\/(localhost|127\.)/.test(location.origin);
-  el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('download', 'sm')} Set up a Windows PC at the store</h3></div>
-    <p class="muted" style="margin:0">Run the app on a Windows 10/11 PC on the same network as the DVR/NVR, so it reaches the recorder directly (no port forwarding). The installer contains this app and sets up everything: Node.js, Cloudflare Tunnel and go2rtc (smooth live video), the app and a tunnel that start now and at every logon, and a PC that stays awake. Running a newer installer updates the app and keeps its settings.</p>
-    <ol class="stack" style="margin:0;padding-left:20px">
-      <li>On the store PC, open this page (through the tunnel address) and use one of these:
-        <div class="stack" style="margin-top:8px;gap:10px">
-          <div><div class="row"><a class="btn primary" href="/api/setup/installer" download="DFS-Camera-Setup.cmd">${ic('download', 'sm')} Download &amp; run</a></div>
-            <div class="muted" style="margin-top:4px">Then open <b>DFS-Camera-Setup.cmd</b> from the browser's downloads. If Windows shows "Windows protected your PC", click <b>More info</b> → <b>Run anyway</b>.</div></div>
-          <div><b>Or paste one command</b> into PowerShell (Start menu → type <i>PowerShell</i> → Enter):
-            <div class="row" style="margin-top:6px;align-items:stretch"><code id="installcmd" class="mono" style="flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);overflow-wrap:anywhere;user-select:all">${esc(command)}</code><button class="btn" data-act="copy-install">Copy</button></div>
-            <div class="muted" style="margin-top:4px">It downloads the installer from this app, checks it, and runs it. The command works for ${minutes} minutes; reopen this page for a new one.${localOnly ? ' This page is open on <span class="mono">localhost</span>, so the command only works on this PC: open the page through the tunnel address to get one for another PC.' : ''}</div></div>
-        </div></li>
-      <li>Answer <b>Yes</b> to the administrator prompt. The setup window shows each step (about 5 minutes) and, if something fails, what to do and where the log is.</li>
-      <li>When it finishes, the console opens at <span class="mono">http://localhost:8080</span> (shortcut on the Desktop). Set a password in Settings → Security, add an AI provider key (Settings → AI models), then add the DVR/NVR by its local IP (for example 192.168.0.110, port 554).</li>
-    </ol>
-    <div class="note${S.relay?.ready ? ' info' : ''}">${S.relay?.ready ? '<b>Smooth live video is on</b> on this PC (go2rtc): RTSP cameras play their own H.264/H.265 stream in the browser, which uses far less upload than JPEG frames.'
-      : S.relay?.installed ? `<b>go2rtc is installed but not running</b> on this PC: ${esc(S.relay.error || 'starting')}. Live view uses JPEG frames until it runs.`
-      : '<b>Smooth live video is off</b> on this PC: go2rtc is not installed, so live view sends JPEG frames (more upload). Run <span class="mono">npm run get-go2rtc</span> in the app folder and restart the app, or run the installer again.'}</div>
-</section>
-    ${tunnelCard(tunnel, localOnly)}`;
-}
-
-// ---------- remote address (Cloudflare tunnel, server/tunnel.js) ----------
-function tunnelCard(t, localOnly) {
-  const named = t.mode === 'named';
-  return `<section class="card stack" style="margin-top:14px"><div class="hd"><h3>${ic('site', 'sm')} Remote address</h3></div>
-    ${t.url ? `<div class="kv"><b>This PC's address from anywhere</b> <a href="${esc(t.url)}" target="_blank" rel="noopener" class="mono">${esc(t.url)}</a></div>` : ''}
-    <p class="muted" style="margin:0">${named
-      ? `Permanent address <b class="mono">https://${esc(t.hostname)}</b> (Cloudflare tunnel ${esc(t.tunnelId || '')}). It stays the same when the PC restarts.`
-      : 'Now a free temporary address (Cloudflare quick tunnel): it changes every time the store PC restarts and is saved on its Desktop as <b>DFS camera link.txt</b>. For an address that never changes, connect a named tunnel on a domain in your free Cloudflare account:'}</p>
-    ${t.error ? `<div class="note err">${esc(t.error)}</div>` : ''}
-    ${t.runner ? '' : '<div class="note">This PC does not run the <b>DFS Camera Tunnel</b> task (only PCs set up with the installer do), so a saved address is used once the installer has run here.</div>'}
-    ${named ? '' : `<ol class="stack" style="margin:0;padding-left:20px">
-      <li>In the Cloudflare dashboard, add your domain if it is not there yet, then open <b>Zero Trust → Networks → Tunnels</b> and create a tunnel of type <b>Cloudflared</b> (any name).</li>
-      <li>On the "Install and run a connector" step, copy the long token (the text after <span class="mono">--token</span> or <span class="mono">service install</span>). You do not need to run that command: this PC's tunnel task runs it.</li>
-      <li>Add a <b>public hostname</b>, for example <span class="mono">cameras</span> on your domain, with service <b>HTTP</b> and URL <span class="mono">localhost:8080</span>. Paste the token and that hostname below.</li>
-    </ol>`}
-    <form class="stack" data-form="tunnel-save">
-      <div class="formgrid"><label class="f">Public hostname<input name="hostname" value="${esc(t.hostname)}" placeholder="cameras.example.com" required class="mono" autocomplete="off"></label>
-      <label class="f">Tunnel token<input type="password" name="token" ${named ? 'placeholder="Saved. Leave empty to keep it"' : 'placeholder="eyJhIjoi…" required'} autocomplete="off" class="mono"><small>Stored on this PC only (data/tunnel.json); never shown again or put in the installer.</small></label></div>
-      ${localOnly ? '' : '<div class="note">You are connected through the tunnel: saving restarts it, so this page loses the connection for a moment. Open the new address after about a minute.</div>'}
-      <div class="row"><button class="btn primary">${named ? 'Save changes' : 'Use permanent address'}</button>
-        ${named ? '<button type="button" class="btn" data-act="tunnel-check">Check address</button><button type="button" class="btn ghost" data-act="tunnel-remove">Use a temporary address instead</button>' : ''}</div>
-      <div id="tunnelcheck"></div>
-    </form></section>`;
-}
-const tunnelSaved = (t, what) => {
-  toast(t.restarted ? `${what} The tunnel restarts now; the address works in about a minute.` : `${what} It is used once the installer's tunnel task runs on this PC.`);
-  install($('#sec'));
-};
-onForm('tunnel-save', async fd => tunnelSaved(await api('/setup/tunnel', { method: 'PUT', body: { hostname: fd.get('hostname'), token: fd.get('token') } }), 'Permanent address saved.'));
-onAct('tunnel-check', async t => busy(t, async () => {
-  const r = await api('/setup/tunnel/check', { body: {} });
-  $('#tunnelcheck').innerHTML = `<div class="note ${r.ok ? 'info' : 'err'}">${esc(r.message)}</div>`;
-}));
-onAct('tunnel-remove', async () => {
-  if (!confirm('Remove the permanent address? The PC goes back to a temporary address that changes on every restart. The saved token is deleted from this PC.')) return;
-  tunnelSaved(await api('/setup/tunnel', { method: 'DELETE' }), 'Back to a temporary address.');
-});
-
-onAct('copy-install', t => copyText(t, $('#installcmd').textContent));
-
-// ---------- updates (server/updater.js) ----------
-const UPDATE_STATE = { queued: 'Update requested; it starts within a minute.', downloading: 'Downloading the update…', applying: 'Installing the update; the app restarts and this page reconnects.' };
-let updatePoll = null;
-async function updates(el, u) {
-  u ||= await api('/updates');
-  const st = u.status || {};
-  const busyNow = !!UPDATE_STATE[st.state];
-  el.innerHTML = `<section class="card stack"><div class="hd"><h3>${ic('refresh', 'sm')} Updates</h3></div>
-    <div class="kv"><b>This PC's version</b> <span class="mono">${esc(u.current)}</span></div>
-    <div class="kv"><b>Latest release</b> <span>${st.latest ? `<span class="mono">${esc(st.latest)}</span>${st.releaseUrl ? ` · <a href="${esc(st.releaseUrl)}" target="_blank" rel="noopener">release notes</a>` : ''}` : '<span class="muted">not checked yet</span>'}${st.checkedAt ? ` <span class="muted">(checked ${ago(st.checkedAt)})</span>` : ''}</span></div>
-    ${st.updatedAt ? `<div class="kv"><b>Last update</b> <span>${esc(st.from || '')} → ${esc(st.current || u.current)}, ${fmt(st.updatedAt)}</span></div>` : ''}
-    ${busyNow ? `<div class="note info"><span class="spin"></span> ${UPDATE_STATE[st.state]}</div>` : ''}
-    ${st.error ? `<div class="note err">${esc(st.error)}</div>` : ''}
-    ${!busyNow && st.available ? `<div class="note info"><b>Version ${esc(st.latest)} is available.</b> ${u.task ? (u.config.auto ? 'It installs by itself within a few minutes, or now:' : 'Automatic updates are off; install it now:') : ''}</div>` : ''}
-    ${u.task ? '' : '<div class="note">This PC has no <b>DFS Camera Update</b> task, so it does not update itself. Store PCs get it from the installer: run the installer once more on PCs set up before updates existed. On a development copy, use <span class="mono">git pull</span>.</div>'}
-    <label class="row" style="gap:8px"><input type="checkbox" data-chg="update-auto" ${u.config.auto ? 'checked' : ''} ${u.task ? '' : 'disabled'}> Install new versions automatically (within a few minutes of a release; the app restarts for about a minute)</label>
-    <div class="row"><button class="btn" data-act="update-check">Check now</button>
-      ${u.task && st.available && !busyNow ? '<button class="btn primary" data-act="update-apply">Update now</button>' : ''}</div>
-    <p class="muted" style="margin:0">Every PC checks <a href="https://github.com/${esc(u.config.repo)}/releases" target="_blank" rel="noopener" class="mono">github.com/${esc(u.config.repo)}/releases</a> over the internet, wherever it is. A release is installed only when its signature matches this app's release key; if the new version does not start, the previous one is restored. Settings, cameras and passwords on each PC are kept.</p></section>`;
-  clearTimeout(updatePoll);
-  if (busyNow) updatePoll = setTimeout(() => { if (document.body.contains(el)) api('/updates').then(n => updates(el, n), () => updates(el, u)); }, 4000);
-}
-onChange('update-auto', async t => { await updates($('#sec'), await api('/updates', { method: 'PUT', body: { auto: t.checked } })); toast(t.checked ? 'Automatic updates on' : 'Automatic updates off: new versions are only reported'); });
-onAct('update-check', async t => busy(t, async () => updates($('#sec'), await api('/updates/check', { body: {} }))));
-onAct('update-apply', async t => {
-  if (!confirm('Install the update now? The app restarts, so live view stops for about a minute.')) return;
-  await busy(t, async () => updates($('#sec'), await api('/updates/apply', { body: {} })));
-});
-
 // ---------- notifications ----------
 function notifications(el) {
   const n = S.settings.notifications;
@@ -543,16 +448,51 @@ onAct('storage-pick', t => {
   closeModal();
 });
 
-// ---------- security ----------
-function security(el) {
-  const s = S.settings.security;
-  el.innerHTML = `<section class="card stack">${s.fromEnv ? '<div class="note info">The PIN or password is set by the APP_PASSWORD environment variable.</div>' : `
-    <div class="note ${s.hasPassword ? 'info' : ''}">${s.hasPassword ? 'A login PIN or password is set. Everyone opening this console must sign in.' : '<b>No PIN or password set.</b> Devices on your local network can use this console without signing in; access from the internet (tunnel or port forward) stays locked until you set one.'}</div>
-    <form data-form="set-pw" class="stack"><label class="f">New PIN or password<input type="password" name="pw" autocomplete="new-password" ${s.hasPassword ? '' : 'required'}><small>A PIN of 4 to 12 digits, or a password of at least 8 characters (any letters, digits or symbols). After 5 wrong tries, sign-in from that device pauses, longer each time.</small></label><div class="row"><button class="btn primary">${s.hasPassword ? 'Change PIN or password' : 'Set PIN or password'}</button>${s.hasPassword ? '<button type="button" class="btn" data-act="pw-remove">Remove PIN or password</button>' : ''}</div></form>`}
-    <p class="muted small" style="margin:0">Camera and recorder passwords and API keys are stored in <span class="mono">database/db.json</span> in the storage folder (Settings → Local storage) on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></section>`;
+// ---------- security: how people sign in (server/admin.js auth-settings) ----------
+// One form for the server's sign-in settings; saving needs security.configure (core.js CONTROL_PERMS hides the button).
+async function security(el) {
+  const { settings: a, roles, mailReady } = await api('/admin/auth-settings');
+  const num = (name, label, min, max, help) => `<label class="f">${label}<input type="number" name="${name}" min="${min}" max="${max}" step="1" value="${a[name]}" required>${hint(help)}</label>`;
+  const ck = (name, text) => `<label class="ck"><input type="checkbox" name="${name}" ${a[name] ? 'checked' : ''}> ${text}</label>`;
+  el.innerHTML = `<form data-form="set-auth" class="stack">
+  <section class="card stack"><div class="hd"><h3>${ic('user', 'sm')} Registration and new accounts</h3><span class="sp"></span><a class="btn sm" href="#admin/users">${ic('watchlist', 'sm')} Users</a></div>
+    ${ck('registration', '<span><b>Let anyone create an account</b> on the sign-in page. Off: only administrators create or invite users.</span>')}
+    <div class="formgrid"><label class="f">Default user role<select name="defaultRoleId"><option value="">No role (no access until one is given)</option>${roles.map(r => `<option value="${r.id}" ${r.id === a.defaultRoleId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>${hint('The role of an account made by registration, and the role ticked first when you add a user. Never the Administrator role.')}</label>
+      <label class="f">Cameras of a registered account<select name="registrationAllCameras"><option value="">None until an administrator gives access</option><option value="1" ${a.registrationAllCameras ? 'selected' : ''}>All cameras</option></select>${hint('What someone who registered can see before an administrator looks at the account.')}</label></div>
+    ${ck('requireEmailVerification', '<span><b>Require a confirmed email address</b>: someone who registered signs in only after opening the link emailed to them (or after an administrator confirms the account). Needs outgoing email below.</span>')}</section>
+  <section class="card stack"><div class="hd"><h3>${ic('key', 'sm')} Password requirements</h3></div>
+    <div class="formgrid">${num('passwordMinLength', 'Minimum length', 8, 64, 'Characters a new password needs at least (8–64). Existing passwords stay valid until changed.')}</div>
+    <div class="formgrid">${ck('passwordUpper', 'An uppercase letter')}${ck('passwordLower', 'A lowercase letter')}${ck('passwordDigit', 'A digit')}${ck('passwordSymbol', 'A symbol')}</div></section>
+  <section class="card stack"><div class="hd"><h3>${ic('lock', 'sm')} Sessions and lockout</h3></div>
+    <div class="formgrid">${num('sessionTimeoutMin', 'Session timeout (minutes)', 5, 10080, 'A sign-in ends after this long without activity. A page left open does not count as activity.')}
+      ${num('rememberDays', 'Keep signed in for (days)', 1, 365, 'How long "Keep me signed in" lasts on a device.')}
+      ${num('maxFailedAttempts', 'Maximum failed sign-ins', 3, 20, 'Wrong passwords in a row before the account is locked.')}
+      ${num('lockoutMin', 'Lockout duration (minutes)', 1, 1440, 'How long a locked account stays locked. An administrator can unlock it sooner.')}</div>
+    ${ck('allowRemember', 'Offer "Keep me signed in" on the sign-in page')}</section>
+  <section class="card stack"><div class="hd"><h3>${ic('mail', 'sm')} Invitations and outgoing email</h3><span class="pill ${mailReady ? 'ok' : ''}">${mailReady ? 'Email is set up' : 'Email is not set up'}</span></div>
+    ${ck('invitesEnabled', '<span><b>Allow invitations</b>: an administrator adds a user who chooses their own password from a link.</span>')}
+    <div class="formgrid">${num('inviteExpiryHours', 'Invitation link works for (hours)', 1, 720, 'After that, send the invitation again.')}
+      <label class="f">Console address<input name="publicUrl" value="${esc(a.publicUrl)}" placeholder="https://cameras.example.com" class="mono">${hint('The address people open this console at. Emailed links start with it. Filled in from your address when you set up email.')}</label></div>
+    <p class="muted small" style="margin:0">Password reset, email confirmation and invitation emails go out through your mail server (SMTP). Without it, an administrator gets the link to hand over instead.</p>
+    <div class="formgrid"><label class="f">Mail server<input name="smtpHost" value="${esc(a.smtpHost)}" placeholder="smtp.example.com" class="mono" autocomplete="off"></label>
+      <label class="f">Port<input type="number" name="smtpPort" min="1" max="65535" value="${a.smtpPort}">${hint('587 (STARTTLS) or 465 with the box below ticked.')}</label>
+      <label class="f">Sender<input name="smtpFrom" value="${esc(a.smtpFrom)}" placeholder="DFS Cameras &lt;cameras@example.com&gt;" autocomplete="off"></label>
+      <label class="f">User name<input name="smtpUser" value="${esc(a.smtpUser)}" autocomplete="off"></label>
+      <label class="f">Password<input type="password" name="smtpPass" value="${esc(a.smtpPass)}" autocomplete="new-password">${hint('Stored on this server only; never sent to the browser.')}</label></div>
+    ${ck('smtpSecure', 'Encrypted from the start (TLS, port 465)')}
+    <div class="row"><button type="button" class="btn sm" data-act="mail-test">${ic('mail', 'sm')} Send me a test email</button><span class="muted small">Save first: the test uses the saved settings and goes to your own address.</span></div></section>
+  <div class="row"><button class="btn primary">Save security settings</button><span class="sp"></span><a class="btn" href="#admin/logs">${ic('log', 'sm')} Security &amp; audit logs</a></div>
+  <p class="muted small" style="margin:0">Passwords are stored as salted scrypt hashes. Camera and recorder passwords and API keys are stored in <span class="mono">database/db.json</span> in the storage folder (Settings → Local storage) on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></form>`;
 }
-onForm('set-pw', async fd => { await api('/settings', { method: 'PUT', body: { security: { password: fd.get('pw') } } }); toast('Saved. You will be asked to sign in.'); setTimeout(() => location.reload(), 800); });
-onAct('pw-remove', async () => { if (!confirm('Remove the login PIN or password? Access from the internet is then locked until you set one again.')) return; await api('/settings', { method: 'PUT', body: { security: { password: '' } } }); await reload(); window.dispatchEvent(new Event('hashchange')); });
+const AUTH_BOOLS = ['registration', 'requireEmailVerification', 'passwordUpper', 'passwordLower', 'passwordDigit', 'passwordSymbol', 'allowRemember', 'invitesEnabled', 'smtpSecure'];
+onForm('set-auth', async fd => {
+  const body = Object.fromEntries(fd.entries());
+  for (const k of AUTH_BOOLS) body[k] = fd.get(k) === 'on';
+  body.registrationAllCameras = fd.get('registrationAllCameras') === '1';
+  await api('/admin/auth-settings', { method: 'PUT', body });
+  toast('Security settings saved'); window.dispatchEvent(new Event('hashchange'));
+});
+onAct('mail-test', t => busy(t, async () => { const r = await api('/admin/auth-settings/test-email', { body: {} }); toast(r.ok ? `Test email sent to ${r.to}` : `The test email failed: ${r.error}`, r.ok ? 'plain' : 'error', 9000); }));
 
 // ---------- appearance ----------
 function appearance(el) {
@@ -567,9 +507,3 @@ onAct('theme', t => {
   t.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === t));
 });
 onChange('pref-overlay', t => { S.overlay = t.checked; pref('overlay', t.checked); });
-
-// ---------- audit ----------
-async function audit(el) {
-  const log = await api('/audit');
-  el.innerHTML = `<section class="card">${log.map(a => `<div style="padding:7px 0;border-bottom:1px solid var(--line)"><span class="mono muted small">${fmt(a.t)}</span> · ${esc(a.msg)}</div>`).join('') || '<div class="empty">Changes appear here.</div>'}</section>`;
-}

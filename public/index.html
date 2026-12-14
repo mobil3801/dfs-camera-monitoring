@@ -18,6 +18,7 @@
     <nav id="nav"></nav>
     <div class="me" id="me"></div>
   </aside>
+  <div id="navshade" data-act="nav-close"></div>
   <main>
     <header class="top">
       <button class="iconbtn" id="navbtn" data-act="nav-toggle" aria-label="Menu"></button>
@@ -25,8 +26,8 @@
       <div id="topcenter" class="topcenter"></div>
       <span class="sp"></span>
       <div id="topactions" class="row"></div>
-      <button class="btn ask" data-act="ask-open"><i class="askdot"></i>Ask AI</button>
-      <button class="btn searchbtn" data-act="search-open"><span id="ic-search"></span>Search<kbd>Ctrl K</kbd></button>
+      <button class="btn ask" data-act="ask-open" aria-label="Ask AI"><i class="askdot"></i><span>Ask AI</span></button>
+      <button class="btn searchbtn" data-act="search-open" aria-label="Search"><span id="ic-search"></span><span>Search</span><kbd>Ctrl K</kbd></button>
       <button class="iconbtn bell" data-act="bell" aria-label="Notifications" id="bell"></button>
     </header>
     <div id="view"></div>

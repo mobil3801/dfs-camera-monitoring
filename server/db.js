@@ -6,9 +6,11 @@
 import './instance.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DB_DIR } from './config.js';
 import { initStorage, loadJson, writeFileAtomic } from './storage.js';
 import { DEFAULT_RULES } from './rules-catalog.js';
+import { SEED_ROLES } from './permissions.js';
 
 initStorage();
 
@@ -81,8 +83,33 @@ const SITE_DEFAULTS = {
   agents: { mode: 'auto', maxAgents: 20, slots: [] },
   notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' }
 };
-// One per server, whatever the site (db.settings): the login.
-const SERVER_DEFAULTS = { security: { passwordHash: '' } };
+// One per server, whatever the site (db.settings): how people sign in (Settings → Security, auth.js authSettings).
+// security.passwordHash is the single login PIN or password of versions before user accounts: it is only read as
+// proof for the first administrator's setup (accounts.js) and removed once that account exists.
+const SERVER_DEFAULTS = {
+  security: { passwordHash: '' },
+  auth: {
+    registration: false,             // may anyone create an account on the sign-in page
+    registrationAllCameras: false,   // a self-registered account sees every camera (true) or none until an administrator gives access
+    defaultRoleId: 'role_viewer',    // the role of an account made by registration (and the invite form's first choice)
+    requireEmailVerification: false, // a self-registered account signs in only after its email address is confirmed
+    passwordMinLength: 10, passwordUpper: true, passwordLower: true, passwordDigit: true, passwordSymbol: false,
+    sessionTimeoutMin: 60,           // a sign-in without "Keep me signed in" ends after this long without activity
+    allowRemember: true, rememberDays: 30, // "Keep me signed in": the sign-in lasts this many days
+    maxFailedAttempts: 5, lockoutMin: 15,  // wrong passwords in a row before an account is locked, and for how long
+    invitesEnabled: true, inviteExpiryHours: 72,
+    publicUrl: '',                   // the console's address in emailed links ('' = the address of the request)
+    smtpHost: '', smtpPort: 587, smtpSecure: false, smtpUser: '', smtpPass: '', smtpFrom: '' // outgoing email (mail.js)
+  }
+};
+// Copy the known keys of a settings section, typed like its defaults (a number that is 0 or not a number keeps the default).
+export function mergeSection(target, defaults, input) {
+  for (const [k, v] of Object.entries(input)) {
+    if (!(k in defaults)) continue;
+    const d = defaults[k];
+    target[k] = typeof d === 'number' ? Number(v) || d : typeof d === 'boolean' ? !!v : Array.isArray(d) ? (Array.isArray(v) ? v.map(String) : d) : String(v);
+  }
+}
 const newUsage = () => ({ calls: 0, errors: 0, promptTokens: 0, completionTokens: 0, cost: 0, byDay: {} });
 
 class Store {
@@ -123,6 +150,8 @@ class Store {
 
 const main = new Store('db.json', {
   sites: [], recorders: [], cameras: [], rules: [], alerts: [], cases: [], plates: [], audit: [],
+  // Accounts (auth.js): users -> roles by user.roleIds; sessions and tokens -> users by userId.
+  users: [], roles: [], sessions: {}, tokens: [],
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {}
 });
 const obs = new Store('observations.json', { items: [] });
@@ -204,8 +233,8 @@ export function initSite(site) {
 function migrateToSites() {
   const legacy = Object.keys(data.settings).some(k => k in SITE_DEFAULTS);
   const usage = data.usage; delete data.usage;
-  const { security, ...shared } = data.settings;
-  data.settings = { security: { ...SERVER_DEFAULTS.security, ...security } };
+  const { security, auth, ...shared } = data.settings;
+  data.settings = { security: { ...SERVER_DEFAULTS.security, ...security }, auth: { ...SERVER_DEFAULTS.auth, ...auth } };
   if (!data.sites.length) { if (legacy) data.orphan = { settings: shared, usage }; return; }
   const camIds = site => new Set(data.cameras.filter(c => c.siteId === site.id).map(c => c.id));
   const primary = data.sites.reduce((a, b) => (camIds(b).size > camIds(a).size ? b : a));
@@ -242,6 +271,11 @@ function migrateToSites() {
   for (const c of data.cases) if (!c.siteId) c.siteId = data.alerts.find(a => a.id === c.alertId)?.siteId || primary.id;
 }
 migrateToSites();
+// Upgrade to user accounts: the built-in roles (once: a role an administrator deleted stays deleted, the
+// Administrator role always exists), and the sign-ins of the single-password login end, as they belong to no user.
+if (!data.rolesSeeded) { for (const r of SEED_ROLES) if (!data.roles.some(x => x.id === r.id)) data.roles.push({ ...structuredClone(r), createdAt: Date.now() }); data.rolesSeeded = true; }
+if (!data.roles.some(r => r.id === SEED_ROLES[0].id)) data.roles.unshift({ ...structuredClone(SEED_ROLES[0]), createdAt: Date.now() });
+delete data.settings.security.sessions;
 // A new install starts with one site. After that the owner may delete every site, so it is never re-created.
 if (!data.sitesSeeded) { if (!data.sites.length) { const s = { id: uid('s_'), name: 'Main site', address: '' }; data.sites.push(s); initSite(s); } data.sitesSeeded = true; }
 for (const site of data.sites) {
@@ -266,10 +300,18 @@ export const saveObs = () => obs.save(15000);
 export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
 export const DEFAULTS = SITE_DEFAULTS;
+export const AUTH_DEFAULTS = SERVER_DEFAULTS.auth;
 
-export function audit(msg, user = 'admin') {
-  db.audit.unshift({ t: Date.now(), msg, user });
-  if (db.audit.length > 500) db.audit.length = 500;
+// Who is acting: set for the length of a request by the sign-in check (auth.js), so every audit() call made while
+// handling it names the signed-in user and their address without being told.
+export const actor = new AsyncLocalStorage();
+// The one log of what happened (Admin Panel → Security & audit logs). type: 'activity' (a change made in the
+// console) or a security event such as 'login', 'login-failed', 'user', 'role' (auth.js, accounts.js, admin.js).
+// user: who did it, when it is not the request's signed-in user ('system' outside a request).
+export function audit(msg, user, { type = 'activity', ip } = {}) {
+  const who = actor.getStore();
+  db.audit.unshift({ t: Date.now(), msg, type, user: user || who?.username || 'system', ip: ip ?? who?.ip ?? '' });
+  if (db.audit.length > 5000) db.audit.length = 5000;
   saveDb();
 }
 

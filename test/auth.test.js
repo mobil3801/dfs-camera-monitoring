@@ -1,0 +1,276 @@
+// Accounts and access control, end to end: the real server on a spare port with an empty data folder, driven over
+// HTTP the way the pages drive it. Run with: npm test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-auth-test-'));
+const PORT = 18000 + Math.floor(Math.random() * 2000);
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', AUTO_UPDATE: '0' });
+delete process.env.APP_PASSWORD;
+const BASE = `http://127.0.0.1:${PORT}`;
+const PW = 'Correct-Horse-9', PW2 = 'Battery-Staple-7';
+// What the server prints (the setup code is only there).
+const logLines = [], realLog = console.log;
+console.log = (...a) => { logLines.push(a.join(' ')); };
+const setupCode = () => /setup code ([0-9A-F-]{14})/.exec([...logLines].reverse().find(l => l.includes('setup code')) || '')?.[1];
+let db; // the server's own data, to stage records a camera would make and to age a session
+
+// One browser: keeps its session cookie. from: an address to come from, as a reverse proxy reports it (a request
+// without one is local).
+function client(from) {
+  let cookie = '';
+  const call = async (method, url, body, headers = {}) => {
+    const res = await fetch(BASE + url, { method, redirect: 'manual', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}), ...(from ? { 'X-Forwarded-For': from } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const set = res.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
+    const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+    return { status: res.status, data, setCookie: set || '' };
+  };
+  return { get: (u, h) => call('GET', u, null, h), post: (u, b = {}, h) => call('POST', u, b, h), put: (u, b, h) => call('PUT', u, b, h), del: u => call('DELETE', u), cookie: () => cookie, forget: () => { cookie = ''; } };
+}
+const admin = client(), bob = client(), anon = client();
+const ids = {};
+const login = (c, username, password, extra = {}) => c.post('/api/login', { username, password, ...extra });
+const newUser = async (username, roleIds, access) => (await admin.post('/api/admin/users', { username, email: `${username}@example.com`, name: username, roleIds, access, mode: 'password', password: PW, confirm: PW })).data.user;
+
+before(async () => {
+  await import('../server/index.js');
+  ({ db } = await import('../server/db.js'));
+  for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
+  throw new Error('The server did not start');
+});
+after(() => { console.log = realLog; setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 200); });
+
+test('nothing is open before the first administrator exists', async () => {
+  for (const u of ['/api/bootstrap', '/api/cameras', '/api/admin/users', '/api/settings', '/frames/x/1.jpg', '/clips/x/1.mp4']) assert.equal((await anon.get(u)).status, 401, u);
+  assert.equal((await anon.post('/api/sites', { name: 'x' })).status, 401);
+});
+
+test('first administrator setup: proof, password rule, once only', async () => {
+  const remote = client('203.0.113.10');
+  assert.deepEqual((await remote.get('/api/session')).data.setup, { recovery: false, proof: 'code' });
+  assert.equal((await admin.get('/api/session')).data.setup.proof, 'none'); // this computer: no proof asked
+  const who = { username: 'owner', email: 'owner@example.com', name: 'The Owner' };
+  assert.equal((await remote.post('/api/auth/setup', { ...who, password: PW, confirm: PW, proof: 'AAAA-BBBB-CCCC' })).status, 401); // from outside without the code
+  assert.ok(setupCode(), 'the server log has the setup code');
+  assert.equal((await admin.post('/api/auth/setup', { ...who, password: 'short', confirm: 'short' })).status, 400);
+  assert.equal((await admin.post('/api/auth/setup', { ...who, password: PW, confirm: PW + 'x' })).status, 400);
+  assert.equal((await admin.post('/api/auth/setup', { ...who, username: 'a b', password: PW, confirm: PW })).status, 400);
+  const done = await admin.post('/api/auth/setup', { ...who, password: PW, confirm: PW });
+  assert.equal(done.status, 200);
+  assert.match(done.setCookie, /HttpOnly; SameSite=Lax/);
+  // Never again, from anywhere, with or without the code.
+  assert.equal((await anon.post('/api/auth/setup', { username: 'second', email: 's@example.com', password: PW, confirm: PW })).status, 403);
+  assert.equal((await remote.post('/api/auth/setup', { username: 'second', email: 's@example.com', password: PW, confirm: PW, proof: setupCode() })).status, 403);
+  assert.equal((await anon.get('/api/session')).data.setup, undefined);
+  const me = (await admin.get('/api/bootstrap')).data.me;
+  assert.equal(me.admin, true); assert.ok(me.perms.includes('users.manage'));
+  assert.ok(!JSON.stringify(db.users).includes(PW), 'no password in clear in the database');
+  assert.match(db.users[0].passwordHash, /^scrypt\$/);
+});
+
+test('sign in and out', async () => {
+  assert.equal((await admin.post('/api/logout')).status, 200);
+  assert.equal((await admin.get('/api/bootstrap')).status, 401);
+  const wrong = await login(client('203.0.113.11'), 'owner', 'not-the-password');
+  assert.equal(wrong.status, 401); assert.equal(wrong.data.error, 'Wrong user name or password.');
+  assert.equal((await login(client('203.0.113.12'), 'nobody', 'not-the-password')).data.error, 'Wrong user name or password.'); // same answer: no hint who exists
+  assert.equal((await login(admin, 'OWNER@example.com', PW)).status, 200); // by email, any letter case
+  assert.equal((await admin.get('/api/bootstrap')).status, 200);
+  const kept = await login(client(), 'owner', PW, { remember: true });
+  assert.match(kept.setCookie, /Max-Age=2592000/); // 30 days
+  assert.doesNotMatch((await login(client(), 'owner', PW)).setCookie, /Max-Age/); // ends with the browser
+});
+
+test('users, roles and permissions are enforced by the server', async () => {
+  const role = await admin.post('/api/admin/roles', { name: 'Guard', description: 'Watches', permissions: ['live.view', 'alerts.view', 'not.a.permission'] });
+  assert.equal(role.status, 200); assert.deepEqual(role.data.permissions, ['live.view', 'alerts.view']);
+  ids.guard = role.data.id;
+  assert.equal((await admin.post('/api/admin/roles', { name: 'guard' })).status, 400); // name taken
+  assert.equal((await admin.post('/api/admin/users', { username: 'bob', email: 'bob@example.com', roleIds: [ids.guard], mode: 'password', password: 'weak', confirm: 'weak' })).status, 400);
+  ids.bob = (await newUser('bob', [ids.guard], { all: true })).id;
+  assert.equal((await admin.post('/api/admin/users', { username: 'BOB', email: 'other@example.com', mode: 'password', password: PW, confirm: PW })).status, 400); // user name taken
+  assert.equal((await login(bob, 'bob', PW)).status, 200);
+  assert.deepEqual((await bob.get('/api/bootstrap')).data.me.perms, ['live.view', 'alerts.view']);
+  assert.equal((await bob.get('/api/alerts')).status, 200);
+  for (const [m, u, b] of [['get', '/api/recorders'], ['get', '/api/rules'], ['get', '/api/cases'], ['get', '/api/analytics'], ['get', '/api/storage'], ['get', '/api/admin/users'], ['get', '/api/admin/roles'], ['get', '/api/admin/logs'],
+    ['get', '/api/admin/overview'], ['get', '/api/admin/auth-settings'], ['post', '/api/cameras', { name: 'x', sourceType: 'demo' }], ['post', '/api/sites', { name: 'x' }], ['put', '/api/settings', { notifications: { webhookUrl: 'http://x' } }],
+    ['post', '/api/alerts/resolve-all', {}], ['post', '/api/admin/users', { username: 'eve', email: 'e@example.com' }], ['put', '/api/admin/auth-settings', { registration: true }], ['del', '/api/admin/users/' + ids.bob]])
+    assert.equal((await bob[m](u, b)).status, 403, `${m} ${u}`);
+  assert.equal((await bob.get('/api/no-such-route')).status, 404); // a route nobody listed is closed to everyone
+  assert.equal((await admin.get('/api/no-such-route')).status, 404);
+  // "Manage" opens its whole module, at once and without signing in again.
+  await admin.put('/api/admin/roles/' + ids.guard, { permissions: ['live.view', 'alerts.manage'] });
+  assert.equal((await bob.post('/api/alerts/resolve-all', {})).status, 200);
+  await admin.put('/api/admin/roles/' + ids.guard, { permissions: ['live.view', 'alerts.view'] });
+  assert.equal((await bob.post('/api/alerts/resolve-all', {})).status, 403);
+});
+
+test('no privilege escalation', async () => {
+  // A user manager who is not an administrator.
+  const mgr = (await admin.post('/api/admin/roles', { name: 'User manager', permissions: ['users.manage', 'roles.manage', 'live.view'] })).data;
+  await admin.put('/api/admin/users/' + ids.bob, { roleIds: [mgr.id] });
+  const owner = db.users.find(u => u.username === 'owner');
+  const refused = async (p, why) => assert.equal((await p).status, 403, why);
+  await refused(bob.put('/api/admin/users/' + ids.bob, { roleIds: ['role_admin'] }), 'own roles');
+  await refused(bob.post('/api/admin/users', { username: 'eve', email: 'eve@example.com', roleIds: ['role_admin'], mode: 'password', password: PW, confirm: PW }), 'a new administrator');
+  await refused(bob.post('/api/admin/users', { username: 'eve', email: 'eve@example.com', roleIds: ['role_operator'], mode: 'password', password: PW, confirm: PW }), 'a role with permissions he lacks');
+  await refused(bob.post('/api/admin/roles', { name: 'Sneaky', permissions: ['settings.manage'] }), 'a role with a permission he lacks');
+  await refused(bob.put('/api/admin/roles/' + mgr.id, { permissions: ['users.manage', 'roles.manage', 'security.manage'] }), 'more for his own role');
+  await refused(bob.put('/api/admin/roles/role_admin', { permissions: [] }), 'the Administrator role');
+  await refused(bob.put('/api/admin/roles/role_operator', { name: 'Mine' }), 'a role above him');
+  await refused(bob.put('/api/admin/users/' + owner.id, { email: 'taken@example.com' }), 'an administrator');
+  await refused(bob.post(`/api/admin/users/${owner.id}/reset-password`, { mode: 'set', password: PW2, confirm: PW2 }), "an administrator's password");
+  await refused(bob.post(`/api/admin/users/${owner.id}/suspend`, {}), 'suspending an administrator');
+  await refused(bob.del('/api/admin/users/' + owner.id), 'deleting an administrator');
+  await refused(bob.get('/api/admin/logs'), 'the security log');
+  // What he may do: a role and a user at his own level or below.
+  const lookout = await bob.post('/api/admin/roles', { name: 'Lookout', permissions: ['live.view'] });
+  assert.equal(lookout.status, 200);
+  const ok = await bob.post('/api/admin/users', { username: 'carl', email: 'carl@example.com', roleIds: [lookout.data.id], mode: 'password', password: PW, confirm: PW });
+  assert.equal(ok.status, 200); ids.carl = ok.data.user.id;
+  // The administrator cannot remove the last administrator either.
+  assert.equal((await admin.del('/api/admin/users/' + owner.id)).status, 403);
+  assert.equal((await admin.post(`/api/admin/users/${owner.id}/suspend`, {})).status, 403);
+  assert.equal((await admin.put('/api/admin/users/' + owner.id, { roleIds: [ids.guard] })).status, 403);
+  assert.equal((await admin.del('/api/admin/roles/role_admin')).status, 403);
+  await admin.put('/api/admin/users/' + ids.bob, { roleIds: [ids.guard] });
+});
+
+test('camera-level access: other cameras, their alerts and events do not exist for the user', async () => {
+  const site = db.sites[0].id;
+  const [a, b] = [(await admin.post('/api/cameras', { name: 'Front', sourceType: 'demo' })).data, (await admin.post('/api/cameras', { name: 'Back', sourceType: 'demo' })).data];
+  const alert = (cam, id) => ({ id, time: Date.now(), camId: cam.id, siteId: site, kind: 'rule', severity: 'warning', title: `Alert on ${cam.name}`, summary: '', status: 'open', verdict: null, comments: [], log: [], objects: [] });
+  db.alerts.unshift(alert(a, 'a_front'), alert(b, 'a_back'));
+  await admin.put('/api/admin/roles/' + ids.guard, { permissions: ['live.view', 'alerts.manage', 'cameras.view', 'cameras.edit', 'ai.manage', 'cases.manage'] });
+  await admin.put('/api/admin/users/' + ids.bob, { access: { all: false, siteIds: [], cameraIds: [a.id] } });
+  const boot = (await bob.get('/api/bootstrap')).data;
+  assert.deepEqual(boot.cameras.map(c => c.name), ['Front']); assert.equal(boot.counts.openAlerts, 1);
+  assert.deepEqual((await bob.get('/api/cameras')).data.map(c => c.name), ['Front']);
+  assert.deepEqual((await bob.get('/api/alerts?siteId=')).data.items.map(x => x.id), ['a_front']);
+  assert.deepEqual(Object.keys((await bob.get('/api/status')).data.cameras), [a.id]);
+  for (const [m, u, body] of [['put', '/api/alerts/a_back', { status: 'resolved' }], ['del', '/api/alerts/a_back'], ['post', '/api/alerts/a_back/comments', { text: 'x' }], ['post', '/api/alerts/a_back/report', {}],
+    ['get', `/api/cameras/${b.id}/snapshot`], ['put', '/api/cameras/' + b.id, { name: 'Mine' }], ['post', `/api/cameras/${b.id}/analyze`, {}]])
+    assert.equal((await bob[m](u, body)).status, 404, `${m} ${u}`);
+  assert.equal((await bob.put('/api/alerts/a_front', { status: 'resolved' })).status, 200);
+  assert.equal(db.alerts.find(x => x.id === 'a_back').status, 'open');
+  assert.equal((await bob.get(`/frames/${b.id}/1.jpg`)).status, 404);
+  // What belongs to the whole site (its rules) needs the whole site.
+  assert.equal((await bob.put('/api/rules/' + db.rules[0].id, { enabled: false })).status, 404);
+  await admin.put('/api/admin/users/' + ids.bob, { access: { all: false, siteIds: [site], cameraIds: [] } });
+  assert.equal((await bob.get('/api/cameras')).data.length, 2);
+  assert.equal((await bob.put('/api/rules/' + db.rules[0].id, { enabled: false })).status, 200);
+  // Administrators always see everything, whatever their record says.
+  assert.equal((await admin.get('/api/alerts?siteId=')).data.items.length, 2);
+});
+
+test('suspension ends the sessions and blocks sign-in until reactivated', async () => {
+  assert.equal((await admin.post(`/api/admin/users/${ids.bob}/suspend`, { reason: 'left the company' })).status, 200);
+  assert.equal((await bob.get('/api/bootstrap')).status, 401);
+  const refused = await login(bob, 'bob', PW);
+  assert.equal(refused.status, 403); assert.match(refused.data.error, /suspended/);
+  assert.equal((await admin.post(`/api/admin/users/${ids.bob}/reactivate`, {})).status, 200);
+  assert.equal((await login(bob, 'bob', PW)).status, 200);
+});
+
+test('wrong passwords lock the account, an administrator unlocks it', async () => {
+  for (let i = 0; i < 4; i++) assert.equal((await login(client('198.51.100.' + i), 'carl', 'wrong-' + i)).status, 401);
+  const fifth = await login(client('198.51.100.4'), 'carl', 'wrong-4');
+  assert.equal(fifth.status, 429); assert.match(fifth.data.error, /locked/);
+  assert.equal((await login(client('198.51.100.5'), 'carl', PW)).status, 429); // locked, right password or not
+  assert.equal((await admin.get('/api/admin/users?status=locked')).data.items[0].username, 'carl');
+  await admin.post(`/api/admin/users/${ids.carl}/reactivate`, {});
+  assert.equal((await login(client('198.51.100.6'), 'carl', PW)).status, 200);
+});
+
+test('password recovery: a one-time link; changing the password signs other devices out', async () => {
+  const r = await admin.post(`/api/admin/users/${ids.bob}/reset-password`, { mode: 'link' });
+  assert.equal(r.data.mail.sent, false); // no mail server in the test: the administrator gets the link to hand over
+  const token = /#reset\/([a-f0-9]{64})$/.exec(r.data.mail.link)[1];
+  assert.ok(!JSON.stringify(db.tokens).includes(token), 'only the hash of the token is stored');
+  assert.equal((await anon.get(`/api/auth/token?kind=reset&token=${token}`)).data.username, 'bob');
+  assert.equal((await anon.post('/api/auth/reset', { token, password: 'weak', confirm: 'weak' })).status, 400);
+  assert.equal((await anon.post('/api/auth/reset', { token, password: PW2, confirm: PW2 })).status, 200);
+  assert.equal((await anon.post('/api/auth/reset', { token, password: PW, confirm: PW })).status, 410); // used
+  assert.equal((await bob.get('/api/bootstrap')).status, 401); // his old session ended
+  assert.equal((await login(client('198.51.100.20'), 'bob', PW)).status, 401);
+  assert.equal((await login(bob, 'bob', PW2)).status, 200);
+  // "Forgot password" answers the same for an account and for none.
+  const [yes, no] = [await client('198.51.100.21').post('/api/auth/forgot', { login: 'bob' }), await client('198.51.100.22').post('/api/auth/forgot', { login: 'nobody' })];
+  assert.deepEqual(yes.data, no.data);
+  // Changing the password in "My account" needs the current one and ends the other sessions.
+  const phone = client(); await login(phone, 'bob', PW2);
+  assert.equal((await bob.post('/api/me/password', { current: 'nope', password: PW, confirm: PW })).status, 403);
+  assert.equal((await bob.post('/api/me/password', { current: PW2, password: PW, confirm: PW })).status, 200);
+  assert.equal((await bob.get('/api/me')).status, 200); assert.equal((await phone.get('/api/me')).status, 401);
+});
+
+test('a session expires after the idle timeout; the page\'s own polling does not keep it alive', async () => {
+  const c = client(); await login(c, 'bob', PW);
+  const s = db.sessions[crypto.createHash('sha256').update(c.cookie().split('=')[1]).digest('hex')]; // only the token's hash is stored
+  s.seen = Date.now() - 50 * 60e3; // 50 minutes idle: still inside the default 60
+  assert.equal((await c.get('/api/status')).status, 200);
+  assert.ok(Date.now() - s.seen > 49 * 60e3, 'polling /status did not count as activity');
+  assert.equal((await c.get('/api/cameras')).status, 200);
+  assert.ok(Date.now() - s.seen < 5000, 'a real request did');
+  s.seen = Date.now() - 61 * 60e3;
+  assert.equal((await c.get('/api/cameras')).status, 401);
+});
+
+test('registration is closed until an administrator opens it, and gives the default role only', async () => {
+  const reg = { username: 'dave', email: 'dave@example.com', name: 'Dave', password: PW, confirm: PW };
+  assert.equal((await client('198.51.100.30').post('/api/auth/register', reg)).status, 403);
+  assert.equal((await admin.put('/api/admin/auth-settings', { defaultRoleId: 'role_admin' })).status, 400);
+  assert.equal((await admin.put('/api/admin/auth-settings', { registration: true, defaultRoleId: 'role_viewer' })).status, 200);
+  assert.equal((await client('198.51.100.31').post('/api/auth/register', { ...reg, roleIds: ['role_admin'], admin: true })).status, 200);
+  const dave = db.users.find(u => u.username === 'dave');
+  assert.deepEqual(dave.roleIds, ['role_viewer']); assert.equal(dave.access.all, false);
+  const d = client(); assert.equal((await login(d, 'dave', PW)).status, 200);
+  assert.deepEqual((await d.get('/api/cameras')).data, []); // no cameras until an administrator gives access
+  // With email verification required, a new account cannot sign in before it is confirmed.
+  await admin.put('/api/admin/auth-settings', { requireEmailVerification: true });
+  await client('198.51.100.32').post('/api/auth/register', { ...reg, username: 'erin', email: 'erin@example.com' });
+  const blocked = await login(client('198.51.100.33'), 'erin', PW);
+  assert.equal(blocked.status, 403); assert.equal(blocked.data.verify, true);
+  await admin.put('/api/admin/users/' + db.users.find(u => u.username === 'erin').id, { emailVerified: true });
+  assert.equal((await login(client('198.51.100.34'), 'erin', PW)).status, 200);
+  await admin.put('/api/admin/auth-settings', { registration: false, requireEmailVerification: false });
+});
+
+test('a role in use is deleted only by moving its users', async () => {
+  const del = await admin.del('/api/admin/roles/' + ids.guard);
+  assert.equal(del.status, 409); assert.ok(del.data.users >= 1);
+  assert.equal((await admin.del(`/api/admin/roles/${ids.guard}?reassign=role_viewer`)).status, 200);
+  assert.deepEqual(db.users.find(u => u.id === ids.bob).roleIds, ['role_viewer']);
+  const copy = await admin.post('/api/admin/roles', { copyOf: 'role_operator' });
+  assert.equal(copy.data.name, 'Operator copy'); assert.equal(copy.data.permissions.length, db.roles.find(r => r.id === 'role_operator').permissions.length);
+});
+
+test('requests from another site are refused; the log records what happened', async () => {
+  assert.equal((await admin.post('/api/sites', { name: 'Evil' }, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await admin.post('/api/login', { username: 'owner', password: PW }, { Origin: 'https://evil.example' })).status, 403);
+  const types = new Set((await admin.get('/api/admin/logs?limit=500')).data.items.map(x => x.type));
+  for (const t of ['setup', 'login', 'logout', 'login-failed', 'lockout', 'user', 'role', 'password', 'settings', 'activity']) assert.ok(types.has(t), `log has ${t} events`);
+  const locks = (await admin.get('/api/admin/logs?type=lockout')).data;
+  assert.equal(locks.total, 1); assert.equal(locks.items[0].user, 'carl'); assert.equal(locks.items[0].ip, '198.51.100.4');
+  const o = (await admin.get('/api/admin/overview')).data;
+  assert.equal(o.users.total, db.users.length); assert.ok(o.recentLogins.length > 0);
+});
+
+test('administrator recovery needs a file on the server and the code from its log', async () => {
+  assert.equal((await anon.get('/api/session')).data.setup, undefined);
+  fs.writeFileSync(path.join(DATA, 'reset-admin.txt'), '');
+  assert.deepEqual((await anon.get('/api/session')).data.setup, { recovery: true, proof: 'code' });
+  assert.ok(!fs.existsSync(path.join(DATA, 'reset-admin.txt')));
+  const body = { username: 'owner', email: 'owner@example.com', password: PW2, confirm: PW2 };
+  assert.equal((await client('198.51.100.40').post('/api/auth/setup', { ...body, proof: 'AAAA-BBBB-CCCC' })).status, 401);
+  assert.equal((await anon.post('/api/auth/setup', { ...body, proof: setupCode() })).status, 200);
+  assert.equal(db.users.filter(u => u.username === 'owner').length, 1); // the same account, with a new password
+  assert.equal((await admin.get('/api/bootstrap')).status, 401); // its old sessions ended
+  assert.equal((await login(admin, 'owner', PW2)).status, 200);
+  assert.equal((await anon.get('/api/session')).data.setup, undefined); // closed again
+});

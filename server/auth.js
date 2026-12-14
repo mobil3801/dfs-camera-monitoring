@@ -1,61 +1,214 @@
-// Optional single login secret (Settings → Security or APP_PASSWORD env): a PIN (4-12 digits) or a password (8+
-// characters). Until one is set, only local-network requests are allowed (see isLocal). Wrong guesses are limited
-// (see attempt) so a short PIN cannot be guessed through the tunnel.
+// Accounts and access control, the part every request goes through: password hashing, sessions, who a request is
+// (req.auth), what they may do (permissions of their roles, permissions.js) and which cameras they may see (scope).
+// The sign-in pages' routes are accounts.js, the Admin Panel's are admin.js; api.js checks each route against req.auth.
+//
+// Data (db.js): db.users [{ id, username, email, name, passwordHash, roleIds, status: 'active' | 'suspended' |
+// 'invited', emailVerified, access: { all, siteIds, cameraIds }, lastLogin, failed, lockedUntil ... }],
+// db.roles [{ id, name, description, permissions, system }], db.sessions { sha256(cookie token): { userId, created,
+// seen, remember, ip, ua } } and db.tokens [{ h: sha256(token), kind: 'reset' | 'verify' | 'invite', userId, exp }].
+// Only hashes of passwords, session tokens and emailed tokens are stored.
 import crypto from 'node:crypto';
-import { db, saveDb, audit } from './db.js';
+import { promisify } from 'node:util';
+import { db, saveDb, audit, actor } from './db.js';
+import { ADMIN_ROLE, ALL_PERMISSIONS, allows } from './permissions.js';
 
-const sessions = new Map(); // token -> expiry
-const TTL = 30 * 864e5;
-const COOKIE = 'dfs_sid';
+const scrypt = promisify(crypto.scrypt);
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+export const authSettings = () => db.settings.auth;
 
-export const authEnabled = () => !!(process.env.APP_PASSWORD || db.settings.security.passwordHash);
-
-export function hashPassword(pw) {
+// ---------- passwords ----------
+// scrypt with a random salt per password; the cost is stored with the hash, so it can be raised later.
+const SCRYPT_N = 32768;
+const scryptOpts = n => ({ N: n, maxmem: 256 * n * 8 });
+export async function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
-  return salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
+  return `scrypt$${SCRYPT_N}$${salt}$${(await scrypt(pw, salt, 64, scryptOpts(SCRYPT_N))).toString('hex')}`;
 }
-function check(pw) {
-  if (process.env.APP_PASSWORD) return crypto.timingSafeEqual(Buffer.from(crypto.createHash('sha256').update(pw).digest()), Buffer.from(crypto.createHash('sha256').update(process.env.APP_PASSWORD).digest()));
+let dummy = null;
+// stored '' (no such user, or an invited one without a password yet): the same work is done, and the answer is no.
+export async function verifyPassword(pw, stored) {
+  const [kind, n, salt, hash] = String(stored || (dummy ||= await hashPassword(crypto.randomBytes(8).toString('hex')))).split('$');
+  if (kind !== 'scrypt' || !salt || !hash) return false;
+  const key = await scrypt(String(pw), salt, hash.length / 2, scryptOpts(Number(n)));
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), key) && !!stored;
+}
+// The single login PIN or password of versions before user accounts (APP_PASSWORD, or the stored hash): proof that
+// someone may set up the first administrator (accounts.js).
+export const legacySecret = () => !!(process.env.APP_PASSWORD || db.settings.security.passwordHash);
+export function checkLegacySecret(pw) {
+  const eq = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest());
+  if (process.env.APP_PASSWORD) return eq(String(pw), process.env.APP_PASSWORD);
   const [salt, hash] = String(db.settings.security.passwordHash).split(':');
   if (!salt || !hash) return false;
-  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), crypto.scryptSync(pw, salt, 32));
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), crypto.scryptSync(String(pw), salt, 32));
 }
 
-const tokenOf = req => (String(req.headers.cookie || '').match(new RegExp(`${COOKIE}=([a-f0-9]+)`)) || [])[1];
-// Without a password only this computer and the local network may use the console. Requests through a
-// tunnel or reverse proxy (they carry forwarding headers) count as remote, even though they arrive from localhost.
+// The one password rule (Settings → Security sets it). policyText says it in words; passwordProblem returns that
+// sentence when a new password breaks it, or '' when the password is acceptable.
+export const minLength = () => Math.min(64, Math.max(8, Math.round(authSettings().passwordMinLength) || 8));
+export function policyText() {
+  const a = authSettings();
+  const kinds = [a.passwordUpper && 'an uppercase letter', a.passwordLower && 'a lowercase letter', a.passwordDigit && 'a digit', a.passwordSymbol && 'a symbol'].filter(Boolean);
+  return `At least ${minLength()} characters${kinds.length ? ', with ' + kinds.join(kinds.length > 2 ? ', ' : ' and ').replace(/, ([^,]*)$/, ' and $1') : ''}.`;
+}
+export function passwordProblem(pw, user = {}) {
+  const a = authSettings();
+  if (pw.length > 200) return 'Use a password of at most 200 characters.';
+  const ok = pw.length >= minLength() && (!a.passwordUpper || /\p{Lu}/u.test(pw)) && (!a.passwordLower || /\p{Ll}/u.test(pw))
+    && (!a.passwordDigit || /\d/.test(pw)) && (!a.passwordSymbol || /[^\p{L}\d\s]/u.test(pw));
+  if (!ok) return `That password is too weak. ${policyText()}`;
+  const low = pw.toLowerCase();
+  if ([user.username, user.email].some(x => x && low === String(x).toLowerCase())) return 'The password must not be your user name or email address.';
+  return '';
+}
+
+// ---------- users and roles ----------
+// changed(): call after every change to a user, a role or a session's owner, so nobody keeps permissions they lost.
+const principals = new Map(); // userId -> principal
+export function changed() { principals.clear(); saveDb(); }
+export const findUser = id => db.users.find(u => u.id === id);
+export const findRole = id => db.roles.find(r => r.id === id);
+export const userByLogin = name => { const n = String(name || '').trim().toLowerCase(); return n ? db.users.find(u => u.username.toLowerCase() === n || (u.email && u.email.toLowerCase() === n)) : undefined; };
+export const isAdmin = u => u.roleIds.includes(ADMIN_ROLE);
+export const hasAdmin = () => db.users.some(isAdmin);
+export const permsOf = u => new Set(isAdmin(u) ? ALL_PERMISSIONS : u.roleIds.flatMap(id => findRole(id)?.permissions || []));
+
+// Which cameras a user may see: all of them, or the cameras of whole sites (siteIds, cameras added later included)
+// plus single cameras (cameraIds). cam(id): this camera; rec(x): a record that carries camId and siteId (an alert,
+// an observation; its camera may be deleted since); site(id): the whole site, needed for what belongs to a site
+// and not to one camera (its rules, settings, recorders, watchlists); sees(id): at least one camera of the site.
+function scopeOf(user, admin) {
+  const a = user.access;
+  if (admin || !a || a.all) return { all: true, cam: () => true, rec: () => true, site: () => true, sees: () => true };
+  const sites = new Set(a.siteIds), cams = new Set(a.cameraIds);
+  return {
+    all: false, site: id => sites.has(id), rec: x => !!x && (sites.has(x.siteId) || cams.has(x.camId)),
+    cam: id => { const c = db.cameras.find(x => x.id === id); return !!c && (sites.has(c.siteId) || cams.has(id)); },
+    sees: id => sites.has(id) || db.cameras.some(c => c.siteId === id && cams.has(c.id))
+  };
+}
+// A user as the checks need them: can('alerts.edit', ...) is true when a role grants any of the listed permissions.
+export function principal(user) {
+  let p = principals.get(user.id);
+  if (!p) {
+    const perms = permsOf(user), admin = isAdmin(user);
+    principals.set(user.id, p = { user, admin, perms, can: (...list) => list.some(x => allows(perms, x)), scope: scopeOf(user, admin) });
+  }
+  return p;
+}
+
+// ---------- sessions ----------
+const COOKIE = 'dfs_sid';
+const tokenOf = req => (String(req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([a-f0-9]{64})`)) || [])[1];
+// "Keep me signed in" lasts rememberDays from the sign-in; any other sign-in ends after sessionTimeoutMin without
+// activity (and with the browser: its cookie has no lifetime). Read at every check, so a new setting applies at once.
+function alive(s) {
+  const a = authSettings(), now = Date.now();
+  return s.remember ? now - s.created < Math.max(1, a.rememberDays) * 864e5 : now - s.seen < Math.max(5, a.sessionTimeoutMin) * 60e3;
+}
+function sessionById(sid) {
+  const s = db.sessions[sid];
+  if (!s) return null;
+  if (!alive(s)) { delete db.sessions[sid]; saveDb(); return null; }
+  const user = findUser(s.userId);
+  return user?.status === 'active' ? { sid, s, user } : null;
+}
+// Who a request is, or null. live(): the same question asked again later, for connections that stay open (the
+// event stream, the video sockets): null once the session ended or the account was suspended.
+export function authOf(req, { touch = false } = {}) {
+  const t = tokenOf(req), x = t && sessionById(sha(t));
+  if (!x) return null;
+  if (touch && Date.now() - x.s.seen > 30e3) { x.s.seen = Date.now(); saveDb(5000); }
+  return { ...principal(x.user), sid: x.sid, live: () => { const y = sessionById(x.sid); return y ? principal(y.user) : null; } };
+}
+const secureReq = req => req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+const cookie = (req, value, maxAge) => `${COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/${maxAge === undefined ? '' : `; Max-Age=${maxAge}`}${secureReq(req) ? '; Secure' : ''}`;
+export function startSession(req, res, user, remember) {
+  const a = authSettings(), now = Date.now(), token = crypto.randomBytes(32).toString('hex');
+  remember = !!remember && a.allowRemember;
+  for (const [k, s] of Object.entries(db.sessions)) if (!alive(s)) delete db.sessions[k];
+  db.sessions[sha(token)] = { userId: user.id, created: now, seen: now, remember, ip: clientOf(req), ua: String(req.headers['user-agent'] || '').slice(0, 200) };
+  Object.assign(user, { lastLogin: now, lastIp: clientOf(req), failed: 0, lockedUntil: 0 });
+  saveDb();
+  res.setHeader('Set-Cookie', cookie(req, token, remember ? Math.max(1, a.rememberDays) * 86400 : undefined));
+}
+export function endSession(req, res) {
+  const t = tokenOf(req);
+  if (t) { delete db.sessions[sha(t)]; saveDb(); }
+  res.setHeader('Set-Cookie', cookie(req, '', 0));
+}
+// Ends a user's sessions (all, or all but one): after a password change, a suspension, a deletion.
+export function endSessions(userId, exceptSid = '') {
+  for (const [k, s] of Object.entries(db.sessions)) if (s.userId === userId && k !== exceptSid) delete db.sessions[k];
+  saveDb();
+}
+export const sessionsOf = (userId, currentSid = '') => Object.entries(db.sessions).filter(([, s]) => s.userId === userId && alive(s))
+  .map(([k, s]) => ({ id: k.slice(0, 16), created: s.created, seen: s.seen, remember: s.remember, ip: s.ip, ua: s.ua, current: k === currentSid })).sort((a, b) => b.seen - a.seen);
+export const sidByShort = (userId, short) => Object.keys(db.sessions).find(k => db.sessions[k].userId === userId && k.slice(0, 16) === short);
+
+// ---------- one-time tokens (password reset, email verification, invitation) ----------
+// The link carries the token; the database keeps its hash. A new token of a kind replaces the user's older one.
+export function makeToken(kind, userId, hours) {
+  const t = crypto.randomBytes(32).toString('hex'), now = Date.now();
+  db.tokens = db.tokens.filter(x => x.exp > now && !(x.kind === kind && x.userId === userId));
+  db.tokens.push({ h: sha(t), kind, userId, exp: now + hours * 3600e3 });
+  saveDb();
+  return t;
+}
+export function readToken(kind, t) {
+  const x = /^[a-f0-9]{64}$/.test(String(t)) && db.tokens.find(k => k.h === sha(t) && k.kind === kind && k.exp > Date.now());
+  const user = x && findUser(x.userId);
+  return user ? { entry: x, user } : null;
+}
+export function dropTokens(userId, kind) { db.tokens = db.tokens.filter(x => !(x.userId === userId && (!kind || x.kind === kind))); saveDb(); }
+
+// ---------- request checks ----------
+// Requests through a tunnel or reverse proxy (they carry forwarding headers) count as remote, even though they
+// arrive from localhost. Only the first administrator's setup asks this (accounts.js).
 const PRIVATE = /^(::1|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:|fe80:)/i;
 export function isLocal(req) {
   const h = req.headers;
   if (h['cf-connecting-ip'] || h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
   return PRIVATE.test(String(req.socket?.remoteAddress || '').replace(/^::ffff:/, ''));
 }
+export const clientOf = req => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
 
-export function isAuthed(req) {
-  if (!authEnabled()) return isLocal(req);
-  const t = tokenOf(req), exp = t && sessions.get(t);
-  return !!exp && exp > Date.now();
+// A change may only be asked for by the console's own pages: the session cookie is SameSite=Lax, and a request
+// that names another site as its origin is refused whatever it carries.
+export function sameOrigin(req, res, next) {
+  const o = req.headers.origin;
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || !o) return next();
+  let host = ''; try { host = new URL(o).host; } catch { /* "null" or malformed: refused */ }
+  if (host && (host === req.headers.host || host === String(req.headers['x-forwarded-host'] || '').split(',')[0].trim())) return next();
+  res.status(403).json({ error: 'This request did not come from the console.' });
 }
 
+// The page's own polling is not the user's activity: it must not keep an idle sign-in alive.
+const BACKGROUND = new Set(['/api/status', '/api/events', '/api/session']);
+// Signed-in requests only. Sets req.auth and, for the request's length, who audit() names (db.js actor).
 export function requireAuth(req, res, next) {
-  if (isAuthed(req)) return next();
-  res.status(401).json({ error: 'Login required' });
+  const path = req.originalUrl.split('?')[0];
+  const a = authOf(req, { touch: path.startsWith('/api/') && !BACKGROUND.has(path) });
+  if (!a) return res.status(401).json({ error: 'Login required' });
+  req.auth = a;
+  actor.run({ username: a.user.username, userId: a.user.id, ip: clientOf(req) }, next);
 }
+// An error answer, as every route of the API gives it.
+export const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
+export const denied = res => bad(res, 'You do not have permission to do this.', 403);
+// Route guard: any one of the listed permissions.
+export const need = (...perms) => (req, res, next) => (req.auth.can(...perms) ? next() : denied(res));
 
-// The one rule for a new login secret. Returns an error message, or '' when it is acceptable.
-export function secretProblem(pw) {
-  if (/^\d+$/.test(pw)) return pw.length >= 4 && pw.length <= 12 ? '' : 'A PIN must have 4 to 12 digits.';
-  return pw.length >= 8 ? '' : 'Use a PIN of 4 to 12 digits, or a password of at least 8 characters.';
-}
-
-// ---------- wrong-guess limits ----------
-// Per client: 5 free tries, then a lockout that doubles (30 s, 1 min, 2 min … 1 h) until a correct sign-in.
-// From the internet (tunnel) also 20 wrong tries per 10 minutes in total, so many addresses cannot share the work;
-// the local network is never locked by others' guesses.
+// ---------- wrong-password limits ----------
+// Per account: maxFailedAttempts wrong passwords in a row lock it for lockoutMin (authSettings). Names that are
+// no account are counted the same way, so a lock tells nobody whether an account exists.
+// Per client address, whatever the account: 5 free tries, then a pause that doubles (30 s, 1 min … 1 h) until a
+// correct sign-in; from the internet also 20 wrong tries per 10 minutes in total, so many addresses cannot share
+// the work. The address limits reset when the app restarts; an account's lock is stored.
 const fails = new Map(); // client -> { n, until }
+const ghosts = new Map(); // login name that is no account -> { failed, lockedUntil }
 let remoteFails = [];
-const clientOf = req => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '');
-function blocked(req) {
+export function clientBlocked(req) {
   const now = Date.now(), f = fails.get(clientOf(req));
   if (f?.until > now) return Math.ceil((f.until - now) / 1000);
   if (!isLocal(req)) {
@@ -64,41 +217,34 @@ function blocked(req) {
   }
   return 0;
 }
-function failed(req) {
+export function clientFailed(req) {
   const key = clientOf(req), f = fails.get(key) || { n: 0, until: 0 };
   f.n++;
   if (f.n >= 5) f.until = Date.now() + Math.min(3600e3, 30e3 * 2 ** (f.n - 5));
   fails.set(key, f);
   if (!isLocal(req)) remoteFails.push(Date.now());
   if (fails.size > 5000) fails.delete(fails.keys().next().value);
-  return f.n >= 5;
 }
-const wait = s => (s >= 90 ? `${Math.ceil(s / 60)} minutes` : `${s} seconds`);
-
-export function login(req, res) {
-  const pw = String(req.body?.password || '');
-  const locked = blocked(req);
-  if (locked) return res.status(429).json({ error: `Too many wrong tries. Try again in ${wait(locked)}.` });
-  if (!authEnabled() || !check(pw)) {
-    const nowLocked = failed(req), left = blocked(req);
-    if (nowLocked) audit(`Sign-in locked after wrong tries from ${clientOf(req) || 'unknown address'}`, 'system');
-    return res.status(401).json({ error: nowLocked && left ? `Wrong PIN or password. Too many wrong tries: try again in ${wait(left)}.` : 'Wrong PIN or password' });
-  }
-  fails.delete(clientOf(req));
-  const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, Date.now() + TTL);
-  res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${TTL / 1000}`);
-  res.json({ ok: true });
+export const clientCleared = req => fails.delete(clientOf(req));
+// The lock record of a login name: the user's own, or a stand-in for a name that is no account.
+export function lockOf(name, user) {
+  if (user) return user;
+  const key = String(name || '').trim().toLowerCase().slice(0, 120);
+  if (!ghosts.has(key)) { if (ghosts.size > 5000) ghosts.delete(ghosts.keys().next().value); ghosts.set(key, { failed: 0, lockedUntil: 0 }); }
+  return ghosts.get(key);
 }
-
-export function logout(req, res) {
-  sessions.delete(tokenOf(req));
-  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; Max-Age=0`);
-  res.json({ ok: true });
+// Seconds an account stays locked (0 = not locked).
+export const lockedFor = rec => Math.max(0, Math.ceil(((rec.lockedUntil || 0) - Date.now()) / 1000));
+// Counts a wrong password; true when it locked the account.
+export function wrongPassword(rec, req) {
+  const a = authSettings();
+  rec.failed = (rec.failed || 0) + 1;
+  const lock = rec.failed >= Math.max(1, a.maxFailedAttempts);
+  if (lock) { rec.lockedUntil = Date.now() + Math.max(1, a.lockoutMin) * 60e3; rec.failed = 0; }
+  if (rec.id) saveDb();
+  clientFailed(req);
+  return lock;
 }
-
-export function setPassword(pw) {
-  db.settings.security.passwordHash = pw ? hashPassword(pw) : '';
-  if (!pw) sessions.clear();
-  saveDb();
-}
+export const waitText = s => (s >= 90 ? `${Math.ceil(s / 60)} minutes` : `${s} seconds`);
+// A security event in the audit log, with the address it came from.
+export const secLog = (type, msg, req, user) => audit(msg, user, { type, ip: req ? clientOf(req) : undefined });
