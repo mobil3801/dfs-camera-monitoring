@@ -6,6 +6,7 @@ import { db, saveDb, uid, audit, mergeSection, AUTH_DEFAULTS } from './db.js';
 import { MODULES, ACTIONS, ACTION_LABELS, ADMIN_ROLE, cleanPermissions } from './permissions.js';
 import { sendMail, mailReady } from './mail.js';
 import { systemStatus } from './metrics.js';
+import { sameHost } from './shared.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
 import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
 
@@ -247,6 +248,8 @@ admin.get('/auth-settings', need('security.view'), (req, res) => res.json(pubAut
 admin.put('/auth-settings', need('security.configure'), (req, res) => {
   const b = { ...(req.body || {}) }, s = authSettings(), before = JSON.stringify(s);
   if (b.smtpPass === undefined || b.smtpPass === '********') delete b.smtpPass; // a masked password keeps the saved one
+  // The saved password stays with the mail server it was saved for (shared.js sameHost).
+  if (b.smtpPass === undefined && s.smtpPass && b.smtpHost !== undefined && !sameHost(s.smtpHost, b.smtpHost)) return bad(res, 'The mail server changed: enter its password again (or clear the password field for a server that needs none).');
   if (b.defaultRoleId !== undefined && b.defaultRoleId !== '' && (!findRole(String(b.defaultRoleId)) || b.defaultRoleId === ADMIN_ROLE)) return bad(res, 'Pick a default role that is not the Administrator role.');
   if (b.publicUrl) { try { const u = new URL(String(b.publicUrl)); if (!/^https?:$/.test(u.protocol)) throw 0; b.publicUrl = u.origin + u.pathname.replace(/\/+$/, ''); } catch { return bad(res, 'The console address must look like https://cameras.example.com'); } }
   mergeSection(s, AUTH_DEFAULTS, b);

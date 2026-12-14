@@ -17,7 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, 
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { once, digest } from './shared.js';
+import { once, digest, sameHost } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -29,6 +29,8 @@ import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displa
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
+// Express 5 leaves req.body unset on a request without a JSON body: every route below reads an object.
+api.use((req, res, next) => { if (!req.body || typeof req.body !== 'object') req.body = {}; next(); });
 // What the API answers is the state of this moment: no browser or proxy keeps a copy.
 api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
@@ -46,8 +48,11 @@ function commit(res, undo) {
 }
 // A list's ?limit=: a positive whole number up to max, else the list's default.
 const lim = (v, def, max = 5000) => { const n = Math.floor(Number(v)); return n > 0 ? Math.min(n, max) : def; };
-const keepSecret = (incoming, old) => (incoming === undefined || incoming === '' || incoming === '********' ? old : incoming);
-// A masked URL coming back from the browser keeps the stored password.
+// A secret field left blank or sent back masked keeps the stored secret.
+const kept = v => v === undefined || v === '' || v === '********';
+const keepSecret = (incoming, old) => (kept(incoming) ? old : incoming);
+// A text field of a request, whatever type was sent, without the spaces around it.
+const text = v => String(v ?? '').trim();
 
 // ---------- public views ----------
 // snapshot: the recorder has an HTTP snapshot URL, so its cameras can use "Recorder snapshots" for AI.
@@ -177,15 +182,19 @@ api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, 
 function siteTotals(req, site) { return req.auth.admin ? siteUsage(site) : null; }
 
 // ---------- sites ----------
+// A site's own fields as sent: texts, the name never empty (the routes refuse that).
+const siteFields = b => Object.fromEntries(Object.entries(pick(b, ['name', 'address'])).map(([k, v]) => [k, text(v)]));
 api.post('/sites', (req, res) => {
   if (!sc(req).all) return bad(res, 'Only someone with access to all cameras can add a site.', 403); // nobody else would see it
-  if (!req.body.name) return bad(res, 'Name is required');
-  const s = { id: uid('s_'), ...pick(req.body, ['name', 'address']) };
+  const s = { id: uid('s_'), ...siteFields(req.body) };
+  if (!s.name) return bad(res, 'Name is required');
   db.sites.push(s); initSite(s); audit(`Site added: ${s.name}`); res.json(s);
 });
 api.put('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
-  Object.assign(s, pick(req.body, ['name', 'address'])); saveDb(); res.json(s);
+  const f = siteFields(req.body);
+  if ('name' in f && !f.name) return bad(res, 'Name is required');
+  Object.assign(s, f); audit(`Site updated: ${s.name}`); res.json(s);
 });
 // Moves one site into another: its recorders, cameras, alerts, cases, AI observations, people and their face
 // sightings, and its alert rules, each limited to the moved cameras (a rule for "every camera" gets the moved
@@ -231,6 +240,17 @@ function normRecorder(body, old = {}) {
   for (const k of ['rtspPort', 'httpPort', 'onvifPort']) r[k] = Number(r[k]) || BRANDS[r.brand]?.[k] || undefined;
   return r;
 }
+// Why the recorder's saved password cannot stay with this change ('' = it can). The password belongs to the host it
+// was saved for (shared.js sameHost): kept (the field left blank), it is sent neither to another host nor through a
+// changed URL template that addresses anything but {host}. Typing the password again lifts both.
+const TEMPLATE_HOST = /^[a-z][a-z0-9+.-]*:\/\/(?:\{auth\}|\{user\}(?::\{pass\})?@)?\{host\}(?=[:/?#]|$)/i;
+function recSecretProblem(body, old, next) {
+  if (!old.password || !kept(body.password)) return '';
+  if (!sameHost(old.host, next.host)) return 'The recorder\'s address changed: enter its password again.';
+  if (['mainTemplate', 'subTemplate', 'snapshotTemplate'].some(k => next[k] && next[k] !== old[k] && !TEMPLATE_HOST.test(text(next[k]))))
+    return 'A changed URL template must address {host}, for example rtsp://{auth}{host}:{port}/stream. To use another address in it, enter the recorder\'s password again.';
+  return '';
+}
 // Phone apps (Tigersecu, XMeye, TUTK/Kalay, Danale…) connect through the maker's cloud with a device ID such as
 // 5XA75FDJ1TXB63P6111A. That closed P2P protocol is not usable here: the server needs an address it can reach,
 // so the error gives the brand's remote-access steps (brands.js remoteSteps).
@@ -257,6 +277,7 @@ api.put('/recorders/:id', (req, res) => {
   const i = db.recorders.findIndex(r => r.id === req.params.id);
   const next = normRecorder(req.body, db.recorders[i]);
   if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404);
+  const moved = recSecretProblem(req.body, db.recorders[i], next); if (moved) return bad(res, moved);
   if (cloudIdProblem(next.host, next.brand)) return bad(res, cloudIdProblem(next.host, next.brand));
   const rec = db.recorders[i] = next;
   // ONVIF-imported cameras hold full stream and snapshot URIs: point them at the new host, ports and login
@@ -307,6 +328,7 @@ api.post('/recorders/test', async (req, res) => {
   if (!old) return;
   const rec = normRecorder(req.body, old);
   if (!rec.host) return bad(res, 'Host is required');
+  const moved = recSecretProblem(req.body, old, rec); if (moved) return bad(res, moved);
   const ch = Number(req.body.channel) || 1;
   const out = { host: rec.host, steps: [] };
   if (cloudIdProblem(rec.host, rec.brand)) { out.error = cloudIdProblem(rec.host, rec.brand); out.steps.push({ ok: false, msg: 'Host is a cloud ID, not an address' }); return res.json(out); }
@@ -394,8 +416,8 @@ api.post('/recorders/:id/import', (req, res) => {
   const rec = recOf(req, res); if (!rec) return;
   const ai = pick(req.body.ai || {}, ['enabled', 'stream']);
   const made = [];
-  for (const c of req.body.channels || []) {
-    const ch = Number(c.channel); if (!ch) continue;
+  for (const c of Array.isArray(req.body.channels) ? req.body.channels : []) {
+    const ch = Number(c?.channel); if (!ch) continue;
     if (db.cameras.some(x => x.recorderId === rec.id && Number(x.channel) === ch)) continue;
     const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch, ai: { ...ai, enabled: !!ai.enabled } });
     if (rec.brand === 'onvif') {
@@ -438,6 +460,12 @@ function applyCamera(cam, body) {
 // The AI's frame source must exist: "Recorder snapshots" needs an HTTP snapshot URL (stream.js snapshotUrl).
 const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam)
   ? 'AI is set to "Recorder snapshots" but this camera has no snapshot URL: pick the sub or main stream, or set a snapshot URL.' : '');
+// A URL that still has "***" where its password goes: the stored password is put back only into a URL of the host
+// it was saved for (brands.js unmaskUrl), so a URL that names another host needs its password typed.
+const MASKED = /:\*\*\*@|password=\*\*\*/i;
+const keptPassword = cam => ([cam.url, cam.subUrl, cam.snapUrl].some(u => MASKED.test(u || ''))
+  ? 'A camera URL has *** where its password goes: type the password. A saved password is kept only for the address it was saved for.' : '');
+const camProblem = cam => keptPassword(cam) || aiSourceProblem(cam);
 // Makes a record equal to another one, keeping the object itself (other modules hold on to camera records).
 const replaceWith = (obj, src) => { for (const k of Object.keys(obj)) delete obj[k]; Object.assign(obj, src); };
 const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
@@ -449,13 +477,13 @@ api.post('/cameras', (req, res) => {
   if (!recorderOk(req, cam)) return bad(res, 'Not found', 404);
   if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
   try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
-  if (aiSourceProblem(cam)) return bad(res, aiSourceProblem(cam));
+  if (camProblem(cam)) return bad(res, camProblem(cam));
   db.cameras.push(cam); audit(`Camera added: ${cam.name}`); reconcile(); res.json(pubCamera(cam, req.auth));
 });
 api.put('/cameras/:id', (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
   const next = applyCamera(structuredClone(cam), req.body);
-  if (aiSourceProblem(next)) return bad(res, aiSourceProblem(next));
+  if (camProblem(next)) return bad(res, camProblem(next));
   if (next.recorderId !== cam.recorderId && !recorderOk(req, next)) return bad(res, 'Not found', 404);
   const before = CAM_SOURCE(cam);
   const moved = next.siteId !== cam.siteId, old = structuredClone(cam), links = moved && structuredClone({ rules: db.rules, siteSettings: db.siteSettings });
@@ -467,13 +495,17 @@ api.put('/cameras/:id', (req, res) => {
 });
 // Bulk change (AI on or off for all). skipped: the cameras that were left as they are, each with the reason.
 api.put('/cameras', (req, res) => {
-  const old = structuredClone(db.cameras), skipped = [];
-  for (const u of req.body.updates || []) {
+  const old = structuredClone(db.cameras), skipped = [], restart = [];
+  for (const u of Array.isArray(req.body.updates) ? req.body.updates.filter(x => x && typeof x === 'object') : []) {
     const cam = sc(req).cam(u.id) && find(db.cameras, u.id), next = cam && applyCamera(structuredClone(cam), u);
-    const problem = !next ? 'Camera not found' : next.siteId !== cam.siteId || next.recorderId !== cam.recorderId ? 'A bulk change cannot move a camera.' : aiSourceProblem(next); // switches, never a move
-    if (problem) skipped.push({ id: u.id, name: cam?.name || '', error: problem }); else replaceWith(cam, next);
+    const problem = !next ? 'Camera not found' : next.siteId !== cam.siteId || next.recorderId !== cam.recorderId ? 'A bulk change cannot move a camera.' : camProblem(next); // switches, never a move
+    if (problem) { skipped.push({ id: u.id, name: cam?.name || '', error: problem }); continue; }
+    const before = CAM_SOURCE(cam);
+    replaceWith(cam, next);
+    if (before !== CAM_SOURCE(cam)) restart.push(cam.id); // its streams run with the new source, as after PUT /cameras/:id
   }
   if (!commit(res, () => { db.cameras.forEach(c => { const o = find(old, c.id); if (o) replaceWith(c, o); }); })) return;
+  restart.forEach(id => restartCamera(id));
   reconcile(); res.json({ ok: true, skipped });
 });
 // Rules and their zones (unless rules is false), AI agents and face recognition (of every site) forget these
@@ -502,6 +534,7 @@ api.post('/cameras/test', async (req, res) => {
   if (old && !sc(req).cam(old.id)) return bad(res, 'Not found', 404);
   const cam = applyCamera(newCamera(old ? structuredClone(old) : {}), req.body);
   if (cam.recorderId !== old?.recorderId && !recorderOk(req, cam)) return bad(res, 'Not found', 404);
+  if (keptPassword(cam)) return res.json({ ok: false, error: keptPassword(cam), snapshot: null });
   // With AI on "Recorder snapshots" the snapshot is checked too (over a remote link it may be all that works).
   let snapshot = null;
   if (cam.ai.stream === 'snapshot') {
@@ -530,13 +563,16 @@ api.post('/cameras/:id/analyze', async (req, res) => {
 const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule', 'zones'];
 function applyRule(r, b) {
   Object.assign(r, pick(b, RULE_FIELDS));
+  for (const k of ['name', 'prompt']) if (typeof r[k] !== 'string') r[k] = String(r[k] ?? '');
   const own = id => find(db.cameras, id)?.siteId === r.siteId; // a rule watches cameras of its own site only
   r.zones = cleanZones(r.zones, id => own(id) && find(db.cameras, id));
   if (!SEVERITIES.includes(r.severity)) r.severity = 'warning';
   r.cooldownSec = Math.max(0, Number(r.cooldownSec) || 0); r.minConfidence = Math.min(1, Math.max(0, Number(r.minConfidence) || 0.6));
-  r.cameraIds = (r.cameraIds || []).filter(own);
+  r.cameraIds = (Array.isArray(r.cameraIds) ? r.cameraIds : []).filter(own);
   return r;
 }
+// What a rule cannot be saved without ('' = nothing missing): asked when it is added and at every change.
+const ruleProblem = r => (r.name.trim() && r.prompt.trim() ? '' : 'Name and what to watch for are required');
 // Read what the rule's text asks for (analyzer.js readRuleText) in the background, so saving never waits on the
 // model (a slow or reasoning model can take a minute). Until it answers the rule is marked pending and the whole text
 // is the condition; the result (or the failure, so the form can say why) reaches the browser as a 'rule' event.
@@ -555,12 +591,15 @@ api.get('/rules', (req, res) => res.json(db.rules.filter(r => r.siteId === siteI
 api.post('/rules', (req, res) => {
   const site = needSite(req, res); if (!site) return;
   const r = applyRule({ id: uid('r_'), siteId: site.id, group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
-  if (!r.name || !r.prompt) return bad(res, 'Name and what to watch for are required');
+  if (ruleProblem(r)) return bad(res, ruleProblem(r));
   db.rules.push(r); readRule(r); audit(`Rule added: ${r.name}`); res.json(r);
 });
 api.put('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r || !sc(req).site(r.siteId)) return bad(res, 'Not found', 404);
-  applyRule(r, req.body);
+  // Checked on a copy: a change that is refused leaves the rule as it was.
+  const next = applyRule(structuredClone(r), req.body);
+  if (ruleProblem(next)) return bad(res, ruleProblem(next));
+  replaceWith(r, next);
   // Saved from the form: read the text again when it changed or has no good reading. A plain on/off calls the AI
   // only to replace a reading from an older version (analyzer.js staleReading).
   if (('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error || r.actions?.pending)) || (r.enabled && staleReading(r))) readRule(r);
@@ -597,12 +636,15 @@ api.put('/alerts/:id', (req, res) => {
 });
 api.post('/alerts/:id/comments', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
-  const text = String(req.body.text || '').trim(); if (!text) return bad(res, 'Empty comment');
-  a.comments.push({ t: Date.now(), text, user: req.auth.user.username }); a.log.push({ t: Date.now(), msg: 'Comment added' }); saveDb(); res.json(a);
+  const said = text(req.body.text); if (!said) return bad(res, 'Empty comment');
+  a.comments.push({ t: Date.now(), text: said, user: req.auth.user.username }); a.log.push({ t: Date.now(), msg: 'Comment added' }); saveDb(); broadcast('alert-update', a); res.json(a);
 });
 api.post('/alerts/resolve-all', (req, res) => {
-  let n = 0; for (const a of db.alerts) if (a.status === 'open' && a.siteId === siteId(req) && sc(req).rec(a)) { a.status = 'resolved'; a.log.push({ t: Date.now(), msg: 'Bulk resolved' }); n++; }
-  audit(`Resolved ${n} alerts`); res.json({ resolved: n });
+  const done = db.alerts.filter(a => a.status === 'open' && a.siteId === siteId(req) && sc(req).rec(a));
+  for (const a of done) { a.status = 'resolved'; a.log.push({ t: Date.now(), msg: 'Bulk resolved' }); }
+  audit(`Resolved ${done.length} alerts`);
+  for (const a of done) broadcast('alert-update', a); // every open console moves them to Playback, as after a single Resolve
+  res.json({ resolved: done.length });
 });
 api.delete('/alerts/:id', (req, res) => { const a = alertOf(req, res); if (!a) return; db.alerts = db.alerts.filter(x => x !== a); audit(`Alert deleted: ${a.title}`); res.json({ ok: true }); });
 
@@ -640,7 +682,7 @@ const STOP = new Set('a an the in on at of with and or for to is are was were wh
 const SYN = { grey: 'gray', man: 'person', woman: 'person', guy: 'person', customer: 'person', suv: 'car', sedan: 'car', vehicle: 'car', hoodie: 'hoodie', coat: 'jacket', hat: 'cap', bag: 'backpack' };
 const toks = s => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !STOP.has(w)).map(w => SYN[w] || w.replace(/s$/, ''));
 api.post('/search', async (req, res) => {
-  const { q = '', camId, from = 0, to = Date.now() + 1, ai = false } = req.body, site = siteId(req);
+  const { camId, from = 0, to = Date.now() + 1, ai = false } = req.body, q = text(req.body.q), site = siteId(req);
   const want = [...new Set(toks(q))];
   const pool = observations.items.filter(o => o.siteId === site && sc(req).rec(o) && (!camId || camId === 'all' || o.camId === camId) && o.t >= +from && o.t <= +to);
   let scored = pool.map(o => {
@@ -649,12 +691,12 @@ api.post('/search', async (req, res) => {
     return { o, score: want.length ? hit / want.length : 0 };
   }).filter(x => x.score >= 0.5).sort((a, b) => b.score - a.score || b.o.t - a.o.t).slice(0, 60);
   let aiUsed = false, aiError = '';
-  if (ai && req.auth.can('ai.view') && hasKey(site) && q.trim()) {
+  if (ai && req.auth.can('ai.view') && hasKey(site) && q) {
     const cands = (scored.length ? scored.map(x => x.o) : pool.slice(0, 80)).slice(0, 80);
     if (cands.length) {
       try {
         // The same search over the same frames (another user, a repeated search) is ranked once and kept a minute.
-        const m = await once('search:' + digest(site, q.trim().toLowerCase(), cands.map(o => o.id)), async () => {
+        const m = await once('search:' + digest(site, q.toLowerCase(), cands.map(o => o.id)), async () => {
           const r = await chat({ siteId: site, json: true, model: siteSettings(site).openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
             messages: [{ role: 'user', content: `A security operator searches recorded camera frames for: "${q}".\nHere are frame descriptions (id: text). Return JSON {"matches":[{"id":"...","score":0-1}]} listing only frames that truly match, best first.\n` + cands.map(o => `${o.id}: ${o.description} [${o.tags.join(', ')}] ${o.objects.map(x => x.label + ' ' + x.attributes).join('; ')}`).join('\n') }] });
           return parseJson(r.text).matches || [];
@@ -670,8 +712,8 @@ api.post('/search', async (req, res) => {
 
 // ---------- Ask AI (assistant) ----------
 api.post('/ask', async (req, res) => {
-  const { question = '', camId, history = [] } = req.body, site = siteId(req);
-  if (!question.trim()) return bad(res, 'Ask a question');
+  const { camId } = req.body, question = text(req.body.question), history = Array.isArray(req.body.history) ? req.body.history : [], site = siteId(req);
+  if (!question) return bad(res, 'Ask a question');
   const cam = camId && db.cameras.find(c => c.id === camId && c.siteId === site && sc(req).cam(c.id));
   if (camId && !cam) return bad(res, 'Not found', 404);
   const since = Date.now() - 6 * 3600e3;
@@ -686,7 +728,7 @@ api.post('/ask', async (req, res) => {
       siteId: site, model: cam ? undefined : (siteSettings(site).openrouter.chatModel || undefined), maxTokens: 700, temperature: 0.2, images,
       messages: [
         { role: 'system', content: `You are the assistant of a video surveillance console. Answer the operator briefly and concretely using the context${cam ? ' and the attached live frame from camera "' + cam.name + '"' : ''}. If the context does not contain the answer, say so.\n\n${ctx}` },
-        ...history.slice(-8).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content).slice(0, 2000) })),
+        ...history.slice(-8).map(m => ({ role: m?.role === 'assistant' ? 'assistant' : 'user', content: String(m?.content ?? '').slice(0, 2000) })),
         { role: 'user', content: question }
       ]
     });
@@ -746,7 +788,7 @@ api.post('/cases', (req, res) => {
   const site = needSite(req, res); if (!site) return;
   const wrong = notOneOf(req.body, { type: CASE_TYPES }); if (wrong) return bad(res, wrong);
   const c = { id: uid('k_'), status: 'open', created: Date.now(), ...pick(req.body, ['type', 'title', 'notes', 'alertId']), siteId: site.id };
-  c.type ||= 'report';
+  c.type ||= 'report'; c.title = text(c.title);
   if (!c.title) return bad(res, 'Title is required');
   if (c.alertId && !sc(req).rec(find(db.alerts, c.alertId))) delete c.alertId;
   if (!seesCase(req, c)) return denied(res);
@@ -757,14 +799,19 @@ api.put('/cases/:id', (req, res) => {
   const wrong = notOneOf(req.body, { type: CASE_TYPES, status: CASE_STATUS }); if (wrong) return bad(res, wrong);
   const f = pick(req.body, ['title', 'notes', 'status', 'type']);
   for (const k of ['status', 'type']) if (!f[k]) delete f[k]; // an empty value keeps what the case has
-  Object.assign(c, f); saveDb(); res.json(c);
+  if ('title' in f && !(f.title = text(f.title))) return bad(res, 'Title is required');
+  Object.assign(c, f); audit(`Case updated: ${c.title}`); res.json(c);
 });
 api.delete('/cases/:id', (req, res) => { const c = caseOf(req, res); if (!c) return; db.cases = db.cases.filter(x => x !== c); audit(`Case deleted: ${c.title}`); res.json({ ok: true }); });
 api.get('/plates', (req, res) => res.json(db.plates.filter(p => p.siteId === siteId(req))));
 api.post('/plates', (req, res) => {
   const site = needSite(req, res); if (!site) return;
-  const plate = String(req.body.plate || '').toUpperCase().trim(); if (!plate) return bad(res, 'Plate is required');
-  const p = { id: uid('p_'), siteId: site.id, plate, note: String(req.body.note || ''), t: Date.now() };
+  const plate = text(req.body.plate).toUpperCase(), norm = normPlate(plate); if (!plate) return bad(res, 'Plate is required');
+  // A plate is matched by its letters and digits, 4 or more of them (analyzer.js plateWatch): a shorter one would
+  // sit in the list and never raise an alert.
+  if (norm.length < 4) return bad(res, 'A plate needs at least 4 letters or digits to be recognized.');
+  if (db.plates.some(x => x.siteId === site.id && normPlate(x.plate) === norm)) return bad(res, `${plate} is already on the watchlist.`);
+  const p = { id: uid('p_'), siteId: site.id, plate, note: text(req.body.note), t: Date.now() };
   db.plates.unshift(p); audit(`Plate added to watchlist: ${plate}`); res.json(p);
 });
 api.delete('/plates/:id', (req, res) => {
@@ -890,8 +937,14 @@ api.put('/settings', (req, res) => {
     if (b.providers) for (const p of Object.keys(PROVIDERS)) {
       const v = b.providers[p]; if (!v) continue;
       const t = s.providers[p];
-      if (typeof v.apiKey === 'string' && !v.apiKey.startsWith('********')) t.apiKey = v.apiKey.trim();
-      if (p === 'openai') { t.baseUrl = String(v.baseUrl || '').trim().replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl; t.label = String(v.label || '').trim().slice(0, 40); }
+      const typed = typeof v.apiKey === 'string' && !v.apiKey.startsWith('********');
+      if (typed) t.apiKey = v.apiKey.trim();
+      if (p === 'openai') {
+        const base = text(v.baseUrl).replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl;
+        // The saved key stays with the server it was saved for (shared.js sameHost).
+        if (!typed && t.apiKey && !sameHost(t.baseUrl || DEFAULTS.providers.openai.baseUrl, base)) problems.push(`${PROVIDERS.openai.label}: the base URL changed, so enter its API key again (or clear the key field for a server that needs none).`);
+        t.baseUrl = base; t.label = text(v.label).slice(0, 40);
+      }
     }
     if (b.openrouter || b.providers) after.push(() => resetModels(site.id));
     // Monitoring. Every camera reads it at its next frame (db.js camDetect); only the frame width is built into a
@@ -959,14 +1012,16 @@ api.put('/settings', (req, res) => {
 // Check a direct provider's key (and base URL) from the form before saving: lists its models.
 api.post('/ai/providers/:p/test', async (req, res) => {
   if (!PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
-  const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl };
-  if (!providerConfig(siteId(req), req.params.p, over).apiKey && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
+  const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl }, has = !!providerConfig(siteId(req), req.params.p, over).apiKey;
+  // A saved key (sent back masked) is used only for the address it was saved for (providers.js providerConfig).
+  if (!has && String(req.body.apiKey ?? '').startsWith('********')) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });
+  if (!has && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
   try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length, sample: list.slice(0, 5).map(m => m.id) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
 });
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(siteId(req), req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
 api.post('/openrouter/test', async (req, res) => {
-  const key = req.body.apiKey && !req.body.apiKey.startsWith('********') ? req.body.apiKey : undefined, site = siteId(req);
+  const typed = text(req.body.apiKey), key = typed && !typed.startsWith('********') ? typed : undefined, site = siteId(req);
   try {
     // A model of a direct provider (providers.js) needs no OpenRouter key: only the model's own reply is tested.
     const direct = splitModel(req.body.model || siteSettings(site).openrouter.model).provider !== 'openrouter';
@@ -1029,12 +1084,13 @@ function storedFiles(dirNow, perms) {
     const ok = (!perms || a.can(...perms)) && (top === 'faces' ? person && a.can('watchlist.view', 'alerts.view') && seesPerson(req, person)
       : s.all || s.cam(top) || db.alerts.some(x => x.camId === top && s.rec(x))); // a deleted camera's alerts keep their pictures
     if (!ok) return bad(res, 'Not found', 404);
-    res.set('Cache-Control', 'private, max-age=604800, immutable');
     next();
   });
   r.use((req, res, next) => {
     const dir = dirNow();
-    if (cur?.dir !== dir) cur = { dir, serve: express.static(dir, { cacheControl: false, index: false }) };
+    // The 7-day header goes on a file that is served, never on the "not found" of one that is missing for a moment
+    // (the storage disk away, a move in progress): a browser would keep that answer for the 7 days too.
+    if (cur?.dir !== dir) cur = { dir, serve: express.static(dir, { cacheControl: false, index: false, setHeaders: res => res.set('Cache-Control', 'private, max-age=604800, immutable') }) };
     cur.serve(req, res, next);
   });
   return r;

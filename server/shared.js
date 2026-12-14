@@ -34,3 +34,15 @@ export function digest(...parts) {
   for (const p of parts) { h.update(Buffer.isBuffer(p) ? p : JSON.stringify(p) ?? ''); h.update('\0'); }
   return h.digest('hex');
 }
+
+// The host an address names, lower case: "rtsp://user:pw@10.0.0.5:554/s1", "10.0.0.5:554" and "10.0.0.5" all give
+// "10.0.0.5" ('' when there is no address).
+export function hostOf(address) {
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/]*@)?(\[[^\]]*\]|[^:/?#]*)/i.exec(String(address ?? '').trim());
+  return (m?.[1] || '').toLowerCase();
+}
+// A stored secret (a password, an API key) belongs to the host it was saved for. A form keeps it by sending its
+// field back blank or masked; that holds only while the host stays the same, so nobody who may change an address
+// can have the secret sent to a server of their own. Asked by every place that keeps one: camera URLs (brands.js
+// unmaskUrl), recorders and AI providers (api.js, providers.js) and the mail server (admin.js).
+export const sameHost = (oldAddress, newAddress) => hostOf(oldAddress) === hostOf(newAddress);

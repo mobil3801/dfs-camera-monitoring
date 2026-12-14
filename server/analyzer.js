@@ -34,6 +34,7 @@ import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
+import { removeStored } from './storage.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { heldVideo } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
@@ -645,7 +646,8 @@ export function cleanup() {
   saveObs();
   if (!fs.existsSync(FRAMES_DIR)) return;
   // Camera folders only: a file put next to them (Thumbs.db) is left alone. This runs from a timer, where an error
-  // would stop the server, so a folder that cannot be listed is skipped.
+  // would stop the server, so a folder that cannot be listed is skipped and a file that cannot be removed stays for
+  // the next sweep (storage.js removeStored).
   let dirs; try { dirs = fs.readdirSync(FRAMES_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return; }
   for (const dir of dirs) {
     const full = path.join(FRAMES_DIR, dir);
@@ -654,7 +656,7 @@ export function cleanup() {
     let files; try { files = fs.readdirSync(full); } catch { continue; }
     for (const f of files) {
       const t = parseInt(f, 10);
-      if (t < cutoff && !keep.has(`${dir}/${f}`)) fs.rmSync(path.join(full, f), { force: true });
+      if (t < cutoff && !keep.has(`${dir}/${f}`)) removeStored(path.join(full, f));
     }
   }
 }

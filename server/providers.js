@@ -6,6 +6,7 @@
 // openrouter.js tracks spend and reports errors the same way for all of them.
 import Anthropic from '@anthropic-ai/sdk';
 import { siteSettings } from './db.js';
+import { sameHost } from './shared.js';
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
@@ -22,10 +23,14 @@ export function splitModel(model) {
 }
 
 // A provider's saved settings in one site, with an unsaved key or base URL from the form (tests) taking priority.
+// Only the OpenAI-compatible provider has a base URL of its own. Its saved key goes only to the host it was saved
+// for (shared.js sameHost): a test of another base URL needs the key typed, or runs without one.
 export function providerConfig(siteId, p, over = {}) {
-  const c = siteSettings(siteId).providers?.[p] || {};
-  const key = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : c.apiKey || '';
-  return { ...c, apiKey: key, baseUrl: String(over.baseUrl || c.baseUrl || '').trim().replace(/\/$/, '') };
+  const c = siteSettings(siteId).providers?.[p] || {}, own = p === 'openai';
+  const typed = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : '';
+  const baseUrl = String((own && over.baseUrl) || c.baseUrl || '').trim().replace(/\/$/, '');
+  const keep = !own || sameHost(openaiBase(c), baseUrl || openaiBase(c));
+  return { ...c, apiKey: typed || (keep ? c.apiKey || '' : ''), baseUrl };
 }
 // Configured = can be called: a key (an OpenAI-compatible server beside this one, such as Ollama, may need only an address).
 export const providerReady = (siteId, p) => { const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey; };

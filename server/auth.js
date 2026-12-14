@@ -166,12 +166,24 @@ export function dropTokens(userId, kind) { db.tokens = db.tokens.filter(x => !(x
 // Requests through a tunnel or reverse proxy (they carry forwarding headers) count as remote, even though they
 // arrive from localhost. Only the first administrator's setup asks this (accounts.js).
 const PRIVATE = /^(::1|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:|fe80:)/i;
+const peerOf = req => String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
 export function isLocal(req) {
   const h = req.headers;
   if (h['cf-connecting-ip'] || h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
-  return PRIVATE.test(String(req.socket?.remoteAddress || '').replace(/^::ffff:/, ''));
+  return PRIVATE.test(peerOf(req));
 }
-export const clientOf = req => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+// The address a request came from, for the wrong-password limits and the audit log. A forwarding header is a
+// proxy's word, so it counts only when the request arrives from a private address (the proxy beside the app: Caddy
+// in docker-compose.yml, a tunnel); sent straight from anywhere else it is the client's own claim, and the
+// connection's address is used. X-Forwarded-For: its last entry, the one the nearest proxy added (the entries
+// before it are whatever the client sent). CF-Connecting-IP is the client's claim as well unless Cloudflare stands
+// in front, so it is read only with TRUST_CLOUDFLARE=1 (README "Security").
+const TRUST_CF = process.env.TRUST_CLOUDFLARE === '1';
+export function clientOf(req) {
+  const peer = peerOf(req), h = req.headers;
+  if (!PRIVATE.test(peer)) return peer;
+  return String((TRUST_CF && h['cf-connecting-ip']) || String(h['x-forwarded-for'] || '').split(',').pop().trim() || peer).replace(/^::ffff:/, '');
+}
 
 // A change may only be asked for by the console's own pages: the session cookie is SameSite=Lax, and a request
 // that names another site as its origin is refused whatever it carries.

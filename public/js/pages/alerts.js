@@ -43,13 +43,27 @@ export async function alertList(view, id, page) {
     <div class="split"><div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || EMPTY()}</div><div id="adetail"></div></div>`;
   detail();
   if (id) showDetail();
-  const onNew = e => { if (!decided() && e.detail.siteId === S.site) { list.unshift(e.detail); $('#alist')?.insertAdjacentHTML('afterbegin', alertItem(e.detail)); } };
+  // A new alert joins the list when the list is the open alerts' and the alert passes the filters on screen.
+  const onNew = e => {
+    const a = e.detail, box = $('#alist');
+    if (decided() || a.siteId !== S.site || !matches(a) || !box || list.some(x => x.id === a.id)) return;
+    if (!list.length) box.innerHTML = ''; // the "no open alerts" card
+    list.unshift(a); if (!AF.sel) AF.sel = a.id;
+    box.insertAdjacentHTML('afterbegin', alertItem(a, a.id === AF.sel)); counted(1);
+    if (a.id === AF.sel) detail();
+  };
   // A clip finishing (clips.js) or another console changing the alert.
   const onUpdate = e => replace(e.detail);
   window.addEventListener('dfs:alert', onNew);
   window.addEventListener('dfs:alert-update', onUpdate);
   return () => { window.removeEventListener('dfs:alert', onNew); window.removeEventListener('dfs:alert-update', onUpdate); };
 }
+
+// Does an alert pass the filters on screen (the server's GET /alerts applies the same ones to the list)?
+const matches = a => (AF.severity === 'all' || a.severity === AF.severity) && (AF.camId === 'all' || a.camId === AF.camId)
+  && (AF.ruleId === 'all' || a.ruleId === AF.ruleId || (['plate', 'face'].includes(AF.ruleId) && a.kind === AF.ruleId));
+// The count over the list, after an alert joined (1) or left (-1) it.
+const counted = by => { const n = $('#alcount'); if (n) n.textContent = `${Math.max(0, parseInt(n.textContent, 10) + by)} alerts`; };
 
 // One column (narrow screen, app.css): the detail is under the whole list, so bring it on screen.
 const showDetail = () => { const d = $('#adetail'), l = $('#alist'); if (d && l && d.offsetTop > l.offsetTop) d.scrollIntoView({ block: 'start' }); };
@@ -87,7 +101,7 @@ const replace = a => {
   const btn = document.querySelector(`.aitem[data-id="${a.id}"]`);
   if (pageOf(a) !== AF.page) {
     list.splice(i, 1); btn?.remove();
-    const n = $('#alcount'); if (n) n.textContent = `${Math.max(0, parseInt(n.textContent, 10) - 1)} alerts`;
+    counted(-1);
     if (!list.length) $('#alist').innerHTML = EMPTY();
     if (a.id === AF.sel) {
       AF.sel = (list[i] || list[i - 1])?.id || null;

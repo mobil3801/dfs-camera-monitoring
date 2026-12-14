@@ -4,6 +4,8 @@
 #   REDIRECT_FROM optional: another name that leads to DOMAIN, for example www.example.com (its DNS points here too)
 #   APP_PASSWORD  asked for once, when the first administrator account is created (README "Security")
 #   TZ            the store's time zone, for example America/Chicago (alert times use local time)
+#   TRUST_CLOUDFLARE  optional: 1 when DOMAIN is proxied by Cloudflare, so the visitor's address is read from its
+#                 CF-Connecting-IP header (server/auth.js clientOf). Leave it unset otherwise: anyone can send that header
 #   STORAGE_PATH  folder on the server's big disk for the database, images and alert clips
 #   APP_MEMORY    the most memory the app and its ffmpeg programs may use, for example 24g (setup-server.sh sets it
 #                 to three quarters of the server's memory): a fault that eats memory then restarts the app
@@ -19,6 +21,7 @@ services:
     environment:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
       TZ: ${TZ:-UTC}
+      TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-}
     volumes:
       - ${STORAGE_PATH:-/srv/dfs-camera}:/data
     # No published port: only Caddy reaches the app, so every request from outside carries forwarding headers

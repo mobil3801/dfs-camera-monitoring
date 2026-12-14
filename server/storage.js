@@ -78,6 +78,18 @@ export function writeFileAtomic(file, data, opts = {}) {
   return commitTemp(tmp, file, opts);
 }
 
+// Remove a stored file (recursive: a folder with everything in it) that is no longer needed. It never throws: the
+// sweeps that call it run from timers, where an error would stop the server, and a file that could not go (in use,
+// no permission) is tried again by the next sweep. A failure is logged once per path. Returns whether it is gone.
+const stuck = new Set();
+export function removeStored(file, { recursive = false } = {}) {
+  try { fs.rmSync(file, { force: true, recursive }); stuck.delete(file); return true; }
+  catch (e) {
+    if (!stuck.has(file)) { if (stuck.size > 1000) stuck.clear(); stuck.add(file); console.warn(`[storage] Could not remove ${file}: ${e.code || e.message}`); }
+    return false;
+  }
+}
+
 // A JSON store's content, from file or else its .bak copy; null when neither exists (first run). A damaged file
 // is renamed to file.corrupt-<time> so it is never overwritten, and a file that cannot be read stops the start.
 export function loadJson(file) {

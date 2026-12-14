@@ -544,7 +544,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts and the next alert opens; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log; live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
-| Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
+| Watchlist | The plate watchlist (add, remove; a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Vehicles | Every plate the AI read on AI cameras: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for its close-up, the whole frame with the vehicle marked, every sighting, and to add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
@@ -653,6 +653,11 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 - Camera/recorder passwords and API keys are stored in `database/db.json` in the storage folder and never sent to
   the browser (masked as `***`). Protect the storage folder and `data/`.
+- **A saved secret stays with its address** (`sameHost` in `server/shared.js`). A form keeps a saved password or
+  key by leaving its field blank or masked; that holds only while the address is the same. A camera URL pointed
+  at another host, a recorder given another host (or a changed URL template that addresses anything but `{host}`),
+  another base URL for the OpenAI-compatible provider and another mail server all ask for the secret again, so
+  nobody who may change an address can have a saved secret sent to a server of their own.
 - **Everyone signs in.** There is no open access, on the local network either. Each person has a user account;
   passwords are stored as salted scrypt hashes (`hashPassword` in `server/auth.js`), never in clear.
 - **First administrator.** While no administrator account exists the console shows *Create the administrator
@@ -699,6 +704,11 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   unlock it with *Reactivate*). Besides that each device waits 30 s after 5 wrong tries, then twice as long after
   each further one (up to 1 h), and from the internet there are at most 20 wrong tries per 10 minutes in total;
   these reset when the app restarts. Sign-in and *Forgot password* answer the same whether the account exists.
+  The device is known by its address (`clientOf` in `server/auth.js`), also written to the audit log: the
+  connection's own, or, when the request comes through a proxy on a private address (Caddy, a tunnel), the last
+  `X-Forwarded-For` entry, the one that proxy added. A header sent straight to the app from anywhere else is
+  ignored. Cloudflare's `CF-Connecting-IP` is read only with `TRUST_CLOUDFLARE=1` (in `.env` on a rented server),
+  for a console whose address is proxied by Cloudflare: without Cloudflare in front, anyone could send that header.
 - **Suspension.** A suspended user cannot sign in and is signed out everywhere until reactivated.
 - **Registration, invitations, email** (Settings → Security, `settings.auth`): public registration is off by
   default; a self-registered account gets the default role (never Administrator) and no cameras until an
@@ -820,6 +830,9 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   and run the script again; that name then redirects to `https://<DOMAIN>`. The app's image has a fixed name (`dfs-camera-app`). The app's own port is not published, so every
   outside request needs a sign-in. The first visit asks for `APP_PASSWORD` from `.env` to create the administrator account; after that it is not used.
 - **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
+- **Behind Cloudflare**: when the address is proxied by Cloudflare, add `TRUST_CLOUDFLARE=1` to `.env` and run the
+  script again, so sign-in limits and the audit log see each visitor's own address (see *Security*). Leave it out
+  otherwise.
 - `Caddyfile`: besides https, Caddy compresses what it sends (zstd or gzip: the console's scripts and the API's
   JSON shrink to about a fifth on a phone's connection); not the event stream `/api/events`, whose events must
   leave at once. An update that changes the `Caddyfile` restarts Caddy (the script compares the file with the one
@@ -848,7 +861,7 @@ server/
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
-  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while)
+  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
@@ -862,7 +875,7 @@ server/
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
   image-worker.js   Worker thread for image work off the main thread: zone outlines (zones.js drawZones)
-  storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
+  storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)

@@ -70,12 +70,14 @@ if [ ! -f .env ]; then
     read -rsp "Setup password, asked for once when you create the administrator account in the browser (8+ characters, or a PIN of 4-12 digits): " PW; echo
     read -rsp "Again: " PW2; echo
     [ "$PW" = "$PW2" ] || { echo "They differ."; continue; }
+    # .env is read by docker compose and by this script (bash), which quote a ' differently.
+    case "$PW" in *\'*) echo "Leave out the ' character."; continue ;; esac
     if [[ "$PW" =~ ^[0-9]{4,12}$ ]] || { [[ ! "$PW" =~ ^[0-9]+$ ]] && [ ${#PW} -ge 8 ]; }; then break; fi
     echo "Use a PIN of 4 to 12 digits, or a password of at least 8 characters."
   done
   umask 077
   # Single quotes keep docker compose from reading $ in the password as a variable.
-  printf "DOMAIN=%s\nTZ=%s\nSTORAGE_PATH=%s\nAPP_PASSWORD='%s'\n" "$DOMAIN" "$TZ_IN" "$STORAGE_PATH" "${PW//\'/\\\'}" > .env
+  printf "DOMAIN=%s\nTZ=%s\nSTORAGE_PATH=%s\nAPP_PASSWORD='%s'\n" "$DOMAIN" "$TZ_IN" "$STORAGE_PATH" "$PW" > .env
   [ -z "$REDIRECT_FROM" ] || printf "REDIRECT_FROM=%s\n" "$REDIRECT_FROM" >> .env
   unset PW PW2
 else

@@ -351,6 +351,15 @@ test('input the pages never send is refused, and the server stays up', async () 
   // A saved password with "$" in it comes back as it was when a masked address is saved again.
   const { maskUrl, unmaskUrl } = await import('../server/brands.js');
   for (const u of ['rtsp://admin:pa$$w0rd$&x@10.0.0.5:554/s1', 'http://10.0.0.5/snap.cgi?user=a&password=a$$b$1']) assert.equal(unmaskUrl(maskUrl(u), u), u);
+  // A saved secret stays with the address it was saved for (shared.js sameHost): a masked URL that names another
+  // host keeps its "***" (the camera routes then ask for the password).
+  const { hostOf } = await import('../server/shared.js');
+  for (const a of ['rtsp://user:p@ss@10.0.0.5:554/s1', '10.0.0.5:554', '10.0.0.5', 'HTTP://10.0.0.5/x?y=a@b']) assert.equal(hostOf(a), '10.0.0.5');
+  const moved = 'rtsp://admin:***@203.0.113.9:554/s1';
+  assert.equal(unmaskUrl(moved, 'rtsp://admin:secret@10.0.0.5:554/s1'), moved);
+  // What adding a case refuses, changing it refuses too; a request without a body is answered, not a server fault.
+  assert.equal((await admin.put('/api/cases/' + k.id, { title: ' ' })).status, 400);
+  assert.equal((await fetch(BASE + '/api/search', { method: 'POST', headers: { Cookie: admin.cookie() } })).status, 200);
   // Old pictures: a file beside the camera folders does not stop the clean-up.
   const { FRAMES_DIR } = await import('../server/config.js');
   fs.writeFileSync(path.join(FRAMES_DIR, 'Thumbs.db'), 'x');

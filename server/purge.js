@@ -4,14 +4,14 @@
 // clip), cases, AI observations (frame; the Vehicles page reads its plates from them), face sightings (crop; faces.js
 // forgetSites) and, for its cameras that are gone too, their leftover frame folder.
 // The audit log stays.
-import fs from 'node:fs';
 import path from 'node:path';
 import { db, observations, saveDb, saveObs } from './db.js';
 import { FRAMES_DIR, VIDEOS_DIR } from './config.js'; // live: they follow a storage move, so read them at call time
 import { forgetSites } from './faces.js';
 import { clipFiles } from './clips.js';
+import { removeStored } from './storage.js';
 
-const rm = (dir, rel) => { if (rel) fs.rmSync(path.join(dir, rel), { force: true }); };
+const rm = (dir, rel) => { if (rel) removeStored(path.join(dir, rel)); };
 
 export function purgeGoneSites() {
   const sites = new Set(db.sites.map(s => s.id)), gone = id => !!id && !sites.has(id), cams = new Set();
@@ -24,7 +24,7 @@ export function purgeGoneSites() {
   db.rules = db.rules.filter(r => !gone(r.siteId)); db.plates = db.plates.filter(p => !gone(p.siteId));
   for (const box of [db.siteSettings, db.siteUsage]) for (const id of Object.keys(box)) if (gone(id)) delete box[id];
   const n = { alerts: alerts - db.alerts.length, cases: cases - db.cases.length, observations: obs - observations.items.length, faces: forgetSites(gone) };
-  for (const id of cams) if (!db.cameras.some(c => c.id === id)) fs.rmSync(path.join(FRAMES_DIR, id), { recursive: true, force: true });
+  for (const id of cams) if (!db.cameras.some(c => c.id === id)) removeStored(path.join(FRAMES_DIR, id), { recursive: true });
   if (n.alerts || n.cases || owned !== db.rules.length + db.plates.length + Object.keys(db.siteSettings).length + Object.keys(db.siteUsage).length) saveDb();
   if (n.observations) saveObs();
   return n;

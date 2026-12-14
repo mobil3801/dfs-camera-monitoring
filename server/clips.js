@@ -33,7 +33,7 @@ import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
-import { tempPath, commitTemp } from './storage.js';
+import { tempPath, commitTemp, removeStored } from './storage.js';
 import { broadcast } from './events.js';
 import { marksBetween } from './track.js';
 import { faceCameraIds } from './faces.js';
@@ -325,10 +325,10 @@ function encode(cut, file, width) {
     const timer = setTimeout(() => p.kill('SIGKILL'), ENCODE_TIMEOUT_MS);
     p.stderr.on('data', d => { err = (err + d).slice(-2000); });
     p.stdin.on('error', () => { /* ffmpeg stopped early: its exit code reports it */ });
-    p.on('error', e => { clearTimeout(timer); fs.rmSync(tmp, { force: true }); reject(e); });
+    p.on('error', e => { clearTimeout(timer); removeStored(tmp); reject(e); });
     p.on('close', code => {
       clearTimeout(timer);
-      if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 1000) { fs.rmSync(tmp, { force: true }); return reject(new Error(`encoding failed (${err.trim().split(/\r?\n/).pop() || 'ffmpeg exit ' + code})`)); }
+      if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 1000) { removeStored(tmp); return reject(new Error(`encoding failed (${err.trim().split(/\r?\n/).pop() || 'ffmpeg exit ' + code})`)); }
       try { resolve(commitTemp(tmp, file, { unique: true })); } catch (e) { reject(e); }
     });
     for (const chunk of cut.chunks) p.stdin.write(chunk);
@@ -349,7 +349,7 @@ export function cleanupClips() {
   for (const a of db.alerts) {
     if (a.clip?.status !== 'saved') continue;
     const keepDays = clipDays(a.siteId);
-    if (a.time < now - keepDays * 864e5) { for (const f of clipFiles(a.clip)) fs.rmSync(path.join(VIDEOS_DIR, f), { force: true }); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
+    if (a.time < now - keepDays * 864e5) { for (const f of clipFiles(a.clip)) removeStored(path.join(VIDEOS_DIR, f)); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
     else for (const f of clipFiles(a.clip)) refs.add(f);
   }
   if (changed) saveDb();
@@ -358,7 +358,7 @@ export function cleanupClips() {
     let files; try { files = fs.readdirSync(path.join(VIDEOS_DIR, d.name)); } catch { continue; } // removed meanwhile
     for (const f of files) {
       const full = path.join(VIDEOS_DIR, d.name, f);
-      try { if (!refs.has(`${d.name}/${f}`) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full, { force: true }); } catch { /* gone */ }
+      try { if (!refs.has(`${d.name}/${f}`) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) removeStored(full); } catch { /* gone */ }
     }
   }
 }

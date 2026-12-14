@@ -19,7 +19,7 @@ import { FACES_DIR, FRAMES_DIR, MODELS_DIR } from './config.js'; // live: they f
 import { follow } from './stream.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
-import { writeFileAtomic } from './storage.js';
+import { writeFileAtomic, removeStored } from './storage.js';
 
 const ZOO = 'https://github.com/opencv/opencv_zoo/raw/main/models';
 const MODELS = {
@@ -183,7 +183,7 @@ const personDir = id => path.join(FACES_DIR, id);
 const rel = file => path.relative(FRAMES_DIR, file).split(path.sep).join('/');
 // unique: an existing crop is never overwritten (/frames is cached as immutable); a taken name gets -1, -2...
 const writeCrop = (p, name, jpeg) => rel(writeFileAtomic(path.join(personDir(p.id), name), jpeg, { unique: true }));
-const removeFile = r => { if (r) fs.rmSync(path.join(FRAMES_DIR, r), { force: true }); };
+const removeFile = r => { if (r) removeStored(path.join(FRAMES_DIR, r)); };
 // Cover image: the best face so far (a new file name each time: /frames is cached as immutable).
 function setCover(p, thumb, q, t) {
   if (p.coverQ != null && q <= p.coverQ) return;
@@ -359,7 +359,7 @@ export function updatePerson(p, b) {
 
 export function removePerson(p) {
   faceDb.people = faceDb.people.filter(x => x !== p); vecCache.delete(p.id);
-  fs.rmSync(personDir(p.id), { recursive: true, force: true });
+  removeStored(personDir(p.id), { recursive: true });
   saveFaces();
 }
 

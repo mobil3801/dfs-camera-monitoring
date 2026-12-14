@@ -568,7 +568,7 @@ async function browseTo(p) {
   let r;
   try { r = await api('/storage/browse?path=' + encodeURIComponent(p)); } catch (e) {
     if (p) return browseTo(''); // a typed path that is not there: start from the drives
-    toast(e.message, 'err'); return;
+    toast(e.message, 'error'); return;
   }
   modal('Choose a folder', `<div class="stack">
     <div class="row"><button class="btn sm" data-act="storage-dir" data-p="${esc(r.parent ?? '')}" ${r.parent === null ? 'disabled' : ''}>${ic('prev', 'sm')} Up</button><code class="mono" style="flex:1;overflow-wrap:anywhere">${esc(r.path || 'This server')}</code></div>
