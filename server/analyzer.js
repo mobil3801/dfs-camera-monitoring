@@ -1,7 +1,16 @@
-// AI worker. For every camera with AI on, it follows a 1 fps frame stream, gates on motion, and every
-// N seconds sends a frame plus the active rules to an OpenRouter vision model. The JSON reply becomes an
-// "observation" (searchable scene description with objects) and, when a rule matches and a second look at the
-// frames around it confirms it (verifyMatch), an alert.
+// AI worker. Detection runs in stages, the cheap ones first, so the vision model is asked only when it is worth it:
+//  1. Motion, on this PC, free (motion.js MotionGate): every camera with AI on is followed at 1 frame a second, and
+//     a frame goes on only when something in the picture really moves (or the heartbeat is due); while a person is
+//     in view, the smallest movement is enough (OCCUPIED_MOTION). Frames with no usable picture are not sent.
+//  2. First look, one AI call: the frame plus the camera's active rules go to a vision model. Its JSON reply becomes
+//     an "observation" (searchable scene description with objects) and a verdict per rule. This look is fast: it
+//     does not think when a second look checks its matches (analysis.fastFirstLook).
+//  3. Second look, only when a rule matched (verifyMatch): a stricter review of that frame with the frames before
+//     and after it, with thinking. Only what it confirms becomes an alert; what it turns down is remembered, so the
+//     same unchanged scene is not reviewed (and paid for) again and again (rejections).
+// A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
+// camDetect). A camera that keeps moving with nothing in view is looked at less often (QUIET_MAX_MS), and one that
+// no alert rule watches right now at most every analysis.noRuleIntervalSec.
 // The calls are made by AI agents (settings.agents.slots, up to 20): each agent is one model with a number of calls
 // at once. In automatic mode (the default) autoPlan picks how many agents to use and gives each camera a lead agent;
 // in manual mode each agent's on/off and camera ticks (none = all) decide. A due frame goes to a free agent for its
@@ -10,11 +19,11 @@
 // watchlist (db.js siteSettings), and each site has its own agent plan and status.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, observations, saveObs, uid, siteSettings } from './db.js';
+import { db, observations, saveObs, uid, siteSettings, camDetect } from './db.js';
 import { FRAMES_DIR, FACES_DIR } from './config.js';
 import { follow, latestFrame, grabOnce, sourceFor } from './stream.js';
 import { chat, parseJson, hasKey } from './openrouter.js';
-import { grid, motionScore } from './motion.js';
+import { grid, MotionGate } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
@@ -32,8 +41,21 @@ const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than th
 const SEQ_BEFORE = [6000, 3000], SEQ_AFTER = [3000, 6000];
 const RECENT_MS = 9000;      // each worker keeps its camera's frames this long, for the "before" frames
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const siteStats = new Map(); // siteId -> { lastError, lastErrorAt, rejected }; rejected: rule matches the second look turned down
-const statsOf = siteId => siteStats.get(siteId) || siteStats.set(siteId, { lastError: '', lastErrorAt: 0, rejected: 0 }).get(siteId);
+// A camera whose picture keeps moving while the looks find nobody, no vehicle and nothing a rule cares about (a
+// screen, a fan, branches, rain) is looked at less often with every such look, up to this long between looks. Strong
+// movement (STRONG_MOTION times its threshold, at least STRONG_MIN percent of the picture) is looked at at once.
+const QUIET_MAX_MS = 30e3, QUIET_STEPS = 3, STRONG_MOTION = 4, STRONG_MIN = 5;
+// While the last look saw a person or something a rule cares about, the smallest real movement (a hand, an arm:
+// this percent of the picture) is enough for the next look, whatever the camera's threshold: what the rules are
+// about (hiding an item, pocketing cash) is a small movement by someone who is already there.
+const OCCUPIED_MOTION = 0.12;
+// A match the second look turned down is not reviewed again for REJECT_HOLD_MS, twice as long after every further
+// rejection in a row (up to REJECT_HOLD_MAX), unless the first look is nearly certain (HOLD_BYPASS). The count
+// starts over after REJECT_MEMORY_MS without one, and when a match is confirmed.
+const REJECT_HOLD_MS = 45e3, REJECT_HOLD_MAX = 600e3, REJECT_MEMORY_MS = 900e3, HOLD_BYPASS = 0.9;
+const rejections = new Map(); // "<ruleId>:<camId>" -> { t, n, why }: the last rejection, how many in a row, the reviewer's words
+const siteStats = new Map(); // siteId -> { lastError, lastErrorAt, rejected, held }; rejected: rule matches the second look turned down; held: matches not reviewed again after a rejection
+const statsOf = siteId => siteStats.get(siteId) || siteStats.set(siteId, { lastError: '', lastErrorAt: 0, rejected: 0, held: 0 }).get(siteId);
 
 const SYSTEM = `You are the AI analyst of a professional video surveillance system. You receive one still frame from a CCTV camera and report only what is visible. Be precise and conservative: never invent people, objects or events. Look at the whole frame, including the edges, small and partly hidden people and objects, hands and what they hold. CCTV images can be low resolution, grainy, wide-angle or night infrared (black and white): judge shapes and actions, and lower your confidence when the picture is unclear instead of guessing. Reply with a single JSON object and nothing else.`;
 
@@ -94,7 +116,8 @@ function ruleText(rule) {
 
 // What earlier alerts of this rule on this camera tell the model ('' when there are none): alerts the operator
 // marked not suspicious (last 7 days, the newest 3) say what does not count here, and a recent alert (30 minutes) is
-// not raised again for the same unchanged situation. Shared by the frame prompt and the second look.
+// not raised again for the same unchanged situation; so is a match the second look turned down in the last minutes
+// (rejections). Shared by the frame prompt and the second look.
 const snip = s => String(s || '').replace(/\s+/g, ' ').slice(0, 220);
 const minsAgo = (a, now) => Math.max(1, Math.round((now - a.time) / 60e3));
 const ago = (a, now) => { const m = minsAgo(a, now); return m < 90 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
@@ -102,9 +125,17 @@ const SAFE_MEMORY_MS = 7 * 864e5;
 function alertMemory(rule, camId, now = Date.now()) {
   const mine = db.alerts.filter(a => a.ruleId === rule.id && a.camId === camId && now - a.time < SAFE_MEMORY_MS); // newest first
   const safe = mine.filter(a => a.verdict === 'safe').slice(0, 3), last = mine.find(a => a.verdict !== 'safe' && now - a.time < 1800e3);
+  const rej = rejections.get(`${rule.id}:${camId}`), turnedDown = rej && now - rej.t < REJECT_MEMORY_MS && rej.why ? rej : null;
   return (safe.length ? `\n    The operator reviewed ${safe.length > 1 ? 'earlier alerts' : 'an earlier alert'} of this rule on this camera and marked ${safe.length > 1 ? 'them' : 'it'} a false alarm: ${safe.map(a => `"${snip(a.summary)}" (${ago(a, now)})`).join('; ')}. The same or a similar situation does NOT count.` : '')
-    + (last ? `\n    An alert for this rule was already sent ${minsAgo(last, now)} min ago for: "${snip(last.summary)}". If the frame shows that same situation unchanged, matched=false; match only a new event or one that got clearly worse.` : '');
+    + (last ? `\n    An alert for this rule was already sent ${minsAgo(last, now)} min ago for: "${snip(last.summary)}". If the frame shows that same situation unchanged, matched=false; match only a new event or one that got clearly worse.` : '')
+    + (turnedDown ? `\n    A reviewer checked a match of this rule on this camera ${minsAgo({ time: turnedDown.t }, now)} min ago and turned it down: "${snip(turnedDown.why)}". That same situation, unchanged, does NOT count; match only when the frame shows something the reviewer did not see.` : '');
 }
+// A rejection by the second look, and how long matches of that rule on that camera are held back after it.
+function noteRejected(key, t, why) {
+  const old = rejections.get(key);
+  rejections.set(key, { t, n: old && t - old.t < REJECT_MEMORY_MS ? old.n + 1 : 1, why });
+}
+const heldBack = (key, t) => { const r = rejections.get(key); return !!r && t - r.t < Math.min(REJECT_HOLD_MAX, REJECT_HOLD_MS * 2 ** (r.n - 1)); };
 
 // The camera's last few observations (newest first, at most 10 minutes old), for rules that unfold over time.
 function recentObs(camId, n = 3, maxAgeMs = 600e3) {
@@ -133,13 +164,14 @@ export function rulesFor(cam) {
 }
 
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
-function buildPrompt(cam, rules, history, hint = '', groups = []) {
+// moved: where the picture changed since the last look ('' when all over, or unknown).
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '') {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${new Date().toLocaleString()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. That is only the reason for this look, not evidence: marked things move all the time in normal work. Judge the rules below by what this frame shows.\n' : ''}${groups.length ? 'The colored outlines on the picture are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. That is only the reason for this look, not evidence: marked things move all the time in normal work. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -175,11 +207,13 @@ async function verifyMatch(cam, jpeg, t, rule, evidence, model, around) {
     siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
 ${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at one frame flagged the alert rule below. You are the second reviewer: operators stop trusting a system that sends false alarms, so confirm only what the picture${shots.length > 1 ? 's' : ''} really show${shots.length > 1 ? '' : 's'}; a real event that is clearly visible must still be confirmed. ${seq}Decide on your own whether the rule is really met. First find the most likely harmless explanation of what you see (normal work, a normal purchase, an ordinary object): if it fits the picture${shots.length > 1 ? 's' : ''} as well as the rule does, matched=false. The first look's words are a claim to check, not a fact. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. A person's look, clothing or posture alone never meets a rule. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
-Reply with JSON only: {"evidence": "what you see for or against the rule", "harmless": "the most likely harmless explanation, and what in the picture${shots.length > 1 ? 's' : ''} speaks for or against it", "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}. ${CONFIDENCE_SCALE}` }],
+Reply with JSON only: {"evidence": "what you see for or against the rule", "harmless": "the most likely harmless explanation, and what in the picture${shots.length > 1 ? 's' : ''} speaks for or against it", "seen": true|false (true only when the decisive act or object the rule names is itself visible in the picture${shots.length > 1 ? 's' : ''}: for an action, the action happening or its visible result; for a state, the object or condition itself. false when you conclude it from a pose, from what is missing or not in view, from the first look's words, or from what probably happened), "matched": true|false (never true when seen is false), "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}. ${CONFIDENCE_SCALE}` }],
     images: await Promise.all(shots.map(f => drawZones(f.jpeg, groups))), json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(500, siteSettings(cam.siteId).openrouter.maxTokens || 0)
   });
   const v = parseJson(text);
-  return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || ''), summary: String(v.summary || '') };
+  // seen: asked on its own, because a model that calls a rule matched on suspicion still tends to admit that it did
+  // not see the act itself. A reply without it (older models drop keys) is judged by matched alone.
+  return { matched: truthy(v.matched) && (v.seen === undefined || truthy(v.seen)), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || ''), summary: String(v.summary || '') };
 }
 // An alert's text for the operator (alert list, AI finding, notifications): the model's short summary, else its
 // evidence, which is its reasoning and can run long, cut to its first sentences (about 200 characters).
@@ -249,15 +283,18 @@ async function zoomPlates(cam, objects, model) {
 }
 
 // around: async after => [{ t, jpeg }], the camera's frames around this look for the second look (onFrame).
-export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around } = {}) {
-  const rules = rulesFor(cam), st = siteSettings(cam.siteId);
+// moved: where the picture changed since the last look (onFrame), for the prompt.
+export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around, moved = '' } = {}) {
+  const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
   const t = Date.now();
   const started = Date.now();
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
   const groups = zoneGroups(rules, cam.id);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups) }],
+    siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved) }],
     images: [await drawZones(jpeg, groups)], json: true, model: model || undefined,
+    // The fast first look: no thinking when there is nothing to decide (no rules) or a second look checks the matches.
+    think: !(rules.length === 0 || (st.analysis.fastFirstLook && det.verifyMatches)),
     // Each rule's evidence needs room: never let the reply be cut off before the last rule.
     maxTokens: Math.max(st.openrouter.maxTokens || 0, 500 + rules.length * 90)
   });
@@ -308,16 +345,19 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const alerts = [];
   const site = db.sites.find(s => s.id === cam.siteId);
   for (const v of verdicts) {
-    const { rule } = v, min = rule.minConfidence ?? 0.6, act = ruleActions(rule);
+    // The camera's own minimum confidence (camDetect) raises a rule's, never lowers it.
+    const { rule } = v, min = Math.max(rule.minConfidence ?? 0.6, det.minConfidence), act = ruleActions(rule);
     if (!v.matched || v.confidence < min || act?.alert === false) continue; // alert: false = the rule only marks
     const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === cam.id);
     if (last && t - last.time < (rule.cooldownSec ?? 180) * 1000) continue;
-    if (st.analysis.verifyMatches) {
+    if (det.verifyMatches) {
+      const key = `${rule.id}:${cam.id}`, ov = obs.rules.find(x => x.id === rule.id);
+      // Turned down a moment ago: the same scene is not reviewed again (Analyze now always is).
+      if (!manual && v.confidence < HOLD_BYPASS && heldBack(key, t)) { statsOf(cam.siteId).held++; if (ov) ov.verified = false; continue; }
       // A failed second look (network, rate limit) keeps the first look's verdict: never lose a real event to it.
       const check = await verifyMatch(cam, jpeg, t, rule, v.evidence, model, around).catch(e => { console.warn('[ai] verify', cam.name, rule.name, e.message); return null; });
-      const ov = obs.rules.find(x => x.id === rule.id);
-      if (check && (!check.matched || check.confidence < min)) { statsOf(cam.siteId).rejected++; if (ov) ov.verified = false; continue; }
-      if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; v.summary = check.summary || v.summary; if (ov) ov.verified = true; }
+      if (check && (!check.matched || check.confidence < min)) { statsOf(cam.siteId).rejected++; noteRejected(key, t, check.evidence); if (ov) ov.verified = false; continue; }
+      if (check) { rejections.delete(key); v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; v.summary = check.summary || v.summary; if (ov) ov.verified = true; }
     }
     const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
     alerts.push(a);
@@ -342,44 +382,62 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
 
 // Manual "Analyze now" from the UI.
 export async function analyzeNow(cam) {
-  const jpeg = await latestFrame(cam, { width: siteSettings(cam.siteId).analysis.frameWidth || 768 });
+  const jpeg = await latestFrame(cam, { width: camDetect(cam).frameWidth });
   return analyze(cam, jpeg, { manual: true });
 }
 
-// Seconds between two looks at a camera, from its site's monitoring settings (Settings → AI models → Monitoring):
-// the site's interval for every camera, or the camera's own first when the site lets cameras keep theirs.
-const camIntervalSec = cam => { const a = siteSettings(cam.siteId).analysis; return (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20; };
+// Seconds between two looks at a camera, at most: its interval (camDetect), or the longer noRuleIntervalSec while
+// no alert rule (and no plate watchlist) is watching it, when its looks only feed AI Search.
+const camIntervalSec = cam => {
+  const sec = camDetect(cam).intervalSec;
+  return rulesFor(cam).length || db.plates.some(p => p.siteId === cam.siteId) ? sec : Math.max(sec, siteSettings(cam.siteId).analysis.noRuleIntervalSec || 0);
+};
 
 // g: the frame's motion grid from ffmpeg (stream.js); without one (snapshots) the JPEG is decoded here.
 function onFrame(cam, w, jpeg, g) {
-  const a = siteSettings(cam.siteId).analysis;
+  const d = camDetect(cam);
+  let blank = false;
   try {
-    g ||= grid(jpeg);
-    w.motion = Math.max(w.motion, motionScore(w.grid, g));
-    w.grid = g;
-  } catch { w.motion = 100; }
+    // The strongest movement since the last look, and where it was.
+    const m = w.gate.update(g || grid(jpeg));
+    blank = m.blank;
+    if (m.score >= w.motion) { w.motion = m.score; w.box = m.box; }
+  } catch { w.motion = 100; w.box = null; }
   const at = w.lastFrameAt = Date.now();
   // Frames for the second look: the last seconds' frames, and the ones that follow a look while it runs.
   w.recent.push({ t: at, jpeg }); while (w.recent[0].t < at - RECENT_MS) w.recent.shift();
   if (w.look && w.look.after.length < SEQ_AFTER.length && at - w.look.t >= SEQ_AFTER[w.look.after.length] - 500) w.look.after.push({ t: at, jpeg });
-  const interval = camIntervalSec(cam) * 1000;
+  const base = camIntervalSec(cam) * 1000;
+  // On motion: the interval grows while the looks keep finding nothing (w.quiet), unless the movement is strong.
+  const strong = w.motion >= Math.max(STRONG_MIN, d.motionThreshold * STRONG_MOTION);
+  const interval = d.motionGate && w.quiet && !strong ? Math.min(base * (1 + w.quiet), Math.max(base, QUIET_MAX_MS)) : base;
   const now = Date.now(), urgent = !!w.urgent && now - w.lastRun >= URGENT_GAP_MS;
   if (w.busy || (!urgent && now - w.lastRun < interval) || !hasKey(cam.siteId)) return;
-  const heartbeatDue = now - w.lastRun >= (a.heartbeatSec || 300) * 1000;
+  const heartbeatDue = now - w.lastRun >= d.heartbeatSec * 1000;
   // Monitoring mode "on motion": a still picture is skipped until the heartbeat. "Continuous" looks every interval.
-  if (!urgent && a.motionGate && w.motion < (a.motionThreshold ?? 4) && !heartbeatDue) { w.skipped++; return; }
+  // A frame with no usable picture (motion.js blankFrame: a covered lens, a black or broken frame) waits for the
+  // heartbeat in both modes, and is never the frame an urgent look uses.
+  if (blank && !heartbeatDue) { w.skipped++; return; }
+  if (!urgent && !heartbeatDue && d.motionGate && w.motion < (w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold)) { w.skipped++; return; }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
   const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
   const hint = w.urgent || '';
-  w.busy = true; w.lastRun = now; w.motion = 0; w.agent = slot.name; w.urgent = ''; st.busy++;
+  // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
+  const moved = w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
+  w.busy = true; w.lastRun = now; w.motion = 0; w.box = null; w.agent = slot.name; w.urgent = ''; st.busy++;
   const started = Date.now();
   // The frames nearest to 6 s and 3 s before this one (a snapshot camera has one, 5 s before).
   const before = [...new Set(SEQ_BEFORE.map(ms => w.recent.filter(f => f.t <= now - 1000 && Math.abs(f.t - (now - ms)) <= 2500).sort((a, b) => Math.abs(a.t - (now - ms)) - Math.abs(b.t - (now - ms)))[0]).filter(Boolean))];
   const look = w.look = { t: now, after: [] };
   // after: wait until the frames that follow this look have come in (they usually have: the first look took longer).
   const around = async after => { if (after) await sleep(Math.max(0, now + SEQ_AFTER.at(-1) + 600 - Date.now())); return [...before, ...(after ? look.after : [])]; };
-  analyze(cam, jpeg, { model: slot.model, agent: slot.name, hint, around })
-    .then(() => { w.error = ''; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms; })
+  analyze(cam, jpeg, { model: slot.model, agent: slot.name, hint, around, moved })
+    .then(({ observation: o }) => {
+      // Nothing in view that anyone asked about: one more quiet look in a row.
+      w.occupied = !!(o.people || o.rules.length || o.objects.some(x => x.rules.length));
+      w.quiet = w.occupied || o.vehicles ? 0 : Math.min(QUIET_STEPS, w.quiet + 1);
+      w.error = ''; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
+    })
     .catch(e => {
       w.error = e.message; st.errors++; st.lastError = e.message;
       stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
@@ -442,7 +500,7 @@ export function reconcile() {
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { lastRun: 0, busy: false, motion: 100, grid: null, runs: 0, skipped: 0, error: '', status: 'starting', lastFrameAt: 0, recent: [], look: null };
+    const w = { lastRun: 0, busy: false, motion: 100, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, error: '', status: 'starting', lastFrameAt: 0, recent: [], look: null };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
     workers.set(id, w);
   }
@@ -454,10 +512,10 @@ export function aiStatus(siteId) {
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId;
   return {
     enabled: cfg.analysis.enabled, hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
-    lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected,
+    lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected, verifyHeld: stats.held,
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
-    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy, agent: w.agent || '' }]))
+    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
   };
 }
 

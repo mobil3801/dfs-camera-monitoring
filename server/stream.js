@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { FFMPEG as ffmpegPath } from './config.js';
-import { db, siteSettings } from './db.js';
+import { db, siteSettings, camDetect } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { viewerOf, viewerSource } from './viewer.js';
@@ -92,15 +92,15 @@ function cropFilter(src) {
 }
 // keyOnly: keyframes arrive unevenly, so instead of fps= (which repeats a frame to fill the gaps) keep at most one
 // frame per 1/fps seconds and pass them on as they come.
-// gray: [w, h]: each frame also goes out on pipe 3 as a grayscale picture of that size (the AI's motion grid, nearest
-// pixel like motion.js gridOf; the tracker's picture, area-averaged like track.js gray), so neither decodes JPEGs in
+// gray: [w, h]: each frame also goes out on pipe 3 as a grayscale picture of that size, area-averaged (the AI's
+// motion grid, like motion.js gridOf; the tracker's picture, like track.js gray), so neither decodes JPEGs in
 // JavaScript (with 20+ AI cameras that decoding kept the server's main thread busy and every page slow).
 // flush_packets (both outputs): each frame leaves at once, not when 32 KB have gathered, so the two stay in step.
 function outputArgs(fps, width, q, src, keyOnly = false, gray = null) {
   const pick = `${cropFilter(src)}${keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`}`;
   const vfr = keyOnly ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
   if (!gray) return ['-an', '-sn', '-dn', '-vf', `${pick},scale='min(${width},iw)':-2`, ...jpeg];
-  return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]scale='min(${width},iw)':-2[jo];[g]scale=${gray[0]}:${gray[1]}:flags=${gray[0] === GW ? 'neighbor' : 'area'},format=gray[go]`,
+  return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]scale='min(${width},iw)':-2[jo];[g]scale=${gray[0]}:${gray[1]}:flags=area,format=gray[go]`,
     '-map', '[jo]', ...jpeg, '-map', '[go]', ...vfr, '-flush_packets', '1', '-f', 'rawvideo', 'pipe:3'];
 }
 
@@ -247,7 +247,7 @@ class Pipeline extends EventEmitter {
     if (!cam) return this.setStatus('error', 'Camera deleted');
     const prof = { ...PROFILES[this.profileName] };
     if (this.profileName === 'ai') {
-      prof.width = siteSettings(cam.siteId).analysis.frameWidth || 768; prof.stream = cam.ai?.stream || 'sub';
+      prof.width = camDetect(cam).frameWidth; prof.stream = cam.ai?.stream || 'sub';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
     if (this.profileName === 'face') {

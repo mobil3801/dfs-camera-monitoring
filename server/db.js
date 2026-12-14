@@ -1,6 +1,6 @@
 // Tiny JSON-file store. Three files: db.json (config, per-site settings, alerts, cases...), observations.json
 // (high-volume AI frame descriptions) and faces.json (face recognition), in the storage folder's database/
-// subfolder (storage.js). Writes are debounced, atomic and flushed to disk, and keep the previous version as .bak.
+// subfolder (storage.js). Writes are batched (a change is on disk within the save delay), atomic and flushed to disk, and keep the previous version as .bak.
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
 // that check. This store writes db.json on load and on exit, so it must never load in a second copy.
 import './instance.js';
@@ -41,9 +41,12 @@ const SITE_DEFAULTS = {
     defaultIntervalSec: 20,   // seconds between two looks at one camera
     cameraIntervals: false,   // false: defaultIntervalSec is every camera's interval; true: a camera's own (camera.ai.intervalSec) comes first
     motionGate: true,         // monitoring mode: true = on motion (plus the heartbeat), false = continuous (every interval, moving or not)
-    motionThreshold: 4,       // % mean pixel change needed to spend an AI call
+    motionThreshold: 0.5,     // % of the picture that must be moving (motion.js MotionGate) to spend an AI call
+    motionGateV: 2,           // which motion gate motionThreshold was set for (the upgrade below)
     heartbeatSec: 300,        // analyze at least this often even without motion
+    noRuleIntervalSec: 30,    // a camera no alert rule is watching right now is looked at this often at most (its looks only feed AI Search); at or below the interval = like the others
     verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
+    fastFirstLook: true,      // the first look at a frame does not think when a second look checks its matches: half the time and fewer tokens per frame
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     frameWidth: 768,
     retentionDays: 7,
@@ -91,14 +94,19 @@ class Store {
   }
   // Follows the storage folder when it moves (storage.js).
   get file() { return path.join(DB_DIR, this.name); }
+  // Written at most `delay` ms after the first unsaved change: a later save() never pushes a pending write back
+  // (with a camera analyzed every few seconds, a write that waited for a quiet moment never happened).
   save(delay = 400) {
+    const due = Date.now() + delay;
+    if (this.timer && this.due <= due) return;
     clearTimeout(this.timer);
+    this.due = due;
     this.timer = setTimeout(() => this.flush(), delay);
   }
   // A failed write (disk full, drive removed) is retried every 10 s and never loses the data in memory.
   // strict: throw instead (storage.js, when it switches folders).
   flush(strict = false) {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); this.timer = null;
     try {
       writeFileAtomic(this.file, JSON.stringify(this.data), { backup: true });
       if (this.failing) console.log(`${this.file} saved again.`);
@@ -107,6 +115,7 @@ class Store {
       if (strict) throw e;
       if (!this.failing) console.error(`Could not save ${this.file} (${e.code || e.message}). Retrying every 10 s.`);
       this.failing = true;
+      this.due = Date.now() + 10000;
       this.timer = setTimeout(() => this.flush(), 10000);
     }
   }
@@ -144,6 +153,34 @@ function complete(s) {
 // The one place a site's settings are read: every module takes the settings of the camera's (or the request's)
 // site from here. An unknown site gets the defaults, never stored.
 export const siteSettings = siteId => data.siteSettings[siteId] || complete({});
+// A camera's own detection settings (camera.ai.detect; DVR / NVR & Cameras → edit camera → Detection), as stored:
+// only the ones that are set, within their limits. mode: 'motion' | 'continuous'; verify: 'on' | 'off'.
+const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], minConfidence: [0.3, 0.95], frameWidth: [320, 1920] };
+export function cleanDetect(d) {
+  const out = {};
+  if (['motion', 'continuous'].includes(d?.mode)) out.mode = d.mode;
+  if (['on', 'off'].includes(d?.verify)) out.verify = d.verify;
+  for (const [k, [lo, hi]] of Object.entries(DETECT_LIMITS)) {
+    const n = Number(d?.[k]);
+    if (d?.[k] !== '' && d?.[k] != null && Number.isFinite(n) && n > 0) out[k] = Math.min(hi, Math.max(lo, n));
+  }
+  return out;
+}
+// The one place a camera's detection settings are read: its site's Monitoring settings (analysis), each replaced by
+// the camera's own where it has one. Read at every frame, so a change applies at once (frameWidth: api.js restarts
+// the camera's AI stream). minConfidence: 0 = each rule's own only, else no rule alerts on this camera below it.
+export function camDetect(cam) {
+  const a = siteSettings(cam.siteId).analysis, d = cam.ai?.detect || {};
+  return {
+    intervalSec: (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20,
+    motionGate: d.mode ? d.mode === 'motion' : !!a.motionGate,
+    motionThreshold: d.motionThreshold ?? a.motionThreshold ?? SITE_DEFAULTS.analysis.motionThreshold,
+    heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 300,
+    verifyMatches: d.verify ? d.verify === 'on' : !!a.verifyMatches,
+    minConfidence: d.minConfidence || 0,
+    frameWidth: d.frameWidth || a.frameWidth || 768
+  };
+}
 // A site's AI usage counters (openrouter.js track, Analytics).
 export const siteUsage = siteId => data.siteUsage[siteId] || (data.sites.some(s => s.id === siteId) ? (data.siteUsage[siteId] = newUsage()) : newUsage());
 // A new site starts from the defaults: default settings and the built-in rules. The first site made after every
@@ -212,15 +249,20 @@ for (const site of data.sites) {
   // Upgrade to one interval for all cameras (analysis.cameraIntervals): a site whose AI cameras had other intervals
   // than the site's keeps them.
   const own = a && a.cameraIntervals === undefined && data.cameras.some(c => c.siteId === site.id && c.ai?.enabled && c.ai.intervalSec && c.ai.intervalSec !== (a.defaultIntervalSec || SITE_DEFAULTS.analysis.defaultIntervalSec));
+  // Upgrade to the motion gate that ignores picture noise (motion.js MotionGate): the old one counted noise as
+  // motion, so a threshold set for it (even its most sensitive, 0.5-1) would now pass far less than it did. Such a
+  // site starts at the new default; thresholds below it are kept.
+  const oldGate = a && a.motionGateV === undefined;
   data.siteSettings[site.id] = complete(s);
   if (own) data.siteSettings[site.id].analysis.cameraIntervals = true;
+  if (oldGate) data.siteSettings[site.id].analysis.motionThreshold = Math.min(data.siteSettings[site.id].analysis.motionThreshold, SITE_DEFAULTS.analysis.motionThreshold);
 }
 main.save(0);
 
 export const db = main.data;
 export const observations = obs.data;
 export const saveDb = d => main.save(d);
-export const saveObs = () => obs.save(5000);
+export const saveObs = () => obs.save(15000);
 export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
 export const DEFAULTS = SITE_DEFAULTS;

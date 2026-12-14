@@ -72,7 +72,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; alert clips, the default; cash tracking),
   `main` (the main stream: live grid tiles in HD, the focused (double-clicked) live view, and alert clips when *Video from* is the main stream, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
   Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them). The `ai` and `sub` pipelines also
-  write each frame as a small grayscale picture on a second pipe (`PROFILES gray`: the AI's 48×27 motion grid, the
+  write each frame as a small grayscale picture on a second pipe (`PROFILES gray`: the AI's 64×36 motion grid, the
   tracker's 480×270 picture), so the server never decodes their JPEGs in JavaScript: with 20+ AI cameras that
   decoding kept its main thread busy and every page and API call waited seconds. Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
@@ -167,9 +167,25 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
   device has them) at the host and ONVIF/HTTP port. Editing the recorder updates the login and address of its
   imported cameras.
-- **AI worker** (`server/analyzer.js`): for each AI camera it decodes a 1 fps stream (or polls a snapshot every 5 s), measures motion
-  (`server/motion.js`) and, at most every *interval* seconds, sends a frame only if the scene changed or the
-  heartbeat is due. The model returns a description, people/vehicle counts, objects with boxes (each tied to the
+- **AI worker** (`server/analyzer.js`): detection runs in stages, the free one first. For each AI camera it decodes a 1 fps
+  stream (or polls a snapshot every 5 s) and measures motion on this PC (`MotionGate` in `server/motion.js`): each
+  frame is a 64×36 grid of mean brightness, compared with a background the gate keeps per camera. A cell counts as
+  moving only when it differs from the background by clearly more than that cell's own usual noise (night grain,
+  compression, a flickering screen and a swaying branch raise their cells' bar), after the whole picture's
+  brightness shift is taken out (auto exposure, a cloud), and when neighbouring cells move too; a picture that
+  changes all over (lights on or off) is one event and becomes the new background. At most every *interval*
+  seconds the worker sends a frame, only if at least *Motion threshold* percent of the picture moved since the
+  last look or the heartbeat is due. While the last look saw a person or something a rule cares about, the
+  smallest real movement (0.12% of the picture: a hand, an arm) is enough, whatever the threshold. A frame with no
+  usable picture (`blankFrame`: one even surface, or a broken frame the decoder filled with one flat color) is
+  never sent before the heartbeat and is not learned as background.
+  While the looks at a moving picture keep finding nobody, no vehicle and nothing a rule cares about, the camera's
+  interval grows with every such look (up to 30 s; strong movement is looked at at once), and a camera no alert
+  rule is watching right now (and whose site has no plate watchlist) is looked at every `noRuleIntervalSec`
+  (30 s) at most. When the movement was in one part of the picture the prompt says where, so small or distant
+  people are not overlooked. The first look does not think when a second look checks its matches or the camera has
+  no rules (*Fast first look*, `settings.analysis.fastFirstLook`: about half the time and fewer tokens per frame).
+  The model returns a description, people/vehicle counts, objects with boxes (each tied to the
   rules it is evidence for), search tags
   and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once in
   the background, so saving never waits on the model (`readRuleText` in `server/analyzer.js`, the chat model; the
@@ -193,7 +209,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   reviewer with the flagged frame in a short sequence, the camera's frames from about 6 s and 3 s before it
   (each worker keeps its last 9 s of frames) and, for rules that show over time (every rule but those whose guide
   says `history: false`, such as weapon or fire, which never wait), about 3 s and 6 s after it, so an alert of
-  those rules comes up to about 7 s after its frame. The reviewer must name the most likely harmless explanation
+  those rules comes up to about 7 s after its frame. The second look thinks when the site's *Let the model think*
+  is on. Besides its verdict the reviewer answers `seen`: whether the decisive act or object is itself visible,
+  not concluded from a pose, from what is missing or from the first look's words; a match without it is turned
+  down. What the reviewer turns down is remembered per rule and camera (`rejections`): the next looks' prompts
+  quote it for 15 minutes, and further matches of that rule on that camera are not reviewed again for 45 s,
+  doubling with every rejection in a row up to 10 minutes, unless the first look is at least 90% sure (so a scene
+  that keeps looking like a match is not paid for again and again; `verifyHeld` in `/api/status`).
+  The reviewer must name the most likely harmless explanation
   and rejects the match when that fits as well as the rule; only a confirmed match becomes an alert (a failed
   second-look call keeps the first verdict; *Analyze now* has no sequence and reviews the one frame).
   `/api/status` counts rejected matches (`verifyRejected`).
@@ -424,7 +447,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Vehicles | Every plate the AI read on AI cameras: snapshot, plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting and add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, heartbeat, minimum confidence, double-check, frame width), Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
@@ -435,12 +458,21 @@ is kept per site, and every page shows and changes the selected site only:
   interval, moving or not) or **On motion** (`motionGate: true`: only while the picture changes, plus the
   heartbeat). **Analyze every** (`defaultIntervalSec`, 5 s at least) is the interval of all cameras; *Interval
   applies to → Each camera's own interval* (`cameraIntervals: true`) lets a camera's own value from its edit
-  dialog come first (`camIntervalSec` in `server/analyzer.js`, `aiInterval` in `public/js/core.js`). On upgrade a
-  site whose AI cameras had differing intervals keeps them (`cameraIntervals: true`).
+  dialog come first (`camDetect` in `server/db.js`, `aiInterval` in `public/js/core.js`). On upgrade a
+  site whose AI cameras had differing intervals keeps them (`cameraIntervals: true`). **Cameras without an alert
+  rule** (`noRuleIntervalSec`, 30 s) is the interval of a camera no rule is watching at the moment; **Motion
+  threshold** (`motionThreshold`, default 0.5) is the percent of the picture that must move (a site upgraded from
+  the older gate, which counted picture noise as motion, starts at 0.5 unless its value was lower: `motionGateV`); **Fast first look**
+  (`fastFirstLook`) is described under AI worker above.
+- **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
+  `camera.ai.detect`): monitoring mode, motion threshold, heartbeat, minimum confidence (no rule alerts on this
+  camera below it; it raises a rule's own, never lowers it), double-check on or off, and the frame width sent to
+  the AI. Each one left empty follows the site's Monitoring setting. `camDetect` in `server/db.js` is the one place
+  they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode); on motion, the
-  motion gate skips unchanged scenes and the heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**. Agents change
+  motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and the heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**. Agents change
   which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
-  would alert (never more than one per rule cooldown).
+  would alert (never more than one per rule cooldown, and none while a rejected match is held back).
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
   2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
 - Counts in Analytics are per analyzed frame (a person in several frames counts several times): use them for
@@ -679,7 +711,7 @@ server/
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
   clips.js          Alert video clips: pre-roll buffers, record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
@@ -688,7 +720,7 @@ server/
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     AI client: chat() for every AI call, OpenRouter calls, merged model list, usage tracking
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
-  motion.js         JPEG decode/encode, motion gate, snapshot downscaling, near-black share (jpeg-js); gray picture sizes
+  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
   events.js         Server-Sent Events, webhook and Telegram notifications

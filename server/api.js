@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, siteSettings, siteUsage, initSite } from './db.js';
+import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, siteSettings, siteUsage, initSite, cleanDetect } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK } from './config.js';
 import { clipDays } from './clips.js';
@@ -381,6 +381,8 @@ function applyCamera(cam, body) {
   Object.assign(cam, pick(body, CAM_FIELDS));
   cam.url = unmaskUrl(cam.url, old.url); cam.subUrl = unmaskUrl(cam.subUrl, old.subUrl); cam.snapUrl = unmaskUrl(cam.snapUrl, old.snapUrl);
   if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['enabled', 'intervalSec', 'stream', 'context']) };
+  // The camera's own detection settings (db.js camDetect): sent whole by the camera form, kept when not sent.
+  if (body.ai?.detect !== undefined) cam.ai.detect = cleanDetect(body.ai.detect);
   cam.ai.intervalSec = Math.max(5, Number(cam.ai.intervalSec) || 20);
   if (!['sub', 'main', 'snapshot'].includes(cam.ai.stream)) cam.ai.stream = 'sub';
   return cam;
@@ -388,7 +390,7 @@ function applyCamera(cam, body) {
 // The AI's frame source must exist: "Recorder snapshots" needs an HTTP snapshot URL (stream.js snapshotUrl).
 const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam)
   ? 'AI is set to "Recorder snapshots" but this camera has no snapshot URL: pick the sub or main stream, or set a snapshot URL.' : '');
-const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.enabled]);
+const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.crop, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.map(pubCamera)));
 api.post('/cameras', (req, res) => {
   const cam = applyCamera(newCamera({ siteId: req.body.siteId || siteId(req) || db.sites[0]?.id }), req.body);
@@ -775,7 +777,11 @@ api.put('/settings', (req, res) => {
     resetModels(site.id);
   }
   // Monitoring: the interval and mode change what the cameras ask of the agents, so the automatic plan is made again.
-  if (b.analysis) { mergeSection(s.analysis, DEFAULTS.analysis, b.analysis); s.analysis.defaultIntervalSec = Math.max(5, s.analysis.defaultIntervalSec); replan(site.id); }
+  if (b.analysis) {
+    const width = s.analysis.frameWidth;
+    mergeSection(s.analysis, DEFAULTS.analysis, b.analysis); s.analysis.defaultIntervalSec = Math.max(5, s.analysis.defaultIntervalSec); replan(site.id);
+    if (s.analysis.frameWidth !== width) restartProfile('ai'); // the AI's streams are scaled to it by ffmpeg
+  }
   // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
   if (b.agents) {
     if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;

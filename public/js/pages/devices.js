@@ -131,9 +131,9 @@ function camerasTab(view) {
     <td><b>${esc(c.name)}</b><br><span class="muted small">${esc(siteOf(c.siteId)?.name || '')}</span></td><td>${st(c)}${c.live?.error || a?.error ? `<br><span class="small" style="color:var(--crit)">${esc(c.live?.error || a?.error).slice(0, 120)}</span>` : ''}</td>
     <td class="small">${src(c)}</td><td>${esc(c.area)}</td>
     <td><label class="sw"><input type="checkbox" data-chg="cam-ai" data-id="${c.id}" ${c.ai?.enabled ? 'checked' : ''} aria-label="AI for ${esc(c.name)}"><span></span></label>${a ? `<br><span class="muted small">${a.runs} runs · ${a.skipped} skipped (no motion)${a.lastRun ? ' · ' + ago(a.lastRun) : ''}</span>` : ''}</td>
-    <td class="mono">${aiInterval(c)}s</td>
+    <td class="mono">${a?.intervalSec || aiInterval(c)}s</td>
     <td style="white-space:nowrap"><button class="btn sm" data-act="cam-edit" data-id="${c.id}">${ic('edit', 'sm')} Edit</button> <button class="iconbtn sm" data-act="cam-del" data-id="${c.id}" aria-label="Delete">${ic('trash', 'sm')}</button></td></tr>`; }).join('') || `<tr><td colspan="7"><div class="empty">No cameras at this site. <a href="#devices">Add a DVR/NVR</a>, <button class="btn sm" data-act="cam-new">add a camera</button> or <button class="btn sm" data-act="cam-demo">add a test pattern</button>.</div></td></tr>`}</tbody></table></div></section>
-  <p class="muted small">AI cost control: each AI camera sends at most one frame every “Every” seconds, and only when the scene changed (motion gate) or the heartbeat is due. Change the defaults in <a href="#settings/ai">Settings → AI models</a>.</p>`;
+  <p class="muted small">AI cost control: each AI camera sends at most one frame every “Every” seconds, and only when something in its picture moves (motion gate) or the heartbeat is due; a camera no alert rule is watching is looked at less often. Change the defaults in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
 }
 
 function camForm(c = {}) {
@@ -158,10 +158,27 @@ function camForm(c = {}) {
     <div class="formgrid camai">${S.settings.analysis.cameraIntervals
       ? `<label class="f">Analyze every (seconds)<input type="number" name="intervalSec" min="5" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"></label>`
       : `<label class="f">Analyze every (seconds)<input type="number" value="${S.settings.analysis.defaultIntervalSec}" disabled><input type="hidden" name="intervalSec" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"><small>The same for every camera: set in <a href="#settings/ai">Settings → AI models → Monitoring</a>.</small></label>`}<label class="f">AI frames from<select name="aiStream">${aiStreams(c, t).map(([v, l]) => `<option value="${v}" ${(c.ai?.stream || 'sub') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label class="f">What does this camera look at? (helps the AI)<input name="context" value="${esc(c.ai?.context || '')}" placeholder="Cash counter seen from behind; the register is on the left; staff stand behind the counter"></label></div></div></fieldset>
+    <label class="f">What does this camera look at? (helps the AI)<input name="context" value="${esc(c.ai?.context || '')}" placeholder="Cash counter seen from behind; the register is on the left; staff stand behind the counter"></label></div>
+    ${detectForm(c)}</div></fieldset>
   <div id="camtest"></div>
   <div class="row"><label class="ck"><input type="checkbox" name="enabled" ${c.enabled !== false ? 'checked' : ''}> Camera enabled</label>
     <span class="sp"></span><button type="button" class="btn" data-act="cam-test">${ic('check', 'sm')} Test</button><button class="btn primary">Save camera</button></div></form>`;
+}
+// The camera's own detection settings (camera.ai.detect; server/db.js camDetect): each one left empty or on "Site
+// setting" follows Settings → AI models → Monitoring, whose value the field shows as its placeholder.
+function detectForm(c) {
+  const d = c.ai?.detect || {}, a = S.settings.analysis, n = Object.keys(d).length;
+  const sel = (name, cur, opts) => `<select name="${name}">${opts.map(([v, l]) => `<option value="${v}" ${(cur || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const num = (name, cur, site, attrs) => `<input type="number" name="${name}" value="${cur ?? ''}" placeholder="${site}" ${attrs}>`;
+  return `<details class="camdetect" ${n ? 'open' : ''}><summary>Detection settings for this camera${n ? ` (${n} of its own)` : ' (all from the site)'}</summary>
+    <div class="formgrid" style="margin-top:10px">
+      <label class="f">Monitoring mode${sel('d_mode', d.mode, [['', `Site setting (${a.motionGate ? 'on motion' : 'continuous'})`], ['motion', 'On motion'], ['continuous', 'Continuous']])}</label>
+      <label class="f">Motion threshold (% of picture moving)${num('d_motionThreshold', d.motionThreshold, a.motionThreshold, 'min="0.1" max="50" step="0.1"')}<small>Lower for small or distant people (a far doorway, a parking lot); higher for a busy or noisy picture.</small></label>
+      <label class="f">Heartbeat (s)${num('d_heartbeatSec', d.heartbeatSec, a.heartbeatSec, 'min="30"')}</label>
+      <label class="f">Minimum confidence (%)${num('d_minConfidence', d.minConfidence ? Math.round(d.minConfidence * 100) : null, 'each rule\'s own', 'min="30" max="95" step="5"')}<small>No rule alerts on this camera below it. Raise it for a dark, blurry or far-away picture that gives false alarms.</small></label>
+      <label class="f">Double-check alerts${sel('d_verify', d.verify, [['', `Site setting (${a.verifyMatches ? 'on' : 'off'})`], ['on', 'On'], ['off', 'Off']])}</label>
+      <label class="f">Frame width sent to AI (px)${num('d_frameWidth', d.frameWidth, a.frameWidth, 'min="320" max="1920" step="64"')}<small>Wider for a wide or distant view; narrower for a close-up saves tokens.</small></label>
+    </div></details>`;
 }
 // Where the AI takes frames from. "Recorder snapshots" needs an HTTP snapshot URL (the server checks it on save).
 function aiStreams(c, t) {
@@ -170,7 +187,7 @@ function aiStreams(c, t) {
     list.push(['snapshot', 'Recorder snapshots (low bandwidth, remote links)']);
   return list;
 }
-const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '' } }; };
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, crop: o.sourceType === 'window' ? { x: +o.crop_x || 0, y: +o.crop_y || 0, w: +o.crop_w || 100, h: +o.crop_h || 100 } : undefined, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { enabled: fd.get('aiEnabled') === 'on', intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', detect: { mode: o.d_mode, verify: o.d_verify, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
 onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
 onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
 onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); sync(); });

@@ -97,11 +97,12 @@ function track(siteId, usage, ok) {
 
 // messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. model: an OpenRouter id
 // or "<provider>:<model>" (providers.js); empty = the site's default vision model. key: an unsaved OpenRouter key
-// (tests). siteId: the site whose keys, models and usage counters the call uses.
-export async function chat({ siteId, messages, model, json = false, maxTokens, temperature, images = [], key } = {}) {
+// (tests). siteId: the site whose keys, models and usage counters the call uses. think: false = this call does not
+// think, whatever the site's Thinking switch says (the analyzer's fast first look).
+export async function chat({ siteId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
-  const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking ? cfg.thinkingTokens : 0 };
+  const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
   const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
   let out;
   try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
