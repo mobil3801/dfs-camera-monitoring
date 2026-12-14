@@ -190,18 +190,29 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   *interval* seconds, each look needing movement since the look before (a picture that has not changed is never
   sent twice), so the looks end with the movement; the last movement is always looked at. Once the camera has
   been still for 10 s and nothing is owed, the event is over and the camera is idle until the next movement.
-  `/api/status` has each camera's state (`eventAt`: when its event began, 0 = idle) and its events since the
-  server started (`motionEvents`); the camera list shows it. The only look an idle camera can get is a heartbeat,
-  when one is set (`heartbeatSec`, 0 = off, the default). `test/engine.test.js` shows all of it end to end on a
-  camera whose picture the test controls: no call while still, calls while moving, none after.
+  `/api/status` has each camera's state (`eventAt`: when its event began, 0 = idle), its events since the
+  server started (`motionEvents`) and the looks it has in hand (`inHand`, below); the camera list shows them. The only look an idle camera can get is a heartbeat,
+  when one is set (`heartbeatSec`, 0 = off, the default). An idle camera's frame ends at the motion measuring:
+  with nothing moved, no look owed and no heartbeat set, its rules, interval and agents are not even worked out. `test/engine.test.js`
+  shows all of it end to end on a camera whose picture the test controls: no call while still, calls while moving,
+  none after.
   How often the gate sees a picture changes how soon a movement is noticed, never how often the AI is asked.
   A movement that begins on a still camera is noticed at its first frame, when whoever moves is only just coming
   into the picture; the look waits until the movement is 0.7 s old (`SETTLE_MS`) and takes its strongest frame so
   far, unless the movement is strong already or the frames come slower than that (keyframes, snapshots). A
   movement that by then was in one frame alone and in none since (a flash, a damaged frame, a flicker) is
-  forgotten without a look: more frames a second never mean more AI calls, and a camera still makes at most one
-  call per interval.
-  The interval is also the wait between two looks while a camera keeps moving. The frame it sends is the one of the strongest movement since the last look
+  forgotten without a look: more frames a second never mean more AI calls.
+  **The interval is what a camera may cost**, one look per interval, and it is the wait between two looks while a
+  camera keeps moving. A camera that was idle has not used its looks, so each camera keeps them *in hand*, two at
+  most (`LOOKS_IN_HAND`: one more with every interval that passes, one less with every look). With a look in hand,
+  a camera on motion makes an event's first look as soon as the movement is in view, and the look at the end of a
+  movement once the picture has been still for 3 s (`STILL_MS`), each at least 5 s after the look before
+  (`EVENT_GAP_MS`), not at the next interval: the start and the end of an event are the moments an alert must not
+  wait for. A look in hand is one the interval already allowed and that was not made, so over any stretch of time
+  a camera makes at most one look per interval plus the two it began with (the cash tracker's looks apart: they
+  wait for neither, and use up a look in hand when there is one). A look that is an interval after the
+  last one needs none in hand: a camera that keeps moving is looked at every interval, no more and no less
+  (`test/engine.test.js` shows both on a camera with a 20 s interval). The frame it sends is the one of the strongest movement since the last look
   (up to 30 s old, `PEAK_MAX_MS`: a quick crossing is gone from the newest frame by the time the look is due),
   and the observation and any alert carry that frame's time; a heartbeat look, and one the cash tracker asked for,
   use the newest frame. While the last look saw a person or something a rule cares about, the
@@ -211,12 +222,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   set: every 5 minutes) and is not learned as background. A
   reply of the model that cannot be read (cut off, not JSON) is a failed analysis, shown as the camera's AI error:
   it stores no observation and does not count as a look that saw nobody. A look whose AI call failed (API error,
-  rate limit, unreadable reply) is made again with the same frame at the camera's next interval, up to 2 times
-  (`RETRIES`) while that frame is under a minute old, so the movement is not lost and a still camera does not keep
-  calling a failing API. Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
+  rate limit, unreadable reply) is made again with the same frame 3 s after it began, and 6 s the second time
+  (`RETRY_GAP_MS`; a camera with no look in hand makes it at its next interval), up to 2 times (`RETRIES`) while
+  that frame is under 2 minutes old (`RETRY_MAX_MS`: a call that ran into the 90 s time limit is still made again),
+  so the movement is not lost, an alert does not wait an interval for one network error, and a still camera does
+  not keep calling a failing API. What moved since the failed look stays owed for the look after it. Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
   content filter's words in the error): the same frame is refused again, and every try is a paid call.
   While the looks at a moving picture keep finding nobody, no vehicle and nothing a rule cares about, the camera's
-  interval grows with every such look (up to 30 s; strong movement is looked at at once), and a camera no alert
+  interval grows with every such look (up to 30 s; not while the movement is strong), and a camera no alert
   rule is watching right now (and whose site has no plate watchlist) is looked at every `noRuleIntervalSec`
   (30 s) at most. When the movement was in one part of the picture the prompt says where, so small or distant
   people are not overlooked. The first look does not think when a second look checks its matches or the camera has
@@ -244,8 +257,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`settings.analysis.verifyMatches`, on by default) is set: that one rule goes to the same model as a skeptical
   reviewer with the flagged frame in a short sequence, the camera's frames from about 6 s and 3 s before it
   (each worker keeps the frames from 9 s before the oldest frame a look can use, about 39 s) and, for rules that show over time (every rule but those whose guide
-  says `history: false`, such as weapon or fire, which never wait), about 3 s and 6 s after it, so an alert of
-  those rules comes up to about 7 s after its frame. The second look thinks when the site's *Let the model think*
+  says `history: false`, such as weapon or fire, which never wait), about 3 s and 6 s after it: the review starts
+  the moment both are in, so an alert of those rules comes up to about 7 s after its frame. When one look matches
+  several rules they are reviewed at the same time, and each alert is raised and sent the moment its own review is
+  done, not after the others'. The second look thinks when the site's *Let the model think*
   is on. Besides its verdict the reviewer answers `seen`: whether the decisive act or object is itself visible,
   not concluded from a pose, from what is missing or from the first look's words; a match without it is turned
   down. What the reviewer turns down is remembered per rule and camera (`rejections`): the next looks' prompts
@@ -613,7 +628,8 @@ is kept per site, and every page shows and changes the selected site only:
   the AI. Each one left empty follows the site's Monitoring setting. `camDetect` in `server/db.js` is the one place
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
   After a save the page says when the camera has AI on but is not analyzed, and why.
-- Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode); on motion, the
+- Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
+  two looks it has in hand, see AI worker); on motion, the
   motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and a still camera costs nothing (or one call per heartbeat, when one is set). Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
   would alert (never more than one per rule cooldown, and none while a rejected match is held back).
@@ -894,7 +910,7 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), retry of a failed look, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, retry of a failed look within seconds, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
@@ -930,7 +946,7 @@ test/
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, and event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, idle again after) (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, idle again after), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, calls from before models were recorded, a refused key
 public/

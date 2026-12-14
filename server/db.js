@@ -40,7 +40,7 @@ const SITE_DEFAULTS = {
   },
   analysis: {
     enabled: true,
-    defaultIntervalSec: 20,   // seconds between two looks at one camera
+    defaultIntervalSec: 20,   // one camera costs one look per this many seconds, and waits this long between two looks while it keeps moving (analyzer.js LOOKS_IN_HAND: the start and the end of a motion event do not wait for it)
     cameraIntervals: false,   // false: defaultIntervalSec is every camera's interval; true: a camera's own (camera.ai.intervalSec) comes first
     motionGate: true,         // monitoring mode: true = on motion, driven by motion events (analyzer.js EVENT_END_MS; plus the heartbeat, when set), false = continuous (every interval, moving or not)
     motionThreshold: 0.5,     // % of the picture that must be moving (motion.js MotionGate) to spend an AI call

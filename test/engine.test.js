@@ -1,8 +1,10 @@
 // The central AI engine, end to end: the real server on a spare port with an empty data folder, two test-pattern
 // cameras with AI on, and a local stand-in for the AI provider that counts every call it gets. Shows that the AI
 // runs on the server alone, one worker per camera, and that the number of browsers changes nothing about how many
-// AI calls are made. Last, event-driven monitoring on a camera whose picture the test controls (a snapshot URL
-// served here): no AI call while its picture is still, calls while it moves, none once it is still again.
+// AI calls are made. Then event-driven monitoring on cameras whose picture the test controls (snapshot URLs served
+// here): no AI call while the picture is still, calls while it moves, none once it is still again; and, on a camera
+// with a long interval, that the start and the end of a movement are looked at at once with the looks the camera
+// has in hand, and that a movement that goes on waits for the interval.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,9 +24,10 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, W
 const realLog = console.log; console.log = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ---------- a camera whose picture the test controls ----------
+// ---------- cameras whose picture the test controls ----------
 // A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
-// in one of six places. scene.moving: the figure walks, a place per snapshot; else the still scene, byte for byte.
+// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg) has its own moving: the figure walks, a place
+// per snapshot; else the still scene, byte for byte.
 const picture = at => {
   const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
   let seed = 9;
@@ -35,14 +38,16 @@ const picture = at => {
   }
   return encode(data, w, h, 90);
 };
-const scene = { still: picture(null), walk: [0, 1, 2, 3, 4, 5].map(picture), moving: false, n: 0 };
+const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names and the hash of the picture it carries.
 const calls = [];
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
-  if (req.url === '/door.jpg') return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(scene.moving ? scene.walk[scene.n++ % scene.walk.length] : scene.still);
+  const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
+  if (shown) return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(shown.moving ? walk[shown.n++ % walk.length] : still);
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const user = JSON.parse(body).messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
@@ -240,7 +245,7 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   assert.equal(callsOf('Door'), 0, 'a still camera makes no AI call');
   assert.deepEqual([st.onMotion, st.eventAt, st.motionEvents, st.runs], [true, 0, 0, 0], 'it is idle');
   // Someone walks in: the event begins and the first look is made at once, then one per interval while they walk.
-  let from = Date.now(); scene.moving = true;
+  let from = Date.now(); scenes.door.moving = true;
   for (let i = 0; i < 50 && !callsOf('Door', from); i++) await sleep(100);
   const first = calls.find(c => c.cam === 'Door' && c.t >= from);
   assert.ok(first && first.t - from < 3500, `the first look comes with the movement (${first ? first.t - from : 'none in 5 000'} ms after it began)`);
@@ -249,7 +254,7 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   assert.ok(st.eventAt >= from && st.motionEvents === 1, `it is in a motion event (${JSON.stringify([st.eventAt - from, st.motionEvents])})`);
   followsInterval('Door', from, Date.now(), 'while it moves');
   // They stop: the last of the movement is looked at, then nothing more is sent.
-  scene.moving = false;
+  scenes.door.moving = false;
   await sleep(INTERVAL * 1000 + 3000);
   const done = callsOf('Door');
   await sleep(INTERVAL * 2000 + 1000);
@@ -257,9 +262,52 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   assert.equal(callsOf('Door') - done, 0, 'no AI call after the movement ended');
   assert.deepEqual([st.eventAt, st.motionEvents, st.busy], [0, 1, false], 'the event is over: idle again');
   // New movement: a new event, looked at at once.
-  from = Date.now(); scene.moving = true;
+  from = Date.now(); scenes.door.moving = true;
   for (let i = 0; i < 50 && !callsOf('Door', from); i++) await sleep(100);
-  scene.moving = false;
+  scenes.door.moving = false;
   st = await state();
   assert.ok(callsOf('Door', from) >= 1 && st.motionEvents === 2, `monitoring resumes with new movement (${callsOf('Door', from)} calls, ${st.motionEvents} events)`);
+});
+
+test('looks in hand: the start and the end of a movement are looked at at once, whatever the interval, and never more often than it allows', async () => {
+  // A camera with an interval of its own, four times the others': one look every 20 s is what it may cost.
+  const SLOW = 20, rev = (await admin.get('/api/settings' + q())).data.rev;
+  assert.equal((await admin.put('/api/settings' + q(), { rev, analysis: { cameraIntervals: true } })).status, 200);
+  const began = Date.now();
+  const gate = (await admin.post('/api/cameras' + q(), { name: 'Gate', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/gate.jpg`, ai: { enabled: true, intervalSec: SLOW, detect: { mode: 'motion' } } })).data;
+  assert.equal(gate.ai?.intervalSec, SLOW, JSON.stringify(gate));
+  const state = async () => (await status()).ai.cameras[gate.id];
+  const looks = () => calls.filter(c => c.cam === 'Gate').map(c => c.t);
+  // The camera's looks once it has made n of them, or after ms at the latest.
+  const until = async (n, ms) => { for (const end = Date.now() + ms; looks().length < n && Date.now() < end;) await sleep(100); return looks(); };
+  for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
+  assert.ok((await state())?.lastFrameAt, 'its AI stream sends frames');
+  await sleep(4000);
+  assert.deepEqual([looks().length, (await state()).inHand], [0, 2], 'a still camera makes no AI call, and has its two looks in hand');
+  // Someone walks through for 4 s: the first look comes with the movement, as on any camera...
+  let from = Date.now(); scenes.gate.moving = true;
+  let ts = await until(1, 5000);
+  assert.ok(ts.length === 1 && ts[0] - from < 3500, `the first look comes with the movement (${ts.length ? ts[0] - from : 'none in 5 000'} ms after it began)`);
+  await sleep(Math.max(0, from + 4000 - Date.now()));
+  scenes.gate.moving = false; const stopped = Date.now();
+  // ...and the look at the end of it comes once the picture is still, not at the next interval, 20 s after the first.
+  ts = await until(2, 12000);
+  assert.equal(ts.length, 2, 'the end of the movement is looked at');
+  assert.ok(ts[1] - ts[0] >= 4600 && ts[1] - stopped < 8000 && ts[1] - ts[0] < SLOW * 1000 - 5000, `...with a look in hand, soon after it ended (${ts[1] - ts[0]} ms after the first look, ${ts[1] - stopped} ms after the movement stopped)`);
+  // Both looks in hand are used. The event ends, and no further look is made.
+  assert.equal((await state()).inHand, 0, 'both looks in hand are used');
+  for (let i = 0; i < 100 && (await state()).eventAt; i++) await sleep(200);
+  assert.deepEqual([(await state()).eventAt, looks().length], [0, 2], 'the event is over: idle again, with no further look');
+  // One interval after the first look the camera has a look in hand again: a new movement is looked at at once,
+  // though its last look is not an interval old.
+  await sleep(Math.max(0, ts[0] + SLOW * 1000 + 1500 - Date.now()));
+  from = Date.now(); scenes.gate.moving = true;
+  ts = await until(3, 5000);
+  assert.ok(ts.length === 3 && ts[2] - from < 3500 && ts[2] - ts[1] < SLOW * 1000 - 400, `a new movement is looked at at once (${ts.length} looks, the third ${ts[2] - from} ms after it began, ${ts[2] - ts[1]} ms after the second)`);
+  // It goes on, and no look is in hand: the next one waits for the interval, as it always did.
+  await sleep(8000);
+  scenes.gate.moving = false;
+  const most = Math.floor((Date.now() - began) / 1000 / SLOW) + 2;
+  assert.equal(looks().length, 3, 'a movement that goes on is looked at once per interval');
+  assert.ok(looks().length <= most, `never more than one look per interval and the two in hand (${looks().length} looks, at most ${most})`);
 });

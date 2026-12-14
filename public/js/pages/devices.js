@@ -129,15 +129,16 @@ function camerasTab(view) {
     <td><label class="sw"><input type="checkbox" data-chg="cam-ai" data-id="${c.id}" ${c.ai?.enabled ? 'checked' : ''} aria-label="AI for ${esc(c.name)}"><span></span></label>${a ? `<br><span class="muted small">${camAi(a)}</span>` : ''}</td>
     <td class="mono">${a?.intervalSec || aiInterval(c)}s</td>
     <td style="white-space:nowrap"><button class="btn sm" data-act="cam-edit" data-id="${c.id}">${ic('edit', 'sm')} Edit</button> <button class="iconbtn sm" data-act="cam-del" data-id="${c.id}" aria-label="Delete">${ic('trash', 'sm')}</button></td></tr>`; }).join('') || `<tr><td colspan="7"><div class="empty">No cameras at this site. <a href="#devices">Add a DVR/NVR</a>, <button class="btn sm" data-act="cam-new">add a camera</button> or <button class="btn sm" data-act="cam-demo">add a test pattern</button>.</div></td></tr>`}</tbody></table></div></section>
-  <p class="muted small">AI cost control: each AI camera is watched for movement on the server and sends at most one frame every “Every” seconds, only during a motion event: a camera whose picture is still is idle and makes no AI call, a movement starts an event, the camera is then analyzed for as long as the movement goes on, and it is idle again when the movement ends (a heartbeat, when one is set, is the only call an idle camera makes); a camera no alert rule is watching is looked at less often. Under AI analysis: what the camera is doing, its motion events since the server started, and the AI calls made for it today. Change the settings in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
+  <p class="muted small">AI cost control: each AI camera is watched for movement on the server and sends at most one frame every “Every” seconds, only during a motion event: a camera whose picture is still is idle and makes no AI call, a movement starts an event, the camera is then analyzed for as long as the movement goes on, and it is idle again when the movement ends (a heartbeat, when one is set, is the only call an idle camera makes); a camera no alert rule is watching is looked at less often. A camera that was idle keeps up to two unused looks in hand, so the start and the end of a movement are analyzed at once, not “Every” seconds later. Under AI analysis: what the camera is doing, its motion events since the server started, and the AI calls made for it today. Change the settings in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
 }
 
-// One camera's AI lines (server/analyzer.js aiStatus): what it is doing, its motion, its looks, today's AI calls for it.
+// One camera's AI lines (server/analyzer.js aiStatus): what it is doing, its motion, its looks (on motion with the
+// looks it has in hand, for the start and the end of its next movement), today's AI calls for it.
 // '' while the page is newer than the running server (no usage in its status yet: the server restarts after an update).
 const camAi = a => !a.usage ? '' : [
   a.busy ? 'Analyzing now' : a.retry ? 'Failed look, trying again' : !a.onMotion ? 'Continuous' : a.eventAt ? 'Motion event: AI monitoring' : 'Idle: waiting for motion',
   `${a.motionEvents} motion event${a.motionEvents === 1 ? '' : 's'}${a.lastMotionAt ? ', last ' + ago(a.lastMotionAt) : ''}`,
-  `${a.runs} looks${a.lastRun ? ', last ' + ago(a.lastRun) : ''} · ${a.skipped} frames skipped`,
+  `${a.runs} looks${a.lastRun ? ', last ' + ago(a.lastRun) : ''}${a.onMotion && a.inHand !== undefined ? ` · ${a.inHand} in hand` : ''} · ${a.skipped} frames skipped`,
   `Today: ${a.usage.calls} AI call${a.usage.calls === 1 ? '' : 's'}${a.usage.errors ? ` (${a.usage.errors} failed)` : ''} · ${a.usage.tokens.toLocaleString()} tokens${a.usage.cost ? ` · $${a.usage.cost.toFixed(3)}` : ''}`
 ].join('<br>');
 
