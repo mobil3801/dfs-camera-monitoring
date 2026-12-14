@@ -634,7 +634,8 @@ onAct('mail-test', t => busy(t, async () => { const r = await api('/admin/auth-s
 function appearance(el) {
   const t = pref('theme') || 'system';
   el.innerHTML = `<section class="card stack"><div class="hd"><h3>Theme</h3></div><div class="seg">${['system', 'light', 'dark'].map(k => `<button class="${t === k ? 'on' : ''}" data-act="theme" data-v="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>
-  <label class="ck"><span class="sw"><input type="checkbox" data-chg="pref-overlay" ${S.overlay ? 'checked' : ''}><span></span></span> Show AI boxes over live video</label></section>`;
+  <label class="ck"><span class="sw"><input type="checkbox" data-chg="pref-overlay" ${S.overlay ? 'checked' : ''}><span></span></span> Show AI boxes over live video</label>
+  <p class="muted small">The same switch as the AI button above a camera grid, kept for this browser. A tile's AI tag (motion, idle, people count) shows either way.</p></section>`;
 }
 onAct('theme', t => {
   pref('theme', t.dataset.v);
