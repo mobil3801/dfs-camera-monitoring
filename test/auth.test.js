@@ -371,3 +371,25 @@ test('Playback lists the decided alerts of a period; an alert is deleted after 3
   assert.equal(saved.status, 200);
   assert.equal((await admin.get('/api/bootstrap?siteId=' + site)).data.settings.clips.retentionDays, 31);
 });
+
+test('Vehicles gives each plate its close-up, which stays as long as an observation points to it', async () => {
+  const { observations, siteSettings } = await import('../server/db.js'), { FRAMES_DIR } = await import('../server/config.js');
+  const site = db.sites[0].id, cam = db.cameras.find(c => c.siteId === site), day = 864e5, keepDays = siteSettings(site).analysis.retentionDays;
+  const car = (plate, plateShot) => ({ label: 'car', attributes: 'white van', box: [0.3, 0.3, 0.2, 0.2], plate, rules: [], ...(plateShot && { plateShot }) });
+  const look = (id, ago, objects) => ({ id, t: Date.now() - ago, camId: cam.id, siteId: site, frame: `${cam.id}/${Date.now() - ago}.jpg`, people: 0, vehicles: 1, objects, rules: [], tags: [], description: '' });
+  // A close-up older than the retention, shared by a look that is still kept; and one nothing points to any more.
+  const old = Date.now() - (keepDays + 1) * day, shared = `${cam.id}/${old}-1.jpg`, orphan = `${cam.id}/${old}-2.jpg`;
+  fs.mkdirSync(path.join(FRAMES_DIR, cam.id), { recursive: true });
+  for (const f of [shared, orphan]) fs.writeFileSync(path.join(FRAMES_DIR, f), 'jpeg');
+  const shot = { frame: shared, box: [0.4, 0.6, 0.15, 0.08] };
+  observations.items.unshift(look('o_new', 1000, [car('DE8162K')]), look('o_shot', 2000, [car('DE8162K', shot)]), look('o_plain', 3000, [car('AEJ4558')]));
+  const list = (await admin.get(`/api/vehicles?siteId=${site}`)).data.items;
+  // The newest sighting has no close-up: the plate's row takes the newest one that has.
+  assert.deepEqual(list.find(v => v.plate === 'DE8162K').shot, shot);
+  assert.equal(list.find(v => v.plate === 'DE8162K').count, 2);
+  assert.equal(list.find(v => v.plate === 'AEJ4558').shot, undefined);
+  assert.deepEqual((await admin.get(`/api/vehicles/DE8162K?siteId=${site}`)).data.items.map(x => x.shot), [undefined, shot]);
+  (await import('../server/analyzer.js')).cleanup();
+  assert.ok(fs.existsSync(path.join(FRAMES_DIR, shared)), 'a close-up an observation points to stays');
+  assert.ok(!fs.existsSync(path.join(FRAMES_DIR, orphan)), 'one nothing points to goes with its retention');
+});

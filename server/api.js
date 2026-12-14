@@ -772,13 +772,14 @@ api.delete('/plates/:id', (req, res) => {
 
 // ---------- vehicles (plates the AI read) ----------
 // Every plate read on a vehicle is kept on its observation (objects[].plate, analyzer.js), so the plates seen are
-// the observations' plates: kept as long as the observations (AI retention), never a second store.
+// the observations' plates: kept as long as the observations (AI retention), never a second store. shot: the
+// close-up the plate was read on and where the plate is in it (objects[].plateShot), when the zoomed read kept one.
 function plateSightings(req) {
   const { siteId: site, camId, from = 0, to = Date.now() + 1 } = req.query, out = [];
   for (const o of observations.items) {
     if (o.siteId !== site || !sc(req).rec(o) || (camId && camId !== 'all' && o.camId !== camId) || o.t < +from || o.t > +to) continue;
     for (const x of o.objects) if (x.plate && plausiblePlate(x.plate)) out.push( // readings stored before plausiblePlate are left out
-     { id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box });
+     { id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box, shot: x.plateShot });
   }
   return out; // newest first, as observations are
 }
@@ -787,8 +788,8 @@ api.get('/vehicles', (req, res) => {
   for (const s of plateSightings(req)) {
     if (q && !s.plate.includes(q)) continue;
     const v = by.get(s.plate);
-    if (v) { v.count++; v.firstSeen = s.t; v.cams.add(s.camId); continue; }
-    by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, cams: new Set([s.camId]) });
+    if (v) { v.count++; v.firstSeen = s.t; v.cams.add(s.camId); v.shot ||= s.shot; continue; } // shot: the newest sighting's that has one
+    by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, shot: s.shot, cams: new Set([s.camId]) });
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
   res.json({ total: items.length, items: items.slice(0, lim(req.query.limit, 500, 2000)) });

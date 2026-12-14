@@ -1,13 +1,18 @@
 // Vehicles: every license plate the vision model has read on AI cameras (objects[].plate on the observations,
 // /api/vehicles), with how often and where each was seen, search, camera and date filters, and a link to the
-// plate watchlist. Each row's picture is the stored frame zoomed in on the vehicle (zoomImg in core.js); the
-// opened plate shows the whole frame with the vehicle marked.
+// plate watchlist. Each row's picture is the license plate alone: the close-up the plate was read on, zoomed in on
+// the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
+// is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
+// plate close-up and the whole frame with the vehicle marked.
 import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, ago, localDate, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
 import { setTop } from '../app.js';
 
 const V = { q: '', camId: 'all', from: localDate(Date.now() - 6 * 864e5), to: localDate(Date.now()), items: [] };
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${new Date(V.from + 'T00:00').getTime()}&to=${new Date(V.to + 'T23:59:59').getTime()}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
+// The picture of a sighting, width px wide: its plate close-up zoomed in on the plate (half the plate's size as
+// margin, the AI places it roughly; the whole close-up when it gave no place), else the frame zoomed in on the vehicle.
+const plateImg = (v, width) => v.shot ? zoomImg(v.shot.frame, v.shot.box, width, 0.5) : zoomImg(v.frame, v.box, width);
 
 export default {
   title: 'Vehicles',
@@ -38,7 +43,7 @@ async function load() {
   if (!$('#vlist')) return;
   $('#vcount').textContent = `${r.total} ${r.total === 1 ? 'plate' : 'plates'}`;
   $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
-      <td style="width:168px">${zoomImg(v.frame, v.box, 160)}</td>
+      <td style="width:168px">${plateImg(v, 160)}</td>
       <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>
       <td>${vehicle(v)}</td>
       <td>${esc(camOf(v.camId)?.name || 'Deleted camera')}${v.cams.length > 1 ? `<br><small class="muted">+${v.cams.length - 1} more</small>` : ''}</td>
@@ -52,8 +57,8 @@ onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), cam
 onAct('veh-open', async t => {
   const v = V.items[+t.dataset.i]; if (!v) return;
   let r; try { r = await api(`/vehicles/${encodeURIComponent(v.plate)}?${range()}`); } catch (e) { return toast(e.message, 'error'); }
-  const s = r.items[0] || v;
-  modal(`Plate ${v.plate}`, `<div class="vid"><img src="${frameUrl(s.frame)}" alt="" id="vmimg"><canvas class="ov" id="vmov"></canvas></div>
+  const s = r.items[0] || v, shot = r.items.find(x => x.shot); // the newest sighting, and the newest that has a plate close-up
+  modal(`Plate ${v.plate}`, `${shot ? `<div style="margin-bottom:10px">${plateImg(shot, 320)}</div>` : ''}<div class="vid"><img src="${frameUrl(s.frame)}" alt="" id="vmimg"><canvas class="ov" id="vmov"></canvas></div>
     <dl class="kv"><dt>Vehicle</dt><dd>${vehicle(s)}</dd><dt>Seen</dt><dd>${r.total} time${r.total === 1 ? '' : 's'} on ${v.cams.map(id => esc(camOf(id)?.name || 'Deleted camera')).join(', ')}</dd>
       <dt>Watchlist</dt><dd>${r.watch ? `Yes${r.watch.note ? ' · ' + esc(r.watch.note) : ''}` : `No <button class="btn sm" data-act="veh-watch" data-plate="${esc(v.plate)}">${ic('plus', 'sm')} Add to watchlist</button>`}</dd></dl>
     <div class="tablewrap"><table><thead><tr><th>Time</th><th>Camera</th><th>Vehicle</th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmt(x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td></tr>`).join('')}</tbody></table></div>`, { wide: true });

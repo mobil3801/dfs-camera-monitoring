@@ -26,7 +26,7 @@ export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 // kind. key -> [folder, label, what is in it]. Only storage.js and the setter below build paths from it.
 export const STORAGE_LAYOUT = {
   database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), face recognition (faces.json)'],
-  images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts (<camera>/<time>.jpg) and face crops (faces/)'],
+  images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts, plate close-ups (<camera>/<time>.jpg) and face crops (faces/)'],
   videos: ['videos', 'Alert videos', 'The video clips of each alert (<camera>/<time>.mp4, extended video <time>-full.mp4), see Alert video clips below'],
   models: ['models', 'AI models', 'Face recognition models, downloaded on first use'],
   logs: ['logs', 'Logs', 'Server log, one file per day (server-YYYY-MM-DD.log)']

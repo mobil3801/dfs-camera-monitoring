@@ -267,7 +267,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   reading** on (**Settings → AI models → Monitoring**, `settings.analysis.plateZoom`, on by default) each vehicle
   the look found is cut out of the camera's full-size main picture (`grabOnce` with `region`, its box plus a
   margin, at least 1024 px wide) and the model reads the plate from that close-up alone (`zoomPlates` in
-  `server/analyzer.js`); that reading replaces the first one, also when it is "cannot read". At most 2 vehicles a
+  `server/analyzer.js`); that reading replaces the first one, also when it is "cannot read". The model also says
+  where the plate is in the close-up, and a close-up a plate was read on is kept beside the camera's frames
+  (`objects[].plateShot`: its file and the plate's box in it; deleted with the observations that point to it): the
+  Vehicles page shows the plate from it. At most 2 vehicles a
   look (the largest), one extra AI call each; a vehicle that stays in place keeps its reading for 10 minutes (3
   when it could not be read). The close-up is of the analyzed frame's own moment where the server already holds the
   camera's main video for its alert clips (`heldVideo` in `server/clips.js`: decoded from memory, no second
@@ -528,7 +531,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | The plate watchlist (add, remove) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
-| Vehicles | Every plate the AI read on AI cameras: close-up of the vehicle (the stored frame zoomed in on the vehicle's box by the browser, `zoomImg` in `public/js/core.js`: no second picture is stored and the server does nothing for it; as sharp as the stored frame, *Frame width sent to AI*), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for every sighting and add it to the plate watchlist; refreshes as new plates are read |
+| Vehicles | Every plate the AI read on AI cameras: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for its close-up, the whole frame with the vehicle marked, every sighting, and to add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera (with the AI calls, tokens and cost of each of them); and the whole site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, motion, waiting for motion), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
@@ -601,7 +604,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 | Subfolder | Contents |
 |---|---|
 | `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
-| `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`), face crops (`faces/<person>/`) |
+| `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
 | `models/` | Face recognition models, downloaded on first use |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |

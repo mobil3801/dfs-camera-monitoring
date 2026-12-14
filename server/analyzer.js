@@ -264,6 +264,8 @@ export const plateWatch = (text, siteId) => { const seen = normPlate(text); retu
 export const plausiblePlate = p => p.length >= 4 && p.length <= 10
   && !/UNREAD|UNKNOWN|LEGIB|VISIBLE|UNCLEAR|OBSCUR|BLURR|HIDDEN|PARTIAL|NONE|NULL|PLATE|1234|2345|3456|ABCD|XXX/.test(p) && !/^(.)\1+$/.test(p);
 const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) ? p : ''; };
+// A box as the model gave it ([x, y, w, h], fractions of the picture or 0-1000), as stored: fractions; null when it is not one.
+const normBox = b => Array.isArray(b) && b.length === 4 && b.every(n => typeof n === 'number') ? b.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null;
 
 // Zoomed plate read (settings.analysis.plateZoom). In the frame the AI analyzes, a plate is a few dozen pixels and
 // similar characters run together. So each vehicle the look found is cut out of the camera's full-size main
@@ -272,9 +274,12 @@ const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) 
 // has left the cut by then, the first look's reading stays. At most ZOOM_MAX vehicles a look, the largest
 // first, and a vehicle that stays where it was (a parked car) is read again only after ZOOM_HIT_MS (ZOOM_MISS_MS
 // when it could not be read): until then it keeps that reading. A failed zoom leaves the first look's reading.
+// The close-up a plate was read on is kept beside the camera's frames, with where the model saw the plate in it
+// (objects[].plateShot: { frame, box }): the Vehicles page shows that part of it, the plate alone. It goes with the
+// observations that point to it (cleanup).
 const VEHICLE = /\b(car|truck|suv|van|bus|pickup|motorcycle|motorbike|vehicle|sedan|jeep|taxi)\b/;
 const ZOOM_MAX = 2, ZOOM_MIN_W = 0.06, ZOOM_PAD = 0.15, ZOOM_WIDTH = 1024, ZOOM_TIMEOUT = 25000, ZOOM_HIT_MS = 10 * 60e3, ZOOM_MISS_MS = 3 * 60e3;
-const zoomed = new Map(); // camId -> [{ box, plate, t, pending }]: the vehicles read lately, by where they stand
+const zoomed = new Map(); // camId -> [{ box, plate, shot, t, pending }]: the vehicles read lately, by where they stand
 const overlap = (a, b) => {
   const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]), h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
   return w <= 0 || h <= 0 ? 0 : w * h / (a[2] * a[3] + b[2] * b[3] - w * h);
@@ -285,11 +290,16 @@ async function zoomPlates(cam, objects, model, t) {
   const now = Date.now(), seen = (zoomed.get(cam.id) || []).filter(z => now - z.t < (z.plate ? ZOOM_HIT_MS : ZOOM_MISS_MS));
   zoomed.set(cam.id, seen);
   let changed = false;
-  const set = (o, plate) => { if ((o.plate || '') === plate) return; if (plate) o.plate = plate; else delete o.plate; changed = true; };
+  const set = (o, plate, shot) => {
+    if ((o.plate || '') === plate && o.plateShot?.frame === shot?.frame) return;
+    if (plate) o.plate = plate; else delete o.plate;
+    if (plate && shot) o.plateShot = shot; else delete o.plateShot;
+    changed = true;
+  };
   const todo = [];
   for (const o of objects.filter(o => o.box && o.box[2] >= ZOOM_MIN_W && VEHICLE.test(o.label)).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])) {
     const z = seen.find(z => overlap(z.box, o.box) > 0.6);
-    if (z) { if (!z.pending) set(o, z.plate); } else if (todo.length < ZOOM_MAX) todo.push(o);
+    if (z) { if (!z.pending) set(o, z.plate, z.shot); } else if (todo.length < ZOOM_MAX) todo.push(o);
   }
   await Promise.all(todo.map(async o => {
     // Noted at once: the camera's next looks, which come before this close-up is back, do not start it again.
@@ -304,13 +314,15 @@ async function zoomPlates(cam, objects, model, t) {
       const { jpeg } = await grabOnce(src, { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
       const { text } = await chat({
         siteId: cam.siteId, camId: cam.id, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
-        messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear"}` }]
+        messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear", "box": [x, y, w, h] (where the plate you read is in this picture: left, top, width and height as fractions 0-1 of the picture; leave it out when you give no plate)}` }]
       });
       const v = parseJson(text);
       if (v.vehicle !== undefined && !truthy(v.vehicle)) return drop(); // it drove off before the close-up: nothing learned
-      const plate = readPlate(v);
-      Object.assign(entry, { plate, t: Date.now(), pending: false });
-      set(o, plate);
+      const plate = readPlate(v), box = normBox(v.box);
+      // A box that is no plate's (none given, empty, or most of the picture) is left out: the page then shows the whole close-up.
+      const shot = plate ? { frame: saveFrame(cam.id, t, jpeg), ...(box && box[2] > 0 && box[3] > 0 && box[2] * box[3] < 0.5 && { box }) } : undefined;
+      Object.assign(entry, { plate, shot, t: Date.now(), pending: false });
+      set(o, plate, shot);
     } catch (e) { drop(); console.warn('[ai] plate zoom', cam.name, e.message); }
   }));
   return changed;
@@ -353,7 +365,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
       // The plate the model read on a vehicle: kept on the observation, the one record of plates seen (Vehicles page, /api/vehicles).
       ...(readPlate(o) && { plate: readPlate(o) }),
-      box: Array.isArray(o.box) && o.box.length === 4 && o.box.every(n => typeof n === 'number') ? o.box.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null,
+      box: normBox(o.box),
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
     };
     const tr = obj.box && trackRules.find(x => trackOf(x).match.test(obj.label));
@@ -620,13 +632,16 @@ export function aiStatus(siteId) {
   };
 }
 
-// Delete old frames/observations after their site's retention, keeping frames that alerts point to. A folder whose
+// Delete old frames/observations after their site's retention, keeping frames that alerts point to and the plate
+// close-ups of the observations that stay. A folder whose
 // camera is gone is kept as long as the longest retention of any site.
 export function cleanup() {
   const cut = siteId => Date.now() - (siteSettings(siteId).analysis.retentionDays || 7) * 864e5;
   const cuts = new Map(db.sites.map(s => [s.id, cut(s.id)])), oldest = cuts.size ? Math.min(...cuts.values()) : cut();
   const keep = new Set(db.alerts.map(a => a.frame));
   observations.items = observations.items.filter(o => o.t >= (cuts.get(o.siteId) ?? oldest) || keep.has(o.frame));
+  // A plate close-up stays as long as an observation points to it (a parked vehicle's looks share one for some minutes).
+  for (const o of observations.items) for (const x of o.objects || []) if (x.plateShot) keep.add(x.plateShot.frame);
   saveObs();
   if (!fs.existsSync(FRAMES_DIR)) return;
   // Camera folders only: a file put next to them (Thumbs.db) is left alone. This runs from a timer, where an error
