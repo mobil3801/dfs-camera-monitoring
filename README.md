@@ -180,21 +180,28 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   whole text is the condition and the defaults apply. Rules go to the model as R1, R2... with what to detect, any
   marking instruction and, for built-in
   rules, what counts and what does not (`RULE_GUIDES` in `server/rules-catalog.js`, looked up by the rule's key at
-  run time, so older installs get them too); the prompt also carries the camera's last 3 observations (up to
-  10 minutes) with the rules they nearly or fully matched, for rules that show over time (loitering, abandoned
-  item, concealment). The model writes evidence before each verdict, on a fixed confidence scale. Matches above
+  run time, so older installs get them too); the prompt also carries the descriptions of the camera's last 3
+  observations (up to 10 minutes), for rules that show over time (loitering, abandoned item, concealment), but
+  never their rule verdicts: a model that reads its own earlier guess takes it as evidence. The model writes
+  evidence before each verdict, naming the decisive act or object, on a fixed confidence scale; a person's look,
+  clothing or posture is never evidence. Matches above
   the rule's confidence, outside its per-camera cooldown, get a second look when *Double-check alerts*
-  (`settings.analysis.verifyMatches`, on by default) is set: the same frame and that one rule go to the same model
-  as a skeptical reviewer, and only a confirmed match becomes an alert (a failed second-look call keeps the first
-  verdict). `/api/status` counts rejected matches (`verifyRejected`).
+  (`settings.analysis.verifyMatches`, on by default) is set: that one rule goes to the same model as a skeptical
+  reviewer with the flagged frame in a short sequence, the camera's frames from about 6 s and 3 s before it
+  (each worker keeps its last 9 s of frames) and, for rules that show over time (every rule but those whose guide
+  says `history: false`, such as weapon or fire, which never wait), about 3 s and 6 s after it, so an alert of
+  those rules comes up to about 7 s after its frame. The reviewer must name the most likely harmless explanation
+  and rejects the match when that fits as well as the rule; only a confirmed match becomes an alert (a failed
+  second-look call keeps the first verdict; *Analyze now* has no sequence and reviews the one frame).
+  `/api/status` counts rejected matches (`verifyRejected`).
   **Fewer false alarms**: the reading of a rule's text keeps only the situation that should alert (things to do
   all the time, such as marking cars or storing plates, and behaviour the operator calls normal are never the
   condition; "alert only when X" makes X the condition). Readings carry a version (`READ_V`); enabled rules read
   by an older version are read again once after the start. Each rule's text in the prompt, and in the second look,
   also carries what earlier alerts of that rule on that camera taught (`alertMemory`): alerts the operator marked
-  *not suspicious* in the last 24 hours describe what does not count, and an alert sent in the last 30 minutes is
-  not raised again for the same unchanged situation. The model is told that something it cannot see is not proof
-  of absence and that earlier verdicts in the recent frames are context, not evidence.
+  *not suspicious* in the last 7 days (the newest 3) describe what does not count, and an alert sent in the last
+  30 minutes is not raised again for the same unchanged situation. The model is told that something it cannot see
+  is not proof of absence and that the recent frames are context, not evidence.
   **Zones** (`server/zones.js`): a rule can carry, per camera, one or more areas of the picture to look at
   (`rule.zones`: `{ camId: [[[x, y], ...], ...] }`, polygons with corners as fractions of the picture, up to 8 per
   camera), drawn on the camera's current picture in the rule form (the picture the AI sees: its pipeline's last
@@ -222,7 +229,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   AI marks (`marksOf` in `public/js/video.js`), so the mark moves with the cash. A mark that moves 12 % of the
   frame width from where the AI saw it, or disappears after moving 4 %, makes the camera's next frame a look at
   once (at most one per 8 s, past the interval and the motion gate), with the movement in the prompt ("the cash
-  marked at the middle left ... moved to ..."): the AI judges whether it is suspicious, and a match is an alert
+  marked at the middle left ... moved to ...") as the reason for the look only, not as evidence: the AI judges the frame by the rules, and a match is an alert
   with the usual second look, cooldown and notifications. The AI only sees the cash as well as the picture shows
   it: on a recorder viewer's grid tile a bill is a few pixels, so marks and tracking are rough there.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the

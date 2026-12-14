@@ -94,7 +94,7 @@ async function ai(el) {
     <label class="ck"><span class="sw"><input type="checkbox" name="motionGate" ${a.motionGate ? 'checked' : ''}><span></span></span> Motion gate: analyze a camera only when its picture changes. Saves most AI calls in quiet scenes.</label>
     <div class="formgrid"><label class="f">Motion threshold (% of image changed)<input type="number" name="motionThreshold" min="0.5" max="50" step="0.5" value="${a.motionThreshold}">${hint('Affects: the motion gate. Lower = more sensitive (more AI calls); higher = only big changes count.')}</label>
       <label class="f">Heartbeat: analyze at least every (s)<input type="number" name="heartbeatSec" min="30" value="${a.heartbeatSec}">${hint('Affects: quiet cameras. Even with no motion, each camera is analyzed at least this often.')}</label></div>
-    <label class="ck"><span class="sw"><input type="checkbox" name="verifyMatches" ${a.verifyMatches ? 'checked' : ''}><span></span></span> Double-check alerts: when a rule matches, the AI takes a second, stricter look at the same frame before alerting. Far fewer false alarms; one extra call only per match.</label>
+    <label class="ck"><span class="sw"><input type="checkbox" name="verifyMatches" ${a.verifyMatches ? 'checked' : ''}><span></span></span> Double-check alerts: when a rule matches, the AI takes a second, stricter look at that frame together with the frames a few seconds before and after it, and alerts only when they confirm it. Far fewer false alarms; one extra call only per match, and the alert comes a few seconds later.</label>
     <div id="agcost"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>`;
   const f = $('form[data-form="set-ai"]');

@@ -42,7 +42,7 @@ const SITE_DEFAULTS = {
     motionGate: true,
     motionThreshold: 4,       // % mean pixel change needed to spend an AI call
     heartbeatSec: 300,        // analyze at least this often even without motion
-    verifyMatches: true,      // second look at the frame before a rule match becomes an alert (analyzer.js verifyMatch)
+    verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000

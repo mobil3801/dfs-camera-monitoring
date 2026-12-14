@@ -47,8 +47,8 @@ export const DEFAULT_RULES = [
 //          follows between AI looks (track.js); `match` catches the labels models use for them instead }
 export const RULE_GUIDES = {
   shoplift: {
-    yes: 'a hand putting an item into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; items hidden under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
-    no: 'putting items into a store basket, cart or shopping bag at or after the register; staff stocking shelves; a customer simply holding, reading or comparing a product; people with their own bags who are not handling merchandise',
+    yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
+    no: 'putting items into a store basket, cart or shopping bag at or after the register; staff stocking shelves; a customer simply holding, reading or comparing a product, or holding one at their side or behind their back; people with their own bags who are not handling merchandise; hands in or near the person\'s own pockets or waist with no store item seen going there; a hood, dark or bulky clothing; walking fast, running, or walking without a basket or cart; a cart or bags left standing in an aisle',
     history: true
   },
   grazing: {
@@ -57,8 +57,8 @@ export const RULE_GUIDES = {
     history: true
   },
   cash: {
-    yes: 'an open cash drawer or register with a hand removing banknotes while no customer is at the counter or no sale is happening; banknotes going into a pocket, bag or clothing instead of a customer\'s hand',
-    no: 'a normal sale with a customer at the counter paying or receiving change; counting the till with the drawer on the counter at opening or closing; a closed drawer; an employee merely standing at the register, or with a hand near or in an open drawer, with no banknotes seen leaving it; an employee putting cash into the drawer; no customer in the picture when the camera does not show the customer side of the counter',
+    yes: 'banknotes seen going from the drawer, the counter or a hand into a pocket, clothing, a personal bag or another hiding place instead of a customer\'s hand or the drawer; cash a customer just paid being put aside or pocketed instead of into the drawer; cash taken out of the drawer and carried away from the register while no sale is happening',
+    no: 'a normal sale with a customer at the counter paying or receiving change; an employee holding, counting, sorting or straightening banknotes at the open drawer or on the counter, at any time of day, when the cash is not seen going anywhere but the drawer, the counter or a customer (counting the till, making change, preparing a cash drop); a closed drawer; an employee merely standing at the register, or with a hand near or in an open drawer, with no banknotes seen leaving it; an employee putting cash into the drawer; no customer in the picture, which by itself proves nothing: many counter cameras do not show the customer side',
     history: true,
     track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b/ }
   },
