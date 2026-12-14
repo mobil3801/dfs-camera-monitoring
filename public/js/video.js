@@ -205,29 +205,33 @@ function marksOf(el, o, show) {
 // camId -> { on, t, busy }: in a motion event since t, or idle since t; busy: a look at it is in flight. A camera
 // that is not in here is idle, with no look in flight.
 const motion = new Map();
-// What a tile's AI tag says, as { text, on } (on: green, the AI is on this camera now). The stylesheet puts "AI · "
-// before it, except on a phone, where the tile is too narrow for it: every text here fits one line there (27
-// characters). A count is the last finished look's, of a frame that was seconds old by then, so the tag says what
-// the camera is doing and how old its count is, and gives no count that is known to be out of date:
+// What a tile's AI tag says, as { text, on, off } (on: green, the AI is on this camera now; off: grey). Every tile
+// has one. The stylesheet puts "AI · " before it, except on a phone, where the tile is too narrow for it: every
+// text here fits one line there (27 characters). A count is the last finished look's, of a frame that was seconds
+// old by then, so the tag says what the camera is doing and how old its count is, and gives no count that is
+// known to be out of date:
+//  - "off": no AI is looking at this camera. Its AI analysis is switched off, or it has no AI worker (S.ai.cameras,
+//    from /api/status, names the cameras that have one): the camera is disabled, the site's analysis is off or the
+//    site has no AI key. A look someone asked for with Analyze does not change that.
 //  - in a motion event: the count of the event's newest look and its age in seconds. Before its first look is in:
 //    "analyzing" while that look is in flight, else only when it was last checked: the camera moves but is not
 //    being looked at (it waits for its interval, as a camera with no alert rule does: analyzer.js camIntervalSec).
 //  - idle: the count, when it is of the still picture (the still look after the event, observation.still; a look
 //    made since the event ended; or a last look that saw nobody), which holds until something moves. Else
 //    "analyzing" while the still look is in flight, or only when it was last checked: that look saw people who
-//    may have left since. With no look known, plain "idle" when the camera has an AI worker (S.ai.cameras, from
-//    /api/status): a page that opens is told a camera's newest look only while it is recent (events.js
-//    REPLAY_MS), and a restarted server has made none yet, so a quiet camera would have no tag for hours.
-//  - a camera that is not monitored on motion (continuous mode, AI off): its last look's count and age.
+//    may have left since. With no look known, plain "idle": a page that opens is told a camera's newest look
+//    only while it is recent (events.js REPLAY_MS), and a restarted server has made none yet.
+//  - a camera in continuous mode: its last look's count and age ("waiting" before its first look).
 function aiTag(cam, o) {
+  if (!cam.ai?.enabled || !S.ai?.cameras?.[cam.id]) return { off: true, text: 'off' };
   const m = motion.get(cam.id), count = o && `${o.people} ppl`, last = o ? `checked ${ago(o.t, true)}` : 'waiting';
-  if (!cam.ai?.enabled || !aiOnMotion(cam)) return o ? { text: `${count} · ${ago(o.t, true)}` } : null;
+  if (!aiOnMotion(cam)) return { text: o ? `${count} · ${ago(o.t, true)}` : last };
   if (m?.on) {
     if (o && o.t >= m.t) return { on: m.busy || Date.now() - o.t < (aiInterval(cam) * 2 + 15) * 1000, text: `motion · ${count} · ${ago(o.t, true)}` };
     return m.busy ? { on: true, text: 'motion · analyzing' } : { text: `motion · ${last}` };
   }
   if (o && (o.still || !o.people || (m?.t && o.t >= m.t))) return { text: `idle · ${count}` };
-  return m?.busy ? { on: true, text: 'idle · analyzing' } : o ? { text: `idle · ${last}` } : S.ai?.cameras?.[cam.id] ? { text: 'idle' } : null;
+  return m?.busy ? { on: true, text: 'idle · analyzing' } : { text: o ? `idle · ${last}` : 'idle' };
 }
 const OV_TILES = '.vid[data-ov="1"]';
 // The tag does not follow the AI boxes switch (S.overlay): that one takes the marks off the picture, and the tag
@@ -235,7 +239,7 @@ const OV_TILES = '.vid[data-ov="1"]';
 function paintTag(el, cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam)) {
   const tag = el.querySelector('.aitag'), say = tag && cam ? aiTag(cam, o) : null;
   if (!tag) return;
-  tag.hidden = !say; tag.classList.toggle('on', !!say?.on);
+  tag.hidden = !say; tag.classList.toggle('on', !!say?.on); tag.classList.toggle('off', !!say?.off);
   if (say && tag.textContent !== say.text) tag.textContent = say.text;
 }
 

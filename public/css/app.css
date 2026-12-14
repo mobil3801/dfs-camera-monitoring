@@ -171,8 +171,10 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
    it about 27 characters, so it goes without the "AI · " and stays on one line (a longer one is cut with …). */
 .vid .aitag::before{content:'AI · '}
 @media (max-width:640px){.vid .aitag::before{content:none}}
-/* The AI is on this camera now: a look is in flight, or its motion event has a fresh result (video.js aiTag). */
+/* The AI is on this camera now: a look is in flight, or its motion event has a fresh result (video.js aiTag).
+   Grey: no AI is looking at this camera ("AI · off"). */
 .vid .aitag.on{color:#86efac}
+.vid .aitag.off{color:#b4b8c4}
 .dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;flex:none}
 .dot.err{background:#ef4444}.dot.idle{background:#9ca3af}.dot.wait{background:#f59e0b}
 /* Columns: the layout's own (grid.js: c1-c4), at most two on a narrow screen. */
