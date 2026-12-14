@@ -166,7 +166,11 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
 .no-fs [data-act="cam-full"],.no-fs [data-act="live-full"]{display:none}
 .vid .tools button{background:#000a;color:#fff;border:0;border-radius:6px;padding:4px 7px;font-size:12px;cursor:pointer}
 .vid .tools button:hover{background:#000d}
-.vid .aitag{position:absolute;top:4px;left:4px;background:#0008;color:#cfd2ff;border-radius:4px;padding:1px 5px;font:500 9px var(--mono)}
+.vid .aitag{position:absolute;top:4px;left:4px;max-width:calc(100% - 8px);box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#0008;color:#cfd2ff;border-radius:4px;padding:1px 5px;font:500 9px var(--mono)}
+/* "AI · motion · 1 ppl · 6 s ago": the tag's text is video.js aiTag's. On a phone, two tiles side by side leave
+   it about 27 characters, so it goes without the "AI · " and stays on one line (a longer one is cut with …). */
+.vid .aitag::before{content:'AI · '}
+@media (max-width:640px){.vid .aitag::before{content:none}}
 /* The AI is on this camera now: a look is in flight, or its motion event has a fresh result (video.js aiTag). */
 .vid .aitag.on{color:#86efac}
 .dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;flex:none}

@@ -205,26 +205,27 @@ function marksOf(el, o, show) {
 // camId -> { on, t, busy }: in a motion event since t, or idle since t; busy: a look at it is in flight. A camera
 // that is not in here is idle, with no look in flight.
 const motion = new Map();
-// What a tile's AI tag says, as { text, on } (on: green, the AI is on this camera now). A count is the last finished
-// look's, of a frame that was seconds old by then, so the tag says what the camera is doing and how old its count
-// is, and gives no count that is known to be out of date:
+// What a tile's AI tag says, as { text, on } (on: green, the AI is on this camera now). The stylesheet puts "AI · "
+// before it, except on a phone, where the tile is too narrow for it: every text here fits one line there (27
+// characters). A count is the last finished look's, of a frame that was seconds old by then, so the tag says what
+// the camera is doing and how old its count is, and gives no count that is known to be out of date:
 //  - in a motion event: the count of the event's newest look and its age in seconds. Before its first look is in:
-//    "analyzing" while that look is in flight, else only how old the last look is: the camera moves but is not
+//    "analyzing" while that look is in flight, else only when it was last checked: the camera moves but is not
 //    being looked at (it waits for its interval, as a camera with no alert rule does: analyzer.js camIntervalSec).
 //  - idle: the count, when it is of the still picture (the still look after the event, observation.still; a look
 //    made since the event ended; or a last look that saw nobody), which holds until something moves. Else
-//    "analyzing" while the still look is in flight, or only how old the last look is: it saw people who may have
-//    left since.
+//    "analyzing" while the still look is in flight, or only when it was last checked: that look saw people who
+//    may have left since.
 //  - a camera that is not monitored on motion (continuous mode, AI off): its last look's count and age.
 function aiTag(cam, o) {
-  const m = motion.get(cam.id), count = o && `${o.people} ppl`, last = o ? `last look ${ago(o.t, true)}` : 'waiting';
-  if (!cam.ai?.enabled || !aiOnMotion(cam)) return o ? { text: `AI · ${count} · ${ago(o.t, true)}` } : null;
+  const m = motion.get(cam.id), count = o && `${o.people} ppl`, last = o ? `checked ${ago(o.t, true)}` : 'waiting';
+  if (!cam.ai?.enabled || !aiOnMotion(cam)) return o ? { text: `${count} · ${ago(o.t, true)}` } : null;
   if (m?.on) {
-    if (o && o.t >= m.t) return { on: m.busy || Date.now() - o.t < (aiInterval(cam) * 2 + 15) * 1000, text: `AI · motion · ${count} · ${ago(o.t, true)}` };
-    return m.busy ? { on: true, text: 'AI · motion · analyzing' } : { text: `AI · motion · ${last}` };
+    if (o && o.t >= m.t) return { on: m.busy || Date.now() - o.t < (aiInterval(cam) * 2 + 15) * 1000, text: `motion · ${count} · ${ago(o.t, true)}` };
+    return m.busy ? { on: true, text: 'motion · analyzing' } : { text: `motion · ${last}` };
   }
-  if (o && (o.still || !o.people || (m?.t && o.t >= m.t))) return { text: `AI · idle · ${count}` };
-  return m?.busy ? { on: true, text: 'AI · idle · analyzing' } : o ? { text: `AI · idle · ${last}` } : null;
+  if (o && (o.still || !o.people || (m?.t && o.t >= m.t))) return { text: `idle · ${count}` };
+  return m?.busy ? { on: true, text: 'idle · analyzing' } : o ? { text: `idle · ${last}` } : null;
 }
 const OV_TILES = '.vid[data-ov="1"]';
 function paintTag(el, cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam)) {

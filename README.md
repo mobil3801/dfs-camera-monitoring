@@ -127,14 +127,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   camera and how old its count is. A count is the last finished look's, of a frame that was seconds old by then,
   so the tag never shows it as the present: *AI · motion · 2 ppl · 6 s ago* while the camera is in a motion event
   (the age counts in seconds; green while a look is in flight or the count is fresh). Before the event's first
-  look is in it says *analyzing* while that look is in flight, and *AI · motion · last look 12 min ago*, not
+  look is in it says *analyzing* while that look is in flight, and *AI · motion · checked 12 min ago*, not
   green, when the camera moves but is not being looked at: it waits for its interval, as a camera that no alert
   rule covers does (`noRuleIntervalSec`). Idle, it says *AI · idle · 0 ppl* when the count is of the still
   picture (the still look after the event, see *AI worker* below; a look made since the event ended; or a last
-  look that saw nobody), and *AI · idle · last look 4 min ago*, with no count, when the last look saw people who
+  look that saw nobody), and *AI · idle · checked 4 min ago*, with no count, when the last look saw people who
   may have left since (*analyzing* while the still look is in flight). The state comes from the server's `motion`
   events, not from a guess in the browser. A camera in continuous mode, or with AI off, shows its last look's
-  count and age.
+  count and age. On a phone the tag goes without its *AI ·* (the stylesheet adds it), so it stays on one line
+  where two tiles are side by side.
 - **DVR/NVR templates** (`server/brands.js`): Hikvision/ANNKE/LTS/HiLook, Dahua/Amcrest/Lorex, Uniview,
   Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
   (`{auth} {user} {pass} {host} {port} {http} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
