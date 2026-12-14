@@ -411,6 +411,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   /api/client-report`): a script error, or smooth video that did not start or kept stopping on a phone, tablet or
   PC, with the user, page and browser; at most 10 a page load and 20 a minute per user, the newest 100 are shown on
   the System tab and each goes to the log as `[browser]`. Neither request keeps an idle session alive.
+  **Alert clips say what they did** in the log too (`[clips]`, `update` in `server/clips.js`): the camera and alert,
+  what a clip is recorded from (the stream's own compressed video or JPEG frames, and how many seconds from before
+  the alert), and that it was saved or why not. On the server: `docker compose logs app`, or the hosting panel's
+  container logs.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in

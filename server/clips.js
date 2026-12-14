@@ -171,9 +171,14 @@ function reconcileBuffers() {
   for (const id of want.keys()) if (!buffers.has(id)) buffers.set(id, openBuffer(db.cameras.find(x => x.id === id)));
 }
 
-const update = (alert, clip, msg) => {
+// msg goes to the alert's own log and, with the camera's name, to the server log (`[clips]`); detail only to the
+// server log: what an operator does not need but whoever looks after the server does.
+const update = (alert, clip, msg, detail = '') => {
   alert.clip = { ...alert.clip, ...clip };
-  if (msg) alert.log.push({ t: Date.now(), msg });
+  if (msg) {
+    alert.log.push({ t: Date.now(), msg });
+    console.log(`[clips] ${db.cameras.find(c => c.id === alert.camId)?.name || alert.camId}, "${alert.title}": ${msg}${detail}`);
+  }
   saveDb(); broadcast('alert-update', alert);
 };
 
@@ -207,7 +212,8 @@ export function recordClip(alert) {
     rec.from = rec.frames.length ? Math.max(wanted, rec.frames[0].t) : Date.now();
     rec.until = plan.ext ? rec.from + plan.ext : shortTo(rec, alert);
     recording.set(cam.id, rec);
-    update(alert, { status: 'recording' }, `Recording a video clip (${plan.len / 1000} s${plan.ext ? `, extended video ${plan.ext / 1000} s` : ''})`);
+    update(alert, { status: 'recording' }, `Recording a video clip (${plan.len / 1000} s${plan.ext ? `, extended video ${plan.ext / 1000} s` : ''})`,
+      `, from the ${b.stream} stream's ${b.ts ? 'own compressed video' : 'JPEG frames'}, with ${Math.max(0, Math.round((alert.time - rec.from) / 1000))} s from before the alert`);
     const tap = f => { if (f.t <= rec.until && rec.bytes + f.data.length <= MAX_BYTES) { rec.frames.push(f); rec.bytes += f.data.length; } };
     b.taps.add(tap);
     const stop = () => b.taps.delete(tap);
@@ -261,7 +267,6 @@ function saveShort(camId, rec, a) {
   // from > a.time: the video of the alert's moment was no longer in memory (a late alert, or one that joined a
   // recording begun after it).
   return cut.clip.then(({ note, ...clip }) => { update(a, { status: 'saved', error: '', ...clip }, `Video clip saved (${clip.seconds} s${note})${from > a.time ? '. It starts after the moment of the alert: the earlier video was no longer in memory' : ''}`); return true; }, e => {
-    console.error(`Alert clip for camera ${camId} failed: ${e.message}`);
     update(a, { status: 'failed', error: e.message }, `No video clip: ${e.message}`); return false;
   });
 }
@@ -281,7 +286,6 @@ async function finish(camId, rec) {
     const { note, ...extended } = await saveCut(camId, rec, rec.from, rec.until, `${rec.alerts[0].time}-full.mp4`);
     for (const a of saved) update(a, { extended }, `Extended video saved (${extended.seconds} s${note})`);
   } catch (e) {
-    console.error(`Extended video for camera ${camId} failed: ${e.message}`);
     for (const a of saved) update(a, {}, `No extended video: ${e.message}`);
   }
 }
