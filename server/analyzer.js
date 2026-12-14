@@ -6,7 +6,8 @@
 //     an "observation" (searchable scene description with objects) and a verdict per rule. This look is fast: it
 //     does not think when a second look checks its matches (analysis.fastFirstLook).
 //  3. Second look, only when a rule matched (verifyMatch): a stricter review of that frame with the frames before
-//     and after it, with thinking. Only what it confirms becomes an alert; what it turns down is remembered, so the
+//     and after it, with thinking. Only what it confirms becomes an alert at the rule's severity (a look that failed twice, or agreed
+//     without being sure enough, becomes a "needs review" alert); what it turns down is remembered, so the
 //     same unchanged scene is not reviewed (and paid for) again and again (rejections).
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
 // camDetect). A camera that keeps moving with nothing in view is looked at less often (QUIET_MAX_MS), and one that
@@ -20,7 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, observations, saveObs, uid, siteSettings, camDetect } from './db.js';
-import { FRAMES_DIR, FACES_DIR } from './config.js';
+import { FRAMES_DIR, FACES_DIR, SEVERITIES } from './config.js';
 import { follow, latestFrame, grabOnce, sourceFor } from './stream.js';
 import { chat, parseJson, hasKey } from './openrouter.js';
 import { grid, MotionGate } from './motion.js';
@@ -39,7 +40,10 @@ const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than th
 // The second look (verifyMatch) sees the flagged frame in a short sequence: frames from about this long before it
 // and after it, so it can tell an action (cash going into a pocket) from a pose (holding cash).
 const SEQ_BEFORE = [6000, 3000], SEQ_AFTER = [3000, 6000];
-const RECENT_MS = 9000;      // each worker keeps its camera's frames this long, for the "before" frames
+const RECENT_MS = 9000;      // each worker keeps its camera's frames this long before the frame of a look, for the "before" frames
+const PEAK_MAX_MS = 30e3;    // a look uses the frame of the strongest movement since the last look, when it is no older than this
+// The frames that follow a look's frame (look = { t, after }): the first one at about each SEQ_AFTER time after it.
+const addAfter = (look, f) => { if (look.after.length < SEQ_AFTER.length && f.t - look.t >= SEQ_AFTER[look.after.length] - 500) look.after.push(f); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A camera whose picture keeps moving while the looks find nobody, no vehicle and nothing a rule cares about (a
 // screen, a fan, branches, rain) is looked at less often with every such look, up to this long between looks. Strong
@@ -284,9 +288,9 @@ async function zoomPlates(cam, objects, model) {
 
 // around: async after => [{ t, jpeg }], the camera's frames around this look for the second look (onFrame).
 // moved: where the picture changed since the last look (onFrame), for the prompt.
-export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around, moved = '' } = {}) {
+// t: when the frame was taken (onFrame sends the frame of the strongest movement, which is not the newest one).
+export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around, moved = '', t = Date.now() } = {}) {
   const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
-  const t = Date.now();
   const started = Date.now();
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
   const groups = zoneGroups(rules, cam.id);
@@ -298,8 +302,9 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     // Each rule's evidence needs room: never let the reply be cut off before the last rule.
     maxTokens: Math.max(st.openrouter.maxTokens || 0, 500 + rules.length * 90)
   });
+  // A reply that cannot be read (cut off, not JSON) is a failed analysis (the worker's error), never a look that saw nobody.
   let r;
-  try { r = parseJson(text); } catch { r = { description: String(text).slice(0, 400), people: 0, vehicles: 0, objects: [], tags: [], rules: [] }; }
+  try { r = parseJson(text); } catch { throw new Error('The AI reply could not be read (cut off or not JSON)'); }
   const frame = saveFrame(cam.id, t, jpeg);
   // Each rule's verdict, normalized; kept on the observation (only the notable ones) for the next frames' history.
   const verdicts = [];
@@ -350,18 +355,28 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     if (!v.matched || v.confidence < min || act?.alert === false) continue; // alert: false = the rule only marks
     const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === cam.id);
     if (last && t - last.time < (rule.cooldownSec ?? 180) * 1000) continue;
+    let review = '';
     if (det.verifyMatches) {
       const key = `${rule.id}:${cam.id}`, ov = obs.rules.find(x => x.id === rule.id);
       // Turned down a moment ago: the same scene is not reviewed again (Analyze now always is).
       if (!manual && v.confidence < HOLD_BYPASS && heldBack(key, t)) { statsOf(cam.siteId).held++; if (ov) ov.verified = false; continue; }
-      // A failed second look (network, rate limit) keeps the first look's verdict: never lose a real event to it.
-      const check = await verifyMatch(cam, jpeg, t, rule, v.evidence, model, around).catch(e => { console.warn('[ai] verify', cam.name, rule.name, e.message); return null; });
-      if (check && (!check.matched || check.confidence < min)) { statsOf(cam.siteId).rejected++; noteRejected(key, t, check.evidence); if (ov) ov.verified = false; continue; }
-      if (check) { rejections.delete(key); v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; v.summary = check.summary || v.summary; if (ov) ov.verified = true; }
+      // A failed second look (network, rate limit, unreadable reply) is tried once more. When that fails too, the
+      // event is not lost, but it is not confirmed either: the alert is raised as "needs review" (review below).
+      const look2 = () => verifyMatch(cam, jpeg, t, rule, v.evidence, model, around).catch(e => { console.warn('[ai] verify', cam.name, rule.name, e.message); return null; });
+      const check = await look2() || await look2();
+      // Only a second look that says "no match" is a rejection (remembered, held back).
+      if (check && !check.matched) { statsOf(cam.siteId).rejected++; noteRejected(key, t, check.evidence); if (ov) ov.verified = false; continue; }
+      if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; v.summary = check.summary || v.summary; }
+      // It agreed, but is less sure than the rule asks for: needs review, and nothing goes into the rejection memory.
+      if (!check) review = 'The second look failed, so this match was not checked';
+      else if (check.confidence < min) review = `The second look agreed but was only ${Math.round(check.confidence * 100)}% sure (the rule asks for ${Math.round(min * 100)}%)`;
+      else { rejections.delete(key); if (ov) ov.verified = true; }
     }
-    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
+    // review: an alert nobody confirmed is raised at the lowest severity, marked "needs review", and notified only
+    // as the notification settings say for that severity (not by the rule's own channels).
+    const a = makeAlert({ cam, t, frame, severity: review ? SEVERITIES[0] : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify: review ? null : act?.notify, review });
     alerts.push(a);
-    notifyAlert(a, cam, site, jpeg, act?.notify);
+    notifyAlert(a, cam, site, jpeg, review ? null : act?.notify);
   }
   // License plate watchlist, on the zoomed readings. A camera's own looks do not wait for the close-ups (they take
   // seconds and the camera is due again): its watchlist is checked when they are in. Analyze now waits for them.
@@ -397,16 +412,17 @@ const camIntervalSec = cam => {
 function onFrame(cam, w, jpeg, g) {
   const d = camDetect(cam);
   let blank = false;
+  const at = w.lastFrameAt = Date.now();
   try {
-    // The strongest movement since the last look, and where it was.
+    // The strongest movement since the last look, where it was, and its frame: the one the look is given.
     const m = w.gate.update(g || grid(jpeg));
     blank = m.blank;
-    if (m.score >= w.motion) { w.motion = m.score; w.box = m.box; }
-  } catch { w.motion = 100; w.box = null; }
-  const at = w.lastFrameAt = Date.now();
-  // Frames for the second look: the last seconds' frames, and the ones that follow a look while it runs.
-  w.recent.push({ t: at, jpeg }); while (w.recent[0].t < at - RECENT_MS) w.recent.shift();
-  if (w.look && w.look.after.length < SEQ_AFTER.length && at - w.look.t >= SEQ_AFTER[w.look.after.length] - 500) w.look.after.push({ t: at, jpeg });
+    if (m.score >= w.motion) { w.motion = m.score; w.box = m.box; w.peak = blank ? null : { t: at, jpeg }; }
+  } catch { blank = true; } // a frame that cannot be decoded has no usable picture: it waits for the heartbeat like a blank one
+  // Frames for the second look: the last seconds' frames (back to before the strongest movement), and the ones that
+  // follow a look while it runs.
+  w.recent.push({ t: at, jpeg }); while (w.recent[0].t < at - RECENT_MS - PEAK_MAX_MS) w.recent.shift();
+  if (w.look) addAfter(w.look, w.recent.at(-1));
   const base = camIntervalSec(cam) * 1000;
   // On motion: the interval grows while the looks keep finding nothing (w.quiet), unless the movement is strong.
   const strong = w.motion >= Math.max(STRONG_MIN, d.motionThreshold * STRONG_MOTION);
@@ -418,20 +434,27 @@ function onFrame(cam, w, jpeg, g) {
   // A frame with no usable picture (motion.js blankFrame: a covered lens, a black or broken frame) waits for the
   // heartbeat in both modes, and is never the frame an urgent look uses.
   if (blank && !heartbeatDue) { w.skipped++; return; }
-  if (!urgent && !heartbeatDue && d.motionGate && w.motion < (w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold)) { w.skipped++; return; }
+  const gate = w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold;
+  if (!urgent && !heartbeatDue && d.motionGate && w.motion < gate) { w.skipped++; return; }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
   const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
   const hint = w.urgent || '';
   // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
   const moved = w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
-  w.busy = true; w.lastRun = now; w.motion = 0; w.box = null; w.agent = slot.name; w.urgent = ''; st.busy++;
+  // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
+  // newest frame by the time the look is due). The newest frame when the tracker asked for the look, when nothing
+  // moved enough (heartbeat, continuous mode), or when that movement is too long ago.
+  const shot = !urgent && w.peak && w.motion >= gate && now - w.peak.t <= PEAK_MAX_MS ? w.peak : { t: now, jpeg };
+  w.busy = true; w.lastRun = now; w.motion = 0; w.box = null; w.peak = null; w.agent = slot.name; w.urgent = ''; st.busy++;
   const started = Date.now();
-  // The frames nearest to 6 s and 3 s before this one (a snapshot camera has one, 5 s before).
-  const before = [...new Set(SEQ_BEFORE.map(ms => w.recent.filter(f => f.t <= now - 1000 && Math.abs(f.t - (now - ms)) <= 2500).sort((a, b) => Math.abs(a.t - (now - ms)) - Math.abs(b.t - (now - ms)))[0]).filter(Boolean))];
-  const look = w.look = { t: now, after: [] };
-  // after: wait until the frames that follow this look have come in (they usually have: the first look took longer).
-  const around = async after => { if (after) await sleep(Math.max(0, now + SEQ_AFTER.at(-1) + 600 - Date.now())); return [...before, ...(after ? look.after : [])]; };
-  analyze(cam, jpeg, { model: slot.model, agent: slot.name, hint, around, moved })
+  // The frames nearest to 6 s and 3 s before that frame (a snapshot camera has one, 5 s before).
+  const before = [...new Set(SEQ_BEFORE.map(ms => w.recent.filter(f => f.t <= shot.t - 1000 && Math.abs(f.t - (shot.t - ms)) <= 2500).sort((a, b) => Math.abs(a.t - (shot.t - ms)) - Math.abs(b.t - (shot.t - ms)))[0]).filter(Boolean))];
+  // ... and the ones after it: those already in (an earlier frame was chosen), the rest as they come (above).
+  const look = w.look = { t: shot.t, after: [] };
+  for (const f of w.recent) addAfter(look, f);
+  // after: wait until the frames that follow the look's frame have come in (they usually have: the first look took longer).
+  const around = async after => { if (after) await sleep(Math.max(0, shot.t + SEQ_AFTER.at(-1) + 600 - Date.now())); return [...before, ...(after ? look.after : [])]; };
+  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, around, moved, t: shot.t })
     .then(({ observation: o }) => {
       // Nothing in view that anyone asked about: one more quiet look in a row.
       w.occupied = !!(o.people || o.rules.length || o.objects.some(x => x.rules.length));
@@ -500,13 +523,15 @@ export function reconcile() {
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { lastRun: 0, busy: false, motion: 100, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, error: '', status: 'starting', lastFrameAt: 0, recent: [], look: null };
-    w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; if (s.error) w.streamError = s.error; });
+    const w = { lastRun: 0, busy: false, motion: 100, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, recent: [], look: null, peak: null };
+    w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
 }
 
-// One site's AI status: its switch and key, its agents and plan, and the workers of its cameras.
+// One site's AI status: its switch and key, its agents and plan, and the workers of its cameras. A camera's error is
+// its last AI call's; its stream's trouble is apart: streamError (cleared when the stream is live again) and
+// lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
 export function aiStatus(siteId) {
   const cfg = siteSettings(siteId), stats = statsOf(siteId), states = cfg.agents.slots.map(s => [s.id, agentState(siteId, s.id)]);
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId;
@@ -515,7 +540,7 @@ export function aiStatus(siteId) {
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected, verifyHeld: stats.held,
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
-    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error || (w.status === 'error' ? w.streamError : ''), lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
+    cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', intervalSec: camIntervalSec(db.cameras.find(c => c.id === id)) }]))
   };
 }
 

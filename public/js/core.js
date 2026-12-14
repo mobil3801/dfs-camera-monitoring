@@ -189,7 +189,7 @@ export function alertItem(a, sel = false) {
   const cam = camOf(a.camId);
   return `<button class="aitem ${a.severity} ${sel ? 'on' : ''}" data-act="alert-open" data-id="${a.id}">
     <span class="th">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="" loading="lazy">` : ''}<em>${esc(a.title)}</em></span>
-    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict ? (a.verdict === 'safe' ? ' · not suspicious' : ' · suspicious') : ''}${a.clip?.status === 'saved' ? ' · video' : ''}</small></span>
+    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}${a.review ? ' <span class="pill">Needs review</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict ? (a.verdict === 'safe' ? ' · not suspicious' : ' · suspicious') : ''}${a.clip?.status === 'saved' ? ' · video' : a.clip?.status === 'failed' ? ' · <span title="' + esc(a.clip.error || '') + '">no video</span>' : ''}</small></span>
     <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
 }
 // Camera checkboxes for "which cameras" choices among the selected site's cameras (none checked = every camera). hint(cam) adds a note after a name.

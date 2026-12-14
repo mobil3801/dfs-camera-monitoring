@@ -175,10 +175,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   brightness shift is taken out (auto exposure, a cloud), and when neighbouring cells move too; a picture that
   changes all over (lights on or off) is one event and becomes the new background. At most every *interval*
   seconds the worker sends a frame, only if at least *Motion threshold* percent of the picture moved since the
-  last look or the heartbeat is due. While the last look saw a person or something a rule cares about, the
+  last look or the heartbeat is due. The frame it sends is the one of the strongest movement since the last look
+  (up to 30 s old, `PEAK_MAX_MS`: a quick crossing is gone from the newest frame by the time the look is due),
+  and the observation and any alert carry that frame's time; a heartbeat look, and one the cash tracker asked for,
+  use the newest frame. While the last look saw a person or something a rule cares about, the
   smallest real movement (0.12% of the picture: a hand, an arm) is enough, whatever the threshold. A frame with no
-  usable picture (`blankFrame`: one even surface, or a broken frame the decoder filled with one flat color) is
-  never sent before the heartbeat and is not learned as background.
+  usable picture (`blankFrame`: one even surface, or a broken frame the decoder filled with one flat color, and a
+  frame that cannot be decoded at all) is never sent before the heartbeat and is not learned as background. A
+  reply of the model that cannot be read (cut off, not JSON) is a failed analysis, shown as the camera's AI error:
+  it stores no observation and does not count as a look that saw nobody.
   While the looks at a moving picture keep finding nobody, no vehicle and nothing a rule cares about, the camera's
   interval grows with every such look (up to 30 s; strong movement is looked at at once), and a camera no alert
   rule is watching right now (and whose site has no plate watchlist) is looked at every `noRuleIntervalSec`
@@ -207,7 +212,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the rule's confidence, outside its per-camera cooldown, get a second look when *Double-check alerts*
   (`settings.analysis.verifyMatches`, on by default) is set: that one rule goes to the same model as a skeptical
   reviewer with the flagged frame in a short sequence, the camera's frames from about 6 s and 3 s before it
-  (each worker keeps its last 9 s of frames) and, for rules that show over time (every rule but those whose guide
+  (each worker keeps the frames from 9 s before the oldest frame a look can use, about 39 s) and, for rules that show over time (every rule but those whose guide
   says `history: false`, such as weapon or fire, which never wait), about 3 s and 6 s after it, so an alert of
   those rules comes up to about 7 s after its frame. The second look thinks when the site's *Let the model think*
   is on. Besides its verdict the reviewer answers `seen`: whether the decisive act or object is itself visible,
@@ -217,9 +222,15 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   doubling with every rejection in a row up to 10 minutes, unless the first look is at least 90% sure (so a scene
   that keeps looking like a match is not paid for again and again; `verifyHeld` in `/api/status`).
   The reviewer must name the most likely harmless explanation
-  and rejects the match when that fits as well as the rule; only a confirmed match becomes an alert (a failed
-  second-look call keeps the first verdict; *Analyze now* has no sequence and reviews the one frame).
-  `/api/status` counts rejected matches (`verifyRejected`).
+  and rejects the match when that fits as well as the rule; only a confirmed match becomes an alert at the rule's
+  severity (*Analyze now* has no sequence and reviews the one frame). A second-look call that fails (network, rate
+  limit, unreadable reply) is tried once more; when that fails too, or when the reviewer agrees but is less sure
+  than the rule asks for, the alert is raised as **Needs review** (`alert.review` holds the reason): severity
+  `info`, marked in the alert list and on the alert page, notified only as the notification settings say for that
+  severity (the rule's own channels do not apply), and nothing goes into the rejection memory.
+  `/api/status` counts rejected matches (`verifyRejected`) and gives per camera the AI call's `error`, and apart
+  from it the AI stream's `streamError` (cleared when the stream is live again) and `lastFrameAt`; Devices shows
+  "AI stream: no pictures for N s" when that is more than 15 s ago.
   **Fewer false alarms**: the reading of a rule's text keeps only the situation that should alert (things to do
   all the time, such as marking cars or storing plates, and behaviour the operator calls normal are never the
   condition; "alert only when X" makes X the condition). Readings carry a version (`READ_V`); enabled rules read
@@ -353,8 +364,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
   `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`) of the shared `sub`
-  (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 90 s because an alert is raised
-  only after the AI looked at its frame (at most 450 MB per camera and 2 GB for all cameras together, shared equally: with many cameras on the main stream the buffers are shorter than a recording needs, so use the sub-stream there). Every alert (AI rule, watchlist plate,
+  (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 120 s because an alert is raised
+  only after the AI looked at its frame, which can itself be 30 s old (at most 450 MB per camera and 2 GB for all cameras together, shared equally: a stream too big for its share is kept at fewer pictures a second, so the buffer still reaches back to the alert's moment and only the clip's first seconds are less smooth; the server log says so. Use the sub-stream with many cameras). Every alert (AI rule, watchlist plate,
   watchlist face; `makeAlert` in `server/alerts.js`) gets two videos cut from one recording: the **alert clip**,
   *Alert clip length* (15–30 s, default 20) of the incident starting *Seconds before the alert* (default 10) before
   the alert's frame, saved as soon as its seconds are recorded; and, with *Save the extended video* on (the
@@ -363,7 +374,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   frames arrive in bursts or fewer than the rate from a busy DVR or PC, so a gap repeats the frame before it and the
   video plays at the speed things happened), and ffmpeg encodes it to H.264 MP4 (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
-  (by at most one alert clip's length); a video that came out shorter than asked, froze where the camera's stream stalled, or starts after the alert's moment says so in the alert's activity log; at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
+  (by at most one alert clip's length); a video that came out shorter than asked, froze where the camera's stream stalled, or starts after the alert's moment says so in the alert's activity log; an alert with no video in its own seconds (the stream stalled) gets the video the recording does have as its clip, and only with none at all the clip fails, with a reason that says what is known (nothing recorded and the stream's state, or which seconds the recording holds); the alert list marks such an alert "no video"; at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
   failed with the reason, deleted; a clip cut off by a restart is marked failed on start; `clip.extended` once the extended video is saved) and an `alert-update`
   event refreshes the alert page, which shows one player: the alert clip with the alert's snapshot as its thumbnail
   (the snapshot alone while it records or when there is none; served at `/clips/` with seeking), an **Extended video** button that switches the player to the extended video and back, and a download of the video shown;

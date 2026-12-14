@@ -13,7 +13,9 @@
 // storage.js (temporary file, then renamed; never over a file). Another alert on the same camera while it records
 // joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it (by
 // at most one alert clip's length). A video that came out shorter than asked, has a hole where the camera's stream
-// stalled, or starts after the alert's moment says so in the alert's log (saveCut's note, saveShort).
+// stalled, or starts after the alert's moment says so in the alert's log (saveCut's note, saveShort). An alert with no
+// video in its own seconds gets the video the recording does have (finish); only with none at all the clip fails,
+// and the error says why (noVideo).
 // alert.clip = { status: recording | saved | failed | deleted, file (relative to the videos folder), seconds, error,
 // marks: [{ s, objects }], extended: { file, seconds, marks } }: marks = the camera's marks while it recorded
 // (track.js: the AI's marks, tracked ones such as cash where they were at that moment), s = seconds into that video;
@@ -24,7 +26,7 @@ import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK } from './config.js';
-import { follow, PROFILES } from './stream.js';
+import { follow, PROFILES, cameraStatus } from './stream.js';
 import { tempPath, commitTemp } from './storage.js';
 import { broadcast } from './events.js';
 import { marksBetween } from './track.js';
@@ -35,8 +37,8 @@ const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a
 const MAX_RECORDING = 4;             // cameras recording at the same time (CPU and memory guard)
 const MAX_TOTAL_MS = 60000;          // a recording stretched by further alerts runs at least this long from its first frame
 const MAX_BYTES = 400e6;             // frames kept in memory for one clip
-const LATENCY_MS = 90000;            // an alert can be raised this long after its frame (AI call, second look: 35-66 s seen)
-const MAX_BUFFER_BYTES = 450e6;      // pre-roll kept in memory per camera (the main stream's lead + LATENCY_MS: ~3.6 MB a second)
+const LATENCY_MS = 120000;           // an alert can be raised this long after its frame (AI call, second look: 35-66 s seen, and the frame of a look can be 30 s old: analyzer.js PEAK_MAX_MS)
+const MAX_BUFFER_BYTES = 450e6;      // pre-roll kept in memory per camera (the main stream's lead + LATENCY_MS: ~3.6 MB a second); a stream too big for it is kept at fewer pictures a second (reconcileBuffers)
 const MAX_BUFFERS_BYTES = 2e9;       // ... and for all cameras together: each buffer gets an equal share of it
 const CRF = 20;                      // H.264 quality (lower = sharper and bigger; clips are kept on local storage)
 const ENCODE_TIMEOUT_MS = 120000;
@@ -61,12 +63,23 @@ function reconcileBuffers() {
   }
   for (const [id, b] of buffers) if (want.get(id) !== b.stream) { b.stop(); buffers.delete(id); }
   for (const [id, stream] of want) if (!buffers.has(id)) {
-    const b = { stream, frames: [], bytes: 0 };
+    const b = { stream, frames: [], bytes: 0, thin: false };
     b.stop = follow(id, stream, jpeg => {
-      const cam = db.cameras.find(x => x.id === id), now = Date.now(), keepFrom = now - (cam ? clipPlan(clipsOf(cam)).lead : 0) - LATENCY_MS;
+      const cam = db.cameras.find(x => x.id === id), now = Date.now(), keep = (cam ? clipPlan(clipsOf(cam)).lead : 0) + LATENCY_MS, keepFrom = now - keep;
       const cap = Math.min(MAX_BUFFER_BYTES, MAX_BUFFERS_BYTES / (buffers.size || 1));
+      // The buffer must reach back to the alert's moment. When the stream is too big for that (many cameras on the
+      // main stream), fewer pictures a second are kept, so that the whole time still fits: a clip's first seconds
+      // are then less smooth (evenFrames repeats a picture), which beats a clip that starts after the incident.
+      const gap = b.frames.length ? keep * 1.1 * (b.bytes / b.frames.length) / cap : 0;
+      if (gap && now - b.frames.at(-1).t < gap) {
+        if (!b.thin) { b.thin = true; console.warn(`[clips] ${cam?.name || id}: the pre-roll of the ${stream} stream does not fit in memory at full rate; keeping a picture every ${Math.round(gap)} ms`); }
+        return;
+      }
       b.frames.push({ t: now, jpeg }); b.bytes += jpeg.length;
-      while (b.frames.length && (b.frames[0].t < keepFrom || b.bytes > cap)) b.bytes -= b.frames.shift().jpeg.length;
+      while (b.frames.length && (b.frames[0].t < keepFrom || b.bytes > cap)) {
+        if (b.frames[0].t >= keepFrom && !b.cut) { b.cut = true; console.warn(`[clips] ${cam?.name || id}: the pre-roll is over its memory share; it reaches back ${Math.round((now - b.frames[0].t) / 1000)} s of ${Math.round(keep / 1000)} s`); }
+        b.bytes -= b.frames.shift().jpeg.length;
+      }
     });
     buffers.set(id, b);
   }
@@ -118,11 +131,22 @@ export function recordClip(alert) {
   } catch (e) { console.error(`Alert clip for ${alert.id} not recorded: ${e.message}`); }
 }
 
+// Why a cut has no video, by what is known: nothing was recorded at all (with the stream's state), or the recording
+// has video but not of these seconds (and whether they lie before it, after it, or in a stall).
+function noVideo(camId, rec, from, to) {
+  const clock = t => new Date(t).toLocaleTimeString(), first = rec.frames[0]?.t, last = rec.frames.at(-1)?.t;
+  if (rec.frames.length < 2) {
+    const s = cameraStatus(camId);
+    return `No video was recorded: the camera's ${rec.stream} stream sent no pictures (stream ${s.status}${s.error ? ': ' + s.error : ''}${s.lastFrameAt ? ', last picture at ' + clock(s.lastFrameAt) : ''}).`;
+  }
+  return `No video of ${clock(from)} to ${clock(to)}: the recording has ${rec.frames.length} pictures from ${clock(first)} to ${clock(last)}, ${to < first ? 'the earlier video was no longer in memory' : from > last ? 'the stream sent no more after that' : 'the stream stalled in between'}.`;
+}
+
 // The recording's frames from `from` to `to` -> a saved MP4 with its marks: { file, seconds, marks }, and note: what
 // the alert's log should say when the camera did not send all of it ('' when it did).
 async function saveCut(camId, rec, from, to, name) {
   const part = rec.frames.filter(f => f.t >= from && f.t <= to);
-  if (part.length < 2) throw new Error('No video came from the camera while recording.');
+  if (part.length < 2) throw new Error(noVideo(camId, rec, from, to));
   const fps = PROFILES[rec.stream].fps, t0 = part[0].t, t1 = part.at(-1).t;
   const file = await encode(evenFrames(part, fps), path.join(VIDEOS_DIR, camId, name), fps);
   const marks = marksBetween(camId, t0, t1).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - t0) / 10) / 100, objects: m.objects }));
@@ -147,7 +171,12 @@ function saveShort(camId, rec, a) {
 
 // The recording ended: every alert has its clip (saveShort); then the extended video, shared by its alerts.
 async function finish(camId, rec) {
-  const ok = await Promise.all(rec.alerts.map(a => rec.shorts.get(a))), saved = rec.alerts.filter((a, i) => ok[i]);
+  const ok = await Promise.all(rec.alerts.map(a => rec.shorts.get(a))), saved = rec.alerts.filter((a, i) => ok[i]), lost = rec.alerts.filter((a, i) => !ok[i]);
+  // An alert whose own seconds have no video (the stream stalled) gets what the recording does have, as its clip.
+  if (lost.length) try {
+    const { note, ...clip } = await saveCut(camId, rec, rec.from, rec.until, `${lost[0].time}.mp4`);
+    for (const a of lost) update(a, { status: 'saved', error: '', ...clip }, `Video clip saved from the video the camera did send (${clip.seconds} s${note}): none came in the alert's own seconds`);
+  } catch { /* nothing else was recorded: the clip stays failed, with saveShort's reason */ }
   const last = Math.min(rec.frames.at(-1)?.t ?? rec.from, rec.until);
   if (!rec.plan.ext || !saved.length) return;
   if (last - rec.from < rec.plan.len + 2000) { for (const a of saved) update(a, {}, 'No extended video: the camera sent no more video than the alert clip'); return; }
