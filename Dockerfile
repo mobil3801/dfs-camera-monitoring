@@ -1,6 +1,7 @@
 # DFS Camera Monitoring on a Linux server (see README, "Run on a rented server").
 # One image: the app, Debian's ffmpeg (FFMPEG_PATH below) and go2rtc for smooth live video.
-FROM node:24-bookworm-slim
+# Node.js 26 (the current long-term-support line) on Debian 13, whose ffmpeg is 7.1.
+FROM node:26-trixie-slim
 
 # tzdata: alert times use local time (TZ in .env). ca-certificates: HTTPS to AI providers and GitHub. ffmpeg: the
 # ffmpeg-static package's Linux build crashes on a hostname lookup, so cameras addressed by name need the system one.

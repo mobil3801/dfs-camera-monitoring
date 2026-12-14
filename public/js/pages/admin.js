@@ -1,11 +1,11 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, and the security and audit log (server/admin.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, ago, copyText } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, ago, copyText, areaChart } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
   ['', 'Dashboard', ['security.view', 'users.view', 'roles.view'], 'dashboard'], ['users', 'Users', ['users.view'], 'watchlist'], ['roles', 'Roles', ['roles.view'], 'shield'],
-  ['permissions', 'Permissions', ['roles.view'], 'key'], ['logs', 'Security & audit logs', ['security.view'], 'log']
+  ['permissions', 'Permissions', ['roles.view'], 'key'], ['logs', 'Security & audit logs', ['security.view'], 'log'], ['system', 'System', ['security.view'], 'analytics']
 ];
 // What is on screen: filters and pages of the lists, kept while moving between tabs.
 const A = { users: { q: '', status: '', role: '', page: 1 }, logs: { type: '', q: '', page: 1 } };
@@ -21,7 +21,9 @@ export default {
     setTop({ title: 'Admin Panel', crumb: tabs.find(t => t[0] === tab)[1] });
     view.innerHTML = `<div class="admtabs" role="navigation" aria-label="Admin Panel sections">${tabs.map(([k, l, , i]) => `<a href="#admin${k ? '/' + k : ''}" class="${k === tab ? 'on' : ''}">${ic(i, 'sm')}<span>${l}</span></a>`).join('')}
       ${can('security.view') ? `<a href="#settings/security">${ic('lock', 'sm')}<span>Sign-in settings</span></a>` : ''}</div><div id="adm"></div>`;
-    await ({ '': dashboard, users, roles, permissions, logs })[tab]($('#adm'), arg);
+    clearInterval(sysTimer);
+    await ({ '': dashboard, users, roles, permissions, logs, system })[tab]($('#adm'), arg);
+    return () => clearInterval(sysTimer); // leaving the page stops the System tab's refresh (app.js render)
   }
 };
 
@@ -58,6 +60,58 @@ async function dashboard(el) {
     ${o.recentLogins ? `<div class="dgrid"><section class="card"><div class="hd"><h3>${ic('log', 'sm')} Security events</h3><span class="sp"></span><a class="btn sm" href="#admin/logs">All events</a></div>${logTable(o.securityEvents, 'No security events yet.')}</section>
       <section class="card"><div class="hd"><h3>${ic('user', 'sm')} Recent sign-ins</h3></div>${o.recentLogins.map(x => `<div class="row small" style="padding:7px 0;border-bottom:1px solid var(--line)"><b>${esc(x.user)}</b><span class="muted mono">${esc(x.ip || '')}</span><span class="sp"></span><span class="muted" title="${fmt(x.t)}">${ago(x.t)}</span></div>`).join('') || '<div class="empty">Nobody signed in yet.</div>'}</section></div>` : ''}`;
 }
+
+// ---------- system ----------
+// The server's health as it measures it (server/metrics.js), drawn again every 10 s while the tab is open.
+const SYS_CHARTS = [['cpu', 'CPU %'], ['mem', 'Memory %'], ['loop', 'Thread delay (ms)'], ['rx', 'Network in (Mbit/s)'], ['fps', 'Pictures a second']];
+const USE = { ai: 'AI frames', rec: 'Alert clip video', sub: 'Grid and tracking (JPEG)', main: 'HD view (JPEG)', face: 'Face recognition' };
+const gb = n => (n == null ? '—' : (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB');
+const upTime = ms => { const m = Math.round(ms / 60e3); return m < 90 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
+const hhmm = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const browserName = ua => `${/iPhone|iPad/.test(ua) ? 'iOS ' : /Android/.test(ua) ? 'Android ' : /Windows/.test(ua) ? 'Windows ' : /Mac OS/.test(ua) ? 'Mac ' : ''}${/Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'browser'}`;
+let sysTimer = null, sysChart = 'cpu';
+async function system(el) {
+  const draw = async () => {
+    if (document.hidden || !el.isConnected) return;
+    let s; try { s = await api('/admin/system'); } catch (e) { el.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; return; }
+    if (!el.isConnected) return;
+    const n = s.now, h = s.host, d = h.disk, top = $('#view').scrollTop;
+    const kpi = (label, v, sub, icon, bad) => `<div class="kpi"><div><small>${label}</small><b${bad ? ' style="color:var(--crit)"' : ''}>${v}</b><span>${sub}</span></div><i>${ic(icon, 'sm')}</i></div>`;
+    const hist = s.history, step = Math.max(1, Math.ceil(hist.length / 120)), pts = hist.filter((_, i) => i % step === 0 || i === hist.length - 1);
+    const waiting = s.pipelines.filter(p => p.status !== 'live'), by = {};
+    for (const p of s.pipelines) { const g = by[p.profile] ||= { n: 0, live: 0 }; g.n++; if (p.status === 'live') g.live++; }
+    el.innerHTML = `${s.warnings.map(w => `<div class="note err" style="margin-bottom:10px">${esc(w)}</div>`).join('') || '<div class="note info" style="margin-bottom:10px">All well: nothing on this server needs attention.</div>'}
+      <div class="kpis">
+        ${kpi('CPU', n.cpu + '%', `${h.cores} cores${n.load ? ` · load ${n.load}` : ''}`, 'zap', n.cpu >= 90)}
+        ${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)} · app ${Math.round(n.rss / 1e6)} MB`, 'analytics', n.mem >= 92)}
+        ${kpi('Storage disk', d.size ? gb(d.free) : '—', d.size ? `free of ${gb(d.size)}` : 'not readable', 'settings', d.size && d.free / d.size < 0.08)}
+        ${kpi('Thread delay', n.loopMax + ' ms', 'worst of the last 10 s; under 50 is smooth', 'log', n.loopMax >= 250)}
+        ${kpi('Video streams', `${n.live}/${n.pipelines}`, `delivering · ${n.restarts} reconnects since start`, 'live', n.failing > 0)}
+        ${kpi('Network', n.rx == null ? '—' : n.rx + ' Mbit/s', n.rx == null ? 'measured on a Linux server only' : `in from the cameras · ${n.tx} out`, 'site')}
+        ${kpi('Browsers', n.browsers, `${n.video.jpegSockets || 0} with JPEG video · ${n.video.relayTiles || 0} smooth tiles`, 'watchlist')}
+        ${kpi('Running', upTime(Date.now() - h.startedAt), `v${esc(h.version)} · Node ${esc(h.node)}`, 'check')}
+      </div>
+      <section class="card"><div class="hd"><h3>Last hour</h3><span class="sp"></span><div class="seg syscharts">${SYS_CHARTS.map(([k, l]) => `<button class="${sysChart === k ? 'on' : ''}" data-act="sys-chart" data-v="${k}">${l}</button>`).join('')}</div></div>
+        ${areaChart(pts.map(x => x[sysChart] ?? 0), pts.map(x => hhmm(x.t)), { h: 200 })}</section>
+      <div class="dgrid" style="margin-top:14px">
+        <section class="card"><div class="hd"><h3>${ic('live', 'sm')} Video streams</h3><span class="muted small">one ffmpeg per camera and use, shared by everyone</span></div>
+          <div class="bars">${Object.entries(by).map(([k, v]) => `<div><span>${USE[k] || esc(k)}</span><span class="b" style="width:${v.live / Math.max(1, v.n) * 100}%"></span><span class="mono">${v.live}/${v.n}</span></div>`).join('') || '<div class="empty">No stream is running.</div>'}</div>
+          ${waiting.length ? `<div class="tablewrap" style="margin-top:10px"><table class="rtable"><thead><tr><th>Camera</th><th>Use</th><th>State</th><th>Why</th></tr></thead><tbody>${waiting.map(p => `<tr><td data-l="Camera">${esc(p.name)}</td><td data-l="Use">${USE[p.profile] || esc(p.profile)}</td><td data-l="State"><span class="pill ${p.status === 'error' ? 'critical' : 'warning'}">${p.status === 'error' ? 'Not delivering' : 'Connecting'}</span></td><td data-l="Why">${esc(p.error || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
+          <p class="muted small" style="margin:10px 0 0">Live relay (go2rtc): ${s.relay.installed ? (s.relay.ready ? 'running' : esc(s.relay.error || 'starting')) : 'not installed'}. AI engine: ${s.engine.workers} camera workers; ${s.engine.joined + s.engine.reused} duplicate requests answered without a new AI call.</p></section>
+        <section class="card"><div class="hd"><h3>${ic('ai', 'sm')} AI today</h3></div>
+          ${s.ai.map(a => `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div class="row"><b>${esc(a.name)}</b><span class="sp"></span><span class="pill ${a.enabled ? 'ok' : ''}">${a.enabled ? `${a.cameras} cameras` : 'Off'}</span></div>
+            <div class="muted small">${a.calls.toLocaleString()} calls · ${a.errors} failed · $${a.cost.toFixed(2)}${a.avgMs ? ` · ${(a.avgMs / 1000).toFixed(1)} s a call` : ''} · ${a.inFlight} running now</div>
+            ${a.lastError && Date.now() - a.lastErrorAt < 3600e3 ? `<div class="small" style="color:var(--crit);overflow-wrap:anywhere">${esc(a.lastError)} (${ago(a.lastErrorAt)})</div>` : ''}</div>`).join('') || '<div class="empty">No site.</div>'}</section>
+      </div>
+      <section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('log', 'sm')} Reported by browsers</h3><span class="muted small">script errors and live video trouble on phones, tablets and PCs</span></div>
+        ${s.reports.length ? `<div class="tablewrap"><table class="rtable"><thead><tr><th>Time</th><th>Kind</th><th>User</th><th>What</th><th>Browser</th></tr></thead><tbody>${s.reports.slice(0, 30).map(r => `<tr><td data-l="Time" class="mono small" title="${fmt(r.t)}">${ago(r.t)}</td><td data-l="Kind"><span class="pill ${r.kind === 'video' ? 'warning' : 'critical'}">${r.kind === 'video' ? 'Video' : 'Error'}</span></td><td data-l="User">${esc(r.user)}</td><td data-l="What">${esc(r.msg)} <span class="muted">${esc(r.page)}</span></td><td data-l="Browser" class="small muted">${esc(browserName(r.ua))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No browser has reported a problem since the server started.</div>'}</section>
+      <p class="muted small" style="margin:10px 2px">${esc(h.name)} · ${esc(h.platform)} · ${esc(h.cpuModel)}. A summary of these numbers goes to the server log every 10 minutes.</p>`;
+    $('#view').scrollTop = top;
+  };
+  await draw();
+  sysTimer = setInterval(draw, 10000);
+}
+onAct('sys-chart', t => { sysChart = t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
 
 // ---------- users ----------
 const statusPill = u => (u.status === 'suspended' ? `<span class="pill critical" title="${esc(u.suspendReason)}">Suspended</span>` : u.status === 'invited' ? '<span class="pill info">Invited</span>'

@@ -14,15 +14,32 @@ import { watchWindow, windowFrame } from './wincap.js';
 import { once } from './shared.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
-// (faces.js).
+// (faces.js), 'rec' the alert clips of a camera whose AI reads another stream (clips.js).
 // keyframes: decode only an RTSP stream's keyframes (keyframesOnly).
 // gray: [w, h] of a grayscale picture ffmpeg also makes of each frame (outputArgs): the AI's motion grid, the tracker's picture.
+// copy: the pipeline makes no pictures; it only passes the camera's own compressed video on (`video` events).
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub', gray: [TRACK_W, TRACK_H] },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
   ai: { fps: 1, width: 768, q: 4, stream: 'sub', keyframes: true, gray: [GW, GH] },
-  face: { fps: 1, width: 1280, q: 3, stream: 'main' }
+  face: { fps: 1, width: 1280, q: 3, stream: 'main' },
+  rec: { copy: true, stream: 'sub' }
 };
+// The stream a camera's alert clips are cut from, by its site's clip settings; null when the site saves no clips.
+export const clipStreamOf = cam => { const c = siteSettings(cam.siteId).clips; return c.enabled ? (c.stream === 'main' ? 'main' : 'sub') : null; };
+// The camera's own compressed video (H.264/H.265, as MPEG-TS) for its alert clips, without decoding a frame: which
+// profile's pipeline carries it (follow(..., onVideo)), or null when there is none (a source that is not RTSP, or a
+// stream ffmpeg could not repack: noCopy; clips are then made from JPEG frames). The AI's pipeline carries it when
+// it reads the clips' stream, so the AI and the clips of a camera share one connection to it and one ffmpeg; else
+// the 'rec' pipeline, which only copies.
+export function videoProfile(cam) {
+  const stream = clipStreamOf(cam);
+  try { if (!stream || noCopy.has(`${cam.id}:${stream}`) || sourceFor(cam, stream).type !== 'rtsp') return null; } catch { return null; }
+  return cam.ai?.enabled && (cam.ai.stream || 'sub') === stream ? 'ai' : 'rec';
+}
+// Streams (camId:stream) whose compressed video ffmpeg could not pass on (COPY_FAILS starts in a row gave nothing,
+// with the camera reachable): not tried again until the camera is saved or the server restarts.
+const noCopy = new Set(), COPY_FAILS = 3;
 // The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
 // sends one JPEG per channel per 5 s instead of a continuous stream.
 const AI_SNAPSHOT_FPS = 0.2;
@@ -97,6 +114,14 @@ function cropFilter(src) {
 // motion grid, like motion.js gridOf; the tracker's picture, like track.js gray), so neither decodes JPEGs in
 // JavaScript (with 20+ AI cameras that decoding kept the server's main thread busy and every page slow).
 // flush_packets (both outputs): each frame leaves at once, not when 32 KB have gathered, so the two stay in step.
+// copy: the stream's video also goes out on pipe 4 as it came from the camera (MPEG-TS, no decoding, every frame:
+// -skip_frame only tells the decoder what to skip), with the tables a player needs repeated at every frame, so the
+// video can be cut at any keyframe (clips.js). filter_units takes every packet apart into its units and puts it
+// together again (it removes none: no stream has a unit of type 63): a connection that begins in the middle of a
+// picture hands ffmpeg a piece without a beginning first, which the MPEG-TS writer refuses, ending ffmpeg (seen on
+// half the starts of a recorder's H.265 main stream, whose pictures are large and few); such a piece is dropped
+// here instead. It reads H.264 and H.265.
+const COPY_ARGS = ['-map', '0:v:0', '-c', 'copy', '-bsf:v', 'filter_units=remove_types=63', '-f', 'mpegts', '-mpegts_flags', '+pat_pmt_at_frames', '-flush_packets', '1', 'pipe:4'];
 function outputArgs(fps, width, q, src, keyOnly = false, gray = null) {
   const pick = `${cropFilter(src)}${keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`}`;
   const vfr = keyOnly ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
@@ -133,19 +158,27 @@ function parseInfo(stderr) {
 }
 
 // Split a byte stream into JPEG frames (SOI 0xFFD8 ... EOI 0xFFD9).
+// A frame comes in several chunks: they are only gathered until one can hold the frame's end, then joined and
+// searched once (joining and searching the whole frame again at every chunk kept the server's main thread busy).
+const SOI = Buffer.from([0xff, 0xd8]), EOI = Buffer.from([0xff, 0xd9]);
 class JpegSplitter {
-  constructor(onFrame) { this.buf = Buffer.alloc(0); this.onFrame = onFrame; }
+  constructor(onFrame) { this.parts = []; this.size = 0; this.onFrame = onFrame; }
   push(chunk) {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    // Inside a frame (the kept bytes start at its SOI): its end is in this chunk, or split over the last byte and this one.
+    const last = this.parts.at(-1), open = this.size > 0;
+    this.parts.push(chunk); this.size += chunk.length;
+    if (open && !chunk.includes(EOI) && !(last.at(-1) === 0xff && chunk[0] === 0xd9)) { if (this.size > 8e6) this.keep(null); return; }
+    let buf = this.parts.length > 1 ? Buffer.concat(this.parts, this.size) : chunk;
     for (;;) {
-      const s = this.buf.indexOf(Buffer.from([0xff, 0xd8]));
-      if (s < 0) { this.buf = Buffer.alloc(0); return; }
-      const e = this.buf.indexOf(Buffer.from([0xff, 0xd9]), s + 2);
-      if (e < 0) { if (s > 0) this.buf = this.buf.subarray(s); if (this.buf.length > 8e6) this.buf = Buffer.alloc(0); return; }
-      this.onFrame(Buffer.from(this.buf.subarray(s, e + 2)));
-      this.buf = this.buf.subarray(e + 2);
+      const s = buf.indexOf(SOI);
+      if (s < 0) return this.keep(null);
+      const e = buf.indexOf(EOI, s + 2);
+      if (e < 0) return this.keep(buf.subarray(s));
+      this.onFrame(Buffer.from(buf.subarray(s, e + 2)));
+      buf = buf.subarray(e + 2);
     }
   }
+  keep(rest) { this.parts = rest?.length ? [rest] : []; this.size = rest?.length || 0; }
 }
 
 // One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
@@ -227,7 +260,8 @@ class Pipeline extends EventEmitter {
     super();
     this.setMaxListeners(0);
     Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: 'starting', error: '',
-      lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false });
+      lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false,
+      plan: '', copyFails: 0 });
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
@@ -242,10 +276,16 @@ class Pipeline extends EventEmitter {
     if (this.status !== 'live') this.setStatus('live');
     this.emit('frame', buf, gray);
   }
-  start() {
-    if (this.stopped) return;
-    const cam = this.cam;
-    if (!cam) return this.setStatus('error', 'Camera deleted');
+  // A piece of the camera's compressed video (a pipeline with a copy output). first: the first piece since ffmpeg
+  // started, so what follows does not continue what came before. A pipeline that makes no pictures is alive by it.
+  video(chunk, first) {
+    this.bytes += chunk.length; this.copyFails = 0;
+    if (PROFILES[this.profileName].copy) { this.lastFrameAt = Date.now(); this.retry = 0; this.srcError = ''; if (this.status !== 'live') this.setStatus('live'); }
+    this.emit('video', chunk, first);
+  }
+  // What this pipeline reads and makes, by the settings as they are now: { prof, src, copy, plan }. plan names all
+  // of it in one string; a running pipeline whose plan is no longer this one is started anew (checkPlan).
+  resolve(cam) {
     const prof = { ...PROFILES[this.profileName] };
     if (this.profileName === 'ai') {
       prof.width = camDetect(cam).frameWidth; prof.stream = cam.ai?.stream || 'sub';
@@ -258,14 +298,31 @@ class Pipeline extends EventEmitter {
       prof.stream = cam.ai?.stream === 'snapshot' ? 'snapshot' : f.stream || 'main';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
-    let src;
-    try { src = { ...sourceFor(cam, prof.stream), fps: prof.fps }; } catch (e) { return this.setStatus('error', e.message); }
+    if (this.profileName === 'rec') prof.stream = clipStreamOf(cam) || prof.stream;
+    const src = { ...sourceFor(cam, prof.stream), fps: prof.fps };
+    // The compressed video goes along when this is the pipeline the camera's clips read it from (videoProfile).
+    const copy = src.type === 'rtsp' && videoProfile(cam) === this.profileName;
+    return { prof, src, copy, plan: JSON.stringify([src.type, src.url, src.transport, prof.fps, prof.width, copy]) };
+  }
+  start() {
+    if (this.stopped) return;
+    const cam = this.cam;
+    if (!cam) return this.setStatus('error', 'Camera deleted');
+    let prof, src, copy;
+    try { ({ prof, src, copy, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
+    if (prof.copy && !copy) return this.setStatus('error', 'This camera has no compressed video to keep for alert clips.');
     const keyOnly = keyframesOnly(prof, src), gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
-    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src, keyOnly), ...outputArgs(prof.fps, prof.width, prof.q, src, keyOnly, gray)];
+    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src, keyOnly), ...(prof.copy ? [] : outputArgs(prof.fps, prof.width, prof.q, src, keyOnly, gray)), ...(copy ? COPY_ARGS : [])];
     this.startedAt = Date.now(); this.stalled = false;
-    const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', ...(gray ? ['pipe'] : [])] });
+    // Pipes: 0 in (window sources), 1 JPEG frames, 2 messages, 3 grayscale pictures, 4 the compressed video.
+    const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', gray ? 'pipe' : 'ignore', copy ? 'pipe' : 'ignore'] });
+    let first = true; // no compressed video has come from this ffmpeg yet
+    if (copy) {
+      p.stdio[4].on('data', d => { if (this.proc === p) { this.video(d, first); first = false; } });
+      p.stdio[4].on('error', () => {});
+    }
     // JPEGs and grayscale pictures come in the same order on two pipes and are paired up; should the pictures stop
     // coming, frames go on without one (their users then decode the JPEG themselves).
     const jpegs = [], grays = [];
@@ -302,16 +359,30 @@ class Pipeline extends EventEmitter {
       if (this.proc !== p) return;
       this.proc = null;
       if (this.stopped) return;
+      // With the compressed video going along, ffmpeg gave up several times in a row without passing any of it on,
+      // and not because the camera was unreachable (a codec that does not go into MPEG-TS): the stream goes on
+      // without it (noCopy), the AI keeps its pictures, and the camera's clips are made of JPEG frames (clips.js).
+      if (copy && first && !this.stalled && err && !UNREACHABLE.test(explainError(err)) && ++this.copyFails >= COPY_FAILS) {
+        noCopy.add(`${cam.id}:${prof.stream}`);
+        console.warn(`[stream] ${cam.name}: the ${prof.stream} stream's compressed video cannot be kept for alert clips (${explainError(err)}); its clips are made of JPEG frames instead`);
+      }
       this.setStatus('error', this.srcError || (this.stalled ? `No video from the device for ${STALL_MS / 1000} s; reconnecting.` : explainError(err || 'stream ended')));
       this.scheduleRestart();
     });
+  }
+  // The settings this pipeline was started for changed (a site's clips switched on or to another stream, the AI's
+  // frame width): it is started anew, and its followers move to the new one (follow).
+  checkPlan() {
+    const cam = this.cam; if (!cam || this.stopped || !this.plan) return;
+    let plan; try { ({ plan } = this.resolve(cam)); } catch { return; }
+    if (plan !== this.plan) { this.stop(); this.emit('closed'); }
   }
   // A device can keep the connection open and stop sending video (or ffmpeg can hang): ffmpeg's own timeout
   // does not always fire, so a pipeline without a frame for STALL_MS is killed and restarts with backoff.
   // Not while a window source reports why it has no picture (minimized, closed): ffmpeg is only waiting for it.
   checkStall() {
     if (!this.proc || this.srcError || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
-    this.stalled = true; this.proc.kill('SIGKILL');
+    this.stalled = true; streamCounts.stalls++; this.proc.kill('SIGKILL');
   }
   // Failed snapshots wait with the same backoff as ffmpeg restarts: polling a wrong password several times a
   // second makes many DVRs/NVRs lock the account, which takes every channel of that recorder offline.
@@ -329,21 +400,23 @@ class Pipeline extends EventEmitter {
     tick();
   }
   // Next retry delay: 2 s, 4 s, 8 s … up to 30 s. A frame resets it (frame()).
-  backoff() { return Math.min(30000, 2000 * 2 ** this.retry++); }
+  backoff() { streamCounts.restarts++; return Math.min(30000, 2000 * 2 ** this.retry++); }
   scheduleRestart() {
     clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => this.start(), this.backoff());
   }
-  subscribe(onFrame, onStatus) {
+  // onFrame, onStatus, onVideo: each optional. onVideo(chunk, first): the compressed video (video()).
+  subscribe(onFrame, onStatus, onVideo) {
     this.subs++;
     clearTimeout(this.idleTimer);
-    this.on('frame', onFrame);
+    if (onFrame) this.on('frame', onFrame);
+    if (onVideo) this.on('video', onVideo);
     if (onStatus) { this.on('status', onStatus); onStatus({ key: this.key, status: this.status, error: this.error }); }
-    if (this.lastFrame && Date.now() - this.lastFrameAt < 5000) onFrame(this.lastFrame, this.lastGray);
+    if (onFrame && this.lastFrame && Date.now() - this.lastFrameAt < 5000) onFrame(this.lastFrame, this.lastGray);
     let done = false;
     return () => {
       if (done) return; done = true;
-      this.off('frame', onFrame); if (onStatus) this.off('status', onStatus);
+      if (onFrame) this.off('frame', onFrame); if (onVideo) this.off('video', onVideo); if (onStatus) this.off('status', onStatus);
       if (--this.subs <= 0 && !this.stopped) this.idleTimer = setTimeout(() => this.stop(), 15000);
     };
   }
@@ -358,7 +431,10 @@ class Pipeline extends EventEmitter {
 
 const pipelines = new Map();
 const STALL_MS = 30000;
-setInterval(() => { for (const p of pipelines.values()) p.checkStall(); }, 5000).unref();
+// Since the server started: how often a stream had to be connected again, and how many of those were stalls (metrics.js).
+export const streamCounts = { restarts: 0, stalls: 0 };
+const UNREACHABLE = /^(Login failed|Stream path not found|Connection refused|Timed out|Network unreachable|The device answered)/; // explainError's words for a camera that cannot be read at all
+setInterval(() => { for (const p of [...pipelines.values()]) { p.checkStall(); p.checkPlan(); } }, 5000).unref();
 
 export const pipelineKey = (camId, profile = 'sub') => `${camId}:${profile}`;
 
@@ -374,8 +450,9 @@ export function getPipeline(camId, profile = 'sub') {
   return p;
 }
 
-// Subscribe to a camera's frames and survive pipeline restarts (settings changes). Returns unsubscribe.
-export function follow(camId, profile, onFrame, onStatus) {
+// Subscribe to a camera's frames (and, with onVideo, its compressed video) and survive pipeline restarts (settings
+// changes). Returns unsubscribe.
+export function follow(camId, profile, onFrame, onStatus, onVideo) {
   let unsub = null, closed = false, timer = null;
   const attach = () => {
     if (closed) return;
@@ -384,7 +461,7 @@ export function follow(camId, profile, onFrame, onStatus) {
     catch (e) { onStatus?.({ key: pipelineKey(camId, profile), status: 'error', error: e.message }); return; }
     const onClosed = () => { unsub?.(); unsub = null; timer = setTimeout(attach, 500); };
     p.once('closed', onClosed);
-    const u = p.subscribe(onFrame, onStatus);
+    const u = p.subscribe(onFrame, onStatus, onVideo);
     unsub = () => { p.off('closed', onClosed); u(); };
   };
   attach();
@@ -393,6 +470,7 @@ export function follow(camId, profile, onFrame, onStatus) {
 
 // Restart every pipeline of a camera (after its settings or its recorder changed).
 export function restartCamera(camId) {
+  for (const k of [...noCopy]) if (k.startsWith(camId + ':')) noCopy.delete(k); // its streams may be others now
   for (const p of [...pipelines.values()]) if (p.camId === camId) { p.stop(); p.emit('closed'); }
 }
 
@@ -409,7 +487,7 @@ export function restartProfile(profile, camIds) {
 // stream 'ai': grab from the stream the AI reads (a sub stream connects and decodes much faster than the main one).
 export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main' } = {}) {
   let best = null;
-  for (const p of pipelines.values()) if (p.camId === cam.id && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) {
+  for (const p of pipelines.values()) if (p.camId === cam.id && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) { // a 'rec' pipeline has no pictures
     if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
   }
   if (best) return best.lastFrame;
@@ -429,7 +507,7 @@ export function cameraStatus(camId) {
 }
 
 export function pipelineStats() {
-  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, bytes: p.bytes }));
+  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc }));
 }
 
 export function stopAll() { for (const p of [...pipelines.values()]) p.stop(); }

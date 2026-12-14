@@ -86,7 +86,7 @@ function withListInfo(models, ref, vendor) {
 }
 
 // The day a call is counted under (siteUsage.byDay), and one camera's counters of today ({ calls, errors, tokens, cost }).
-const usageDay = () => new Date().toISOString().slice(0, 10);
+export const usageDay = () => new Date().toISOString().slice(0, 10);
 const newCount = () => ({ calls: 0, errors: 0, tokens: 0, cost: 0 });
 export const camUsageToday = (siteId, camId) => siteUsage(siteId).byDay[usageDay()]?.cams?.[camId] || newCount();
 // camId: the camera the call was made for (its looks, second looks and plate close-ups), counted per day under cams.

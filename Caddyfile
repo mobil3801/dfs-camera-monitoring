@@ -2,6 +2,12 @@
 # app (WebSockets included). REDIRECT_FROM (optional, .env) is another name that leads to DOMAIN, for example
 # www.example.com; unset, docker-compose.yml fills in a placeholder that never gets a request or a certificate.
 {$DOMAIN} {
+	# Pages, scripts and API answers go out compressed (several times smaller on a phone's connection). Not the
+	# event stream: its events must leave one by one, the moment they are made. Video and images are compressed already.
+	@text not path /api/events
+	encode @text zstd gzip
+	# Browsers that opened this address once keep using https for a year.
+	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy app:8080
 }
 

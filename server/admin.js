@@ -5,6 +5,7 @@ import express from 'express';
 import { db, saveDb, uid, audit, mergeSection, AUTH_DEFAULTS } from './db.js';
 import { MODULES, ACTIONS, ACTION_LABELS, ADMIN_ROLE, cleanPermissions } from './permissions.js';
 import { sendMail, mailReady } from './mail.js';
+import { systemStatus } from './metrics.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
 import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
 
@@ -55,6 +56,10 @@ admin.get('/overview', need('security.view', 'users.view', 'roles.view'), (req, 
     securityEvents: sec ? db.audit.filter(x => x.type && !['activity', 'login', 'logout'].includes(x.type)).slice(0, 10) : undefined
   });
 });
+
+// ---------- system ----------
+// The server's health (metrics.js); the AI numbers of the sites this user has whole.
+admin.get('/system', need('security.view'), (req, res) => res.json(systemStatus(id => req.auth.scope.site(id))));
 
 // ---------- users ----------
 admin.get('/users', need('users.view'), (req, res) => {

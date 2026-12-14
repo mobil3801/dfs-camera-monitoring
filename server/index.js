@@ -19,10 +19,14 @@ import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
 import { startDeploy } from './deploy.js';
+import { startMetrics, gauge } from './metrics.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
 app.disable('x-powered-by');
+// For every answer: a browser never guesses a file's type, the console is not shown inside another site's page, and
+// other sites are not told which page a link came from.
+app.use((req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'same-origin' }); next(); });
 app.use('/api', api);
 app.use('/frames', frames);
 app.use('/clips', clips);
@@ -81,6 +85,9 @@ live.on('connection', (ws, req) => {
 // May this request watch the camera its address names (/live?cam=)?
 const liveAllowed = req => { const a = authOf(req); return !!a?.can('live.view') && a.scope.cam(new URL(req.url, 'http://x').searchParams.get('cam')); };
 
+// Open video sockets, for the System tab (metrics.js): JPEG frame sockets (one per browser tab) and relay tiles.
+gauge('jpegSockets', () => wss.clients.size); gauge('relayTiles', () => live.clients.size);
+
 // Both WebSocket endpoints share the HTTP server, so upgrades are routed by path and checked for login here.
 server.on('upgrade', (req, socket, head) => {
   const { pathname } = new URL(req.url, 'http://x');
@@ -106,6 +113,7 @@ server.listen(PORT, HOST, () => {
   startViewers();
   startFaces();
   startDeploy(restart);
+  startMetrics();
 });
 const stop = () => { stopRelay(); stopAll(); flushAll(); };
 const shutdown = () => { stop(); process.exit(0); };

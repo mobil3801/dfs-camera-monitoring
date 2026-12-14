@@ -155,6 +155,15 @@ async function call(path, opts, method) {
   if (!res.ok) { const e = new Error(msg); e.status = res.status; e.data = data; throw e; }
   return data;
 }
+// Tell the server about trouble in this browser (a script error, live video that stalled or fell back): the Admin
+// Panel's System tab shows it and the server log keeps it (server/metrics.js). At most 10 a page load, a text once.
+const reported = new Set();
+export function report(kind, msg) {
+  msg = String(msg || '').slice(0, 300);
+  if (!msg || !S.me || reported.has(msg) || reported.size >= 10) return;
+  reported.add(msg);
+  fetch('/api/client-report', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, msg, page: location.hash.split('/')[0] }) }).catch(() => { /* offline */ });
+}
 export async function reload() {
   const b = await api('/bootstrap');
   Object.assign(S, b);

@@ -6,7 +6,7 @@
 //  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
-import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic, aiInterval } from './core.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic, aiInterval, report } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -149,6 +149,7 @@ class RelayPlayer {
   // Could not play at all: switch this tile to JPEG frames and try the relay again later.
   fail() {
     if (this.closed) return;
+    report('video', `${camOf(this.el.dataset.cam)?.name || 'A camera'} (${this.el.dataset.profile}): smooth video ${this.drops > 5 ? 'kept stopping' : 'did not start'}, showing JPEG frames instead`);
     relayFailed.set(this.el.dataset.key, Date.now());
     this.close(); sync(true);
   }

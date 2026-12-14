@@ -21,6 +21,7 @@ import { once, digest } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
+import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
@@ -95,7 +96,7 @@ api.use(requireAuth);
 const ANY = null; // every signed-in user; the route itself answers by scope
 const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configure', 'watchlist.configure', 'recordings.configure', 'notifications.configure'];
 const ROUTES = [
-  ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY],
+  ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
   ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/connect', ['cameras.edit']], ['POST', '/recorders/:id/import', ['cameras.create']],
@@ -151,6 +152,15 @@ const ownCams = (req, byCam) => Object.fromEntries(Object.entries(byCam || {}).f
 const aiOf = (req, id) => { const s = aiStatus(id); return { ...s, cameras: ownCams(req, s.cameras) }; };
 
 api.get('/events', sseHandler);
+// A browser's own trouble (a script error, live video that stalled: public/js/core.js report()), for the System
+// tab and the server log (metrics.js). At most REPORTS_PER_MIN a minute per user are taken.
+const REPORTS_PER_MIN = 20, reportCount = new Map(); // username -> { t, n }
+api.post('/client-report', (req, res) => {
+  const u = req.auth.user.username, now = Date.now(), c = reportCount.get(u);
+  if (!c || now - c.t > 60e3) reportCount.set(u, { t: now, n: 1 }); else if (++c.n > REPORTS_PER_MIN) return res.status(429).end();
+  noteReport(u, req.body, req.get('user-agent'));
+  res.status(204).end();
+});
 
 // siteId: the selected site (the first one when the browser's choice no longer exists); rules, settings, AI status
 // and counts are that site's.

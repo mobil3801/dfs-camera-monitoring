@@ -62,15 +62,29 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──► WebSocket /live (one per tile) ─► browser <video> (MSE)
                       ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
                                                                                 └─► AI worker (1 fps, motion gate)
+                                the AI's ffmpeg also passes the camera's own video on, not decoded ──► pre-roll of the alert clips
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (remote/slow links)
 AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
 ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
-  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; alert clips, the default; cash tracking),
-  `main` (the main stream: live grid tiles in HD, the focused (double-clicked) live view, and alert clips when *Video from* is the main stream, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
-  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them). The `ai` and `sub` pipelines also
+  source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; cash tracking; alert clips of a source that is not RTSP),
+  `main` (the main stream: live grid tiles in HD and the focused (double-clicked) live view, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
+  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `rec` (no pictures: only the
+  compressed video for alert clips, see below). **The camera's own video for alert clips**: an RTSP camera's
+  H.264/H.265 video is passed on as it came, without decoding a frame (`COPY_ARGS`: a second output of the same
+  ffmpeg, MPEG-TS on pipe 4; `-skip_frame nokey` only tells the decoder what to skip, the copy carries every frame;
+  each packet is taken apart into its units and put together again on the way, `filter_units`, so the piece of a
+  picture a connection can begin with is dropped instead of ending ffmpeg: seen on half the starts of a recorder's
+  H.265 main stream).
+  `videoProfile` says which pipeline carries it: the `ai` pipeline when the camera's AI reads the stream its site's
+  clips are cut from (the default: both the sub-stream), so the AI and the clips of a camera share **one connection
+  to the recorder and one ffmpeg**; else a `rec` pipeline that only copies. A stream ffmpeg cannot repack (three
+  failed starts in a row with the camera reachable: a codec other than H.264/H.265) goes on without the copy
+  (`noCopy`, until the camera is saved or the server restarts): the AI keeps its pictures, that camera's clips are
+  made of JPEG frames as for a source that is not RTSP, and the log says so. A pipeline is started anew when the settings it was started for change (`checkPlan`:
+  the site's clips switched on, off or to the other stream). The `ai` and `sub` pipelines also
   write each frame as a small grayscale picture on a second pipe (`PROFILES gray`: the AI's 64×36 motion grid, the
   tracker's 480×270 picture), so the server never decodes their JPEGs in JavaScript: with 20+ AI cameras that
   decoding kept its main thread busy and every page and API call waited seconds. Idle pipelines stop after 15 s;
@@ -216,7 +230,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   it stores no observation and does not count as a look that saw nobody. A look whose AI call failed (API error,
   rate limit, unreadable reply) is made again with the same frame at the camera's next interval, up to 2 times
   (`RETRIES`) while that frame is under a minute old, so the movement is not lost and a still camera does not keep
-  calling a failing API.
+  calling a failing API. Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
+  content filter's words in the error): the same frame is refused again, and every try is a paid call.
   While the looks at a moving picture keep finding nobody, no vehicle and nothing a rule cares about, the camera's
   interval grows with every such look (up to 30 s; strong movement is looked at at once), and a camera no alert
   rule is watching right now (and whose site has no plate watchlist) is looked at every `noRuleIntervalSec`
@@ -396,16 +411,26 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   come mostly from cameras at head height; overhead cameras rarely see one).
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
-  `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`) of the shared `sub`
-  (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 120 s because an alert is raised
-  only after the AI looked at its frame, which can itself be 30 s old (at most 450 MB per camera and 2 GB for all cameras together, shared equally: a stream too big for its share is kept at fewer pictures a second, so the buffer still reaches back to the alert's moment and only the clip's first seconds are less smooth; the server log says so. Use the sub-stream with many cameras). Every alert (AI rule, watchlist plate,
+  `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`), plus 120 s because an alert is raised
+  only after the AI looked at its frame, which can itself be 30 s old. What the buffer holds (`openBuffer`): for an
+  **RTSP camera** its own compressed video (H.264/H.265 in MPEG-TS packets, from the pipeline `videoProfile` in
+  `server/stream.js` names, see *Streams*): nothing is decoded while no alert is raised, the video keeps the
+  camera's own pictures and sharpness, and it takes about 0.1–0.6 MB a second of memory; for **any other
+  source** (MJPEG, a file, a captured window, the test pattern, or a stream whose video ffmpeg cannot pass on) the JPEG frames of the shared `sub` (6 fps) or `main`
+  (15 fps) pipeline. At most 450 MB per camera and 2 GB for all cameras together, shared equally: JPEG frames too
+  big for their share are kept at fewer pictures a second, so the buffer still reaches back to the alert's moment
+  and only the clip's first seconds are less smooth; the server log says so. Compressed video can only be cut at a
+  keyframe: `tsItems` finds the packets that start one (and the stream's tables, which every cut begins with), and
+  `tsCut` starts a cut at the keyframe before the first second asked for; ffmpeg then skips to that second while it
+  encodes, at an even 15 pictures a second whatever the camera sends (some recorders send a main stream of one
+  picture every few seconds: the clip then shows each until the next). Every alert (AI rule, watchlist plate,
   watchlist face; `makeAlert` in `server/alerts.js`) gets two videos cut from one recording: the **alert clip**,
   *Alert clip length* (15–30 s, default 20) of the incident starting *Seconds before the alert* (default 10) before
   the alert's frame, saved as soon as its seconds are recorded; and, with *Save the extended video* on (the
   default), the **extended video**, *Extended video length* (45–60 s, default 60) of the full incident: the alert
-  clip with the same time added before and after it. Each is laid on an even timeline at the stream's rate (`evenFrames`:
+  clip with the same time added before and after it. Compressed video carries its own timing; JPEG frames are laid on an even timeline at the stream's rate first (`evenFrames`:
   frames arrive in bursts or fewer than the rate from a busy DVR or PC, so a gap repeats the frame before it and the
-  video plays at the speed things happened), and ffmpeg encodes it to H.264 MP4 (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
+  video plays at the speed things happened). ffmpeg encodes each cut to H.264 MP4, at most 640 px wide from the sub-stream and 1280 px from the main stream (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
   (by at most one alert clip's length); a video that came out shorter than asked, froze where the camera's stream stalled, or starts after the alert's moment says so in the alert's activity log; an alert with no video in its own seconds (the stream stalled) gets the video the recording does have as its clip, and only with none at all the clip fails, with a reason that says what is known (nothing recorded and the stream's state, or which seconds the recording holds); the alert list marks such an alert "no video"; at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
   failed with the reason, deleted; a clip cut off by a restart is marked failed on start; `clip.extended` once the extended video is saved) and an `alert-update`
@@ -420,6 +445,18 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **No around-the-clock recording**: the app saves alert video clips only (above); a DVR/NVR keeps its own recording.
   A `recordings/` folder left in the storage folder by an earlier version is not used, listed or cleaned up any more:
   delete it by hand when its files are no longer wanted.
+- **System health** (`server/metrics.js`, **Admin Panel → System**, permission `security.view`): every 10 s the
+  server measures itself: CPU and load, memory (the host's and its own), free space on the storage disk, how long
+  its one thread was held up (`monitorEventLoopDelay`: under 50 ms is smooth; at 250 ms pages and video feel it),
+  network in and out (Linux), every video stream (delivering or not, pictures a second, reconnects and stalls since
+  the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
+  failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
+  the user may see), says in plain words what needs attention (`warnings`: CPU, memory, disk, a slow thread, streams
+  that deliver nothing, failing AI calls), writes a `[health]` line to the log when that changes and a summary line
+  every 10 minutes. **Browsers report their own trouble** (`report` in `public/js/core.js`, `POST
+  /api/client-report`): a script error, or smooth video that did not start or kept stopping on a phone, tablet or
+  PC, with the user, page and browser; at most 10 a page load and 20 a minute per user, the newest 100 are shown on
+  the System tab and each goes to the log as `[browser]`. Neither request keeps an idle session alive.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
   retention period are deleted hourly; frames referenced by alerts are kept. Face crops live in
@@ -509,7 +546,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
-| Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text) |
+| Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -550,10 +587,14 @@ is kept per site, and every page shows and changes the selected site only:
 - AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
-- Alert video clips keep each alert-capable camera's pipeline of the chosen stream running for the pre-roll buffer (one
-  ffmpeg process and up to 450 MB of memory per camera on the main stream, 2 GB for all cameras together, and for a remote recorder that stream's bandwidth all
-  the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s of HD video on the
-  local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). Keep *Sub-stream* on a small PC or a slow link; with *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all.
+- Alert video clips of an RTSP camera cost nothing extra while its AI reads the stream the clips are cut from (the
+  default, both the sub-stream): the pre-roll is the camera's compressed video from the AI's own connection, kept in
+  memory (about 15–100 MB per camera) without decoding. With the AI on one stream and the clips on the other, the
+  clips' stream is a second connection to the recorder (its bandwidth all the time; a `rec` pipeline that only
+  copies, a few percent of a CPU core). A source that is not RTSP keeps its `sub` or `main` JPEG pipeline running
+  for the pre-roll (one ffmpeg that decodes all day and up to 450 MB of memory per camera on the main stream, 2 GB
+  for all cameras together). Every alert costs CPU for a few seconds (decoding its seconds and H.264 encoding) and takes about 3–10 MB per 30 s of HD video on the
+  local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). With *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all: a clip then starts when its alert is raised.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small PC. It needs faces of 40+ pixels:
@@ -660,6 +701,9 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - **Security and audit log** (Admin Panel): sign-ins and sign-outs, failed sign-ins, lockouts, user, role and
   permission changes, suspensions, password changes, settings changes and the operators' activity, each with the
   user and address; the newest 5000 are kept.
+- **Browser protections**: every answer says `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`
+  (no other website can show the console inside its own page) and `Referrer-Policy: same-origin`
+  (`server/index.js`); on a rented server Caddy adds `Strict-Transport-Security` (https only, for a year).
 
 ## Access from anywhere (Cloudflare Tunnel)
 
@@ -710,7 +754,8 @@ browser that has the console open, on a PC, tablet or phone, within about a minu
   readable without a prompt (public, or with saved git credentials).
 - **A rented server (Docker)**: the container has no git, so `scripts/setup-server.sh` sets up a systemd timer on
   the host (`dfs-camera-update.timer`) that runs `setup-server.sh --auto` every minute: `git fetch`, and on a new
-  commit a fast-forward, `docker compose up -d --build` and the health check. `AUTO_UPDATE=0` in `.env` and
+  commit a fast-forward, a backup of the database, `docker compose up -d --build` and the health check (see *Run
+  on a rented server*: *Backup before every update*, *Going back after an update*). `AUTO_UPDATE=0` in `.env` and
   running the script again removes the timer. Log: `journalctl -u dfs-camera-update`.
 - **Browsers** (PC, tablet, phone): the server is the one source of the version. It says what it runs, `VERSION`
   (`package.json`) and `BUILD`, a fingerprint of `package.json`, `server/` and `public/`, both read at start
@@ -753,9 +798,10 @@ and do not work there.
 
 **The server saves alert clips only**, like every install: there is no around-the-clock recording.
 
-**Size it by the cameras.** Each camera that keeps a pre-roll for alert clips decodes that stream all day (the
-sub-stream by default; the main stream costs about half a CPU core to one core per HD camera and 2–6 Mbps of
-download each), plus the AI and face frames. Clips take about 3–10 MB per 30 s in HD (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream.
+**Size it by the cameras.** An AI camera downloads the stream its AI reads all day (a sub-stream 0.3–1 Mbps, a
+main stream 2–6 Mbps) and decodes only its keyframes (a few percent of a CPU core); its alert clips come from the
+same connection (see *Alert video clips*). Face recognition decodes its stream once a second. Clips take about 3–10 MB per 30 s in HD (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream.
+**Admin Panel → System** shows what the server really uses (see *System health*).
 
 **Clips stay 30 days.** The image sets `CLIP_DAYS=30` (`CLIP_DAYS_LOCK` in `server/config.js`, used by `clipDays` in
 `server/clips.js`): each clip is deleted 30 days after its alert, and *Keep clips* in Settings is shown read-only.
@@ -767,20 +813,41 @@ bash scripts/setup-server.sh
 ```
 
 `scripts/setup-server.sh` installs Docker when it is missing, asks for the address, the store's time zone, the
-storage folder and a setup password (`APP_PASSWORD`), writes them to `.env` (readable by root only), opens ports 80 and
-443 in `ufw` when it is on, and runs `docker compose up -d --build`. Point the domain's DNS A record at the
+storage folder and a setup password (`APP_PASSWORD`), writes them to `.env` (readable by root only), turns the
+firewall on, backs the database up, and runs `docker compose up -d --build`. Point the domain's DNS A record at the
 server first; without a domain the script offers `<server-ip>.sslip.io`.
 
-- `Dockerfile`: Node.js, the app, Debian's ffmpeg (`FFMPEG_PATH=/usr/bin/ffmpeg`: the `ffmpeg-static` Linux build crashes when it looks up a hostname, so a recorder addressed by name never connected) and go2rtc for Linux in `bin/`. Everything
+- **Firewall**: the script lets in SSH (the ports `sshd` listens on) and the web ports (80, 443) in `ufw` and
+  turns `ufw` on when it is off, so nothing else on the server can be reached from the internet. `FIREWALL=0` in
+  `.env` leaves the firewall alone (a server that runs other things as well). The app's own port is never published.
+- **Backup before every update**: each run (the automatic update too) first packs `database/db.json`,
+  `faces.json`, `observations.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
+  (readable by root only; the newest 14 are kept). Images and clips are not in it: an update does not touch them.
+- **Going back after an update**: `bash scripts/setup-server.sh --rollback` runs the build that ran before the
+  last update (each update keeps it as the image `dfs-camera-app:previous`) and stops the automatic updates, which
+  would bring the newer build back within a minute. To put a database backup back as well:
+  `docker compose stop app && tar -xzf <backup> -C <STORAGE_PATH> database && docker compose start app`. When a
+  fixed version is on GitHub, `git pull && bash scripts/setup-server.sh` updates to it and turns the automatic
+  updates on again.
+- **Memory limit**: `APP_MEMORY` in `.env` (the script sets it once, to three quarters of the server's memory) is
+  the most the app and its ffmpeg programs may use (`mem_limit` in `docker-compose.yml`): a fault that eats memory
+  then restarts the app instead of taking the whole server, its SSH access included, down with it. `0` = no limit.
+- **It keeps running**: Docker starts both containers at boot and restarts one that stops (`restart:
+  unless-stopped`); the image's health check asks the app every 30 s, and the script waits for it after an update;
+  on a stop the app gets 30 s to save its database; container logs are capped at 100 MB each.
+- `Dockerfile`: Node.js 26 on Debian 13 (`node:26-trixie-slim`), the app, Debian's ffmpeg 7.1 (`FFMPEG_PATH=/usr/bin/ffmpeg`: the `ffmpeg-static` Linux build crashes when it looks up a hostname, so a recorder addressed by name never connected) and go2rtc for Linux in `bin/`. Everything
   the app keeps is in `/data` (`DATA_DIR`), mounted from `STORAGE_PATH` on the server (default `/srv/dfs-camera`).
 - `docker-compose.yml`: the app and Caddy (`Caddyfile`), which serves `https://<DOMAIN>` with a certificate it
   gets and renews itself and passes requests (WebSockets included) to the app. A second name can lead to it:
   the script asks for it, or add `REDIRECT_FROM=www.example.com` to `.env` (its DNS must point at the server too)
-  and run the script again; that name then redirects to `https://<DOMAIN>`. The app's own port is not published, so every
+  and run the script again; that name then redirects to `https://<DOMAIN>`. The app's image has a fixed name (`dfs-camera-app`). The app's own port is not published, so every
   outside request needs a sign-in. The first visit asks for `APP_PASSWORD` from `.env` to create the administrator account; after that it is not used.
 - **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
+- `Caddyfile`: besides https, Caddy compresses what it sends (zstd or gzip: the console's scripts and the API's
+  JSON shrink to about a fifth on a phone's connection); not the event stream `/api/events`, whose events must
+  leave at once.
 - **Update**: by itself within a minute of a `git push` (see *Automatic updates*); by hand with
-  `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
+  `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, backs the database up, rebuilds, restarts).
   **Logs**: `docker compose logs -f app`.
 - **Bring the data from a PC**: stop the app on the PC, then copy the storage folder's subfolders (not `logs/`, and not an old `recordings/` folder: nothing reads it) into the server's storage folder before the first start,
   for example from PowerShell in the storage folder:
@@ -796,12 +863,12 @@ server/
   relay.js          go2rtc manager and /live bridge (smooth live video)
   zip.js            Zip reader for the viewer downloads
   api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
-  stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
+  stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker (staged detection: motion gate, retry of a failed look, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition
-  clips.js          Alert video clips: pre-roll buffers, record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
+  clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people
@@ -813,11 +880,12 @@ server/
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
+  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings, problems reported by browsers (Admin Panel > System)
   deploy.js         Automatic update after a git push: fetch, fast-forward, syntax check, restart
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
-  admin.js          Admin Panel API: users, roles, sign-in settings, security and audit log, with the rules against privilege escalation
+  admin.js          Admin Panel API: users, roles, sign-in settings, security and audit log, system health, with the rules against privilege escalation
   mail.js           Small SMTP client for account emails (reset, verification, invitation)
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
@@ -829,13 +897,14 @@ scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
   bump-version.js   One version bump per push: raises the patch version on the first commit since the last push
   hooks/pre-commit  Git hook that runs bump-version.js (git config core.hooksPath scripts/hooks, set by npm install)
-  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password), docker compose up, update timer
+  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password, memory limit), firewall, database backup, docker compose up, update timer, --rollback
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
   window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
+  clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
 public/
   index.html, css/app.css

@@ -5,12 +5,17 @@
 #   APP_PASSWORD  asked for once, when the first administrator account is created (README "Security")
 #   TZ            the store's time zone, for example America/Chicago (alert times use local time)
 #   STORAGE_PATH  folder on the server's big disk for the database, images and alert clips
+#   APP_MEMORY    the most memory the app and its ffmpeg programs may use, for example 24g (setup-server.sh sets it
+#                 to three quarters of the server's memory): a fault that eats memory then restarts the app
+#                 instead of taking the whole server, its SSH access included, down with it. 0 = no limit
 services:
   app:
     build: .
+    image: dfs-camera-app     # a fixed name: setup-server.sh keeps the build before this one as dfs-camera-app:previous
     restart: unless-stopped
     init: true                # reaps the ffmpeg processes the app starts and stops all day
     stop_grace_period: 30s    # time to save the database on shutdown
+    mem_limit: ${APP_MEMORY:-0}
     environment:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
       TZ: ${TZ:-UTC}

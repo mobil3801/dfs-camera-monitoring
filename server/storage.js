@@ -163,7 +163,8 @@ async function walk(dir, base = dir, out = []) {
   }
   return out;
 }
-function disk(dir) {
+// Free and total bytes of the disk a folder is on (null when it cannot be read). Also the System tab's (metrics.js).
+export function disk(dir) {
   try { const s = fs.statfsSync(dir); return { free: s.bavail * s.bsize, size: s.blocks * s.bsize }; } catch { return { free: null, size: null }; }
 }
 

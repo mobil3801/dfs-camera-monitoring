@@ -1,0 +1,117 @@
+// The server's health, measured in one place (Admin Panel → System, GET /api/admin/system): the machine (CPU,
+// memory, disk, network), this process (memory, and how long its one thread was held up: the delay every request,
+// video frame and AI result waits behind), the video pipelines with their ffmpeg programs, the AI calls, the
+// connected browsers, and what the browsers report about their own trouble (script errors, live video that stalled
+// or fell back: public/js/core.js report()). A sample is taken every SAMPLE_MS and kept for an hour; trouble goes
+// to the server log when it starts and when it is over, and a summary line every LOG_MS, so the daily log files
+// (storage.js) show how the server did at any time.
+import os from 'node:os';
+import fs from 'node:fs';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { STORAGE_DIR, VERSION } from './config.js';
+import { disk } from './storage.js';
+import { db, siteUsage } from './db.js';
+import { pipelineStats, streamCounts } from './stream.js';
+import { relayStatus } from './relay.js';
+import { clientCount } from './events.js';
+import { aiStatus } from './analyzer.js';
+import { usageDay } from './openrouter.js';
+
+const SAMPLE_MS = 10e3, KEEP = 360, LOG_MS = 600e3, MAX_REPORTS = 100;
+const startedAt = Date.now();
+const samples = [];              // newest last: { t, cpu, load, mem, rss, loop, loopMax, rx, tx, pipelines, live, failing, frames, restarts, browsers, video }
+const reports = [];              // newest first: what browsers reported
+const gauges = {};               // name -> () => number: counts other modules keep (index.js: open video sockets)
+const loop = monitorEventLoopDelay({ resolution: 20 });
+let last = null, trouble = '';
+
+export const gauge = (name, fn) => { gauges[name] = fn; };
+
+const cpuTimes = () => os.cpus().reduce((a, c) => { const t = c.times; a.busy += t.user + t.nice + t.sys + t.irq; a.all += t.user + t.nice + t.sys + t.irq + t.idle; return a; }, { busy: 0, all: 0 });
+// Bytes in and out over the network since the machine (in Docker: the container) started; Linux only.
+function netBytes() {
+  try {
+    let rx = 0, tx = 0;
+    for (const line of fs.readFileSync('/proc/net/dev', 'utf8').split('\n').slice(2)) {
+      const [name, rest] = line.split(':'); if (!rest || name.trim() === 'lo') continue;
+      const f = rest.trim().split(/\s+/); rx += +f[0]; tx += +f[8];
+    }
+    return { rx, tx };
+  } catch { return null; }
+}
+
+function sample() {
+  const now = Date.now(), cpu = cpuTimes(), net = netBytes(), pl = pipelineStats(), sec = last ? (now - last.t) / 1000 : 0;
+  const frames = pl.reduce((n, p) => n + p.frames, 0);
+  const s = {
+    t: now, cpu: last && cpu.all > last.cpu.all ? Math.round((cpu.busy - last.cpu.busy) / (cpu.all - last.cpu.all) * 100) : 0,
+    load: Math.round(os.loadavg()[0] * 100) / 100, mem: Math.round((1 - os.freemem() / os.totalmem()) * 100), rss: process.memoryUsage.rss(),
+    // The thread's delay in ms: usual (mean) and worst of this sample.
+    loop: Math.max(0, Math.round((loop.mean / 1e6 - 20) * 10) / 10) || 0, loopMax: Math.max(0, Math.round(loop.max / 1e6 - 20)) || 0,
+    // Mbit/s; null where it cannot be measured (netBytes)
+    rx: !net ? null : sec && last.net ? Math.round((net.rx - last.net.rx) * 8 / sec / 1e4) / 100 : 0, tx: !net ? null : sec && last.net ? Math.round((net.tx - last.net.tx) * 8 / sec / 1e4) / 100 : 0,
+    pipelines: pl.length, live: pl.filter(p => p.status === 'live').length, failing: pl.filter(p => p.status === 'error').length,
+    fps: sec ? Math.max(0, Math.round((frames - last.frames) / sec * 10) / 10) : 0, restarts: streamCounts.restarts,
+    browsers: clientCount(), video: Object.fromEntries(Object.entries(gauges).map(([k, fn]) => [k, fn()]))
+  };
+  loop.reset();
+  last = { t: now, cpu, net, frames };
+  samples.push(s); if (samples.length > KEEP) samples.shift();
+  return s;
+}
+
+// What is wrong right now, in words an operator can act on ([] = all well).
+function warnings(s = samples.at(-1)) {
+  if (!s) return [];
+  const out = [], recent = samples.slice(-6), cores = os.cpus().length, d = disk(STORAGE_DIR);
+  if (recent.length >= 6 && recent.every(x => x.cpu >= 90)) out.push(`The server's CPU has been at ${s.cpu}% for a minute: video and AI results arrive late. Fewer cameras on the main stream, or a bigger server, help.`);
+  if (recent.length >= 6 && recent.every(x => x.loopMax >= 250)) out.push(`The server's main thread is held up (up to ${s.loopMax} ms at a time): pages and live video react slowly.`);
+  if (s.mem >= 92) out.push(`Memory is ${s.mem}% full.`);
+  if (d.size && d.free / d.size < 0.08) out.push(`The storage disk is almost full: ${(d.free / 1e9).toFixed(1)} GB free.`);
+  if (os.platform() !== 'win32' && s.load > cores * 1.5) out.push(`Load ${s.load} on ${cores} CPU cores: more work is waiting than the server can do.`);
+  if (s.failing) out.push(`${s.failing} of ${s.pipelines} video streams ${s.failing === 1 ? 'is' : 'are'} not delivering (see Video streams below).`);
+  const relay = relayStatus(); if (relay.installed && !relay.ready) out.push(`The live video relay (go2rtc) is not running: ${relay.error || 'starting'}. Live view uses JPEG frames meanwhile.`);
+  return out;
+}
+
+// A browser's report (core.js report()): kind 'error' (a script error) or 'video' (live video trouble). Kept in
+// memory and written to the log, a line each.
+export function noteReport(user, body, ua) {
+  const r = { t: Date.now(), user, kind: body?.kind === 'video' ? 'video' : 'error', msg: String(body?.msg || '').slice(0, 300), page: String(body?.page || '').slice(0, 60), build: String(body?.build || '').slice(0, 12), ua: String(ua || '').slice(0, 160) };
+  if (!r.msg) return;
+  reports.unshift(r); reports.length = Math.min(reports.length, MAX_REPORTS);
+  console.warn(`[browser] ${r.kind} ${r.user} ${r.page}: ${r.msg}`);
+}
+
+// Everything the System tab shows. siteIds(id): whether this user sees that site whole; the video streams and AI
+// numbers of the other sites are left out.
+export function systemStatus(siteIds) {
+  const s = samples.at(-1) || sample(), d = disk(STORAGE_DIR), day = usageDay();
+  const streams = pipelineStats().map(p => { const [camId, profile] = p.key.split(':'), cam = db.cameras.find(c => c.id === camId); return { ...p, camId, profile, name: cam?.name || camId, siteId: cam?.siteId }; });
+  return {
+    now: s, warnings: warnings(s), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
+    host: { name: os.hostname(), platform: `${os.type()} ${os.release()}`, cores: os.cpus().length, cpuModel: os.cpus()[0]?.model || '', memTotal: os.totalmem(), node: process.version, version: VERSION, startedAt, disk: d },
+    relay: relayStatus(),
+    pipelines: streams.filter(p => siteIds(p.siteId)),
+    ai: db.sites.filter(x => siteIds(x.id)).map(x => {
+      const a = aiStatus(x.id), u = siteUsage(x.id).byDay[day] || {}, ran = Object.values(a.agents).filter(g => g.runs);
+      return { siteId: x.id, name: x.name, enabled: a.enabled && a.hasKey, cameras: Object.keys(a.cameras).length, inFlight: a.inFlight, calls: u.calls || 0, errors: u.errors || 0, cost: u.cost || 0,
+        avgMs: ran.length ? Math.round(ran.reduce((n, g) => n + g.avgMs, 0) / ran.length) : 0, lastError: a.lastError, lastErrorAt: a.lastErrorAt, rejected: a.verifyRejected, held: a.verifyHeld };
+    }),
+    engine: aiStatus(db.sites[0]?.id).engine, reports
+  };
+}
+
+export function startMetrics() {
+  loop.enable();
+  sample();
+  setInterval(() => {
+    // Logged when the kind of trouble changes, not every time one of its numbers does.
+    const s = sample(), w = warnings(s).join(' '), kind = w.replace(/[\d.]+/g, '#');
+    if (kind !== trouble) { if (w) console.warn(`[health] ${w}`); else console.log('[health] All well again.'); trouble = kind; }
+  }, SAMPLE_MS).unref();
+  setInterval(() => {
+    const s = samples.at(-1), since = samples.slice(-LOG_MS / SAMPLE_MS), avg = k => Math.round(since.reduce((n, x) => n + x[k], 0) / since.length);
+    console.log(`[health] cpu ${avg('cpu')}% load ${s.load} mem ${s.mem}% app ${Math.round(s.rss / 1e6)} MB thread delay max ${Math.max(...since.map(x => x.loopMax))} ms, net in ${s.rx ?? '?'} Mbit/s, streams ${s.live}/${s.pipelines} live (${s.restarts} restarts since start), ${s.browsers} browsers`);
+  }, LOG_MS).unref();
+}

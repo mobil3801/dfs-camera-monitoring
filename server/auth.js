@@ -184,7 +184,7 @@ export function sameOrigin(req, res, next) {
 }
 
 // The page's own polling is not the user's activity: it must not keep an idle sign-in alive.
-const BACKGROUND = new Set(['/api/status', '/api/events', '/api/session']);
+const BACKGROUND = new Set(['/api/status', '/api/events', '/api/session', '/api/client-report', '/api/admin/system']);
 // Signed-in requests only. Sets req.auth and, for the request's length, who audit() names (db.js actor).
 export function requireAuth(req, res, next) {
   const path = req.originalUrl.split('?')[0];

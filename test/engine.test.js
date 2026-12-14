@@ -145,10 +145,15 @@ test('a browser that connects later gets each camera\'s latest result at once, w
   const before = calls.length, known = new Set(browsers[0].obs().map(e => e.data.id));
   await late.listen(); await sleep(300);
   const got = late.obs();
+  late.close();
   assert.deepEqual(got.map(e => e.data.camId).sort(), cams.map(c => c.id).sort());
   assert.ok(got.every(e => known.has(e.data.id)), 'they are results the others already have');
-  assert.ok(calls.length - before <= 1, 'connecting asked the AI nothing'); // at most a scheduled look that fell in these 300 ms
-  late.close();
+  // A camera's scheduled look can fall in these 300 ms (both cameras' at times: they run in step). A look that
+  // connecting caused would come sooner after the camera's last one than its interval allows.
+  for (const c of calls.slice(before)) {
+    const last = calls.slice(0, before).findLast(x => x.cam === c.cam);
+    assert.ok(!last || c.t - last.t >= INTERVAL * 1000 - 400, `connecting asked the AI nothing (${c.cam}: a call ${c.t - (last?.t || 0)} ms after its last)`);
+  }
 });
 
 test('a settings change reaches every browser, and the engine follows it', async () => {

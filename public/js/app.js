@@ -1,7 +1,7 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
 // version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, writing, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack } from './video.js';
@@ -282,9 +282,14 @@ window.addEventListener('dfs:me', async () => { await reload(); drawShell(); });
   setInterval(checkStream, 15000); onWake(checkStream);
   if (!location.hash) location.hash = S.cameras.length || !canPage('devices') ? '#dashboard' : '#devices';
   render().then(restoreScroll);
-  // Keep online counts and AI status fresh.
-  setInterval(async () => { try { const st = await api('/status'); S.ai = st.ai; S.cameras.forEach(c => { c.live = st.cameras[c.id] || c.live; }); drawSite(); window.dispatchEvent(new Event('dfs:status')); } catch { /* offline */ } }, 10000);
+  // Keep online counts and AI status fresh, while the page is on screen (a hidden tab or a phone in a pocket asks
+  // for nothing; back on screen it asks at once).
+  const status = async () => { if (document.hidden) return; try { const st = await api('/status'); S.ai = st.ai; S.cameras.forEach(c => { c.live = st.cameras[c.id] || c.live; }); drawSite(); window.dispatchEvent(new Event('dfs:status')); } catch { /* offline */ } };
+  setInterval(status, 10000); onWake(status);
 })();
+// A script error in this browser goes to the server's System tab and log (core.js report).
+window.addEventListener('error', e => { if (e.message) report('error', `${e.message} (${String(e.filename || '').split('/').pop()}:${e.lineno || 0})`); });
+window.addEventListener('unhandledrejection', e => { const m = e.reason?.message || String(e.reason || ''); if (m && !/Login required|Cannot reach the DFS server/.test(m)) report('error', m); });
 
 export { drawShell, drawNav, drawBell };
 export const closeDrawer = () => { $('#drawer').innerHTML = ''; };

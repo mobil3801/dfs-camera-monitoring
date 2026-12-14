@@ -38,7 +38,9 @@ nav a.sub{padding-left:34px;font-size:13.5px}
 .me .av{width:34px;height:34px;border-radius:50%;background:var(--surface2);display:grid;place-items:center;font-weight:600;font-size:12px;color:var(--muted);flex:none}
 .me small{display:block;color:var(--muted);font-size:12px}
 main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
-.top{display:flex;align-items:center;gap:8px;padding:10px 18px;background:var(--surface);border-bottom:1px solid var(--line);min-height:62px}
+/* The top bar wraps when a page's switch and actions do not fit beside the title (a tablet held sideways, a small
+   laptop with the sidebar open): nothing is pushed off the screen. */
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 18px;background:var(--surface);border-bottom:1px solid var(--line);min-height:62px}
 .top .ttl small{display:block;color:var(--muted);font-size:12px;line-height:1}
 .top h1{font-size:20px;margin:0;font-weight:650;white-space:nowrap;letter-spacing:-.01em}
 .top .sp{flex:1}
@@ -57,7 +59,7 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(
  #navbtn{display:inline-flex}
  .brand .collapse{display:none}
  /* Top bar: one row of title and icon buttons; the page's actions and its centre switch each take a row below. */
- .top{flex-wrap:wrap;padding:8px 12px}
+ .top{padding:8px 12px}
  .top .ttl{flex:1 1 0;min-width:0}
  .top h1{font-size:17px;overflow:hidden;text-overflow:ellipsis}
  .top>.sp,.searchbtn span+*,.btn.ask span{display:none}
@@ -91,6 +93,7 @@ textarea{width:100%;resize:vertical}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--surface);padding:2px;gap:2px}
 .seg button{border:0;background:none;padding:5px 11px;cursor:pointer;border-radius:7px;display:inline-flex;align-items:center;gap:6px}
 .seg button.on{background:var(--accent);color:var(--accent-ink)}
+.seg.syscharts{flex-wrap:wrap;min-width:0} /* five choices: on a phone they take two rows */
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;min-width:0}
 .card>h3,.card .hd h3{margin:0;font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px}
 .card .hd{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}

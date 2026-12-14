@@ -52,6 +52,9 @@ const RECENT_MS = 9000;      // each worker keeps its camera's frames this long 
 const PEAK_MAX_MS = 30e3;    // a look uses the frame of the strongest movement since the last look, when it is no older than this
 const RETRIES = 2;           // a look whose AI call failed is made again with its frame this many times, each at the camera's next interval
 const RETRY_MAX_MS = 60e3;   // …while that frame is no older than this
+// …but not when the AI provider refused the picture or its own answer for its content: the same frame is refused
+// again, and every try is a paid call (seen with Alibaba's models: "Output data may contain inappropriate content").
+const REFUSED = /inappropriate content|content[ _-]?(policy|filter|management)|safety (system|filter)|blocked by/i;
 const MOTION_GAP_MS = 10e3;  // movement after this long without any is a new motion event (the per-camera count)
 const CONTINUOUS_BLANK_SEC = 300; // continuous mode with no heartbeat set: a camera with no usable picture is still looked at this often
 // Worker health (reconcile). A look takes one AI call (at most 90 s, providers.js) plus second looks; one that has
@@ -495,7 +498,7 @@ function onFrame(cam, w, jpeg, g) {
     .catch(e => {
       w.error = e.message; w.errors++; st.errors++; st.lastError = e.message;
       // The movement is not lost with the failed call: the same frame is looked at again at the next interval.
-      if (++w.fails <= RETRIES) w.retry = shot;
+      if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = shot;
       stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
       // Rate limited: this agent rests and the camera is due again at once, so another agent takes its next frame.
       if (e.status === 429 || /rate.?limit|too many requests|quota/i.test(e.message)) { st.restUntil = Date.now() + RATE_LIMIT_REST; w.lastRun = 0; }

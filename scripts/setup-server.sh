@@ -2,9 +2,12 @@
 # Sets up DFS Camera Monitoring on a rented Linux server (Ubuntu or Debian), see README "Run on a rented server".
 # Run as root from the app's folder:   bash scripts/setup-server.sh
 # It installs Docker when missing, asks for the address, time zone and a setup password (kept in .env, never
-# printed), opens the web ports and starts the app with docker compose. Run it again after `git pull` to update:
-# it keeps .env and the data, rebuilds and restarts. It also sets up a timer that does this by itself within a
-# minute of every `git push` (README "Automatic updates"): the timer runs this script with --auto.
+# printed), closes every port but SSH and the web ports, and starts the app with docker compose. Run it again after
+# `git pull` to update: it keeps .env and the data, backs the database up, rebuilds and restarts. It also sets up a
+# timer that does this by itself within a minute of every `git push` (README "Automatic updates"): the timer runs
+# this script with --auto.
+#   bash scripts/setup-server.sh --rollback   goes back to the build that ran before the last update (README
+#                                             "Going back after an update")
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,7 +16,7 @@ cd "$(dirname "$0")/.."
 if [ "${1:-}" = --auto ]; then
   [ -f .env ] || exit 0
   git fetch --quiet || exit 0
-  [ "$(git rev-parse HEAD)" != "$(git rev-parse '@{u}')" ] || exit 0
+  [ -n "$(git rev-list -1 'HEAD..@{u}')" ] || exit 0   # nothing on GitHub that this copy lacks
   git merge --quiet --ff-only '@{u}' || { echo "This copy has changes of its own, so it cannot follow GitHub. Update it by hand."; exit 0; }
   echo "New commit $(git rev-parse --short HEAD): rebuilding"
   exec bash scripts/setup-server.sh
@@ -21,17 +24,36 @@ fi
 
 [ "$(id -u)" = 0 ] || { echo "Run this as root (sudo bash scripts/setup-server.sh)."; exit 1; }
 
+# --rollback: the build that ran before the last update runs again (every update keeps it as
+# dfs-camera-app:previous, and the build it replaces as dfs-camera-app:undone). Automatic updates stop, or the
+# timer would put the newer build back within a minute; running this script without --rollback turns them on again.
+if [ "${1:-}" = --rollback ]; then
+  [ -f .env ] || { echo "Nothing is set up here yet."; exit 1; }
+  docker image inspect dfs-camera-app:previous >/dev/null 2>&1 || { echo "No earlier build is kept on this server."; exit 1; }
+  systemctl disable --now dfs-camera-update.timer >/dev/null 2>&1 || true
+  docker tag dfs-camera-app:latest dfs-camera-app:undone
+  docker tag dfs-camera-app:previous dfs-camera-app:latest
+  docker compose up -d --no-build
+  set -a; . ./.env; set +a
+  echo
+  echo "The earlier build is running again, and automatic updates are off."
+  echo "The database as it was before each update is in $STORAGE_PATH/backups (newest: $(ls -1t "$STORAGE_PATH/backups" 2>/dev/null | head -1))."
+  echo "To put one back:  docker compose stop app && tar -xzf <backup> -C $STORAGE_PATH database && docker compose start app"
+  echo "When a fixed version is on GitHub:  git pull && bash scripts/setup-server.sh"
+  exit 0
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
-  echo "[1/4] Installing Docker"
+  echo "[1/5] Installing Docker"
   command -v curl >/dev/null 2>&1 || { apt-get update && apt-get install -y curl; }
   curl -fsSL https://get.docker.com | sh
 else
-  echo "[1/4] Docker is installed"
+  echo "[1/5] Docker is installed"
 fi
 docker compose version >/dev/null 2>&1 || { echo "This Docker has no 'docker compose'. Install the docker-compose-plugin package and run this again."; exit 1; }
 
 if [ ! -f .env ]; then
-  echo "[2/4] Settings (saved in .env)"
+  echo "[2/5] Settings (saved in .env)"
   ip=$(curl -fsS4 --max-time 10 https://api.ipify.org || true)
   fallback=${ip:+${ip//./-}.sslip.io}
   read -rp "Address people will open, a domain whose DNS A record points at this server${fallback:+ [$fallback]}: " DOMAIN
@@ -57,18 +79,44 @@ if [ ! -f .env ]; then
   [ -z "$REDIRECT_FROM" ] || printf "REDIRECT_FROM=%s\n" "$REDIRECT_FROM" >> .env
   unset PW PW2
 else
-  echo "[2/4] Keeping the settings in .env"
+  echo "[2/5] Keeping the settings in .env"
 fi
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
-
-echo "[3/4] Opening the web ports"
-if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-  ufw allow 80/tcp >/dev/null; ufw allow 443 >/dev/null
+# The app's memory limit (docker-compose.yml): three quarters of the server's memory, set once.
+if [ -z "${APP_MEMORY:-}" ]; then
+  APP_MEMORY=$(awk '/MemTotal/ { printf "%dm", $2 / 1024 * 0.75 }' /proc/meminfo)
+  printf "APP_MEMORY=%s\n" "$APP_MEMORY" >> .env
+  export APP_MEMORY
 fi
 
-echo "[4/4] Building and starting the app"
+# The firewall lets in SSH and the web ports only. FIREWALL=0 in .env leaves the firewall as it is (a server that
+# runs other things as well).
+echo "[3/5] Firewall: SSH and the web ports only"
+if command -v ufw >/dev/null 2>&1 && [ "${FIREWALL:-1}" != 0 ]; then
+  for port in $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' | grep . || echo 22); do ufw allow "$port/tcp" >/dev/null; done
+  ufw allow 80/tcp >/dev/null; ufw allow 443 >/dev/null
+  ufw status | grep -q "Status: active" || ufw --force enable >/dev/null
+fi
+
+# Before anything changes: the database and .env as they are now, and which build runs now (--rollback).
+echo "[4/5] Backing up the database"
+if [ -f "$STORAGE_PATH/database/db.json" ]; then
+  mkdir -p "$STORAGE_PATH/backups"; chmod 700 "$STORAGE_PATH/backups"
+  backup="$STORAGE_PATH/backups/$(date -u +%Y%m%d-%H%M%S)-before-$(git rev-parse --short HEAD 2>/dev/null || echo update).tar.gz"
+  if (umask 077; tar -czf "$backup" -C "$STORAGE_PATH" $(cd "$STORAGE_PATH" && ls database/db.json database/faces.json database/observations.json 2>/dev/null) -C "$PWD" .env); then
+    ls -1t "$STORAGE_PATH/backups"/*.tar.gz | tail -n +15 | xargs -r rm -f   # the newest 14 are kept
+    echo "  $backup"
+  else
+    echo "  The backup could not be written (disk full?). The update goes on; the database keeps its own .bak copies."
+  fi
+fi
+before=$(docker image inspect -f '{{.Id}}' dfs-camera-app:latest 2>/dev/null || true)
+
+echo "[5/5] Building and starting the app"
 docker compose up -d --build --remove-orphans
+# The build this one replaced stays as dfs-camera-app:previous (a run that built nothing new keeps the one before).
+if [ -n "$before" ] && [ "$before" != "$(docker image inspect -f '{{.Id}}' dfs-camera-app:latest)" ]; then docker tag "$before" dfs-camera-app:previous; fi
 for _ in $(seq 1 45); do
   state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)" 2>/dev/null || true)
   [ "$state" = healthy ] && break
@@ -93,3 +141,4 @@ fi
 echo
 echo "Running. Open https://$DOMAIN (the first visit can take a minute while the certificate is made)."
 echo "Data: $STORAGE_PATH    Logs: docker compose logs -f app    Updates: by itself after every git push (journalctl -u dfs-camera-update)"
+echo "Health: Admin Panel > System in the console.    Go back one build: bash scripts/setup-server.sh --rollback"
