@@ -148,10 +148,20 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
   const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
   const asked = provider === 'openrouter' ? id : `${provider}:${id}`;
-  let out;
-  try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
-  catch (e) { track(siteId, null, false, camId, asked); e.message = `${label}: ${e.message}`; throw e; }
-  track(siteId, out.usage, true, camId, out.model || asked);
+  // One call to the provider, counted as it went.
+  const ask = async req => {
+    let out;
+    try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
+    catch (e) { track(siteId, null, false, camId, asked); e.message = `${label}: ${e.message}`; throw e; }
+    track(siteId, out.usage, true, camId, out.model || asked);
+    return out;
+  };
+  let out = await ask(req);
+  // A model that spent its whole reply limit thinking has answered nothing, and asked the same again it does the
+  // same (seen with Qwen on busy scenes: 4,608 of 4,608 tokens on reasoning, 40 s, one camera look in seven; each
+  // was a failed look, made again twice the same way). So it is asked once more without thinking: the quick, cheap
+  // call, which answers. Only OpenRouter's request has the thinking switch (sendOpenRouter).
+  if (provider === 'openrouter' && req.thinkTokens && !out.text.trim() && out.finish === 'length') out = await ask({ ...req, thinkTokens: 0 });
   // An empty reply is an error, not an empty scene: say why so the operator can fix the model or the limit.
   if (!out.text.trim()) {
     const used = out.usage?.completion_tokens, thought = out.usage?.completion_tokens_details?.reasoning_tokens;

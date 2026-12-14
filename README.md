@@ -222,11 +222,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   set: every 5 minutes) and is not learned as background. A
   reply of the model that cannot be read (cut off, not JSON) is a failed analysis, shown as the camera's AI error:
   it stores no observation and does not count as a look that saw nobody. A look whose AI call failed (API error,
-  rate limit, unreadable reply) is made again with the same frame 3 s after it began, and 6 s the second time
-  (`RETRY_GAP_MS`; a camera with no look in hand makes it at its next interval), up to 2 times (`RETRIES`) while
-  that frame is under 2 minutes old (`RETRY_MAX_MS`: a call that ran into the 90 s time limit is still made again),
-  so the movement is not lost, an alert does not wait an interval for one network error, and a still camera does
-  not keep calling a failing API. What moved since the failed look stays owed for the look after it. Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
+  rate limit, unreadable reply) is made again 3 s after it began, and 6 s the second time
+  (`RETRY_GAP_MS`; a camera with no look in hand makes it at its next interval), up to 2 times (`RETRIES`), so the
+  movement is not lost, an alert does not wait an interval for one network error, and a still camera does not keep
+  calling a failing API. It is made with the same frame while that frame is under 10 s old (`RETRY_FRESH_MS`: the
+  call failed fast; what moved since stays owed for the look after it) or when nothing has moved since (no frame of a newer
+  movement within `PEAK_MAX_MS`), up to 2 minutes (`RETRY_MAX_MS`: a call that ran into the 90 s time limit on a
+  camera that has gone still). A call that took longer to fail on a camera that still moves left old news: its
+  next look goes to the newer movement, as any look does (`test/engine.test.js` shows the three cases). Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
   content filter's words in the error): the same frame is refused again, and every try is a paid call.
   While the looks at a moving picture keep finding nobody, no vehicle and nothing a rule cares about, the camera's
   interval grows with every such look (up to 30 s; not while the movement is strong), and a camera no alert
@@ -372,7 +375,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     options**: the **Let the model think** switch and the **Thinking limit (tokens)** field (128–4096, default 512;
     `settings.openrouter.thinking`, `thinkingTokens`). On sends `reasoning: {max_tokens: <limit>, exclude: true}`
     with the limit added to `max_tokens`; off sends `reasoning: {enabled: false}`. Some models ignore an effort hint and would think for thousands of paid tokens
-    per frame, or spend the whole reply limit and answer nothing.
+    per frame, or spend the whole reply limit and answer nothing. A reply that is empty because the whole limit
+    went to thinking is asked for once more without thinking (`send` in `server/openrouter.js`): that call is
+    quick and cheap and answers, where the same request again would think the limit away again. Both calls are
+    counted; only when the second is empty too is it the error "returned an empty answer".
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
     completions with `image_url` data URLs; the server's `/models` list, vision guessed from the model name.
   - **Google Gemini**: native `generateContent` with inline JPEG data and `responseMimeType: application/json`.
@@ -917,7 +923,7 @@ server/
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
-  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
+  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes
@@ -946,9 +952,9 @@ test/
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, idle again after), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval) (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, idle again after), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
-  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, calls from before models were recorded, a refused key
+  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
 public/
   index.html, css/app.css
   js/time.js        New York time, the project's one clock: the zone, days and their limits, every date and time format; imported by the pages and by the server

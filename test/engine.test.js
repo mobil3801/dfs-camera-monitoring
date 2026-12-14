@@ -26,7 +26,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- cameras whose picture the test controls ----------
 // A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
-// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg) has its own moving: the figure walks, a place
+// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg) has its own moving: the figure walks, a place
 // per snapshot; else the still scene, byte for byte.
 const picture = at => {
   const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
@@ -39,11 +39,12 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 } };
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names and the hash of the picture it carries.
-const calls = [];
+// failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
+const calls = [], failing = {};
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -52,7 +53,9 @@ const ai = http.createServer((req, res) => {
   req.on('end', () => {
     const user = JSON.parse(body).messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
     const image = typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url || '';
-    calls.push({ t: Date.now(), cam: /Camera: "([^"]+)"/.exec(text)?.[1] || '', image: image && crypto.createHash('sha1').update(image).digest('hex') });
+    const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', down = failing[cam];
+    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex') });
+    if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const content = JSON.stringify({ description: `scene ${calls.length}`, people: 1, vehicles: 0, objects: [], tags: ['test'], rules: [] });
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
   });
@@ -310,4 +313,49 @@ test('looks in hand: the start and the end of a movement are looked at at once, 
   const most = Math.floor((Date.now() - began) / 1000 / SLOW) + 2;
   assert.equal(looks().length, 3, 'a movement that goes on is looked at once per interval');
   assert.ok(looks().length <= most, `never more than one look per interval and the two in hand (${looks().length} looks, at most ${most})`);
+});
+
+test('a failed look is made again within seconds: with its own frame when it failed fast or nothing moved since, on the newer movement when it failed slowly', async () => {
+  const realWarn = console.warn; console.warn = () => {}; // the three failed calls of this test
+  const yard = (await admin.post('/api/cameras' + q(), { name: 'Yard', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/yard.jpg`, ai: { enabled: true, intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  assert.ok(yard.id, JSON.stringify(yard));
+  const state = async () => (await status()).ai.cameras[yard.id];
+  const looks = () => calls.filter(c => c.cam === 'Yard');
+  const until = async (n, ms) => { for (const end = Date.now() + ms; looks().length < n && Date.now() < end;) await sleep(100); return looks(); };
+  // The time of the frame the camera's newest result is of (a look that worked leaves one result).
+  const seen = new Set();
+  const frameOf = async what => {
+    let fresh = [];
+    for (let i = 0; i < 30 && !fresh.length; i++) { await sleep(200); fresh = (await admin.get(`/api/observations${q()}&camId=${yard.id}`)).data.filter(o => !seen.has(o.id)); }
+    assert.equal(fresh.length, 1, `${what}: one new result`);
+    seen.add(fresh[0].id); return fresh[0].t;
+  };
+  for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
+  assert.ok((await state())?.lastFrameAt, 'its AI stream sends frames');
+  await sleep(3000);
+  // The provider refuses the first look at once: its frame is looked at again 3 s later, though the picture moves on.
+  failing.Yard = { left: 1, afterMs: 0 }; scenes.yard.moving = true;
+  let ls = await until(2, 12000);
+  assert.equal(ls.length, 2, 'the failed look is made again');
+  assert.ok(ls[1].t - ls[0].t >= 2600 && ls[1].t - ls[0].t < INTERVAL * 1000, `...within seconds, not an interval later (${ls[1].t - ls[0].t} ms after the failed look)`);
+  assert.equal(ls[1].image, ls[0].image, '...with the picture of the failed look');
+  assert.ok(await frameOf('the look made again') < ls[0].t, '...whose frame it is');
+  // The provider takes 11 s to fail the next look, and the picture moves all that time: the look that follows is
+  // made at once, on the movement of the moment, not on the frame from before the failed call.
+  failing.Yard = { left: 1, afterMs: 11000 };
+  ls = await until(4, 11000 + INTERVAL * 1000 + 5000);
+  assert.equal(ls.length, 4, 'a look follows the one that failed slowly');
+  assert.ok(ls[3].t - ls[2].t >= 11000 && ls[3].t - ls[2].t < 13500, `...as soon as it failed (${ls[3].t - ls[2].t} ms after it began)`);
+  assert.ok(await frameOf('the look after the slow failure') > ls[2].t, '...on a frame newer than the failed look');
+  // The movement goes on for a moment and ends, and the look at the end of it fails slowly too: nothing has moved
+  // since, so its own frame is looked at again, old as it is. That frame is the only picture of the movement there is.
+  await sleep(2500);
+  failing.Yard = { left: 1, afterMs: 11000 }; scenes.yard.moving = false;
+  ls = await until(6, 11000 + INTERVAL * 2000 + 6000);
+  assert.equal(ls.length, 6, 'the look at the end of the movement is made again');
+  assert.ok(ls[5].t - ls[4].t >= 11000 && ls[5].t - ls[4].t < 13500, `...as soon as it failed (${ls[5].t - ls[4].t} ms after it began)`);
+  assert.ok(await frameOf('the closing look made again') < ls[4].t, '...with its own frame, as nothing moved since');
+  const st = await state();
+  assert.deepEqual([st.runs, st.errors], [3, 3], 'three looks failed, and each was made good by the look after it');
+  console.warn = realWarn;
 });

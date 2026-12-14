@@ -99,7 +99,9 @@ class RelayPlayer {
       try { sb.appendBuffer(queue.shift()); } catch { this.fail(); }
     };
     const trim = () => { // keep a few seconds buffered and stay at the live edge
-      if (!sb || sb.updating || !sb.buffered.length) return;
+      // A buffer's last update can end after its player was taken down (the page left, a reconnect): the buffer is
+      // no longer part of the video then, and reading it throws (InvalidStateError, seen from Safari on a phone).
+      if (!sb || sb.updating || ms.readyState !== 'open' || !sb.buffered.length) return;
       const end = sb.buffered.end(sb.buffered.length - 1), start0 = sb.buffered.start(0);
       if (end - start0 > 15) try { sb.remove(start0, end - 5); } catch { /* busy */ }
       if (end - video.currentTime > 3) video.currentTime = end - 0.3;

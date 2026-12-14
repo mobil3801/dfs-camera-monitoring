@@ -22,14 +22,23 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // What it reports for the key, and the usage it sends with a reply. keyDown: it refuses the key.
 const KEY = { label: 'sk-or-v1-abc...123', usage: 12.5, usage_daily: 0.25, usage_weekly: 1.5, usage_monthly: 6, limit: 20, limit_remaining: 7.5, limit_reset: 'monthly', is_free_tier: false, free_model_daily_requests: { used: 3, limit: 1000, remaining: 997 } };
 const REPLY_USAGE = { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20, cost: 0.0015, prompt_tokens_details: { cached_tokens: 4 }, completion_tokens_details: { reasoning_tokens: 3 } };
+const THOUGHT_AWAY = { prompt_tokens: 12, completion_tokens: 4608, total_tokens: 4620, cost: 0.002, completion_tokens_details: { reasoning_tokens: 4608 } };
+const thinkers = []; // the requests the two thinking models got
 let keyDown = false;
-const json = (res, status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+const json =(res, status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return json(res, 200, { data: [] });
   if (req.url === '/key') return keyDown ? json(res, 401, { error: { message: 'No auth credentials found' } }) : json(res, 200, { data: KEY });
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
-    if (JSON.parse(body).model === 'bad/model') return json(res, 500, { error: { message: 'The model is down' } });
+    const asked = JSON.parse(body);
+    if (asked.model === 'bad/model') return json(res, 500, { error: { message: 'The model is down' } });
+    // vendor/thinker thinks its whole reply limit away whenever it may think; vendor/mute answers nothing either way.
+    if (['vendor/thinker', 'vendor/mute'].includes(asked.model)) {
+      thinkers.push(asked);
+      if (asked.reasoning?.max_tokens || asked.model === 'vendor/mute') return json(res, 200, { model: asked.model, choices: [{ message: { content: '' }, finish_reason: 'length' }], usage: THOUGHT_AWAY });
+      return json(res, 200, { model: asked.model, choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: REPLY_USAGE });
+    }
     json(res, 200, { model: 'vendor/model-a', choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: REPLY_USAGE });
   });
 });
@@ -76,6 +85,21 @@ test('a failed call is counted under the model asked for, without tokens or cost
   assert.deepEqual(row, { day: today, camId: '', model: 'bad/model', calls: 1, errors: 1, tokens: 0, cost: 0, promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0 });
 });
 
+test('a model that thought its whole reply limit away is asked once more without thinking, and both calls are counted', async () => {
+  const r = await call('POST', `/api/openrouter/test?siteId=${site}`, { model: 'vendor/thinker' });
+  assert.deepEqual([r.data.ok, r.data.reply], [true, 'OK'], JSON.stringify(r.data));
+  assert.deepEqual(thinkers.map(b => b.reasoning), [{ max_tokens: 512, exclude: true }, { enabled: false }], 'first with the site\'s thinking limit, then without thinking');
+  assert.equal(thinkers[1].max_tokens, thinkers[0].max_tokens - 512, 'the second call has the reply room alone');
+  const row = (await usage()).rows.find(x => x.model === 'vendor/thinker');
+  assert.deepEqual([row.calls, row.errors, row.reasoningTokens, row.completionTokens], [2, 0, 4608 + 3, 4608 + 8]);
+  // A model that answers nothing without thinking either: the error says so, after those two calls and no more.
+  thinkers.length = 0;
+  const mute = await call('POST', `/api/openrouter/test?siteId=${site}`, { model: 'vendor/mute' });
+  assert.equal(mute.data.ok, false);
+  assert.match(mute.data.error, /returned an empty answer \(it used the whole reply limit/);
+  assert.equal(thinkers.length, 2);
+});
+
 test('calls counted before models were recorded come as rows without a model', async () => {
   const { siteUsage } = await import('../server/db.js');
   siteUsage(site).byDay['2026-01-05'] = { calls: 5, errors: 1, tokens: 100, cost: 0.5, cams: { c1: { calls: 3, errors: 0, tokens: 60, cost: 0.25 } } };
@@ -88,5 +112,5 @@ test('when the provider refuses the key: its error, no account numbers, the rows
   const u = await usage();
   assert.equal(u.key, null);
   assert.match(u.keyError, /No auth credentials found/);
-  assert.equal(u.rows.length, 4);
+  assert.equal(u.rows.length, 6);
 });

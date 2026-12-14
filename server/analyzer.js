@@ -9,8 +9,9 @@
 //     (LOOKS_IN_HAND): the first look of an event and the look at the end of a movement are made at once with
 //     them, not at the next interval. While a person is in view, the smallest movement is enough
 //     (OCCUPIED_MOTION). A movement that has just begun is given a moment to come into view (SETTLE_MS). Frames
-//     with no usable picture are not sent. A look whose AI call failed is made again within seconds
-//     with the same frame (RETRIES), so an API error does not lose the movement.
+//     with no usable picture are not sent. A look whose AI call failed is made again within seconds (RETRIES):
+//     with the same frame while that is fresh or nothing has moved since, so an API error does not lose the
+//     movement, and on the newer movement otherwise (RETRY_FRESH_MS).
 //  2. First look, one AI call: the frame plus the camera's active rules go to a vision model. Its JSON reply becomes
 //     an "observation" (searchable scene description with objects) and a verdict per rule. This look is fast: it
 //     does not think when a second look checks its matches (analysis.fastFirstLook).
@@ -70,9 +71,10 @@ const RECENT_GAP_MS = 900;   // …about one a second of them: the motion gate s
 const SETTLE_MS = 700;
 const NO_GRID_MS = 1000;     // frames that come without a motion grid are decoded here (JavaScript, slow): one a second at most
 const PEAK_MAX_MS = 30e3;    // a look uses the frame of the strongest movement since the last look, when it is no older than this
-const RETRIES = 2;           // a look whose AI call failed is made again with its frame this many times,
+const RETRIES = 2;           // a look whose AI call failed is made again this many times,
 const RETRY_GAP_MS = 3000;   // …this long after the failed look began, twice as long the second time (not at the next interval: an alert would wait that long for one network error),
-const RETRY_MAX_MS = 120e3;  // …while that frame is no older than this (a call that ran into the providers' 90 s time limit is still made again once)
+const RETRY_FRESH_MS = 10e3; // …with its own frame while that frame is this recent (the call failed fast) or nothing has moved since. A call that took half a minute to fail left old news on a camera that still moves: its next look goes to the newer movement, as any look does (seen live: failed frames were looked at again 1 to 2 minutes old, twice, while the movement of the moment waited),
+const RETRY_MAX_MS = 120e3;  // …and never with a frame older than this (a call that ran into the providers' 90 s time limit on a camera that has gone still is made again once)
 // …but not when the AI provider refused the picture or its own answer for its content: the same frame is refused
 // again, and every try is a paid call (seen with Alibaba's models: "Output data may contain inappropriate content").
 const REFUSED = /inappropriate content|content[ _-]?(policy|filter|management)|safety (system|filter)|blocked by/i;
@@ -544,15 +546,21 @@ function onFrame(cam, w, jpeg, g) {
   // one), asked for (the tracker) or set (a heartbeat), there is nothing to decide, and nothing more is worked out.
   if (d.motionGate && w.motion < gate && !w.urgent && !w.retry && !d.heartbeatSec) { w.skipped++; return; }
   const interval = lookGapMs(cam, w, d, strong);
-  // again: this look is the failed one, made again (a look the tracker asks for, on the newest frame, takes its place).
-  const now = Date.now(), since = now - w.lastRun, urgent = !!w.urgent && since >= URGENT_GAP_MS, again = !!w.retry && !urgent;
+  // owed: a look whose AI call failed is made again (a look the tracker asks for, on the newest frame, takes its place).
+  const now = Date.now(), since = now - w.lastRun, urgent = !!w.urgent && since >= URGENT_GAP_MS, owed = !!w.retry && !urgent;
+  // The frame of the strongest movement since the last look, when there is one recent enough to be looked at.
+  const peak = w.peak && w.motion >= gate && now - w.peak.t <= PEAK_MAX_MS ? w.peak : null;
+  // again: the look that is owed is made with the failed look's own frame: while that frame is fresh
+  // (RETRY_FRESH_MS), or when nothing has moved since. Else the newer movement is looked at, like at any look, and
+  // the failed frame is dropped.
+  const again = owed && (now - w.retry.t <= RETRY_FRESH_MS || !peak);
   // The camera's looks in hand, brought up to now.
   w.credit = inHand(w, interval, now); w.creditAt = now;
   // How long after the last look the next one may be made: the interval, and a look that is an interval after the
   // last one is always made. Sooner, with a look in hand: a failed look made again (RETRY_GAP_MS), and on motion an
   // event's first look (the event began after the last look) and the look at the end of a movement (the picture
   // has been still for STILL_MS), both EVENT_GAP_MS.
-  const wait = again ? Math.min(interval, RETRY_GAP_MS * w.fails)
+  const wait = owed ? Math.min(interval, RETRY_GAP_MS * w.fails)
     : d.motionGate && w.eventAt && (w.eventAt > w.lastRun || at - w.lastMotionAt >= STILL_MS) ? Math.min(interval, EVENT_GAP_MS) : interval;
   if (w.busy || (!urgent && (since < wait || (since < interval && w.credit < 1))) || !hasKey(cam.siteId)) return;
   // The heartbeat: 0 = none, so on motion an idle camera makes no AI call at all.
@@ -583,10 +591,10 @@ function onFrame(cam, w, jpeg, g) {
   const moved = again ? w.retry.moved : w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
   // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
   // newest frame by the time the look is due). The newest frame when the tracker asked for the look, when nothing
-  // moved enough (heartbeat, continuous mode), or when that movement is too long ago. A look made again has the
-  // frame of the look that failed, and what moved since then (and what the tracker asked for) stays owed for the
-  // look after it: that frame was the best of its stretch of the movement, and the seconds since are not.
-  const shot = again ? w.retry : urgent ? { t: now, jpeg } : w.peak && w.motion >= gate && now - w.peak.t <= PEAK_MAX_MS ? w.peak : { t: now, jpeg };
+  // moved enough (heartbeat, continuous mode), or when that movement is too long ago. A look made again with the
+  // frame of the look that failed (again) leaves what moved since then (and what the tracker asked for) owed for
+  // the look after it: that frame was the best of its stretch of the movement, and the few seconds since are not.
+  const shot = again ? w.retry : urgent ? { t: now, jpeg } : peak || { t: now, jpeg };
   w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.agent = slot.name; st.busy++;
   if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; }
   const started = Date.now();
@@ -610,7 +618,8 @@ function onFrame(cam, w, jpeg, g) {
     })
     .catch(e => {
       w.error = e.message; w.errors++; st.errors++; st.lastError = e.message;
-      // The movement is not lost with the failed call: the same frame is looked at again within seconds (RETRY_GAP_MS).
+      // The movement is not lost with the failed call: it is looked at again within seconds (RETRY_GAP_MS), this
+      // frame or, when the frame is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS).
       if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved };
       stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
       // Rate limited: this agent rests and the camera is due again at once (the look that was refused is back in
