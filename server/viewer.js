@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { ROOT } from './config.js';
 import { db, saveDb, audit } from './db.js';
 import { BRANDS } from './brands.js';
-import { unzip } from './installer.js';
+import { unzip } from './zip.js';
 import { restartCamera } from './stream.js';
 import { blankFor } from './wincap.js';
 

@@ -2,7 +2,7 @@
 // copy and stop the first copy's go2rtc, and a browser left on its page breaks when it is closed ("Failed to
 // fetch" at sign-in). index.js imports this module first, so a second copy exits before db.js loads or writes.
 // The lock is trusted only when its server answers with its own id: a lock left by a force-killed server
-// (the updater, a power cut) whose PID now belongs to another node.exe must not stop the app from starting.
+// (a power cut) whose PID now belongs to another node.exe must not stop the app from starting.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,11 +11,11 @@ import { DATA_DIR, PORT, HOST } from './config.js';
 
 const LOCK = path.join(DATA_DIR, 'server.pid');
 
-// Random per process: GET /api/setup/whoami answers with it (api.js), so the lock check here and the
-// permanent-address check (tunnel.js checkAddress) can tell that an address reaches this very server.
+// Random per process: GET /api/setup/whoami answers with it (api.js), so the lock check here can tell that
+// a port is served by this very server.
 export const INSTANCE_ID = crypto.randomBytes(12).toString('hex');
 
-// Name of a running process, or '' when there is none with that PID (shared with relay.js and tunnel.js).
+// Name of a running process, or '' when there is none with that PID (shared with relay.js).
 export function processName(pid) {
   if (!pid) return '';
   try {

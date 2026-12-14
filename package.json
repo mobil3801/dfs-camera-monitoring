@@ -10,14 +10,10 @@
     "tunnel": "cloudflared tunnel --no-autoupdate --url http://localhost:8080",
     "get-go2rtc": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/get-go2rtc.ps1",
     "dev": "node --watch server/index.js",
-    "check": "node --check server/index.js",
-    "release": "node scripts/release.js"
+    "check": "node --check server/index.js"
   },
   "engines": {
     "node": ">=20"
-  },
-  "updates": {
-    "repo": "mobil3801/dfs-camera-monitoring"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

@@ -15,7 +15,6 @@ import { startFaces } from './faces.js';
 import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
-import { watchReleases } from './updater.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
@@ -86,7 +85,6 @@ server.listen(PORT, HOST, () => {
   startRelay();
   startViewers();
   startFaces();
-  watchReleases();
 });
 const shutdown = () => { stopRelay(); stopAll(); flushAll(); process.exit(0); };
 process.on('SIGINT', shutdown);

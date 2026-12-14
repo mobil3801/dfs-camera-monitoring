@@ -3,6 +3,5 @@
 node_modules
 data
 bin
-dist
 *.log
 .env

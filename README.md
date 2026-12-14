@@ -48,12 +48,10 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address (use `127.0.0.1` to keep it local) |
-| `DATA_DIR` | `./data` | The app folder (start lock, go2rtc, tunnel and update files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
+| `DATA_DIR` | `./data` | The app folder (start lock, go2rtc files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
 | `OPENROUTER_API_KEY` | | Used by every site that has no key saved in its Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
-| `UPDATE_API_URL` | `https://api.github.com` | Where store PCs look for releases (a mirror or test server with GitHub's release routes) |
-| `DFS_RELEASE_KEY` | `~/.dfs-camera/release-key.pem` | Private release key used by `npm run release` (publisher's PC only) |
 | `FFMPEG_PATH` | the `ffmpeg-static` package's binary | The ffmpeg every module runs (`FFMPEG` in `server/config.js`); the Docker image sets Debian's `/usr/bin/ffmpeg` |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
 
@@ -84,7 +82,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host), including the
   bare error numbers Windows builds of ffmpeg print for network failures ("Error number -107" = refused).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
-  the store PC installer does this), the server starts it on a random 127.0.0.1 port with only its API
+  the Docker image includes it), the server starts it on a random 127.0.0.1 port with only its API
   enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded). Within 5 s of a
   camera change it adds, removes or replaces only the changed streams through go2rtc's API, so viewers of other
   cameras keep playing (an API failure restarts go2rtc). If go2rtc exits it starts again after 5 s (30 s after a
@@ -399,8 +397,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   before it loads or writes any data (two copies would overwrite each other's `db.json` and stop each other's
   go2rtc). The lock counts only if that PID is a node process whose server answers `/api/setup/whoami` with the
   same id (it gets about 15 s to start listening), so a lock left by a force-killed server never blocks the
-  start, even when Windows has given its PID to another program. The updater also deletes the lock after it
-  stops the app. A port
+  start, even when Windows has given its PID to another program. A port
   already in use also stops the start with a plain message. If the browser loses the server (stopped or
   restarting), requests say "Cannot reach the DFS server" instead of the browser's bare "Failed to fetch". A request
   the server does not know (its code changed on disk but it was not restarted) says to restart the app instead of
@@ -433,7 +430,7 @@ is kept per site, and every page shows and changes the selected site only:
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
   alert twice until one is switched off. The emptied site keeps its settings and plates.
 - **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
-  subfolders, the login PIN or password (`settings.security`), the port, the tunnel and remote address, updates,
+  subfolders, the login PIN or password (`settings.security`), the port,
   the audit log, the face worker threads (the largest *Worker threads* of any site), and the server lock
   `CLIP_DAYS` (see *Run on a rented server*). `OPENROUTER_API_KEY` is the fallback key of every site
   that has not saved its own.
@@ -459,7 +456,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, heartbeat, minimum confidence, double-check, frame width), Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, store PC install and remote address, updates, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), login PIN or password, theme, audit log |
+| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), login PIN or password, theme, audit log |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -530,7 +527,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   loaded instead; a file that exists but cannot be read stops the start, so it is never saved over.
 - **Changing the folder** (Browse lists the folders of that PC): the card shows the current folder, and the
   *New folder* box starts with it as an editable value. The new folder must be writable, outside the app
-  folder (updates replace it) and outside the current storage folder, with enough free space. The files are copied
+  folder (a new version of the app replaces it) and outside the current storage folder, with enough free space. The files are copied
   in the background (each to a `.part` file, size checked, then renamed; never over an existing file) while the
   cameras keep running. The switch then copies the files saved meanwhile, writes the database to the new folder,
   checks it and records the choice in `data/storage.json`, without a restart. If any step fails, the copies are
@@ -539,11 +536,11 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - A folder that already has storage subfolders with files is never overwritten: **Use the data in that folder**
   switches to it at the next start (nothing copied), **Move the current data there** first moves its subfolders
   into `replaced-<time>/`. A folder another running copy of the app uses (`.owner.json`) is refused.
-- `data/` itself keeps the files the installer's tasks and scripts look for there: `server.pid`, `go2rtc.*`,
-  `tunnel*`, `update*`, `app.log` and `storage.json`. If the storage folder is missing at start (a disconnected
+- `data/` itself keeps the files the app and its scripts look for there: `server.pid`, `go2rtc.*`,
+  `app.log` and `storage.json`. If the storage folder is missing at start (a disconnected
   drive), the app does not start rather than starting empty: reconnect the drive or delete `data/storage.json`.
 - Data from before the subfolders existed (`data/db.json`, `data/frames/`...) is moved into them at the first start.
-  An older version of the app (an update rolled back to a version from before this) does not find it there.
+  An older version of the app (from before this) does not find it there.
 
 ## Security
 
@@ -572,63 +569,14 @@ npm start
 npm run tunnel
 ```
 
-### Store PC installer (one click)
-
-**Settings → Install on a store PC** (also linked from **DVR / NVR & Cameras**) downloads
-`DFS-Camera-Setup.cmd`, built on request by `server/installer.js` from the running copy: a batch header, then
-`scripts/setup-windows.ps1`, then a base64 zip of the app code (`package*.json`, `README.md`, `server/`,
-`public/`, `scripts/`; never `data/`, `node_modules/` or `bin/`). On a Windows 10/11 PC on the DVR/NVR's network,
-use **Download & run** and open the file, or paste the page's one-line command into PowerShell, then accept the
-administrator prompt (SmartScreen may ask for *More info → Run anyway* for the downloaded file: it is not
-code-signed). No GitHub account is needed.
-
-The one-line command is `irm '<page address>/api/setup/install.ps1?t=<token>' | iex`. `GET /api/setup?origin=…`
-(signed-in only) makes it for the address the page is open on. The token is HMAC-signed with a key that exists
-only in the running process (a restart voids it), names that address and expires after 30 minutes; with it, and
-only for `/api/setup/install.ps1` and `/api/setup/installer`, no browser login is needed. `install.ps1` is served
-from `scripts/install.ps1` with the address, token and the installer's SHA-256 filled in (the zip uses file times,
-so the same files give the same bytes). It downloads the installer to `%TEMP%`, checks the checksum, runs it as
-administrator and reports in plain words an expired command, a failed download, a damaged file, a declined
-administrator prompt or a failed setup. It never closes the PowerShell window. Each start is in the audit log.
-
-The setup window numbers its steps (`[3/7] Installing app packages`, with a progress bar) and logs everything to
-`%TEMP%\dfs-setup.log`. On any failure it says what to do and where the log is, and exits with code 1.
-
-The script installs Node.js and cloudflared with winget, stops a running copy, unpacks the app into
-`C:\dfs-camera-monitoring` (keeping `data\`), runs `npm install`, downloads go2rtc (`scripts/get-go2rtc.ps1`),
-registers two logon tasks (*DFS Camera Monitoring* runs the server, logging to `data\app.log`; *DFS Camera
-Tunnel* runs `scripts/run-tunnel.ps1`), turns off sleep on AC power, starts both, puts a *DFS Camera Monitoring*
-shortcut on the Desktop and opens the console. `run-tunnel.ps1` writes the current tunnel address to
-`data\tunnel-url.txt` (shown in that Settings page) and to *DFS camera link.txt* on the Desktop. Running a newer
-installer updates the app and restarts both tasks. Settings, password and cameras are per PC (in the storage folder, `data\` by default).
-
-### Permanent address (named tunnel)
-
-A quick tunnel's `trycloudflare.com` address changes on every restart. For a fixed address, use a domain in a
-free Cloudflare account: in **Zero Trust → Networks → Tunnels** create a *Cloudflared* tunnel, copy its token from
-the "Install and run a connector" step (no need to run that command), and add a public hostname (for example
-`cameras.example.com`) with service `HTTP` → `localhost:8080`. Then, on the store PC's console, paste the token and
-hostname in **Settings → Install on a store PC → Remote address**.
-
-- `server/tunnel.js` saves them in `data\tunnel.json` only: the token is write-only (no API response or page
-  shows it), and `data\` never goes into the installer. Saving or removing stops cloudflared (PID in
-  `data\cloudflared.pid`), so the change applies within seconds; the audit log records it. The loop's own PID is
-  in `data\tunnel-runner.pid`, which tells the page whether this PC runs the tunnel task.
-- `run-tunnel.ps1` loops: each round reads `data\tunnel.json`. With a token it runs `cloudflared tunnel run`
-  with the token in the `TUNNEL_TOKEN` environment variable (not in the visible command line) and, once
-  connected, records `https://<hostname>`. If that tunnel stops before connecting (wrong or deleted token), the
-  reason goes to `data\tunnel-error.txt` (shown on the page) and a quick tunnel runs instead, so remote access
-  is not lost. Without a token it runs a quick tunnel as before.
-- **Check address** fetches `https://<hostname>/api/setup/whoami`, which answers with a random id of the running
-  process, so it confirms the hostname reaches this very app (not another service or port).
-- A PC not set up by the installer has no tunnel task: the page says so, and a saved address applies once the
-  installer has run there. **Use a temporary address instead** deletes the token and goes back to a quick tunnel.
-
-### Manual tunnel
-
 `npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
-tunnel restarts. For a permanent address on a PC without the installer, run a named tunnel yourself (create it
-as above, then `cloudflared tunnel run --token <token>`). Set a login password first.
+tunnel restarts. For a permanent address, use a domain in a free Cloudflare account: in **Zero Trust → Networks →
+Tunnels** create a *Cloudflared* tunnel, add a public hostname (for example `cameras.example.com`) with service
+`HTTP` → `localhost:8080`, and run it yourself with `cloudflared tunnel run --token <token>`. Set a login
+password first.
+
+The app does not install itself on a PC, set up the tunnel or update itself: there is no installer, no tunnel
+page and no Updates page in Settings. Update a copy with `git pull`, then `npm install` and a restart.
 
 ## Run on a rented server (Docker)
 
@@ -666,59 +614,11 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   outside request goes through the login (`APP_PASSWORD` from `.env`; Settings → Security cannot change it there).
 - **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
 - **Update**: `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
-  **Settings → Updates** only reports new versions there. **Logs**: `docker compose logs -f app`.
+  **Logs**: `docker compose logs -f app`.
 - **Bring the data from a PC**: stop the app on the PC, then copy the storage folder's subfolders (not `logs/`, and not an old `recordings/` folder: nothing reads it) into the server's storage folder before the first start,
   for example from PowerShell in the storage folder:
   `tar -cf - database images videos models | ssh root@<server> "mkdir -p /srv/dfs-camera && tar -xf - -C /srv/dfs-camera"`.
   Do not copy `data/storage.json`: on the server the storage folder is `/data` itself.
-
-## Updates (every store PC, wherever it is)
-
-Each store PC updates itself from **GitHub Releases** of the public repository named in `package.json`
-(`"updates": { "repo": "mobil3801/dfs-camera-monitoring" }`). Nothing has to reach the store PCs: each one
-checks over its own internet connection, so a release reaches every location.
-
-**Publish an update**: push to `main` on GitHub. The workflow `.github/workflows/release.yml` then runs
-`npm run release` there, one release at a time, and skips a `main` that already ends in a release. It signs with the
-repository secret `DFS_RELEASE_KEY`, which holds the private release key (set it with
-`gh secret set DFS_RELEASE_KEY < %USERPROFILE%\.dfs-camera\release-key.pem` from cmd; anyone who can change the
-repository's secrets or workflows can publish an update). Each release adds a *Release vX.Y.Z* commit to `main`, so
-`git pull --rebase` before the next push. The same command also works by hand on the publisher's PC, from a clean
-`main`:
-
-```powershell
-npm run release              # patch: 1.0.0 -> 1.0.1 (also: npm run release -- minor | major)
-npm run release -- --dry-run # build and verify the package in dist/ only
-```
-
-`scripts/release.js` checks the work is committed and the GitHub CLI is signed in, bumps the version, commits
-*Release vX.Y.Z*, tags and pushes it, then uploads a GitHub Release with `dfs-camera-X.Y.Z.zip` (the app's code,
-same files as the installer: `server/installer.js` `appZip`) and `manifest.json` (version, size, SHA-256) signed
-with the **release key** (ECDSA P-384). One-time setup: `npm run release -- --init-key` writes the private key to
-`%USERPROFILE%\.dfs-camera\release-key.pem` (keep it secret and backed up: without it no PC accepts a new
-version) and the public key to `server/release-key.pub.pem`, which ships with the app.
-
-**On each store PC** the installer registers the *DFS Camera Update* task (administrator rights), which runs
-`scripts/update.js`. The running app asks GitHub every 5 minutes whether the latest release changed
-(`watchReleases`) and, when a newer signed version is out and automatic updates are on, starts the task, so a PC
-that is on installs a release within about 5 minutes of it being published; the app restarts, which takes about a
-minute. The task also runs at 03:00, 10 minutes after logon (a PC that was off catches up) and when **Settings →
-Updates → Update now** asks (the app writes `data\update-request.json` and starts the task). `server/updater.js`:
-
-1. reads the latest release and accepts it only if `manifest.json`'s signature matches `server/release-key.pub.pem`
-   and the version is newer; a version that failed before is skipped until a newer one is released;
-2. downloads the zip and checks its size and SHA-256, unpacks it to `data\update\new` (paths checked) and checks the
-   version inside;
-3. stops the app (task and process tree), moves the current code (`APP_FILES`) to `data\update\previous`, moves the
-   new code in, runs `npm install` if `package-lock.json` changed, starts the app and waits up to 90 s for it to
-   answer;
-4. if any of that fails, restores the previous code, starts it again and records the failure (*rolled back*).
-
-`data\` and the storage folder (settings, cameras, passwords, tunnel, images) are never touched. Progress is logged to `data\update.log`; the
-state is in `data\update-status.json` and shown in **Settings → Updates** (version, latest release, last update,
-errors, *Check now*, *Update now*, and *Install new versions automatically*, which when off only reports new
-versions). PCs installed before updates existed need the installer run once more to get the task. A copy not set
-up by the installer (a development PC) only checks; update it with `git pull`.
 
 ## Project layout
 
@@ -726,7 +626,7 @@ up by the installer (a development PC) only checks; update it with `git pull`.
 server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
-  installer.js      Store PC installer (DFS-Camera-Setup.cmd), app zip writer/reader, one-line install tokens
+  zip.js            Zip reader for the viewer downloads
   api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
@@ -746,20 +646,12 @@ server/
   events.js         Server-Sent Events, webhook and Telegram notifications
   auth.js           Optional PIN or password login, wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
-  tunnel.js         Permanent address: named-tunnel token and hostname, restart, address check
-  updater.js        Automatic updates: watch and check GitHub Releases, verify signature, apply, roll back
-  release-key.pub.pem  Public key that update packages must be signed with
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
   image-worker.js   Worker thread for image work off the main thread: zone outlines (zones.js drawZones)
   storage.js        Local storage folder: atomic writes, damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
-  setup-windows.ps1 Store PC setup, run by the one-click installer (tools, app, logon tasks, tunnel)
-  install.ps1       One-line install bootstrap, served by the app (download, checksum, run as administrator)
-  update.js         Run by the DFS Camera Update task: check or install the latest release
-  release.js        npm run release: version bump, tag, signed update package, GitHub Release
-  run-tunnel.ps1    Cloudflare tunnel loop (named if data/tunnel.json is set, else quick); records the address
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
   setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, login), docker compose up
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures

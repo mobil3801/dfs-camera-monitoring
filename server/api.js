@@ -11,10 +11,7 @@ import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl,
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
-import { buildInstaller, buildBootstrap, installToken, installCommand, tokenOrigin, validOrigin, TOKEN_MINUTES } from './installer.js';
-import { tunnelStatus, saveNamedTunnel, removeNamedTunnel, checkAddress } from './tunnel.js';
 import { INSTANCE_ID } from './instance.js';
-import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpdate, requestRun, taskExists, UPDATE_TASK } from './updater.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
@@ -68,23 +65,8 @@ api.get('/session', (req, res) => res.json({ authEnabled: authEnabled(), authed:
 api.post('/login', login);
 api.post('/logout', logout);
 
-// ---------- store PC setup: downloads ----------
-// Answers with this process's random id (instance.js), so the start lock and checkAddress (tunnel.js) can tell
-// an address reaches this very app.
+// Answers with this process's random id, so the start lock (instance.js) can tell a port is served by this very app.
 api.get('/setup/whoami', (req, res) => res.set('Cache-Control', 'no-store').json({ id: INSTANCE_ID }));
-// A signed-in browser, or a one-line install token from GET /setup (server/installer.js), may fetch these.
-const sendInstaller = (req, res) => {
-  res.set({ 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="DFS-Camera-Setup.cmd"', 'Cache-Control': 'no-store' });
-  res.send(buildInstaller());
-};
-api.get('/setup/installer', (req, res, next) => (isAuthed(req) || tokenOrigin(req.query.t) ? sendInstaller(req, res) : next()));
-api.get('/setup/install.ps1', (req, res) => {
-  const origin = tokenOrigin(req.query.t);
-  // A one-line message script with status 200: irm turns any error status into a red stack dump that hides the reason.
-  if (!origin) return res.type('text/plain').send(`Write-Host 'This install command has expired or is not valid. Copy a new one from Settings > Install on a store PC.' -ForegroundColor Red`);
-  audit('One-line install started from ' + origin);
-  res.set('Cache-Control', 'no-store').type('text/plain').send(buildBootstrap(origin, req.query.t));
-});
 
 api.use(requireAuth);
 api.get('/events', sseHandler);
@@ -853,33 +835,6 @@ api.post('/notifications/test', async (req, res) => {
 });
 api.get('/audit', (req, res) => res.json(db.audit.slice(0, 300)));
 
-// ---------- store PC setup ----------
-// The tunnel address is written by scripts/run-tunnel.ps1 on PCs set up with the store PC installer.
-// ?origin= is the address the one-line command should download from (the browser's own, or the tunnel's).
-api.get('/setup', (req, res) => {
-  const origin = String(req.query.origin || '').replace(/\/+$/, '');
-  if (!validOrigin(origin)) return bad(res, 'A web address like https://example.com is required');
-  res.json({ tunnel: tunnelStatus(), origin, command: installCommand(origin, installToken(origin)), minutes: TOKEN_MINUTES });
-});
-// Permanent address (named Cloudflare tunnel). The token is write-only: responses never include it.
-api.put('/setup/tunnel', (req, res) => {
-  let out;
-  try { out = saveNamedTunnel(req.body || {}); } catch (e) { return bad(res, e.message); }
-  audit(`Permanent address set: https://${out.hostname}`); res.json(out);
-});
-api.delete('/setup/tunnel', (req, res) => { const out = removeNamedTunnel(); audit('Permanent address removed (back to a temporary address)'); res.json(out); });
-api.post('/setup/tunnel/check', async (req, res) => res.json(await checkAddress()));
-
-// ---------- updates (server/updater.js) ----------
-// task: this PC has the installer's "DFS Camera Update" task, which installs updates (the app cannot replace itself).
-const updateView = () => ({ current: currentVersion(), status: readStatus(), config: publicConfig(), task: taskExists(UPDATE_TASK) });
-api.get('/updates', (req, res) => res.json(updateView()));
-api.put('/updates', (req, res) => { saveConfig({ auto: !!req.body.auto }); audit(`Automatic updates ${req.body.auto ? 'on' : 'off'}`); res.json(updateView()); });
-api.post('/updates/check', async (req, res) => { await checkUpdate(); res.json(updateView()); });
-api.post('/updates/apply', (req, res) => {
-  if (!requestRun('apply')) return bad(res, 'This PC has no update task. Run the store PC installer once more (Settings > Install on a store PC) to turn on updates.');
-  audit('Update started from Settings'); res.json(updateView());
-});
 api.get('/rules/active/:camId', (req, res) => { const cam = find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 
 // ---------- local storage (server/storage.js) ----------

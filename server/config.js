@@ -5,8 +5,7 @@ import { fileURLToPath } from 'node:url';
 import ffmpegStatic from 'ffmpeg-static';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// The app's own folder: the start lock, go2rtc, tunnel and update files, and app.log, which the installer's tasks
-// and scripts look for here. It also holds storage.json, which says where the storage folder is.
+// The app's own folder: the start lock, go2rtc files and app.log. It also holds storage.json, which says where the storage folder is.
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 

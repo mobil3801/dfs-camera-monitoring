@@ -185,7 +185,7 @@ export async function checkTarget(input) {
   if (isInside(STORAGE_DIR, dir) && Object.values(STORAGE_LAYOUT).some(([f]) => f.toLowerCase() === up.toLowerCase()))
     return no(`The current storage folder is that folder's "${up}" subfolder. Choose another folder.`);
   if (!samePath(dir, DATA_DIR) && (isInside(dir, ROOT) || isInside(dir, DATA_DIR)))
-    return no(`Choose a folder outside the app folder ${ROOT} (updates replace it), or the default folder ${DATA_DIR}.`);
+    return no(`Choose a folder outside the app folder ${ROOT} (a new version of the app replaces it), or the default folder ${DATA_DIR}.`);
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return no(`The folder cannot be created: ${e.code === 'ENOENT' ? 'that drive or folder is not there' : e.message}.`); }
   try {
     const f = writeFileAtomic(path.join(dir, '.dfs-write-test'), 'ok');
