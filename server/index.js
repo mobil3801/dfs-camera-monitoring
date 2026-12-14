@@ -7,7 +7,8 @@ import { WebSocketServer } from 'ws';
 import { PORT, HOST, PUBLIC_DIR, APP_NAME, STORAGE_DIR } from './config.js';
 import { db, flushAll } from './db.js';
 import { api, frames, clips } from './api.js';
-import { isAuthed } from './auth.js';
+import { authOf } from './auth.js';
+import { announceSetup } from './accounts.js';
 import { follow, stopAll } from './stream.js';
 import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
@@ -34,8 +35,12 @@ const server = http.createServer(app);
 // [1 byte key length][key][jpeg] and JSON {type:'status', key, status, error}.
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 wss.on('connection', (ws, req) => {
-  if (!isAuthed(req)) { ws.close(4401, 'Login required'); return; }
+  // Live video is for signed-in users with live.view, each for the cameras in their scope (auth.js). The check is
+  // repeated while the socket is open, so a session that ended or lost the permission stops getting frames.
+  const auth = authOf(req), allowed = () => { const a = auth?.live(); return a?.can('live.view') ? a : null; };
+  if (!allowed()) { ws.close(4401, 'Login required'); return; }
   const subs = new Map(); // key -> unsubscribe
+  const watch = setInterval(() => { const a = allowed(); if (!a) return ws.close(4401, 'Login required'); for (const [k, un] of subs) if (!a.scope.cam(k.split('|')[0])) { un(); subs.delete(k); } }, 15000);
   const send = (key, jpeg) => {
     if (ws.readyState !== 1 || ws.bufferedAmount > 3e6) return; // drop frames for slow clients
     const k = Buffer.from(key);
@@ -44,10 +49,11 @@ wss.on('connection', (ws, req) => {
   const status = s => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'status', ...s }));
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
-    if (m.op !== 'sub' || !Array.isArray(m.items)) return;
+    const a = allowed();
+    if (!a || m.op !== 'sub' || !Array.isArray(m.items)) return;
     const want = new Map();
     for (const it of m.items.slice(0, 64)) {
-      if (!db.cameras.some(c => c.id === it.camId)) continue;
+      if (!db.cameras.some(c => c.id === it.camId) || !a.scope.cam(it.camId)) continue;
       const profile = it.profile === 'main' ? 'main' : 'sub';
       want.set(`${it.camId}|${profile}`, { ...it, profile });
     }
@@ -57,19 +63,25 @@ wss.on('connection', (ws, req) => {
       subs.set(k, follow(it.camId, it.profile, jpeg => send(clientKey, jpeg), s => status({ ...s, key: clientKey })));
     }
   });
-  ws.on('close', () => { for (const un of subs.values()) un(); subs.clear(); });
+  ws.on('close', () => { clearInterval(watch); for (const un of subs.values()) un(); subs.clear(); });
 });
 
 // /live bridges one tile to the go2rtc relay (relay.js) for smooth H.264/H.265 playback.
 const live = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-live.on('connection', (ws, req) => bridge(ws, new URL(req.url, 'http://x')));
+live.on('connection', (ws, req) => {
+  const watch = setInterval(() => { if (!liveAllowed(req)) ws.close(4401, 'Login required'); }, 15000);
+  ws.on('close', () => clearInterval(watch));
+  bridge(ws, new URL(req.url, 'http://x'));
+});
+// May this request watch the camera its address names (/live?cam=)?
+const liveAllowed = req => { const a = authOf(req); return !!a?.can('live.view') && a.scope.cam(new URL(req.url, 'http://x').searchParams.get('cam')); };
 
 // Both WebSocket endpoints share the HTTP server, so upgrades are routed by path and checked for login here.
 server.on('upgrade', (req, socket, head) => {
   const { pathname } = new URL(req.url, 'http://x');
   const target = pathname === '/ws' ? wss : pathname === '/live' && relayStatus().ready ? live : null;
   if (!target) return socket.destroy();
-  if (target === live && !isAuthed(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+  if (target === live && !liveAllowed(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
   target.handleUpgrade(req, socket, head, ws => target.emit('connection', ws, req));
 });
 
@@ -81,6 +93,7 @@ server.on('error', err => {
 });
 server.listen(PORT, HOST, () => {
   console.log(`${APP_NAME} running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}, storage in ${STORAGE_DIR}`);
+  announceSetup(); // says how the first administrator account is made, while there is none
   purgeGoneSites(); // data of sites deleted before deleting took it along
   startAnalyzer();
   startClips();

@@ -51,7 +51,10 @@ const P = {
   grid16: '<path d="M4 4h16v16H4zM8 4v16M12 4v16M16 4v16M4 8h16M4 12h16M4 16h16"/>',
   prev: '<path d="M15 6l-6 6 6 6"/>', next: '<path d="M9 6l6 6-6 6"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
-  folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>'
+  folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>'
 };
 export const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
 
@@ -69,6 +72,59 @@ export const aiInterval = (c, a = S.settings.analysis) => (a?.cameraIntervals &&
 export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.siteId === site));
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
 
+// ---------- who is signed in, and what they may use ----------
+// S.me: the signed-in user (server: accounts.js meView), with every permission their roles give ("module.action",
+// server/permissions.js). The server checks each request itself; here the same permissions only decide what is
+// shown. can(): any one of the listed permissions.
+export const can = (...perms) => perms.some(p => S.me?.perms.includes(p));
+const CAM_SETUP = ['cameras.create', 'cameras.edit'];
+// The permission each page needs (any one; null = every signed-in user). The sidebar, the dashboard's shortcuts
+// and the router read it.
+export const PAGE_PERMS = {
+  dashboard: null, live: ['live.view'], playback: ['recordings.view'], alerts: ['alerts.view'], search: ['events.view'], cases: ['cases.view'],
+  watchlist: ['watchlist.view'], faces: ['watchlist.view'], vehicles: ['events.view'], analytics: ['analytics.view'], rules: ['ai.view'],
+  devices: ['cameras.view'], settings: null, admin: ['users.view', 'roles.view', 'security.view']
+};
+export const canPage = k => !PAGE_PERMS[k] || can(...PAGE_PERMS[k]);
+// The permission behind each control, by the name the pages give it: a button or link (data-act), a form
+// (data-form: its save button), a switch or field that saves on change (data-chg). A control that is not listed
+// is for everyone. Someone without the permission does not get the control: buttons are hidden, switches disabled.
+const CONTROL_PERMS = {
+  act: {
+    'al-status': ['alerts.edit'], 'al-verdict': ['alerts.edit'], 'al-resolve': ['alerts.edit'], 'al-reopen': ['alerts.edit'], 'resolve-all': ['alerts.edit'], 'al-del': ['alerts.delete'],
+    'al-report': ['cases.create'], 'case-from-alert': ['cases.create'], 'case-new': ['cases.create'], 'case-edit': ['cases.edit'], 'case-close': ['cases.edit'], 'case-del': ['cases.delete'],
+    'rec-new': ['cameras.create'], 'rec-edit': ['cameras.edit'], 'rec-test': CAM_SETUP, 'rec-auto': CAM_SETUP, 'rec-scan': CAM_SETUP, 'rec-reconnect': ['cameras.edit'], 'rec-del': ['cameras.delete'],
+    'cam-new': ['cameras.create'], 'cam-demo': ['cameras.create'], 'cam-edit': ['cameras.edit'], 'cam-test': CAM_SETUP, 'cam-del': ['cameras.delete'], 'ai-all': ['cameras.edit'],
+    'onvif-scan': ['cameras.create'], 'onvif-add': ['cameras.create'],
+    'face-add': ['watchlist.create'], 'face-del': ['watchlist.delete'], 'face-sight-del': ['watchlist.delete'], 'face-merge': ['watchlist.edit'], 'face-settings': ['watchlist.configure'],
+    'veh-watch': ['watchlist.create'], 'plate-del': ['watchlist.delete'],
+    'rule-new': ['ai.create'], 'rule-del': ['ai.delete'], 'cam-analyze': ['ai.edit'], 'ask-open': ['ai.view'], 'ask-cam': ['ai.view'],
+    'or-test': ['ai.configure'], 'pv-test': ['ai.configure'], 'models-load': ['ai.configure'], 'notif-test': ['notifications.configure'],
+    'site-move': ['settings.configure'], 'site-del': ['settings.delete'], 'storage-browse': ['settings.configure'], 'storage-use': ['settings.configure'], 'storage-replace': ['settings.configure'],
+    'cam-snap': ['live.view'], bell: ['alerts.view'], 'search-open': ['events.view'],
+    'user-new': ['users.create'], 'user-edit': ['users.edit'], 'user-suspend': ['users.edit'], 'user-reactivate': ['users.edit'], 'user-reset': ['users.manage'], 'user-end': ['users.manage'], 'user-del': ['users.delete'],
+    'role-new': ['roles.create'], 'role-copy': ['roles.create'], 'role-edit': ['roles.edit'], 'role-del': ['roles.delete'], 'mail-test': ['security.configure']
+  },
+  form: {
+    'al-comment': ['alerts.edit'], case: ['cases.create', 'cases.edit'], rec: CAM_SETUP, 'rec-import': ['cameras.create'], cam: CAM_SETUP,
+    face: ['watchlist.edit'], 'face-enroll': ['watchlist.create'], 'face-settings': ['watchlist.configure'], plate: ['watchlist.create'], rule: ['ai.create', 'ai.edit'],
+    'set-ai': ['ai.configure'], 'set-notif': ['notifications.configure'], 'set-clips': ['recordings.configure'], site: ['settings.create', 'settings.edit'], 'site-move': ['settings.configure'],
+    'storage-move': ['settings.configure'], 'set-auth': ['security.configure'], user: ['users.create', 'users.edit'], 'user-reset': ['users.manage'], role: ['roles.create', 'roles.edit'],
+    'role-perms': ['roles.edit'], 'role-del': ['roles.delete']
+  },
+  chg: { 'cam-ai': ['cameras.edit'], 'rule-toggle': ['ai.edit'], 'face-photo': ['watchlist.create'], 'faces-on': ['watchlist.configure'] }
+};
+const allowed = (kind, name) => !CONTROL_PERMS[kind][name] || can(...CONTROL_PERMS[kind][name]);
+// Applied to everything a page draws, as it is drawn.
+function applyPerms(root) {
+  if (!S.me) return;
+  const each = (sel, fn) => { if (root.matches?.(sel)) fn(root); root.querySelectorAll?.(sel).forEach(fn); };
+  each('[data-act]', el => { if (!allowed('act', el.dataset.act)) el.hidden = true; });
+  each('form[data-form]', f => { if (!allowed('form', f.dataset.form)) f.querySelectorAll('button[type=submit],button:not([type])').forEach(b => { b.hidden = true; }); });
+  each('[data-chg]', el => { if (!allowed('chg', el.dataset.chg)) el.disabled = true; });
+}
+new MutationObserver(list => { for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) applyPerms(n); }).observe(document.documentElement, { childList: true, subtree: true });
+
 // ---------- API ----------
 // Every call carries the selected site (?siteId=): each site is independent, and the server answers and acts for that
 // site only (settings, rules, watchlists, cases, search, AI). A path that names a siteId itself keeps its own.
@@ -77,17 +133,18 @@ export async function api(path, opts = {}) {
   const o = { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: {} };
   if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
   // A network failure (server stopped or restarting) gives the browser's bare "Failed to fetch": say what it means.
-  const res = await fetch('/api' + withSite(path), o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
-  if (res.status === 401 && !path.startsWith('/login')) { window.dispatchEvent(new Event('dfs:login')); throw new Error('Login required'); }
+  const res = await fetch('/api' + (/^\/(admin|me|auth|session|login|logout)\b/.test(path) ? path : withSite(path)), o).catch(() => { throw new Error('Cannot reach the DFS server. Make sure it is running on this address, then try again.'); });
+  if (res.status === 401 && !/^\/(login|auth)\b/.test(path)) { window.dispatchEvent(new Event('dfs:login')); throw new Error('Login required'); }
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   // A 404 without the API's own error text means the server is older than this page (its code changed on disk).
   const msg = data?.error || (res.status === 404 ? 'The server is running an older version of the app than this page. Restart the app, then reload this page.' : `HTTP ${res.status}`);
-  if (!res.ok) { const e = new Error(msg); e.status = res.status; throw e; }
+  if (!res.ok) { const e = new Error(msg); e.status = res.status; e.data = data; throw e; }
   return data;
 }
 export async function reload() {
   const b = await api('/bootstrap');
   Object.assign(S, b);
+  applyPerms(document.documentElement); // the permissions may have changed since the page was drawn
   S.site = b.siteId; // the server's pick when the stored site no longer exists
   localStorage.setItem('dfs.site', S.site);
   return S;
@@ -98,7 +155,7 @@ const acts = {}, chgs = {}, forms = {};
 export const onAct = (name, fn) => { acts[name] = fn; };
 export const onChange = (name, fn) => { chgs[name] = fn; };
 export const onForm = (name, fn) => { forms[name] = fn; };
-document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act]) { e.preventDefault(); acts[t.dataset.act](t, e); } });
+document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act] && allowed('act', t.dataset.act)) { e.preventDefault(); acts[t.dataset.act](t, e); } });
 document.addEventListener('change', e => { const t = e.target.closest('[data-chg]'); if (t && chgs[t.dataset.chg]) chgs[t.dataset.chg](t, e); });
 document.addEventListener('submit', async e => {
   const f = e.target.closest('form[data-form]'); if (!f || !forms[f.dataset.form]) return;

@@ -18,7 +18,7 @@ npm install
 npm start
 ```
 
-Open http://localhost:8080. Requirements: Node.js 20+ (the `ffmpeg-static` package downloads its own ffmpeg
+Open http://localhost:8080 and create the administrator account (see *Security*). Requirements: Node.js 20+ (the `ffmpeg-static` package downloads its own ffmpeg
 binary during `npm install`; if your npm blocks install scripts, run `npm install-scripts approve ffmpeg-static`
 and `npm rebuild ffmpeg-static`). Face recognition uses `onnxruntime-node` (about 300 MB installed, prebuilt for
 Windows, macOS and Linux); its install script only fetches optional Linux GPU files, so it is denied in
@@ -51,7 +51,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `DATA_DIR` | `./data` | The app folder (start lock, go2rtc files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
 | `OPENROUTER_API_KEY` | | Used by every site that has no key saved in its Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
-| `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
+| `APP_PASSWORD` | | Asked for once, as proof of ownership, when the first administrator account is created (see *Security*); not used after that |
 | `FFMPEG_PATH` | the `ffmpeg-static` package's binary | The ffmpeg every module runs (`FFMPEG` in `server/config.js`); the Docker image sets Debian's `/usr/bin/ffmpeg` |
 | `AUTO_UPDATE` | on | `0` turns off the automatic update after a `git push` (see *Automatic updates*); on a rented server it goes in `.env` |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
@@ -431,8 +431,8 @@ is kept per site, and every page shows and changes the selected site only:
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
   alert twice until one is switched off. The emptied site keeps its settings and plates.
 - **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
-  subfolders, the login PIN or password (`settings.security`), the port,
-  the audit log, the face worker threads (the largest *Worker threads* of any site), and the server lock
+  subfolders, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
+  the security and audit log, the face worker threads (the largest *Worker threads* of any site), and the server lock
   `CLIP_DAYS` (see *Run on a rented server*). `OPENROUTER_API_KEY` is the fallback key of every site
   that has not saved its own.
 - **Upgrade.** A database from before sites were independent is converted when the app starts (`migrateToSites` in
@@ -457,8 +457,9 @@ is kept per site, and every page shows and changes the selected site only:
 | Analytics | People/vehicle/alert trends, busiest hours by weekday, alerts by type, per camera, and the site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), cloud (UID) recorders through the maker's PC viewer with Reconnect, camera list with status and AI toggle, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, heartbeat, minimum confidence, double-check, frame width), Record on this PC per camera, ONVIF discovery, RTSP/MJPEG/snapshot/window/file/test-pattern sources |
-| Sidebar | The site button, the pages, and at the bottom the account block with *Sign out* (or *Local access*) and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start) |
-| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), login PIN or password, theme, audit log |
+| Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start) |
+| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
+| Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text) |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
@@ -514,7 +515,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 | Subfolder | Contents |
 |---|---|
-| `database/` | `db.json` (sites, each site's settings and AI usage, the login, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
+| `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames and alert snapshots (`<camera>/<time>.jpg`, served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
 | `models/` | Face recognition models, downloaded on first use |
@@ -548,15 +549,55 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 - Camera/recorder passwords and API keys are stored in `database/db.json` in the storage folder and never sent to
   the browser (masked as `***`). Protect the storage folder and `data/`.
-- The login secret is a **PIN** (4–12 digits) or a **password** (8+ characters of any kind), set in
-  Settings → Security or with `APP_PASSWORD`; `secretProblem` in `server/auth.js` is the one rule. It is stored
-  as a salted scrypt hash.
-- Without one, only this computer and the local network can use the console. Requests from the internet (they
-  arrive with tunnel/proxy forwarding headers or from a public IP) see a locked screen until one is set.
-- Wrong guesses are limited (so a short PIN cannot be guessed through the tunnel): after 5 wrong tries a device
-  waits 30 s, then twice as long after each further wrong try (up to 1 h) until it signs in correctly; from the
-  internet there are at most 20 wrong tries per 10 minutes in total. The local network is never locked out by
-  someone else's guesses. Lockouts go to the audit log. Limits reset when the app restarts.
+- **Everyone signs in.** There is no open access, on the local network either. Each person has a user account;
+  passwords are stored as salted scrypt hashes (`hashPassword` in `server/auth.js`), never in clear.
+- **First administrator.** While no administrator account exists the console shows *Create the administrator
+  account* (user name, email, password twice). It asks for proof of ownership (`setupState` in
+  `server/accounts.js`): the PIN or password the server had before user accounts (or `APP_PASSWORD`) when there is
+  one; nothing from this computer or the local network on a new install; otherwise the **setup code** the server
+  prints in its log at start. Once an administrator exists, setup is closed for good. No account or password is
+  built into the app.
+- **Lost administrator password.** Create an empty file `reset-admin.txt` in the app folder (`DATA_DIR`) on the
+  server. The server deletes it, prints a new setup code in its log and for 30 minutes accepts it on the setup
+  screen, which then creates an administrator or gives an existing account a new password and the Administrator
+  role. It goes to the security log.
+- **Roles and permissions** (`server/permissions.js` is the one catalog). A permission is `<module>.<action>`:
+  modules cameras, live, recordings, ai, alerts, events, cases, watchlist, analytics, notifications, settings,
+  users, roles, security; actions view, create, edit, delete, manage (everything in the module), configure. A role
+  is a set of permissions; a user has one or more roles and gets the sum. Built in: **Administrator** (everything,
+  cannot be changed or deleted), **Operator** and **Viewer** (editable). A role in use is deleted only by moving
+  its users to another role.
+- **Camera access.** Each user has all cameras, whole sites, or single cameras (`access` on the user). Cameras
+  outside it, with their live video, frames, clips, alerts, AI findings, plates and people, do not exist for that
+  user: lists leave them out and a direct request answers 404. Things that belong to a whole site (its rules,
+  settings, watchlists, recorders) need the whole site.
+- **The server decides.** Every API route names the permission it needs in one table (`ROUTES` in `server/api.js`;
+  a route missing from it is closed to everyone) and `server/admin.js` guards its own; handlers filter by camera
+  access; the event stream, the video WebSockets, `/frames` and `/clips` check the same. The pages hide what a
+  user may not use (`can`, `PAGE_PERMS`, `CONTROL_PERMS` in `public/js/core.js`, from the permissions the server
+  sends), which is convenience only.
+- **No privilege escalation** (`server/admin.js`): nobody but an administrator can give the Administrator role,
+  touch an administrator's account or change roles that hold more than they do; a user manager can only give
+  roles, permissions and camera access they have themselves, and cannot change their own roles; the last active
+  administrator cannot be deleted, suspended or demoted.
+- **Sessions.** A random 32-byte token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` over https); the database
+  keeps only its SHA-256. A session ends after the idle timeout (60 minutes by default; the page's own polling
+  does not count as activity) or, with *Keep me signed in*, after 30 days. Suspending or deleting a user, a
+  password change or reset, and *Sign out other devices* end sessions at once, open pages and video included.
+  Requests that change something are refused when they name another website as their origin.
+- **Wrong passwords.** An account locks after 5 wrong tries for 15 minutes (both in Settings; an administrator can
+  unlock it with *Reactivate*). Besides that each device waits 30 s after 5 wrong tries, then twice as long after
+  each further one (up to 1 h), and from the internet there are at most 20 wrong tries per 10 minutes in total;
+  these reset when the app restarts. Sign-in and *Forgot password* answer the same whether the account exists.
+- **Suspension.** A suspended user cannot sign in and is signed out everywhere until reactivated.
+- **Registration, invitations, email** (Settings → Security, `settings.auth`): public registration is off by
+  default; a self-registered account gets the default role (never Administrator) and no cameras until an
+  administrator gives access. Password reset, email verification and invitations use one-time links (stored
+  hashed, expiring) sent through the mail server set there (`server/mail.js`); without a mail server the
+  administrator who asked gets the link to hand over. Links use the *Public address* setting.
+- **Security and audit log** (Admin Panel): sign-ins and sign-outs, failed sign-ins, lockouts, user, role and
+  permission changes, suspensions, password changes, settings changes and the operators' activity, each with the
+  user and address; the newest 5000 are kept.
 
 ## Access from anywhere (Cloudflare Tunnel)
 
@@ -574,8 +615,9 @@ npm run tunnel
 `npm run tunnel` prints a `https://….trycloudflare.com` address. It is temporary: it changes every time the
 tunnel restarts. For a permanent address, use a domain in a free Cloudflare account: in **Zero Trust → Networks →
 Tunnels** create a *Cloudflared* tunnel, add a public hostname (for example `cameras.example.com`) with service
-`HTTP` → `localhost:8080`, and run it yourself with `cloudflared tunnel run --token <token>`. Set a login
-password first.
+`HTTP` → `localhost:8080`, and run it yourself with `cloudflared tunnel run --token <token>`. Create the
+administrator account first, and set **Settings → Security → Public address** to the tunnel's address so emailed
+links lead there.
 
 The app does not install itself on a PC or set up the tunnel: there is no installer, no tunnel page and no
 Updates page in Settings. It updates from git (next section).
@@ -604,8 +646,8 @@ browser that has the console open, on a PC, tablet or phone, within about a minu
   another `BUILD` than its first one reloads itself on the page it is showing (`loadUpdate` in
   `public/js/app.js`). While a dialog is open or a field has the focus it waits and says so; a tab in the
   background reloads at once, and a phone that was asleep reloads when its stream reconnects. The stream
-  reconnects after the restart, also when a proxy answered for the stopped server. Logins are kept in the
-  database (`security.sessions` in `db.json`, as SHA-256 of the cookie's token), so a restart signs nobody out.
+  reconnects after the restart, also when a proxy answered for the stopped server. Sessions are kept in the
+  database (`sessions` in `db.json`, keyed by the SHA-256 of the cookie's token), so a restart signs nobody out.
 
 ## Run on a rented server (Docker)
 
@@ -630,7 +672,7 @@ bash scripts/setup-server.sh
 ```
 
 `scripts/setup-server.sh` installs Docker when it is missing, asks for the address, the store's time zone, the
-storage folder and the login PIN or password, writes them to `.env` (readable by root only), opens ports 80 and
+storage folder and a setup password (`APP_PASSWORD`), writes them to `.env` (readable by root only), opens ports 80 and
 443 in `ufw` when it is on, and runs `docker compose up -d --build`. Point the domain's DNS A record at the
 server first; without a domain the script offers `<server-ip>.sslip.io`.
 
@@ -640,7 +682,7 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   gets and renews itself and passes requests (WebSockets included) to the app. A second name can lead to it:
   the script asks for it, or add `REDIRECT_FROM=www.example.com` to `.env` (its DNS must point at the server too)
   and run the script again; that name then redirects to `https://<DOMAIN>`. The app's own port is not published, so every
-  outside request goes through the login (`APP_PASSWORD` from `.env`; Settings → Security cannot change it there).
+  outside request needs a sign-in. The first visit asks for `APP_PASSWORD` from `.env` to create the administrator account; after that it is not used.
 - **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
 - **Update**: by itself within a minute of a `git push` (see *Automatic updates*); by hand with
   `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
@@ -657,7 +699,7 @@ server/
   index.js          HTTP server, static UI, WebSocket video multiplexer, /live upgrade routing
   relay.js          go2rtc manager and /live bridge (smooth live video)
   zip.js            Zip reader for the viewer downloads
-  api.js            REST API (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
+  api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
   stream.js         ffmpeg pipelines, source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
@@ -675,7 +717,11 @@ server/
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
   events.js         Server-Sent Events (with the running build for page auto-reload), webhook and Telegram notifications
   deploy.js         Automatic update after a git push: fetch, fast-forward, syntax check, restart
-  auth.js           Optional PIN or password login (logins survive a restart), wrong-guess limits
+  auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
+  permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
+  accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
+  admin.js          Admin Panel API: users, roles, sign-in settings, security and audit log, with the rules against privilege escalation
+  mail.js           Small SMTP client for account emails (reset, verification, invitation)
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
@@ -684,14 +730,17 @@ server/
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
-  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, login), docker compose up, update timer
+  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, setup password), docker compose up, update timer
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
   window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
+test/
+  auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder (npm test)
 public/
   index.html, css/app.css
-  js/core.js        Helpers, state, API client, actions, modal/toast, charts, AI box drawing
+  js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing
   js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client
-  js/app.js         Shell, router, SSE, Ask AI drawer, login
+  js/app.js         Shell, router, SSE, Ask AI drawer
+  js/auth.js        Sign-in screens (setup, sign in, register, forgot password, emailed links) and the My account dialog
   js/pages/*.js     One module per page (grid.js is the shared camera grid)
 ```

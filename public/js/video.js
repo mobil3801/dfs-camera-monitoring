@@ -41,7 +41,7 @@ function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => { retry = 0; if (wantMsg) ws.send(wantMsg); };
-  ws.onclose = () => { ws = null; setTimeout(() => { if (!ws) connect(); }, Math.min(10000, 1000 * 2 ** retry++)); };
+  ws.onclose = ev => { ws = null; if (ev.code === 4401) return; /* not signed in, or no live.view: the server will not take this socket */ setTimeout(() => { if (!ws) connect(); }, Math.min(10000, 1000 * 2 ** retry++)); };
   ws.onmessage = ev => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);

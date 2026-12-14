@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sets up DFS Camera Monitoring on a rented Linux server (Ubuntu or Debian), see README "Run on a rented server".
 # Run as root from the app's folder:   bash scripts/setup-server.sh
-# It installs Docker when missing, asks for the address, time zone and login password (kept in .env, never
+# It installs Docker when missing, asks for the address, time zone and a setup password (kept in .env, never
 # printed), opens the web ports and starts the app with docker compose. Run it again after `git pull` to update:
 # it keeps .env and the data, rebuilds and restarts. It also sets up a timer that does this by itself within a
 # minute of every `git push` (README "Automatic updates"): the timer runs this script with --auto.
@@ -45,7 +45,7 @@ if [ ! -f .env ]; then
   read -rp "Folder for the database, images and alert clips (on the big disk) [/srv/dfs-camera]: " STORAGE_PATH
   STORAGE_PATH=${STORAGE_PATH:-/srv/dfs-camera}
   while :; do
-    read -rsp "Login PIN (4-12 digits) or password (8+ characters): " PW; echo
+    read -rsp "Setup password, asked for once when you create the administrator account in the browser (8+ characters, or a PIN of 4-12 digits): " PW; echo
     read -rsp "Again: " PW2; echo
     [ "$PW" = "$PW2" ] || { echo "They differ."; continue; }
     if [[ "$PW" =~ ^[0-9]{4,12}$ ]] || { [[ ! "$PW" =~ ^[0-9]+$ ]] && [ ${#PW} -ge 8 ]; }; then break; fi

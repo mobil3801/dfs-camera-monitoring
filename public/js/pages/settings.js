@@ -1,17 +1,18 @@
-// Settings hub: AI models (OpenRouter), notifications, sites, local storage, security,
-// appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, aiInterval, siteOf, modal, closeModal } from '../core.js';
+// Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
+// appearance. Each section shows for the users who may read it (SECTIONS).
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, aiInterval, siteOf, modal, closeModal, can, canPage } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
+// [key, title, description, icon, who sees it (true = everyone)]
 const SECTIONS = [
-  ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency and cost controls', 'ai'],
-  ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder'],
-  ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell'],
-  ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site'],
-  ['storage', 'Local storage', 'Folder for alert images, videos, logs and the database', 'folder'],
-  ['security', 'Security', 'Login password for this console', 'shield'],
-  ['appearance', 'Appearance', 'Theme and display preferences', 'palette'],
-  ['audit', 'Audit log', 'Changes made in this console', 'log']
+  ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency and cost controls', 'ai', () => can('ai.configure')],
+  ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder', () => canPage('devices')],
+  ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell', () => can('notifications.view')],
+  ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site', () => can('settings.view')],
+  ['storage', 'Local storage', 'Folder for alert images, videos, logs and the database', 'folder', () => can('settings.view')],
+  ['security', 'Security', 'Registration, password rules, sessions, lockout, invitations and outgoing email', 'shield', () => can('security.view')],
+  ['appearance', 'Appearance', 'Theme and display preferences', 'palette', () => true],
+  ['audit', 'Audit log', 'Sign-ins, security events and changes made in this console (Admin Panel)', 'log', () => can('security.view')]
 ];
 // Each site has its own AI models, notifications and alert clip settings (server: db.js siteSettings);
 // those pages edit the selected site's and say so with its name. The other sections are the server's.
@@ -24,11 +25,12 @@ export default {
   title: 'Settings',
   async render(view, [sec]) {
     if (sec === 'devices') { location.hash = '#devices'; return; }
-    const meta = SECTIONS.find(s => s[0] === sec);
+    if (sec === 'audit') { location.hash = '#admin/logs'; return; } // the one log is the Admin Panel's
+    const shown = SECTIONS.filter(s => s[4]()), meta = shown.find(s => s[0] === sec);
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
-    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip settings under Local storage are those')}<div class="setlist">${SECTIONS.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
+    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip settings under Local storage are those')}<div class="setlist">${shown.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : k === 'audit' ? 'admin/logs' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
-    return ({ ai, notifications, sites, storage, security, appearance, audit })[sec]($('#sec'));
+    return ({ ai, notifications, sites, storage, security, appearance })[sec]($('#sec'));
   }
 };
 
@@ -446,16 +448,51 @@ onAct('storage-pick', t => {
   closeModal();
 });
 
-// ---------- security ----------
-function security(el) {
-  const s = S.settings.security;
-  el.innerHTML = `<section class="card stack">${s.fromEnv ? '<div class="note info">The PIN or password is set by the APP_PASSWORD environment variable.</div>' : `
-    <div class="note ${s.hasPassword ? 'info' : ''}">${s.hasPassword ? 'A login PIN or password is set. Everyone opening this console must sign in.' : '<b>No PIN or password set.</b> Devices on your local network can use this console without signing in; access from the internet (tunnel or port forward) stays locked until you set one.'}</div>
-    <form data-form="set-pw" class="stack"><label class="f">New PIN or password<input type="password" name="pw" autocomplete="new-password" ${s.hasPassword ? '' : 'required'}><small>A PIN of 4 to 12 digits, or a password of at least 8 characters (any letters, digits or symbols). After 5 wrong tries, sign-in from that device pauses, longer each time.</small></label><div class="row"><button class="btn primary">${s.hasPassword ? 'Change PIN or password' : 'Set PIN or password'}</button>${s.hasPassword ? '<button type="button" class="btn" data-act="pw-remove">Remove PIN or password</button>' : ''}</div></form>`}
-    <p class="muted small" style="margin:0">Camera and recorder passwords and API keys are stored in <span class="mono">database/db.json</span> in the storage folder (Settings → Local storage) on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></section>`;
+// ---------- security: how people sign in (server/admin.js auth-settings) ----------
+// One form for the server's sign-in settings; saving needs security.configure (core.js CONTROL_PERMS hides the button).
+async function security(el) {
+  const { settings: a, roles, mailReady } = await api('/admin/auth-settings');
+  const num = (name, label, min, max, help) => `<label class="f">${label}<input type="number" name="${name}" min="${min}" max="${max}" step="1" value="${a[name]}" required>${hint(help)}</label>`;
+  const ck = (name, text) => `<label class="ck"><input type="checkbox" name="${name}" ${a[name] ? 'checked' : ''}> ${text}</label>`;
+  el.innerHTML = `<form data-form="set-auth" class="stack">
+  <section class="card stack"><div class="hd"><h3>${ic('user', 'sm')} Registration and new accounts</h3><span class="sp"></span><a class="btn sm" href="#admin/users">${ic('watchlist', 'sm')} Users</a></div>
+    ${ck('registration', '<span><b>Let anyone create an account</b> on the sign-in page. Off: only administrators create or invite users.</span>')}
+    <div class="formgrid"><label class="f">Default user role<select name="defaultRoleId"><option value="">No role (no access until one is given)</option>${roles.map(r => `<option value="${r.id}" ${r.id === a.defaultRoleId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>${hint('The role of an account made by registration, and the role ticked first when you add a user. Never the Administrator role.')}</label>
+      <label class="f">Cameras of a registered account<select name="registrationAllCameras"><option value="">None until an administrator gives access</option><option value="1" ${a.registrationAllCameras ? 'selected' : ''}>All cameras</option></select>${hint('What someone who registered can see before an administrator looks at the account.')}</label></div>
+    ${ck('requireEmailVerification', '<span><b>Require a confirmed email address</b>: someone who registered signs in only after opening the link emailed to them (or after an administrator confirms the account). Needs outgoing email below.</span>')}</section>
+  <section class="card stack"><div class="hd"><h3>${ic('key', 'sm')} Password requirements</h3></div>
+    <div class="formgrid">${num('passwordMinLength', 'Minimum length', 8, 64, 'Characters a new password needs at least (8–64). Existing passwords stay valid until changed.')}</div>
+    <div class="formgrid">${ck('passwordUpper', 'An uppercase letter')}${ck('passwordLower', 'A lowercase letter')}${ck('passwordDigit', 'A digit')}${ck('passwordSymbol', 'A symbol')}</div></section>
+  <section class="card stack"><div class="hd"><h3>${ic('lock', 'sm')} Sessions and lockout</h3></div>
+    <div class="formgrid">${num('sessionTimeoutMin', 'Session timeout (minutes)', 5, 10080, 'A sign-in ends after this long without activity. A page left open does not count as activity.')}
+      ${num('rememberDays', 'Keep signed in for (days)', 1, 365, 'How long "Keep me signed in" lasts on a device.')}
+      ${num('maxFailedAttempts', 'Maximum failed sign-ins', 3, 20, 'Wrong passwords in a row before the account is locked.')}
+      ${num('lockoutMin', 'Lockout duration (minutes)', 1, 1440, 'How long a locked account stays locked. An administrator can unlock it sooner.')}</div>
+    ${ck('allowRemember', 'Offer "Keep me signed in" on the sign-in page')}</section>
+  <section class="card stack"><div class="hd"><h3>${ic('mail', 'sm')} Invitations and outgoing email</h3><span class="pill ${mailReady ? 'ok' : ''}">${mailReady ? 'Email is set up' : 'Email is not set up'}</span></div>
+    ${ck('invitesEnabled', '<span><b>Allow invitations</b>: an administrator adds a user who chooses their own password from a link.</span>')}
+    <div class="formgrid">${num('inviteExpiryHours', 'Invitation link works for (hours)', 1, 720, 'After that, send the invitation again.')}
+      <label class="f">Console address<input name="publicUrl" value="${esc(a.publicUrl)}" placeholder="https://cameras.example.com" class="mono">${hint('The address people open this console at. Emailed links start with it. Filled in from your address when you set up email.')}</label></div>
+    <p class="muted small" style="margin:0">Password reset, email confirmation and invitation emails go out through your mail server (SMTP). Without it, an administrator gets the link to hand over instead.</p>
+    <div class="formgrid"><label class="f">Mail server<input name="smtpHost" value="${esc(a.smtpHost)}" placeholder="smtp.example.com" class="mono" autocomplete="off"></label>
+      <label class="f">Port<input type="number" name="smtpPort" min="1" max="65535" value="${a.smtpPort}">${hint('587 (STARTTLS) or 465 with the box below ticked.')}</label>
+      <label class="f">Sender<input name="smtpFrom" value="${esc(a.smtpFrom)}" placeholder="DFS Cameras &lt;cameras@example.com&gt;" autocomplete="off"></label>
+      <label class="f">User name<input name="smtpUser" value="${esc(a.smtpUser)}" autocomplete="off"></label>
+      <label class="f">Password<input type="password" name="smtpPass" value="${esc(a.smtpPass)}" autocomplete="new-password">${hint('Stored on this server only; never sent to the browser.')}</label></div>
+    ${ck('smtpSecure', 'Encrypted from the start (TLS, port 465)')}
+    <div class="row"><button type="button" class="btn sm" data-act="mail-test">${ic('mail', 'sm')} Send me a test email</button><span class="muted small">Save first: the test uses the saved settings and goes to your own address.</span></div></section>
+  <div class="row"><button class="btn primary">Save security settings</button><span class="sp"></span><a class="btn" href="#admin/logs">${ic('log', 'sm')} Security &amp; audit logs</a></div>
+  <p class="muted small" style="margin:0">Passwords are stored as salted scrypt hashes. Camera and recorder passwords and API keys are stored in <span class="mono">database/db.json</span> in the storage folder (Settings → Local storage) on the server and are never sent to the browser. Protect that folder and serve the console over HTTPS (reverse proxy) for remote access.</p></form>`;
 }
-onForm('set-pw', async fd => { await api('/settings', { method: 'PUT', body: { security: { password: fd.get('pw') } } }); toast('Saved. You will be asked to sign in.'); setTimeout(() => location.reload(), 800); });
-onAct('pw-remove', async () => { if (!confirm('Remove the login PIN or password? Access from the internet is then locked until you set one again.')) return; await api('/settings', { method: 'PUT', body: { security: { password: '' } } }); await reload(); window.dispatchEvent(new Event('hashchange')); });
+const AUTH_BOOLS = ['registration', 'requireEmailVerification', 'passwordUpper', 'passwordLower', 'passwordDigit', 'passwordSymbol', 'allowRemember', 'invitesEnabled', 'smtpSecure'];
+onForm('set-auth', async fd => {
+  const body = Object.fromEntries(fd.entries());
+  for (const k of AUTH_BOOLS) body[k] = fd.get(k) === 'on';
+  body.registrationAllCameras = fd.get('registrationAllCameras') === '1';
+  await api('/admin/auth-settings', { method: 'PUT', body });
+  toast('Security settings saved'); window.dispatchEvent(new Event('hashchange'));
+});
+onAct('mail-test', t => busy(t, async () => { const r = await api('/admin/auth-settings/test-email', { body: {} }); toast(r.ok ? `Test email sent to ${r.to}` : `The test email failed: ${r.error}`, r.ok ? 'plain' : 'error', 9000); }));
 
 // ---------- appearance ----------
 function appearance(el) {
@@ -470,9 +507,3 @@ onAct('theme', t => {
   t.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === t));
 });
 onChange('pref-overlay', t => { S.overlay = t.checked; pref('overlay', t.checked); });
-
-// ---------- audit ----------
-async function audit(el) {
-  const log = await api('/audit');
-  el.innerHTML = `<section class="card">${log.map(a => `<div style="padding:7px 0;border-bottom:1px solid var(--line)"><span class="mono muted small">${fmt(a.t)}</span> · ${esc(a.msg)}</div>`).join('') || '<div class="empty">Changes appear here.</div>'}</section>`;
-}

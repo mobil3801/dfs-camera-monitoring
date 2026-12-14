@@ -1,5 +1,7 @@
-// App shell: login, sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications.
-import { $, $$, esc, ic, S, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions } from './core.js';
+// App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. The screens before the
+// console (sign in, first setup) are auth.js.
+import { $, $$, esc, ic, S, api, reload, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage } from './core.js';
+import { showAuth, hasAuthLink } from './auth.js';
 import { sync, noteObservation, noteTrack } from './video.js';
 import dashboard from './pages/dashboard.js';
 import live from './pages/live.js';
@@ -14,12 +16,13 @@ import analytics from './pages/analytics.js';
 import rules from './pages/rules.js';
 import devices from './pages/devices.js';
 import settings from './pages/settings.js';
+import admin from './pages/admin.js';
 
-const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, vehicles, analytics, rules, devices, settings };
+const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, vehicles, analytics, rules, devices, settings, admin };
 const NAV = [
   ['Monitor', [['dashboard', 'Dashboard', 'dashboard'], ['live', 'Live View', 'live'], ['playback', 'Playback', 'playback'], ['alerts', 'Alerts', 'alerts']]],
   ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['faces', 'Faces', 'user'], ['vehicles', 'Vehicles', 'vehicles'], ['analytics', 'Analytics', 'analytics']]],
-  ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings']]]
+  ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings'], ['admin', 'Admin Panel', 'shield']]]
 ];
 S.overlay = pref('overlay') ?? true;
 let cleanup = null, current = '';
@@ -30,7 +33,8 @@ function drawShell() {
   $('.collapse').innerHTML = ic('panel', 'sm');
   $('#navbtn').innerHTML = ic('menu');
   $('#ic-search').innerHTML = ic('search', 'sm');
-  $('#me').innerHTML = `<span class="av">AD</span><div><b>Administrator</b><small>${S.settings.security?.hasPassword ? '<a href="#" data-act="logout">Sign out</a>' : 'Local access'} · <span title="Version this server is running">v${esc(S.version)}</span></small></div>`;
+  const me = S.me, label = me.name || me.username;
+  $('#me').innerHTML = `<span class="av" title="${esc(me.roles.join(', ') || 'No role')}">${esc(label.split(/[\s._-]+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase())}</span><div><b title="${esc(me.username)} · ${esc(me.roles.join(', ') || 'No role')}">${esc(label)}</b><small><a href="#" data-act="account">My account</a> · <a href="#" data-act="logout">Sign out</a> · <span title="Version this server is running">v${esc(S.version)}</span></small></div>`;
   drawSite(); drawNav(); drawBell();
 }
 function drawSite() {
@@ -40,7 +44,8 @@ function drawSite() {
 }
 function drawNav() {
   const r = current.split('/')[0];
-  $('#nav').innerHTML = NAV.map(([g, items]) => `<h6>${g}</h6>` + items.map(([k, label, icon]) =>
+  // Only the pages the user may open (core.js PAGE_PERMS); a group with none of them is left out.
+  $('#nav').innerHTML = NAV.map(([g, items]) => [g, items.filter(([k]) => canPage(k))]).filter(([, items]) => items.length).map(([g, items]) => `<h6>${g}</h6>` + items.map(([k, label, icon]) =>
     `<a href="#${k}" class="${k === r ? 'on' : ''}" title="${label}">${ic(icon)}<span>${label}</span>${k === 'alerts' && S.counts.openAlerts ? `<span class="bdg">${S.counts.openAlerts}</span>` : ''}</a>`).join('')).join('');
 }
 function drawBell() {
@@ -57,18 +62,18 @@ export function setTop({ title, crumb = '', center = '', actions = '' }) {
 export async function render() {
   const hash = (location.hash || '#dashboard').slice(1);
   const [route, ...params] = hash.split('/');
-  const page = ROUTES[route] || dashboard;
+  const page = ROUTES[route] || dashboard, open = !ROUTES[route] || canPage(route);
   if (typeof cleanup === 'function') cleanup();
   cleanup = null; current = hash;
   document.body.classList.remove('nav-open');
   drawNav(); drawSite();
   setTop({ title: page.title, crumb: '' });
   const view = $('#view');
-  try { cleanup = await page.render(view, params.map(decodeURIComponent)); }
+  try { if (open) cleanup = await page.render(view, params.map(decodeURIComponent)); else view.innerHTML = `<div class="card empty">${ic('lock')}<p>Your account has no access to this page. Ask an administrator if you need it.</p></div>`; }
   catch (e) { view.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; }
   sync();
 }
-window.addEventListener('hashchange', () => { $('#view').scrollTop = 0; render(); });
+window.addEventListener('hashchange', () => { if (!$('#app').hidden) { $('#view').scrollTop = 0; render(); } });
 export const refresh = async () => { const top = $('#view').scrollTop; await render(); $('#view').scrollTop = top; };
 
 // ---------- live events ----------
@@ -165,7 +170,7 @@ const closeNav = () => document.body.classList.remove('nav-open');
 onAct('nav-close', closeNav);
 document.addEventListener('click', e => { if (e.target.closest('#nav a')) closeNav(); });
 onAct('side-collapse', () => { document.body.classList.toggle('side-mini'); pref('mini', document.body.classList.contains('side-mini')); });
-onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>`));
+onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + (can('settings.view') ? `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>` : '')));
 // Another site: its own rules, settings, AI status and counts are loaded before the page is drawn again.
 export async function setSite(id) { S.site = id; await reload(); drawShell(); return render(); }
 onAct('site-set', t => setSite(t.dataset.id));
@@ -202,7 +207,7 @@ function openAsk(camId) {
   if (camId !== undefined) { if (camId !== chat.camId) chat.history = []; chat.camId = camId; }
   const cam = camOf(chat.camId);
   $('#drawer').innerHTML = `<div class="drawer" role="dialog" aria-label="Ask AI"><div class="hd"><span class="askdot" style="width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--accent),#a855f7,var(--accent))"></span><h3>Ask AI</h3><button class="iconbtn sm" data-act="ask-close" aria-label="Close">${ic('x', 'sm')}</button></div>
-  <div class="body" id="askbody">${!S.ai.hasKey ? `<div class="note">Add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a> to use the assistant.</div>` : ''}
+  <div class="body" id="askbody">${!S.ai.hasKey ? `<div class="note">${can('ai.configure') ? 'Add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a> to use the assistant.' : 'The assistant needs an AI provider key. Ask an administrator to add one.'}</div>` : ''}
   ${cam ? `<img class="snap" src="/api/cameras/${cam.id}/snapshot?w=640&t=${Date.now()}" alt="Current frame from ${esc(cam.name)}">` : ''}
   ${chat.history.map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join('') || `<div class="muted small">${cam ? `Ask about what camera <b>${esc(cam.name)}</b> sees right now, e.g. "How many people are at the counter?"` : 'Ask about recent activity across this site, e.g. "Were there any vehicles at the pumps in the last hour?" or "Summarize today\'s alerts".'}</div>`}</div>
   <form data-form="ask"><select name="cam" data-chg="ask-cam" aria-label="Scope"><option value="">All cameras · ${esc(siteOf(S.site)?.name || '')}</option>${camOptions(chat.camId)}</select><div class="row"><input name="q" placeholder="Ask anything about your cameras" style="flex:1" required aria-label="Question" autocomplete="off"><button class="btn primary" aria-label="Send">${ic('send', 'sm')}</button></div></form></div>`;
@@ -220,16 +225,13 @@ onForm('ask', async fd => {
   openAsk();
 });
 
-// ---------- login ----------
-function showLogin(locked) {
-  $('#app').hidden = true; $('#login').hidden = false;
-  const brand = `<div class="brand" style="padding:0"><i>${ic('live')}</i><div><b>DFS</b><small>Camera Monitoring</small></div></div>`;
-  $('#login').innerHTML = locked === true
-    ? `<div class="login"><div class="card stack">${brand}<div class="note">Remote access is locked because no login PIN or password is set. On the computer running this server, open the console and set one in <b>Settings → Security</b>, then reload this page.</div></div></div>`
-    : `<div class="login"><form class="card stack" data-form="login">${brand}<label class="f">PIN or password<input type="password" name="password" required autofocus autocomplete="current-password"></label><button class="btn primary">Sign in</button></form></div>`;
-}
-onForm('login', async fd => { await api('/login', { body: { password: fd.get('password') } }); location.reload(); });
-window.addEventListener('dfs:login', () => showLogin());
+// ---------- signed out ----------
+// A request answered "Login required" (the session ended, or the account was suspended): the sign-in screen
+// (auth.js) takes over; signing in loads the console again.
+let leaving = false;
+window.addEventListener('dfs:login', async () => { if (leaving) return; leaving = true; showAuth(await api('/session')); });
+// The profile changed in "My account".
+window.addEventListener('dfs:me', async () => { await reload(); drawShell(); });
 
 // ---------- boot ----------
 (async function boot() {
@@ -238,12 +240,12 @@ window.addEventListener('dfs:login', () => showLogin());
   if (pref('mini')) document.body.classList.add('side-mini');
   if (!document.fullscreenEnabled) document.body.classList.add('no-fs'); // iPhone: no fullscreen for a page element, so no button for it
   const sess = await api('/session');
-  if (!sess.authed) return showLogin(sess.remoteLocked);
+  if (!sess.authed || hasAuthLink()) return showAuth(sess); // also the page of an emailed link (reset, invitation, verification)
   await reload();
   $('#app').hidden = false;
   drawShell();
   startEvents();
-  if (!location.hash) location.hash = S.cameras.length ? '#dashboard' : '#devices';
+  if (!location.hash) location.hash = S.cameras.length || !canPage('devices') ? '#dashboard' : '#devices';
   render();
   // Keep online counts and AI status fresh.
   setInterval(async () => { try { const st = await api('/status'); S.ai = st.ai; S.cameras.forEach(c => { c.live = st.cameras[c.id] || c.live; }); drawSite(); window.dispatchEvent(new Event('dfs:status')); } catch { /* offline */ } }, 10000);

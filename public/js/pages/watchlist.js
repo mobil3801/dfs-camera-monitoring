@@ -1,12 +1,12 @@
 // Watchlist: the plate watchlist and its findings, the alerts of watchlist plates and watchlist faces (Faces page).
-import { esc, ic, S, api, fmt, onAct, onForm, alertItem } from '../core.js';
+import { esc, ic, S, api, fmt, onAct, onForm, alertItem, can } from '../core.js';
 import { setTop } from '../app.js';
 
 export default {
   title: 'Watchlist',
   async render(view) {
     setTop({ title: 'Watchlist' });
-    const q = kind => api(`/alerts?siteId=${S.site}&ruleId=${kind}&status=all&limit=30`);
+    const q = kind => (can('alerts.view') ? api(`/alerts?siteId=${S.site}&ruleId=${kind}&status=all&limit=30`) : { items: [] });
     const [plates, pl, fa] = await Promise.all([api('/plates'), q('plate'), q('face')]);
     const found = [...pl.items, ...fa.items].sort((a, b) => b.time - a.time).slice(0, 30);
     view.innerHTML = `<div class="note info" style="margin-bottom:14px"><b>How it works:</b> the vision model reads license plates in frames from AI-enabled cameras. When a plate matches this list you get a <b>critical</b> alert. Plate reading needs a camera that sees plates clearly (close, well lit). To watch for people, use <a href="#faces">Faces</a> (face recognition).</div>

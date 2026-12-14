@@ -1,21 +1,39 @@
 // Server-Sent Events bus to the browser, plus outbound alert notifications (webhook, Telegram).
-import { siteSettings } from './db.js';
+import { db, siteSettings } from './db.js';
 import { sevRank, BUILD } from './config.js';
 
+// One entry per open event stream: { res, live }. live() (auth.js authOf) says who the stream belongs to now, or null
+// once their session ended.
 const clients = new Set();
+// Who gets which event: a permission (any one of them), and the camera or site the record belongs to must be in
+// the user's scope. An event type that is not listed here goes to nobody.
+const EVENT_PERMS = {
+  alert: ['alerts.view'], 'alert-update': ['alerts.view', 'recordings.view'], 'alert-test': ['notifications.configure'], rule: ['ai.view'],
+  face: ['watchlist.view'], track: ['live.view'], observation: ['events.view', 'live.view']
+};
 
 export function sseHandler(req, res) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   // hello: the code this server runs. A page that was loaded from other code reloads itself (app.js startEvents).
   res.write(`retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({ build: BUILD })}\n\n`);
-  clients.add(res);
-  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-  req.on('close', () => { clearInterval(ping); clients.delete(res); });
+  const client = { res, live: req.auth.live };
+  clients.add(client);
+  // The ping also notices a session that ended: the stream closes, and the page's next request shows the sign-in.
+  const ping = setInterval(() => (client.live() ? res.write(': ping\n\n') : res.end()), 25000);
+  req.on('close', () => { clearInterval(ping); clients.delete(client); });
 }
 
 export function broadcast(type, data) {
+  const perms = EVENT_PERMS[type];
+  if (!perms) return;
   const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const c of clients) c.write(msg);
+  // A person's record (face) names the camera that saw them last; a site's own record (a rule, a test alert) has only its site.
+  const camId = data.camId ?? data.lastCamId;
+  for (const c of clients) {
+    const a = c.live();
+    if (!a) { c.res.end(); continue; }
+    if (a.can(...perms) && (camId ? a.scope.rec({ camId, siteId: data.siteId ?? db.cameras.find(x => x.id === camId)?.siteId }) : a.scope.site(data.siteId))) c.res.write(msg);
+  }
 }
 
 // Fan an alert out to the external channels of its site's notification settings. Never throws.

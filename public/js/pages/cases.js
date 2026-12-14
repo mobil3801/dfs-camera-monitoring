@@ -1,5 +1,5 @@
 // Case management: reports, investigations, suspects, plus suggestions from suspicious alerts.
-import { esc, ic, S, api, camOf, fmt, ago, onAct, onForm, modal, closeModal, toast } from '../core.js';
+import { esc, ic, S, api, camOf, fmt, ago, onAct, onForm, modal, closeModal, toast, can } from '../core.js';
 import { setTop } from '../app.js';
 
 const T = { report: ['Reports', 'Document and track individual incidents'], investigation: ['Investigations', 'Group related reports and track progress'], suspect: ['Suspects', 'Manage known individuals of interest'] };
@@ -9,7 +9,7 @@ export default {
   title: 'Case Management',
   async render(view) {
     setTop({ title: 'Case Management' });
-    const [cases, sus] = await Promise.all([api('/cases'), api(`/alerts?siteId=${S.site}&status=all&limit=50`)]);
+    const [cases, sus] = await Promise.all([api('/cases'), can('alerts.view') ? api(`/alerts?siteId=${S.site}&status=all&limit=50`) : { items: [] }]);
     const mine = cases.filter(c => !c.siteId || c.siteId === S.site);
     const sug = sus.items.filter(a => a.verdict === 'suspicious' && !cases.some(c => c.alertId === a.id)).slice(0, 6);
     const list = mine.filter(c => c.type === tab);
