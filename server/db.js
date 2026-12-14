@@ -129,6 +129,7 @@ function complete(s) {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
   delete s.recording; // around-the-clock recording was removed: only alert clips are saved
   delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
+  s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
   const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
   const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];

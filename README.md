@@ -305,8 +305,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
   `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`) of the shared `sub`
-  (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 60 s because an alert is raised
-  only after the AI looked at its frame (at most 150 MB per camera). Every alert (AI rule, watchlist plate,
+  (default: 6 fps) or `main` (HD, 15 fps) pipeline, so any source type works, plus 90 s because an alert is raised
+  only after the AI looked at its frame (at most 450 MB per camera and 2 GB for all cameras together, shared equally: with many cameras on the main stream the buffers are shorter than a recording needs, so use the sub-stream there). Every alert (AI rule, watchlist plate,
   watchlist face; `makeAlert` in `server/alerts.js`) gets two videos cut from one recording: the **alert clip**,
   *Alert clip length* (15–30 s, default 20) of the incident starting *Seconds before the alert* (default 10) before
   the alert's frame, saved as soon as its seconds are recorded; and, with *Save the extended video* on (the
@@ -315,7 +315,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   frames arrive in bursts or fewer than the rate from a busy DVR or PC, so a gap repeats the frame before it and the
   video plays at the speed things happened), and ffmpeg encodes it to H.264 MP4 (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
-  (up to 60 s of recording); at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
+  (by at most one alert clip's length); a video that came out shorter than asked, froze where the camera's stream stalled, or starts after the alert's moment says so in the alert's activity log; at most 4 cameras record at once. `alert.clip` holds the state (recording, saved,
   failed with the reason, deleted; a clip cut off by a restart is marked failed on start; `clip.extended` once the extended video is saved) and an `alert-update`
   event refreshes the alert page, which shows one player: the alert clip with the alert's snapshot as its thumbnail
   (the snapshot alone while it records or when there is none; served at `/clips/` with seeking), an **Extended video** button that switches the player to the extended video and back, and a download of the video shown;
@@ -421,7 +421,7 @@ is kept per site, and every page shows and changes the selected site only:
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
   50–300 KB, so roughly 0.1–0.5 Mbps per channel).
 - Alert video clips keep each alert-capable camera's pipeline of the chosen stream running for the pre-roll buffer (one
-  ffmpeg process and up to 150 MB of memory per camera, and for a remote recorder that stream's bandwidth all
+  ffmpeg process and up to 450 MB of memory per camera on the main stream, 2 GB for all cameras together, and for a remote recorder that stream's bandwidth all
   the time), cost CPU for a few seconds per alert (H.264 encoding) and take about 3–10 MB per 30 s of HD video on the
   local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). Keep *Sub-stream* on a small PC or a slow link; with *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
