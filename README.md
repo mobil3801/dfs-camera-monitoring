@@ -132,8 +132,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   rule covers does (`noRuleIntervalSec`). Idle, it says *AI · idle · 0 ppl* when the count is of the still
   picture (the still look after the event, see *AI worker* below; a look made since the event ended; or a last
   look that saw nobody), and *AI · idle · checked 4 min ago*, with no count, when the last look saw people who
-  may have left since (*analyzing* while the still look is in flight). The state comes from the server's `motion`
-  events, not from a guess in the browser. A camera in continuous mode, or with AI off, shows its last look's
+  may have left since (*analyzing* while the still look is in flight). A camera the AI is monitoring always has
+  a tag: with no look known to the page it says *AI · idle* (a page that opens is told a camera's newest look
+  only while it is 10 minutes old or less, and a restarted server has made none yet). The state comes from the
+  server's `motion` events, not from a guess in the browser. A camera in continuous mode, or with AI off, shows its last look's
   count and age. On a phone the tag goes without its *AI ·* (the stylesheet adds it), so it stays on one line
   where two tiles are side by side. The tag shows whether the AI boxes switch is on or off: that switch (the AI
   button above a grid, and *Show AI boxes over live video* under Settings → Appearance; kept per browser as
