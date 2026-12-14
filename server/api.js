@@ -18,7 +18,7 @@ import { currentVersion, readStatus, publicConfig, saveConfig, check as checkUpd
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { authEnabled, isAuthed, isLocal, login, logout, requireAuth, setPassword, secretProblem } from './auth.js';
 import { RULE_GROUPS } from './rules-catalog.js';
@@ -684,7 +684,8 @@ function plateSightings({ siteId: site, camId, from = 0, to = Date.now() + 1 }) 
   const out = [];
   for (const o of observations.items) {
     if (o.siteId !== site || (camId && camId !== 'all' && o.camId !== camId) || o.t < +from || o.t > +to) continue;
-    for (const x of o.objects) if (x.plate) out.push({ id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box });
+    for (const x of o.objects) if (x.plate && plausiblePlate(x.plate)) out.push( // readings stored before plausiblePlate are left out
+     { id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box });
   }
   return out; // newest first, as observations are
 }
@@ -773,7 +774,8 @@ api.put('/settings', (req, res) => {
     if (p === 'openai') { t.baseUrl = String(v.baseUrl || '').trim().replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl; t.label = String(v.label || '').trim().slice(0, 40); }
     resetModels(site.id);
   }
-  if (b.analysis) mergeSection(s.analysis, DEFAULTS.analysis, b.analysis);
+  // Monitoring: the interval and mode change what the cameras ask of the agents, so the automatic plan is made again.
+  if (b.analysis) { mergeSection(s.analysis, DEFAULTS.analysis, b.analysis); s.analysis.defaultIntervalSec = Math.max(5, s.analysis.defaultIntervalSec); replan(site.id); }
   // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
   if (b.agents) {
     if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;

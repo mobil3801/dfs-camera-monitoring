@@ -38,11 +38,13 @@ const SITE_DEFAULTS = {
   },
   analysis: {
     enabled: true,
-    defaultIntervalSec: 20,
-    motionGate: true,
+    defaultIntervalSec: 20,   // seconds between two looks at one camera
+    cameraIntervals: false,   // false: defaultIntervalSec is every camera's interval; true: a camera's own (camera.ai.intervalSec) comes first
+    motionGate: true,         // monitoring mode: true = on motion (plus the heartbeat), false = continuous (every interval, moving or not)
     motionThreshold: 4,       // % mean pixel change needed to spend an AI call
     heartbeatSec: 300,        // analyze at least this often even without motion
     verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
+    plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000
@@ -205,7 +207,14 @@ function migrateToSites() {
 migrateToSites();
 // A new install starts with one site. After that the owner may delete every site, so it is never re-created.
 if (!data.sitesSeeded) { if (!data.sites.length) { const s = { id: uid('s_'), name: 'Main site', address: '' }; data.sites.push(s); initSite(s); } data.sitesSeeded = true; }
-for (const site of data.sites) data.siteSettings[site.id] = complete(data.siteSettings[site.id] || {});
+for (const site of data.sites) {
+  const s = data.siteSettings[site.id] || {}, a = s.analysis;
+  // Upgrade to one interval for all cameras (analysis.cameraIntervals): a site whose AI cameras had other intervals
+  // than the site's keeps them.
+  const own = a && a.cameraIntervals === undefined && data.cameras.some(c => c.siteId === site.id && c.ai?.enabled && c.ai.intervalSec && c.ai.intervalSec !== (a.defaultIntervalSec || SITE_DEFAULTS.analysis.defaultIntervalSec));
+  data.siteSettings[site.id] = complete(s);
+  if (own) data.siteSettings[site.id].analysis.cameraIntervals = true;
+}
 main.save(0);
 
 export const db = main.data;

@@ -148,16 +148,20 @@ class JpegSplitter {
 }
 
 // One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
-export function grabOnce(src, { width = 1280, timeoutMs = 15000 } = {}) {
-  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => ({ jpeg: fitWidth(jpeg, width), info: null }));
-  if (src.type === 'window') return windowFrame(src.url, timeoutMs).then(full => ffmpegOnce(src, width, timeoutMs, full));
-  return ffmpegOnce(src, width, timeoutMs);
+// region: [x, y, w, h] as fractions of the picture: only that part of the source's full-size picture, at its own
+// size but at least `width` wide and at most twice that (the AI's zoomed plate read, analyzer.js zoomPlates). It
+// waits for a keyframe: the first frames of a stream joined mid-way decode to a gray picture.
+export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null } = {}) {
+  if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'window' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
+  if (src.type === 'window') return windowFrame(src.url, timeoutMs).then(full => ffmpegOnce(src, width, timeoutMs, full, region));
+  return ffmpegOnce(src, width, timeoutMs, null, region);
 }
-// input: the frame to feed on stdin (window sources).
-function ffmpegOnce(src, width, timeoutMs, input = null) {
+// input: the frame to feed on stdin (window sources, and a fetched snapshot to cut a region from).
+function ffmpegOnce(src, width, timeoutMs, input = null, region = null) {
   return new Promise((resolve, reject) => {
-    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src).filter(a => a !== '-re'),
-      '-frames:v', '1', '-an', '-vf', `${cropFilter(src)}scale='min(${width},iw)':-2`, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'];
+    const size = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
+    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src, !!region).filter(a => a !== '-re'),
+      '-frames:v', '1', '-an', '-vf', `${cropFilter(src)}${size}`, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const out = []; let err = '';
     const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);

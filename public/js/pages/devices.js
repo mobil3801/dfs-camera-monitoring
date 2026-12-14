@@ -1,7 +1,7 @@
 // DVR / NVR & Cameras: connect recorders (brand templates, ONVIF, auto-detect), scan and import
 // channels, add standalone cameras (RTSP, MJPEG, snapshot URL, file, test pattern), per-camera AI settings
 // (AI frames from the sub/main stream, or the recorder's HTTP snapshots for remote or slow links).
-import { $, esc, ic, S, api, reload, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy } from '../core.js';
+import { $, esc, ic, S, api, reload, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy, aiInterval } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { vidTile, sync } from '../video.js';
 
@@ -131,7 +131,7 @@ function camerasTab(view) {
     <td><b>${esc(c.name)}</b><br><span class="muted small">${esc(siteOf(c.siteId)?.name || '')}</span></td><td>${st(c)}${c.live?.error || a?.error ? `<br><span class="small" style="color:var(--crit)">${esc(c.live?.error || a?.error).slice(0, 120)}</span>` : ''}</td>
     <td class="small">${src(c)}</td><td>${esc(c.area)}</td>
     <td><label class="sw"><input type="checkbox" data-chg="cam-ai" data-id="${c.id}" ${c.ai?.enabled ? 'checked' : ''} aria-label="AI for ${esc(c.name)}"><span></span></label>${a ? `<br><span class="muted small">${a.runs} runs · ${a.skipped} skipped (no motion)${a.lastRun ? ' · ' + ago(a.lastRun) : ''}</span>` : ''}</td>
-    <td class="mono">${c.ai?.intervalSec || 20}s</td>
+    <td class="mono">${aiInterval(c)}s</td>
     <td style="white-space:nowrap"><button class="btn sm" data-act="cam-edit" data-id="${c.id}">${ic('edit', 'sm')} Edit</button> <button class="iconbtn sm" data-act="cam-del" data-id="${c.id}" aria-label="Delete">${ic('trash', 'sm')}</button></td></tr>`; }).join('') || `<tr><td colspan="7"><div class="empty">No cameras at this site. <a href="#devices">Add a DVR/NVR</a>, <button class="btn sm" data-act="cam-new">add a camera</button> or <button class="btn sm" data-act="cam-demo">add a test pattern</button>.</div></td></tr>`}</tbody></table></div></section>
   <p class="muted small">AI cost control: each AI camera sends at most one frame every “Every” seconds, and only when the scene changed (motion gate) or the heartbeat is due. Change the defaults in <a href="#settings/ai">Settings → AI models</a>.</p>`;
 }
@@ -155,7 +155,9 @@ function camForm(c = {}) {
       ${t === 'rtsp' ? `<div class="formgrid camurls"><label class="f">Sub stream URL (optional)<input name="subUrl" value="${esc(c.subUrl || '')}" class="mono"></label><label class="f" title="Lets the AI use snapshots over a remote or slow link">HTTP snapshot URL (optional, for the AI)<input name="snapUrl" value="${esc(c.snapUrl || '')}" class="mono" placeholder="http://user:pass@203.0.113.7:8080/ISAPI/Streaming/channels/101/picture"></label><label class="f">RTSP transport<select name="transport">${['tcp', 'udp'].map(v => `<option ${c.transport === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>` : ''}`}
   <fieldset><legend>${ic('ai', 'sm')} AI analysis (OpenRouter)</legend><div class="stack">
     <label class="ck"><span class="sw"><input type="checkbox" name="aiEnabled" ${c.ai?.enabled ? 'checked' : ''}><span></span></span> Analyze this camera with AI</label>
-    <div class="formgrid camai"><label class="f">Analyze every (seconds)<input type="number" name="intervalSec" min="5" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"></label><label class="f">AI frames from<select name="aiStream">${aiStreams(c, t).map(([v, l]) => `<option value="${v}" ${(c.ai?.stream || 'sub') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <div class="formgrid camai">${S.settings.analysis.cameraIntervals
+      ? `<label class="f">Analyze every (seconds)<input type="number" name="intervalSec" min="5" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"></label>`
+      : `<label class="f">Analyze every (seconds)<input type="number" value="${S.settings.analysis.defaultIntervalSec}" disabled><input type="hidden" name="intervalSec" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"><small>The same for every camera: set in <a href="#settings/ai">Settings → AI models → Monitoring</a>.</small></label>`}<label class="f">AI frames from<select name="aiStream">${aiStreams(c, t).map(([v, l]) => `<option value="${v}" ${(c.ai?.stream || 'sub') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="f">What does this camera look at? (helps the AI)<input name="context" value="${esc(c.ai?.context || '')}" placeholder="Cash counter seen from behind; the register is on the left; staff stand behind the counter"></label></div></div></fieldset>
   <div id="camtest"></div>
   <div class="row"><label class="ck"><input type="checkbox" name="enabled" ${c.enabled !== false ? 'checked' : ''}> Camera enabled</label>

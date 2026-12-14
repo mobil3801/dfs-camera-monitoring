@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, observations, saveObs, uid, siteSettings } from './db.js';
 import { FRAMES_DIR, FACES_DIR } from './config.js';
-import { follow, latestFrame } from './stream.js';
+import { follow, latestFrame, grabOnce, sourceFor } from './stream.js';
 import { chat, parseJson, hasKey } from './openrouter.js';
 import { grid, motionScore } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
@@ -145,9 +145,9 @@ Return JSON with exactly these keys:
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
  "people": <integer count of people visible>,
  "vehicles": <integer count of vehicles visible>,
- "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action", "plate": "vehicles only: the license plate text exactly as you can read it, \"\" when there is none or it is unreadable"${rules.length ? ', "rules": ["R1"]' : ''}}],
+ "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action", "plate": "vehicles only: the license plate text, only when every character is sharp and certain. Never guess, complete or invent characters: \"\" when there is no plate or any character is unclear (small, far, blurred, glare, dark, partly hidden)"${rules.length ? ', "rules": ["R1"]' : ''}}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],
- "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0}]
+ "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
 "box" is the object's bounding box as fractions of image width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
 ${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
@@ -175,18 +175,78 @@ async function verifyMatch(cam, jpeg, t, rule, evidence, model, around) {
     siteId: cam.siteId, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Camera: "${cam.name}" (${cam.area || 'Inside'}). Local time: ${new Date().toLocaleString()}.
 ${cam.ai?.context ? 'Operator notes about this camera: ' + cam.ai.context + '\n' : ''}A first look at one frame flagged the alert rule below. You are the second reviewer: operators stop trusting a system that sends false alarms, so confirm only what the picture${shots.length > 1 ? 's' : ''} really show${shots.length > 1 ? '' : 's'}; a real event that is clearly visible must still be confirmed. ${seq}Decide on your own whether the rule is really met. First find the most likely harmless explanation of what you see (normal work, a normal purchase, an ordinary object): if it fits the picture${shots.length > 1 ? 's' : ''} as well as the rule does, matched=false. The first look's words are a claim to check, not a fact. A person or thing you cannot see is not proof that it is absent: the camera may not cover it. A person's look, clothing or posture alone never meets a rule. Rule ${ruleText(rule)}${zoneText(groups[0])}${alertMemory(rule, cam.id)}
 First look said: ${evidence || '(no reason given)'}
-Reply with JSON only: {"evidence": "what you see for or against the rule", "harmless": "the most likely harmless explanation, and what in the picture${shots.length > 1 ? 's' : ''} speaks for or against it", "matched": true|false, "confidence": 0.0-1.0}. ${CONFIDENCE_SCALE}` }],
+Reply with JSON only: {"evidence": "what you see for or against the rule", "harmless": "the most likely harmless explanation, and what in the picture${shots.length > 1 ? 's' : ''} speaks for or against it", "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}. ${CONFIDENCE_SCALE}` }],
     images: await Promise.all(shots.map(f => drawZones(f.jpeg, groups))), json: true, model: model || undefined, temperature: 0, maxTokens: Math.max(500, siteSettings(cam.siteId).openrouter.maxTokens || 0)
   });
   const v = parseJson(text);
-  return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || '') };
+  return { matched: truthy(v.matched), confidence: conf(v.confidence), evidence: String(v.evidence || v.reason || ''), summary: String(v.summary || '') };
+}
+// An alert's text for the operator (alert list, AI finding, notifications): the model's short summary, else its
+// evidence, which is its reasoning and can run long, cut to its first sentences (about 200 characters).
+function brief(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= 200) return s;
+  const cut = s.slice(0, 200), end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  return end > 60 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '') + '…';
 }
 
-// A plate as stored and compared: capitals and digits only. readPlate keeps 4-10 of them; anything else is a misread.
+// A plate as stored and compared: capitals and digits only. readPlate keeps the plausible ones (plausiblePlate).
 export const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 // The site's watchlist entry whose plate appears in this read text (a plate, or an object's attributes), or undefined.
 export const plateWatch = (text, siteId) => { const seen = normPlate(text); return seen ? db.plates.find(p => p.siteId === siteId && normPlate(p.plate).length >= 4 && seen.includes(normPlate(p.plate))) : undefined; };
-const readPlate = o => { const p = normPlate(o.plate); return p.length >= 4 && p.length <= 10 ? p : ''; };
+// A reading that can be a plate: 4-10 characters, and not what a model writes in place of one: a word for "cannot
+// read it" (UNREADABLE, UNKNOWN), a made-up run (X123456C, ABCD) or one character repeated.
+export const plausiblePlate = p => p.length >= 4 && p.length <= 10
+  && !/UNREAD|UNKNOWN|LEGIB|VISIBLE|UNCLEAR|OBSCUR|BLURR|HIDDEN|PARTIAL|NONE|NULL|PLATE|1234|2345|3456|ABCD|XXX/.test(p) && !/^(.)\1+$/.test(p);
+const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) ? p : ''; };
+
+// Zoomed plate read (settings.analysis.plateZoom). In the frame the AI analyzes, a plate is a few dozen pixels and
+// similar characters run together. So each vehicle the look found is cut out of the camera's full-size main
+// picture (its box plus a margin, taken now: that takes some seconds) and the model reads the plate from that
+// picture alone; the result replaces the first look's reading, also when it is "cannot read". When the vehicle
+// has left the cut by then, the first look's reading stays. At most ZOOM_MAX vehicles a look, the largest
+// first, and a vehicle that stays where it was (a parked car) is read again only after ZOOM_HIT_MS (ZOOM_MISS_MS
+// when it could not be read): until then it keeps that reading. A failed zoom leaves the first look's reading.
+const VEHICLE = /\b(car|truck|suv|van|bus|pickup|motorcycle|motorbike|vehicle|sedan|jeep|taxi)\b/;
+const ZOOM_MAX = 2, ZOOM_MIN_W = 0.06, ZOOM_PAD = 0.15, ZOOM_WIDTH = 1024, ZOOM_TIMEOUT = 25000, ZOOM_HIT_MS = 10 * 60e3, ZOOM_MISS_MS = 3 * 60e3;
+const zoomed = new Map(); // camId -> [{ box, plate, t, pending }]: the vehicles read lately, by where they stand
+const overlap = (a, b) => {
+  const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]), h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+  return w <= 0 || h <= 0 ? 0 : w * h / (a[2] * a[3] + b[2] * b[3] - w * h);
+};
+// Resolves true when a plate on the objects changed (they are the observation's: save it again).
+async function zoomPlates(cam, objects, model) {
+  if (!siteSettings(cam.siteId).analysis.plateZoom) return false;
+  const now = Date.now(), seen = (zoomed.get(cam.id) || []).filter(z => now - z.t < (z.plate ? ZOOM_HIT_MS : ZOOM_MISS_MS));
+  zoomed.set(cam.id, seen);
+  let changed = false;
+  const set = (o, plate) => { if ((o.plate || '') === plate) return; if (plate) o.plate = plate; else delete o.plate; changed = true; };
+  const todo = [];
+  for (const o of objects.filter(o => o.box && o.box[2] >= ZOOM_MIN_W && VEHICLE.test(o.label)).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])) {
+    const z = seen.find(z => overlap(z.box, o.box) > 0.6);
+    if (z) { if (!z.pending) set(o, z.plate); } else if (todo.length < ZOOM_MAX) todo.push(o);
+  }
+  await Promise.all(todo.map(async o => {
+    // Noted at once: the camera's next looks, which come before this close-up is back, do not start it again.
+    const entry = { box: o.box, t: now, pending: true }; seen.push(entry);
+    const drop = () => { const list = zoomed.get(cam.id) || [], i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); }; // the camera's list as it is by then
+    try {
+      const [x, y, w, h] = o.box, x0 = Math.max(0, x - w * ZOOM_PAD), y0 = Math.max(0, y - h * ZOOM_PAD);
+      const region = [x0, y0, Math.min(1, x + w * (1 + ZOOM_PAD)) - x0, Math.min(1, y + h * (1 + ZOOM_PAD)) - y0];
+      const { jpeg } = await grabOnce(sourceFor(cam, cam.ai?.stream === 'snapshot' ? 'snapshot' : 'main'), { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
+      const { text } = await chat({
+        siteId: cam.siteId, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
+        messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear"}` }]
+      });
+      const v = parseJson(text);
+      if (v.vehicle !== undefined && !truthy(v.vehicle)) return drop(); // it drove off before the close-up: nothing learned
+      const plate = readPlate(v);
+      Object.assign(entry, { plate, t: Date.now(), pending: false });
+      set(o, plate);
+    } catch (e) { drop(); console.warn('[ai] plate zoom', cam.name, e.message); }
+  }));
+  return changed;
+}
 
 // around: async after => [{ t, jpeg }], the camera's frames around this look for the second look (onFrame).
 export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around } = {}) {
@@ -208,7 +268,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const verdicts = [];
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
-    if (rule && !verdicts.some(v => v.rule === rule)) verdicts.push({ rule, matched: truthy(m.matched), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || '') });
+    if (rule && !verdicts.some(v => v.rule === rule)) verdicts.push({ rule, matched: truthy(m.matched), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || ''), summary: String(m.summary || '') });
   }
   // o.rules: ids of the rules the object is evidence for, kept only for rules the model did not clearly rule out.
   // The screens mark only such objects, and only while their rule is on (ruleMarks in public/js/core.js).
@@ -228,6 +288,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     if (tr) { obj.label = trackOf(tr).label; if (!obj.rules.includes(tr.id)) obj.rules.push(tr.id); followed.add(obj); }
     return obj;
   });
+  const zoom = zoomPlates(cam, objects, model); // runs while the rules below are handled
   const obs = {
     id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual,
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
@@ -256,21 +317,26 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
       const check = await verifyMatch(cam, jpeg, t, rule, v.evidence, model, around).catch(e => { console.warn('[ai] verify', cam.name, rule.name, e.message); return null; });
       const ov = obs.rules.find(x => x.id === rule.id);
       if (check && (!check.matched || check.confidence < min)) { statsOf(cam.siteId).rejected++; if (ov) ov.verified = false; continue; }
-      if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; if (ov) ov.verified = true; }
+      if (check) { v.confidence = Math.min(v.confidence, check.confidence); v.evidence = check.evidence || v.evidence; v.summary = check.summary || v.summary; if (ov) ov.verified = true; }
     }
-    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: v.evidence || obs.description, confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
+    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, act?.notify);
   }
-  // License plate watchlist.
-  if (db.plates.some(p => p.siteId === cam.siteId)) for (const o of objects) {
+  // License plate watchlist, on the zoomed readings. A camera's own looks do not wait for the close-ups (they take
+  // seconds and the camera is due again): its watchlist is checked when they are in. Analyze now waits for them.
+  const watch = async () => {
+   if (await zoom) saveObs();
+   if (db.plates.some(p => p.siteId === cam.siteId)) for (const o of objects) {
     const hit = plateWatch(o.plate || o.attributes, cam.siteId); // older models put the plate in the attributes
     if (!hit) continue;
     const last = db.alerts.find(a => a.kind === 'plate' && a.camId === cam.id && a.title.includes(hit.plate));
     if (last && t - last.time < 600e3) continue;
     const a = makeAlert({ cam, t, frame, severity: 'critical', title: `Watchlist plate ${hit.plate}`, summary: `${o.label}: ${o.attributes}${hit.note ? ' · ' + hit.note : ''}`, confidence: 0.8, ruleId: null, objects, kind: 'plate' });
     alerts.push(a); notifyAlert(a, cam, site, jpeg);
-  }
+   }
+  };
+  if (manual) await watch(); else watch().catch(e => console.warn('[ai] plates', cam.name, e.message));
   return { observation: obs, alerts };
 }
 
@@ -279,6 +345,10 @@ export async function analyzeNow(cam) {
   const jpeg = await latestFrame(cam, { width: siteSettings(cam.siteId).analysis.frameWidth || 768 });
   return analyze(cam, jpeg, { manual: true });
 }
+
+// Seconds between two looks at a camera, from its site's monitoring settings (Settings → AI models → Monitoring):
+// the site's interval for every camera, or the camera's own first when the site lets cameras keep theirs.
+const camIntervalSec = cam => { const a = siteSettings(cam.siteId).analysis; return (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20; };
 
 // g: the frame's motion grid from ffmpeg (stream.js); without one (snapshots) the JPEG is decoded here.
 function onFrame(cam, w, jpeg, g) {
@@ -292,10 +362,11 @@ function onFrame(cam, w, jpeg, g) {
   // Frames for the second look: the last seconds' frames, and the ones that follow a look while it runs.
   w.recent.push({ t: at, jpeg }); while (w.recent[0].t < at - RECENT_MS) w.recent.shift();
   if (w.look && w.look.after.length < SEQ_AFTER.length && at - w.look.t >= SEQ_AFTER[w.look.after.length] - 500) w.look.after.push({ t: at, jpeg });
-  const interval = (cam.ai?.intervalSec || a.defaultIntervalSec || 20) * 1000;
+  const interval = camIntervalSec(cam) * 1000;
   const now = Date.now(), urgent = !!w.urgent && now - w.lastRun >= URGENT_GAP_MS;
   if (w.busy || (!urgent && now - w.lastRun < interval) || !hasKey(cam.siteId)) return;
   const heartbeatDue = now - w.lastRun >= (a.heartbeatSec || 300) * 1000;
+  // Monitoring mode "on motion": a still picture is skipped until the heartbeat. "Continuous" looks every interval.
   if (!urgent && a.motionGate && w.motion < (a.motionThreshold ?? 4) && !heartbeatDue) { w.skipped++; return; }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
   const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
@@ -322,7 +393,7 @@ const agentState = (siteId, id) => { const k = `${siteId}:${id}`; return agents.
 const covers = (slot, cam) => !slot.cameraIds.length || slot.cameraIds.includes(cam.id);
 const aiCameras = siteId => db.cameras.filter(c => c.siteId === siteId && c.enabled !== false && c.ai?.enabled);
 // Frames a minute: what one camera asks for at most, and what one agent can do at its measured speed.
-const camPerMin = c => 60 / (c.ai?.intervalSec || siteSettings(c.siteId).analysis.defaultIntervalSec || 20);
+const camPerMin = c => 60 / camIntervalSec(c);
 const agentPerMin = (siteId, s) => s.calls * 60000 / (agentState(siteId, s.id).avgMs || ASSUMED_MS);
 
 // Automatic mode, per site: agents 1, 2, 3… are added until they can analyze every AI camera of the site at its interval with all of

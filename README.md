@@ -184,7 +184,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   observations (up to 10 minutes), for rules that show over time (loitering, abandoned item, concealment), but
   never their rule verdicts: a model that reads its own earlier guess takes it as evidence. The model writes
   evidence before each verdict, naming the decisive act or object, on a fixed confidence scale; a person's look,
-  clothing or posture is never evidence. Matches above
+  clothing or posture is never evidence. With a match the model (and the second look) also writes a `summary`: one
+  sentence of 20 words at most for the operator. That is the alert's text (AI finding, alert list, notifications);
+  without one the evidence is cut to its first sentences, about 200 characters (`brief` in `server/analyzer.js`).
+  An older alert's long finding shows three lines until clicked. Matches above
   the rule's confidence, outside its per-camera cooldown, get a second look when *Double-check alerts*
   (`settings.analysis.verifyMatches`, on by default) is set: that one rule goes to the same model as a skeptical
   reviewer with the flagged frame in a short sequence, the camera's frames from about 6 s and 3 s before it
@@ -212,8 +215,18 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   unmarked) and the rule's text says to judge it only by what is inside that outline; the second look gets the
   same. A camera without zones is judged on its whole picture. The description, counts, objects, tags and plates
   always cover the whole frame.
-  For every vehicle the model is asked for its license plate (`objects[].plate`); a reading of 4-10 letters and
-  digits is kept, normalized (`normPlate`), on the observation's object. That is the one record of plates seen:
+  For every vehicle the model is asked for its license plate (`objects[].plate`), only when every character is
+  certain and never as a guess; a reading of 4-10 letters and digits is kept, normalized (`normPlate`), on the
+  observation's object, unless it is a stand-in for a plate (`plausiblePlate`: UNREADABLE, UNKNOWN, made-up runs
+  such as X123456C), which the Vehicles page also leaves out of older observations. In the analyzed frame (*Frame width sent to AI*) a plate is only a few dozen pixels, so with **Zoomed plate
+  reading** on (**Settings → AI models → Monitoring**, `settings.analysis.plateZoom`, on by default) each vehicle
+  the look found is cut out of the camera's full-size main picture (`grabOnce` with `region`, its box plus a
+  margin, at least 1024 px wide, taken at the next keyframe) and the model reads the plate from that close-up alone (`zoomPlates` in
+  `server/analyzer.js`); that reading replaces the first one, also when it is "cannot read". At most 2 vehicles a
+  look (the largest), one extra AI call each; a vehicle that stays in place keeps its reading for 10 minutes (3
+  when it could not be read). The close-up is taken some seconds after the analyzed frame, so a vehicle driving
+  through may have left it: then, and when the zoom fails, the first reading stays. The gain is the camera's own
+  resolution over the analyzed frame's (1.5x for a 1080p camera at 1280 px). Glare and darkness still limit what can be read. That is the one record of plates seen:
   the **Vehicles** page (`/api/vehicles`, `/api/vehicles/:plate`) groups the observations' plates, so plates last
   as long as the observations (AI retention). Each read plate (or, from older models, the object's attributes) is
   also matched against the plate watchlist (`plateWatch`). Plates are read on every AI camera's look, whatever its
@@ -417,8 +430,15 @@ is kept per site, and every page shows and changes the selected site only:
 
 ## Costs and limits
 
-- Each AI camera makes at most `86400 / interval` calls a day; the motion gate skips unchanged scenes and the
-  heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**. Agents change
+- **Monitoring** (**Settings → AI models → Monitoring**, `settings.analysis`, per site) is the one place that sets
+  how every agent watches the site's AI cameras. Mode: **Continuous** (`motionGate: false`: every camera at every
+  interval, moving or not) or **On motion** (`motionGate: true`: only while the picture changes, plus the
+  heartbeat). **Analyze every** (`defaultIntervalSec`, 5 s at least) is the interval of all cameras; *Interval
+  applies to → Each camera's own interval* (`cameraIntervals: true`) lets a camera's own value from its edit
+  dialog come first (`camIntervalSec` in `server/analyzer.js`, `aiInterval` in `public/js/core.js`). On upgrade a
+  site whose AI cameras had differing intervals keeps them (`cameraIntervals: true`).
+- Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode); on motion, the
+  motion gate skips unchanged scenes and the heartbeat (default 5 min) keeps a minimum rate. Real spend is in **Analytics → OpenRouter usage**. Agents change
   which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
   would alert (never more than one per rule cooldown).
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example

@@ -63,6 +63,9 @@ export const camOf = id => S.cameras.find(c => c.id === id);
 // Test-pattern cameras (source 'demo') are for trying the app: every camera view and picker leaves them out while
 // a real camera is on (the DVR / NVR & Cameras page still lists them, to edit or delete them).
 export const shownCams = (cams = S.cameras) => S.cameras.some(c => c.sourceType !== 'demo' && c.enabled !== false) ? cams.filter(c => c.sourceType !== 'demo') : cams;
+// Seconds between two AI looks at a camera, as the server works it out (analyzer.js camIntervalSec). a: the site's
+// monitoring settings, or the unsaved ones of the settings form.
+export const aiInterval = (c, a = S.settings.analysis) => (a?.cameraIntervals && c.ai?.intervalSec) || +a?.defaultIntervalSec || 20;
 export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.siteId === site));
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
 

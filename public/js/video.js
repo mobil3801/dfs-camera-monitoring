@@ -6,7 +6,7 @@
 //  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
-import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic } from './core.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic, aiInterval } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -200,7 +200,7 @@ function marksOf(el, o, show) {
 export function paintOverlays(camId) {
   for (const el of $$(camId ? `.vid[data-ov="1"][data-cam="${CSS.escape(camId)}"]` : '.vid[data-ov="1"]')) {
     const cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam), cv = el.querySelector('canvas.ov'), tag = el.querySelector('.aitag');
-    const fresh = o && cam && Date.now() - o.t < ((cam.ai?.intervalSec || 20) * 2 + 15) * 1000;
+    const fresh = o && cam && Date.now() - o.t < (aiInterval(cam) * 2 + 15) * 1000;
     const show = S.overlay && fresh;
     const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
     drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);

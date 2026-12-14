@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), store PC install, updates, notifications, sites, local storage, security,
 // appearance, audit log.
-import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, siteOf, copyText, modal, closeModal } from '../core.js';
+import { $, esc, ic, S, api, reload, onAct, onChange, onForm, toast, fmt, ago, pref, busy, camsOfSite, aiInterval, siteOf, copyText, modal, closeModal } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 const SECTIONS = [
@@ -87,15 +87,19 @@ async function ai(el) {
     <div class="muted small"><b>On</b> (manual): the agent takes frames; in automatic mode it shows whether the system uses the agent. <b>Model</b>: which AI it uses, from OpenRouter's full live list (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: automatic mode shows the cameras the system gave the agent (it also helps with others when they are busy); manual mode lets you tick them, and agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
     <div id="agcap"></div></section>
 
-  <section class="card stack"><div class="hd"><h3>${ic('cameras', 'sm')} When cameras are analyzed</h3></div>
+  <section class="card stack" id="moncard" data-mon="${a.motionGate ? 'motion' : 'continuous'}"><div class="hd"><h3>${ic('cameras', 'sm')} Monitoring</h3></div>
+    <p class="muted" style="margin:0">How the AI watches this site's cameras. Every agent follows what is set here, on every camera that has AI turned on.</p>
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${a.enabled ? 'checked' : ''}><span></span></span> AI analysis running: master switch. Off stops every AI call on all cameras; live view keeps working.</label>
-    <div class="formgrid"><label class="f">Default interval per camera (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: cameras without their own interval. Each camera\'s own value is under DVR / NVR &amp; Cameras → edit camera → Analyze at most every.')}</label>
+    <label class="ck"><input type="radio" name="monMode" value="continuous" ${a.motionGate ? '' : 'checked'}> <span><b>Continuous</b>: every camera is analyzed at every interval, around the clock, whether its picture moves or not. Nothing is skipped; the most AI calls.</span></label>
+    <label class="ck"><input type="radio" name="monMode" value="motion" ${a.motionGate ? 'checked' : ''}> <span><b>On motion</b>: a camera is analyzed at its interval only while its picture changes, and a still camera once per heartbeat. Saves most AI calls in quiet scenes.</span></label>
+    <div class="formgrid"><label class="f">Analyze every (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: how often one camera is looked at, at most. Shorter catches more and costs more calls; 5 s is the shortest.')}</label>
+      <label class="f">Interval applies to<select name="cameraIntervals"><option value="" ${a.cameraIntervals ? '' : 'selected'}>All cameras (the interval set here)</option><option value="1" ${a.cameraIntervals ? 'selected' : ''}>Each camera's own interval</option></select>${hint('Affects: where a camera\'s interval comes from. <i>Each camera\'s own</i> uses the value under DVR / NVR &amp; Cameras → edit camera → Analyze every; this one is then only for cameras without one.')}</label>
       <label class="f">Frame width sent to AI (px)<input type="number" name="frameWidth" min="320" max="1920" step="64" value="${a.frameWidth}">${hint('Affects: picture size of every AI call. Wider shows more detail (faces, plates, labels) but costs more tokens and time.')}</label>
       <label class="f">Keep frames and observations (days)<input type="number" name="retentionDays" min="1" max="90" value="${a.retentionDays}">${hint('Affects: AI Search and storage space. Pictures that belong to alerts are kept.')}</label></div>
-    <label class="ck"><span class="sw"><input type="checkbox" name="motionGate" ${a.motionGate ? 'checked' : ''}><span></span></span> Motion gate: analyze a camera only when its picture changes. Saves most AI calls in quiet scenes.</label>
-    <div class="formgrid"><label class="f">Motion threshold (% of image changed)<input type="number" name="motionThreshold" min="0.5" max="50" step="0.5" value="${a.motionThreshold}">${hint('Affects: the motion gate. Lower = more sensitive (more AI calls); higher = only big changes count.')}</label>
+    <div class="formgrid motion-only"><label class="f">Motion threshold (% of image changed)<input type="number" name="motionThreshold" min="0.5" max="50" step="0.5" value="${a.motionThreshold}">${hint('Affects: <i>On motion</i> mode. Lower = more sensitive (more AI calls); higher = only big changes count.')}</label>
       <label class="f">Heartbeat: analyze at least every (s)<input type="number" name="heartbeatSec" min="30" value="${a.heartbeatSec}">${hint('Affects: quiet cameras. Even with no motion, each camera is analyzed at least this often.')}</label></div>
     <label class="ck"><span class="sw"><input type="checkbox" name="verifyMatches" ${a.verifyMatches ? 'checked' : ''}><span></span></span> Double-check alerts: when a rule matches, the AI takes a second, stricter look at that frame together with the frames a few seconds before and after it, and alerts only when they confirm it. Far fewer false alarms; one extra call only per match, and the alert comes a few seconds later.</label>
+    <label class="ck"><span class="sw"><input type="checkbox" name="plateZoom" ${a.plateZoom ? 'checked' : ''}><span></span></span> Zoomed plate reading: each vehicle the AI finds is cut out of the camera's full-size picture and its license plate is read from that close-up. Far fewer wrong plates; one extra call per newly seen vehicle (a parked car is read again every 10 minutes).</label>
     <div id="agcost"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>`;
   const f = $('form[data-form="set-ai"]');
@@ -104,7 +108,7 @@ async function ai(el) {
   if (models) fillModels();
   else api('/openrouter/models').then(list => { models = list; if (f.isConnected) { fillModels(); fillAgentModels(); } })
     .catch(e => { if (f.isConnected) $('#agmodelcount').textContent = `(model list not loaded: ${e.message})`; });
-  const onInput = e => { if (e.target.form !== f) return; if (e.target.name === 'agMode') $('#agcard').dataset.mode = e.target.value; if (e.target.name?.endsWith('_cam')) { const d = e.target.closest('details'); d.querySelector('summary').textContent = camSummary(d.querySelectorAll('input:checked').length); } draw(); };
+  const onInput = e => { if (e.target.form !== f) return; if (e.target.name === 'agMode') $('#agcard').dataset.mode = e.target.value; if (e.target.name === 'monMode') $('#moncard').dataset.mon = e.target.value; if (e.target.name?.endsWith('_cam')) { const d = e.target.closest('details'); d.querySelector('summary').textContent = camSummary(d.querySelectorAll('input:checked').length); } draw(); };
   document.addEventListener('input', onInput); window.addEventListener('dfs:status', draw);
   return () => { document.removeEventListener('input', onInput); window.removeEventListener('dfs:status', draw); };
 }
@@ -171,11 +175,13 @@ function drawCapacity(f) {
   if (isAuto(f)) drawAutoCapacity(f, aiCams); else drawManualCapacity(f, slots, aiCams);
   drawCost(f, aiCams, master);
 }
-const camInterval = (f, c) => c.ai.intervalSec || +f.defaultIntervalSec.value || 20;
+// A camera's interval and the monitoring mode as the form shows them now (unsaved).
+const camInterval = (f, c) => aiInterval(c, { cameraIntervals: !!f.cameraIntervals.value, defaultIntervalSec: f.defaultIntervalSec.value });
+const onMotion = f => f.monMode.value === 'motion';
 function drawAutoCapacity(f, aiCams) {
   const p = autoPlan();
   $('#agcap').innerHTML = !p ? '<div class="note info">Save to let the system plan the agents and split the cameras.</div>'
-    : `<div class="note ${p.capacity >= p.need ? 'info' : ''}"><b>Automatic plan:</b> ${p.ids.length} agent${p.ids.length === 1 ? '' : 's'} (at most ${S.settings.agents.maxAgents}) for ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'}. They can analyze about <b>${p.capacity} frames a minute</b>; the cameras ask for up to <b>${p.need}</b> when all of them see motion (planned with 25% spare, measured speed or ${ASSUMED_MS / 1000} s a call assumed). Re-planned every minute as agents get faster or slower.
+    : `<div class="note ${p.capacity >= p.need ? 'info' : ''}"><b>Automatic plan:</b> ${p.ids.length} agent${p.ids.length === 1 ? '' : 's'} (at most ${S.settings.agents.maxAgents}) for ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'}. They can analyze about <b>${p.capacity} frames a minute</b>; the cameras ask for up to <b>${p.need}</b> at their saved interval (planned with 25% spare, measured speed or ${ASSUMED_MS / 1000} s a call assumed). Re-planned every minute as agents get faster or slower.
       ${p.capacity < p.need ? ' <b>Not enough:</b> raise <i>Most agents to use</i> or <i>Calls at once</i>, pick faster models, or analyze cameras less often.' : ''}</div>`;
 }
 function drawManualCapacity(f, slots, aiCams) {
@@ -186,12 +192,12 @@ function drawManualCapacity(f, slots, aiCams) {
   const lost = aiCams.filter(c => !on.some(g => { const ids = camsOf(g); return !ids.length || ids.includes(c.id); }));
   const enough = perMin >= need;
   $('#agcap').innerHTML = !on.length ? `<div class="note err"><b>No agent is on</b>, so no camera is analyzed. Turn on at least one agent.</div>`
-    : `<div class="note ${enough && !lost.length ? 'info' : ''}"><b>Capacity:</b> the ${on.length} agent${on.length === 1 ? '' : 's'} on can analyze about <b>${Math.round(perMin)} frames a minute</b> (measured speed, else ${ASSUMED_MS / 1000} s a call assumed). Your ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'} ask for up to <b>${Math.round(need)} a minute</b> when all of them see motion; the motion gate makes it far less in quiet scenes.
+    : `<div class="note ${enough && !lost.length ? 'info' : ''}"><b>Capacity:</b> the ${on.length} agent${on.length === 1 ? '' : 's'} on can analyze about <b>${Math.round(perMin)} frames a minute</b> (measured speed, else ${ASSUMED_MS / 1000} s a call assumed). Your ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'} ask for <b>${Math.round(need)} a minute</b>${onMotion(f) ? ' when all of them see motion; quiet scenes need far less' : ', all the time (continuous monitoring)'}.
       ${enough ? '' : ' When every camera is busy, some frames wait: add agents, raise <i>Calls at once</i>, or analyze cameras less often.'}
       ${lost.length ? `<div style="margin-top:6px"><b>Not covered by any agent, so never analyzed:</b> ${lost.map(c => esc(c.name)).join(', ')}. Tick them on an agent or set one agent to all cameras.</div>` : ''}</div>`;
 }
 function drawCost(f, aiCams, master) {
-  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. Worst case (constant motion) that is up to <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day; with the motion gate, quiet scenes cost one call per heartbeat. Agents change who answers, not how many calls are made. Check real spend in Analytics → AI usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
+  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? '; quiet scenes cost one call per heartbeat' : ', moving or not'}. Agents change who answers, not how many calls are made. Check real spend in Analytics → AI usage.${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
 }
 
 // Quick setups for the agent table. They only fill the form: Save applies them.
@@ -283,7 +289,7 @@ onForm('set-ai', async fd => {
   await api('/settings', { method: 'PUT', body: {
     providers: Object.fromEntries(Object.keys(S.aiProviders).map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
     openrouter: { apiKey: b.apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, thinking: fd.get('thinking') === 'on', thinkingTokens: b.thinkingTokens, jsonMode: fd.get('jsonMode') === 'on' },
-    analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('motionGate') === 'on', verifyMatches: fd.get('verifyMatches') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, heartbeatSec: b.heartbeatSec },
+    analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, verifyMatches: fd.get('verifyMatches') === 'on', plateZoom: fd.get('plateZoom') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, heartbeatSec: b.heartbeatSec },
     agents: { mode: fd.get('agMode'), maxAgents: b.maxAgents, slots: S.settings.agents.slots.map(g => ({ id: g.id, enabled: fd.get(`${g.id}_on`) === 'on', name: fd.get(`${g.id}_name`), model: fd.get(`${g.id}_model`), cameraIds: fd.getAll(`${g.id}_cam`), calls: fd.get(`${g.id}_calls`) })) }
   } });
   await reload(); drawShell(); toast('AI settings saved'); window.dispatchEvent(new Event('hashchange'));

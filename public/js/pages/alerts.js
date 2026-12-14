@@ -55,7 +55,7 @@ function detail() {
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
     ${a.clip?.status === 'saved' ? clipView(a.clip, a.frame, `${cam?.name || ''} · ${fmtT(a.time)}`, fullId === a.id) // one player: the snapshot is its thumbnail
       : `<div class="vid">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="Alert snapshot" id="alimg">` : ''}<canvas class="ov" id="alov"></canvas><span class="cap">${esc(cam?.name || '')} · ${fmtT(a.time)}</span></div>${clipView(a.clip)}`}
-    <p style="margin:12px 0 4px"><b>AI finding:</b> ${esc(a.summary)}</p>
+    <p style="margin:12px 0 4px" ${(a.summary || '').length > 220 ? 'class="clamp" data-act="unclamp" title="Show all"' : ''}><b>AI finding:</b> ${esc(a.summary)}</p>
     <dl class="kv"><dt>Severity</dt><dd>${sevPill(a.severity)}</dd><dt>Status</dt><dd>${cap(a.status)}${a.verdict ? ` · marked ${a.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` : ''}</dd>
       <dt>Camera</dt><dd>${esc(cam?.name || 'Deleted camera')}</dd><dt>Site</dt><dd>${esc(siteOf(a.siteId)?.name || '')}</dd>
       <dt>Rule</dt><dd>${esc(rule?.name || (a.kind === 'plate' ? 'Plate watchlist' : a.kind === 'face' ? 'Face watchlist' : a.title))}</dd><dt>Time</dt><dd>${fmt(a.time)} · ${ago(a.time)}</dd><dt>Confidence</dt><dd class="mono">${Math.round((a.confidence || 0) * 100)}%</dd>
@@ -113,3 +113,5 @@ onAct('al-copy', t => {
   copyText(t, `${a.title} (${a.severity})\n${siteOf(a.siteId)?.name || ''}, ${cam?.name || ''}\n${fmt(a.time)}\n${a.summary}`);
 });
 onForm('al-comment', async fd => replace(await api(`/alerts/${AF.sel}/comments`, { body: { text: fd.get('text') } })));
+// An older alert's long AI finding is shown cut to three lines; a click shows all of it.
+onAct('unclamp', t => t.classList.remove('clamp'));
