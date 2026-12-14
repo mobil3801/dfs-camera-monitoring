@@ -13,7 +13,7 @@ const clients = new Set();
 // it may see.
 const EVENT_PERMS = {
   config: null, alert: ['alerts.view'], 'alert-update': ['alerts.view', 'recordings.view'], 'alert-test': ['notifications.configure'], rule: ['ai.view'],
-  face: ['watchlist.view'], track: ['live.view'], observation: ['events.view', 'live.view']
+  face: ['watchlist.view'], track: ['live.view'], observation: ['events.view', 'live.view'], motion: ['events.view', 'live.view']
 };
 
 export function sseHandler(req, res) {
@@ -33,6 +33,8 @@ export function sseHandler(req, res) {
     seen.add(o.camId);
     if (mayGet(a, 'observation', o)) res.write(frame('observation', o));
   }
+  // ... and the cameras that are in a motion event right now (motionState): the others are idle.
+  for (const m of inMotion.values()) if (mayGet(a, 'motion', m)) res.write(frame('motion', m));
   // The ping is an event the page can see: a page that gets none for a while knows its stream is dead (a phone back
   // from sleep, a changed network) and connects again (app.js startEvents). It also notices a session that ended:
   // the stream closes, and the page's next request shows the sign-in.
@@ -62,6 +64,16 @@ export function broadcast(type, data) {
     if (!a) { c.res.end(); continue; }
     if (mayGet(a, type, data)) c.res.write(msg);
   }
+}
+
+// A camera's motion state, as its AI worker has it (analyzer.js: in a motion event, so it is being analyzed, or
+// idle), told to the browsers when it changes: { camId, on, t } (t: when the event began or ended). The live tiles
+// show it (video.js). The cameras that are in an event are kept here, so a browser that connects later is told too.
+const inMotion = new Map(); // camId -> its 'motion' record, while the camera is in an event
+export function motionState(camId, on, t = Date.now()) {
+  const m = { camId, on, t };
+  if (on) inMotion.set(camId, m); else if (!inMotion.delete(camId)) return; // idle already: nothing to tell
+  broadcast('motion', m);
 }
 
 // Fan an alert out to the external channels of its site's notification settings. Never throws.

@@ -4,7 +4,7 @@
 import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
-import { sync, noteObservation, noteTrack } from './video.js';
+import { sync, noteObservation, noteTrack, noteMotion } from './video.js';
 import dashboard from './pages/dashboard.js';
 import live from './pages/live.js';
 import playback from './pages/playback.js';
@@ -108,7 +108,9 @@ function startEvents() {
   on('alert-test', d => alertToast({ ...d, camId: '' }));
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('track', noteTrack);
-  on('hello', d => serverBuild(d.build));
+  on('motion', noteMotion);
+  // hello opens every stream; after it the server names the cameras that are in a motion event (the others are idle).
+  on('hello', d => { noteMotion(); serverBuild(d.build); });
   on('observation', o => { noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
   s.addEventListener('config', ev => syncConfig(JSON.parse(ev.data)));
 }

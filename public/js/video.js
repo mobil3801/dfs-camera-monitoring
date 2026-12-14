@@ -6,7 +6,7 @@
 //  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
-import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic, aiInterval, report } from './core.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -201,15 +201,49 @@ function marksOf(el, o, show) {
   return [...base.filter(x => !labels.has(x.label)), ...ruleMarks(tr.objects, el.dataset.cam)];
 }
 
+// Each camera's motion state as its AI worker has it (the server's 'motion' event, events.js motionState):
+// camId -> { on, t }: in a motion event since t, so the AI is looking at it, or idle since t. A camera that is not
+// in here is idle.
+const motion = new Map();
+// What a tile's AI tag says. A count is the last finished look's, of a frame that was seconds old by then, so the
+// tag says what the camera is doing and how old its count is, and gives no count that is known to be out of date:
+//  - in a motion event: the count of the event's newest look and its age in seconds, or "analyzing" until its first
+//    look is in;
+//  - idle: the count, when it is of the still picture (the still look after the event, observation.still; a look
+//    made since the event ended; or a last look that saw nobody), which holds until something moves. Else only how
+//    old the last look is: it saw people who may have left since (its still look is yet to come).
+//  - a camera that is not monitored on motion (continuous mode, AI off): its last look's count and age.
+function aiTag(cam, o) {
+  const m = motion.get(cam.id), count = o && `${o.people} ppl`;
+  if (!cam.ai?.enabled || !aiOnMotion(cam)) return o ? { text: `AI · ${count} · ${ago(o.t, true)}` } : null;
+  if (m?.on) return { on: true, text: o && o.t >= m.t ? `AI · motion · ${count} · ${ago(o.t, true)}` : 'AI · motion · analyzing' };
+  return o ? { text: o.still || !o.people || (m && o.t >= m.t) ? `AI · idle · ${count}` : `AI · idle · last look ${ago(o.t, true)}` } : null;
+}
+const OV_TILES = '.vid[data-ov="1"]';
+function paintTag(el, cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam)) {
+  const tag = el.querySelector('.aitag'), say = tag && S.overlay && cam ? aiTag(cam, o) : null;
+  if (!tag) return;
+  tag.hidden = !say; tag.classList.toggle('on', !!say?.on);
+  if (say && tag.textContent !== say.text) tag.textContent = say.text;
+}
+
 export function paintOverlays(camId) {
-  for (const el of $$(camId ? `.vid[data-ov="1"][data-cam="${CSS.escape(camId)}"]` : '.vid[data-ov="1"]')) {
-    const cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam), cv = el.querySelector('canvas.ov'), tag = el.querySelector('.aitag');
+  for (const el of $$(camId ? `${OV_TILES}[data-cam="${CSS.escape(camId)}"]` : OV_TILES)) {
+    const cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam), cv = el.querySelector('canvas.ov');
     const fresh = o && cam && Date.now() - o.t < (aiInterval(cam) * 2 + 15) * 1000;
     const show = S.overlay && fresh;
     const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
     drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
-    if (tag) { tag.hidden = !(S.overlay && o); if (o) tag.textContent = `AI · ${o.people} ppl · ${ago(o.t)}`; }
+    paintTag(el, cam, o);
   }
+}
+
+// m: a camera's new motion state. None: a new event stream begins (app.js), and the server names the cameras that
+// are in a motion event again.
+export function noteMotion(m) {
+  if (!m) return motion.clear();
+  motion.set(m.camId, m);
+  for (const el of $$(`${OV_TILES}[data-cam="${CSS.escape(m.camId)}"]`)) paintTag(el);
 }
 
 export function noteTrack(m) {
@@ -235,4 +269,5 @@ document.addEventListener('click', e => {
 // A hidden tab streams nothing (saves the site's upload); coming back reconnects everything.
 document.addEventListener('visibilitychange', () => sync(true));
 setInterval(paintOverlays, 5000);
+setInterval(() => { for (const el of $$(OV_TILES)) paintTag(el); }, 1000); // the tags count in seconds
 setInterval(() => sync(), 30000); // retries the relay for tiles that fell back to JPEG

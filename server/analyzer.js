@@ -8,7 +8,10 @@
 //     camera may cost, one look per interval, and a camera that has not used its looks has them in hand
 //     (LOOKS_IN_HAND): the first look of an event and the look at the end of a movement are made at once with
 //     them, not at the next interval. While a person is in view, the smallest movement is enough
-//     (OCCUPIED_MOTION). A movement that has just begun is given a moment to come into view (SETTLE_MS). Frames
+//     (OCCUPIED_MOTION). A movement that has just begun is given a moment to come into view (SETTLE_MS). When the
+//     last look of an event saw people, the still picture after it is looked at once more (the still look, w.owesStill),
+//     so what the camera is last known to show is what it shows while idle, not the last moment of the movement. Every
+//     browser is told when a camera's event begins and ends (events.js motionState): the live tiles show it. Frames
 //     with no usable picture are not sent. A look whose AI call failed is made again within seconds (RETRIES):
 //     with the same frame while that is fresh or nothing has moved since, so an API error does not lose the
 //     movement, and on the newer movement otherwise (RETRY_FRESH_MS).
@@ -41,7 +44,7 @@ import { FRAMES_DIR, FACES_DIR, SEVERITIES } from './config.js';
 import { follow, latestFrame, grabOnce, sourceFor, restartProfile } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
-import { broadcast, notifyAlert, clientCount } from './events.js';
+import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
 import { removeStored } from './storage.js';
 import { saveFrame, makeAlert } from './alerts.js';
@@ -97,6 +100,14 @@ const EVENT_END_MS = 10e3;
 // made: over any stretch of time a camera still makes at most one look per interval, plus the LOOKS_IN_HAND it
 // began with (the tracker's looks apart: URGENT_GAP_MS). A look that is an interval after the last one needs none
 // in hand: a camera that keeps moving is looked at every interval, exactly as without them.
+// The still look. The look at the end of a movement is given the frame of the strongest movement (PEAK_MAX_MS): the
+// person on their way out, not the room they left. So when a look at a moving picture saw people, the camera owes
+// one more look (w.owesStill) once its event is over, at the newest frame: its result (observation.still) is what
+// the camera shows for as long as it stays idle. One per event at most, and none when the event's last look saw
+// nobody. It is made only with all the camera's looks in hand, so one is left for the first look of the next
+// movement, which matters more: at an interval of 5 s that is within seconds of the event's end, on a camera with
+// a long interval it can be minutes later, and a movement that begins before then takes its place. A look that
+// happens to be made at a still picture anyway (a heartbeat, continuous mode, the tracker's) counts as one.
 const LOOKS_IN_HAND = 2, EVENT_GAP_MS = 5000, STILL_MS = 3000;
 const CONTINUOUS_BLANK_SEC = 300; // continuous mode with no heartbeat set: a camera with no usable picture is still looked at this often
 // Worker health (reconcile). A look takes one AI call (at most 90 s, providers.js) plus second looks; one that has
@@ -374,7 +385,8 @@ async function zoomPlates(cam, objects, model, t) {
 // around: async after => [{ t, jpeg }], the camera's frames around this look for the second look (onFrame).
 // moved: where the picture changed since the last look (onFrame), for the prompt.
 // t: when the frame was taken (onFrame sends the frame of the strongest movement, which is not the newest one).
-export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around, moved = '', t = Date.now() } = {}) {
+// still: the frame is the camera's still picture, with nothing moving in it (onFrame: the still look).
+export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around, moved = '', t = Date.now(), still = false } = {}) {
   const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
   const started = Date.now();
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
@@ -417,7 +429,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   });
   const zoom = zoomPlates(cam, objects, model, t); // runs while the rules below are handled
   const obs = {
-    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual,
+    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }),
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
     objects, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20),
     tokens: usage?.total_tokens || 0,
@@ -503,11 +515,13 @@ const lookGapMs = (cam, w, d, strong) => {
 // The camera's looks in hand at `now` (LOOKS_IN_HAND): what it had at w.creditAt, and one more per interval since.
 const inHand = (w, interval, now) => Math.min(LOOKS_IN_HAND, w.credit + (now - w.creditAt) / interval);
 
-// A real movement at `at`: the camera's motion event begins with it (eventAt: when; 0 = idle), or goes on.
-function inEvent(w, at) {
-  if (!w.eventAt) { w.eventAt = w.movedAt || at; w.motionEvents++; }
+// A real movement at `at`: the camera's motion event begins with it (eventAt: when; 0 = idle), or goes on. The
+// browsers are told when it begins, and when it ends (endEvent).
+function inEvent(cam, w, at) {
+  if (!w.eventAt) { w.eventAt = w.movedAt || at; w.motionEvents++; motionState(cam.id, true, w.eventAt); }
   w.lastMotionAt = at;
 }
+function endEvent(camId, w) { w.eventAt = 0; motionState(camId, false); }
 
 // g: the frame's motion grid from its pipeline (stream.js: ffmpeg's, or a snapshot's own); should one come without,
 // the JPEG is decoded here (NO_GRID_MS).
@@ -540,11 +554,12 @@ function onFrame(cam, w, jpeg, g) {
   const strong = w.motion >= Math.max(STRONG_MIN, d.motionThreshold * STRONG_MOTION);
   // The motion event (EVENT_END_MS): a real movement begins one or goes on with it; it ends once the camera has
   // been still for EVENT_END_MS and no look is owed for its last movement.
-  if (moving && (w.hits > 1 || strong || gap >= SETTLE_MS)) inEvent(w, at);
-  else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) w.eventAt = 0;
+  if (moving && (w.hits > 1 || strong || gap >= SETTLE_MS)) inEvent(cam, w, at);
+  else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) endEvent(cam.id, w);
   // An idle camera's frame ends here: on motion, with nothing moved since the last look and no look owed (a failed
-  // one), asked for (the tracker) or set (a heartbeat), there is nothing to decide, and nothing more is worked out.
-  if (d.motionGate && w.motion < gate && !w.urgent && !w.retry && !d.heartbeatSec) { w.skipped++; return; }
+  // one, the still look after its event), asked for (the tracker) or set (a heartbeat), there is nothing to decide,
+  // and nothing more is worked out.
+  if (d.motionGate && w.motion < gate && !w.urgent && !w.retry && !(w.owesStill && !w.eventAt) && !d.heartbeatSec) { w.skipped++; return; }
   const interval = lookGapMs(cam, w, d, strong);
   // owed: a look whose AI call failed is made again (a look the tracker asks for, on the newest frame, takes its place).
   const now = Date.now(), since = now - w.lastRun, urgent = !!w.urgent && since >= URGENT_GAP_MS, owed = !!w.retry && !urgent;
@@ -559,10 +574,14 @@ function onFrame(cam, w, jpeg, g) {
   // How long after the last look the next one may be made: the interval, and a look that is an interval after the
   // last one is always made. Sooner, with a look in hand: a failed look made again (RETRY_GAP_MS), and on motion an
   // event's first look (the event began after the last look) and the look at the end of a movement (the picture
-  // has been still for STILL_MS), both EVENT_GAP_MS.
+  // has been still for STILL_MS), both EVENT_GAP_MS. So is the still look after an event, which is made only with
+  // every look in hand.
+  // still: nothing has moved since the last look, and nothing moves now: the picture is the camera's still one.
+  const still = w.motion < gate && at - w.lastMotionAt >= STILL_MS;
+  const stillLook = d.motionGate && w.owesStill && !w.eventAt && still && !owed && !urgent;
   const wait = owed ? Math.min(interval, RETRY_GAP_MS * w.fails)
-    : d.motionGate && w.eventAt && (w.eventAt > w.lastRun || at - w.lastMotionAt >= STILL_MS) ? Math.min(interval, EVENT_GAP_MS) : interval;
-  if (w.busy || (!urgent && (since < wait || (since < interval && w.credit < 1))) || !hasKey(cam.siteId)) return;
+    : stillLook || (d.motionGate && w.eventAt && (w.eventAt > w.lastRun || at - w.lastMotionAt >= STILL_MS)) ? Math.min(interval, EVENT_GAP_MS) : interval;
+  if (w.busy || (!urgent && (since < wait || (stillLook ? w.credit < LOOKS_IN_HAND : since < interval && w.credit < 1))) || !hasKey(cam.siteId)) return;
   // The heartbeat: 0 = none, so on motion an idle camera makes no AI call at all.
   const beatSec = d.heartbeatSec || (d.motionGate ? 0 : CONTINUOUS_BLANK_SEC);
   const heartbeatDue = beatSec > 0 && now - w.lastRun >= beatSec * 1000;
@@ -571,7 +590,7 @@ function onFrame(cam, w, jpeg, g) {
   // frame) waits for the heartbeat in both modes, and is never the frame an urgent look uses. A look made again
   // has its own frame and waits for neither.
   if (blank && !heartbeatDue && !again) { w.skipped++; return; }
-  if (!urgent && !heartbeatDue && !again && d.motionGate) {
+  if (!urgent && !heartbeatDue && !again && !stillLook && d.motionGate) {
     // Nothing moved since the last look: the camera is idle, or its event's movement has been looked at.
     if (w.motion < gate) { w.skipped++; return; }
     if (!strong && gap < SETTLE_MS) {
@@ -582,19 +601,23 @@ function onFrame(cam, w, jpeg, g) {
     }
     // On motion, every look is part of an event (a movement too small to count when it was seen counts once
     // someone is in view: OCCUPIED_MOTION).
-    inEvent(w, w.eventAt ? w.lastMotionAt : now);
+    inEvent(cam, w, w.eventAt ? w.lastMotionAt : now);
   }
   const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
   const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
   const hint = again ? '' : w.urgent || '';
-  // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
-  const moved = again ? w.retry.moved : w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
   // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
   // newest frame by the time the look is due). The newest frame when the tracker asked for the look, when nothing
-  // moved enough (heartbeat, continuous mode), or when that movement is too long ago. A look made again with the
-  // frame of the look that failed (again) leaves what moved since then (and what the tracker asked for) owed for
-  // the look after it: that frame was the best of its stretch of the movement, and the few seconds since are not.
+  // moved enough (the still look, heartbeat, continuous mode), or when that movement is too long ago. A look made
+  // again with the frame of the look that failed (again) leaves what moved since then (and what the tracker asked
+  // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
+  // since are not.
   const shot = again ? w.retry : urgent ? { t: now, jpeg } : peak || { t: now, jpeg };
+  // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
+  // holds for as long as nothing moves, and the camera owes no still look after it.
+  const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
+  // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
+  const moved = again ? w.retry.moved : !settled && w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
   w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.agent = slot.name; st.busy++;
   if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; }
   const started = Date.now();
@@ -609,18 +632,22 @@ function onFrame(cam, w, jpeg, g) {
     if (after) for (const due = shot.t + SEQ_AFTER.at(-1) + 600; look.after.length < SEQ_AFTER.length && Date.now() < due;) await sleep(100);
     return [...before, ...(after ? look.after : [])];
   };
-  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, around, moved, t: shot.t })
+  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, around, moved, t: shot.t, still: settled })
     .then(({ observation: o }) => {
-      // Nothing in view that anyone asked about: one more quiet look in a row.
+      // Nothing in view that anyone asked about: one more quiet look in a row (a look at the still picture is not
+      // one more look that found nothing in a moving one).
       w.occupied = !!(o.people || o.rules.length || o.objects.some(x => x.rules.length));
-      w.quiet = w.occupied || o.vehicles ? 0 : Math.min(QUIET_STEPS, w.quiet + 1);
+      w.quiet = w.occupied || o.vehicles ? 0 : settled ? w.quiet : Math.min(QUIET_STEPS, w.quiet + 1);
+      // People in a picture that was moving: the still picture after it is looked at once more (the still look).
+      w.owesStill = !settled && o.people > 0;
       w.error = ''; w.fails = 0; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
     })
     .catch(e => {
       w.error = e.message; w.errors++; st.errors++; st.lastError = e.message;
       // The movement is not lost with the failed call: it is looked at again within seconds (RETRY_GAP_MS), this
       // frame or, when the frame is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS).
-      if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved };
+      if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved, still: settled };
+      else if (settled) w.owesStill = false; // the still look is given up with its last try: an idle camera does not keep calling a failing API
       stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
       // Rate limited: this agent rests and the camera is due again at once (the look that was refused is back in
       // its hand), so another agent takes its next frame.
@@ -683,9 +710,9 @@ export function reconcile() {
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && c.enabled !== false && c.ai?.enabled).map(c => c.id));
   // A camera turned AI on or off: the automatic plan deals the cameras out again.
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
-  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); }
+  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); endEvent(id, w); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, recent: [], look: null, peak: null };
+    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, recent: [], look: null, peak: null };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }

@@ -5,7 +5,8 @@ export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-export const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); if (s < 45) return 'just now'; const m = Math.round(s / 60); if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); return h < 36 ? h + ' h ago' : Math.round(h / 24) + ' d ago'; };
+// How long ago. secs: in seconds while that is under a minute and a half (a live tile's AI tag), not "just now".
+export const ago = (ms, secs = false) => { const s = Math.round((Date.now() - ms) / 1000); if (secs && s < 90) return Math.max(0, s) + ' s ago'; if (s < 45) return 'just now'; const m = Math.round(s / 60); if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); return h < 36 ? h + ' h ago' : Math.round(h / 24) + ' d ago'; };
 export const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
 export const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
@@ -70,6 +71,8 @@ export const shownCams = (cams = S.cameras) => S.cameras.some(c => c.sourceType 
 // Motion sensitivity choices (server/motion.js SENSITIVITY), for the Monitoring card and a camera's own setting.
 export const SENSITIVITY_OPTS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
 export const aiInterval = (c, a = S.settings.analysis) => (a?.cameraIntervals && c.ai?.intervalSec) || +a?.defaultIntervalSec || 20;
+// Is the camera monitored on motion (not continuously), as the server works it out (db.js camDetect)?
+export const aiOnMotion = (c, a = S.settings.analysis) => c.ai?.detect?.mode ? c.ai.detect.mode === 'motion' : !!a?.motionGate;
 export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.siteId === site));
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
 
