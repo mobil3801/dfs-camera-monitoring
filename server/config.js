@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import ffmpegStatic from 'ffmpeg-static';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The version this process runs: read once at start, so code pulled later does not change it until a restart.
+export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 // The app's own folder: the start lock, go2rtc files and app.log. It also holds storage.json, which says where the storage folder is.
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');

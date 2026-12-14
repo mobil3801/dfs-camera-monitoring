@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, faceDb, saveDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, siteSettings, siteUsage, initSite, cleanDetect } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, VERSION } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -76,7 +76,7 @@ api.get('/events', sseHandler);
 api.get('/bootstrap', (req, res) => {
   const id = (find(db.sites, siteId(req)) || db.sites[0])?.id || '';
   res.json({
-    siteId: id, sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
+    version: VERSION, siteId: id, sites: db.sites, recorders: db.recorders.map(pubRecorder), cameras: db.cameras.map(pubCamera),
     rules: db.rules.filter(r => r.siteId === id), ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id), ai: aiStatus(id), aiProviders: PROVIDERS,
     counts: { openAlerts: db.alerts.filter(a => a.siteId === id && a.status === 'open').length }, relay: relayStatus()
   });

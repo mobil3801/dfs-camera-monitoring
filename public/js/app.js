@@ -30,7 +30,7 @@ function drawShell() {
   $('.collapse').innerHTML = ic('panel', 'sm');
   $('#navbtn').innerHTML = ic('menu');
   $('#ic-search').innerHTML = ic('search', 'sm');
-  $('#me').innerHTML = `<span class="av">AD</span><div><b>Administrator</b><small>${S.settings.security?.hasPassword ? '<a href="#" data-act="logout">Sign out</a>' : 'Local access'}</small></div>`;
+  $('#me').innerHTML = `<span class="av">AD</span><div><b>Administrator</b><small>${S.settings.security?.hasPassword ? '<a href="#" data-act="logout">Sign out</a>' : 'Local access'} · <span title="Version this server is running">v${esc(S.version)}</span></small></div>`;
   drawSite(); drawNav(); drawBell();
 }
 function drawSite() {
