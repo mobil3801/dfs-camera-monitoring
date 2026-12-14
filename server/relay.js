@@ -13,6 +13,7 @@ import { db } from './db.js';
 import { ROOT, DATA_DIR } from './config.js';
 import { sourceFor } from './stream.js';
 import { processName } from './instance.js';
+import { initFromStream } from './fmp4.js';
 
 const EXE = process.platform === 'win32' ? 'go2rtc.exe' : 'go2rtc';
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
@@ -146,18 +147,30 @@ export function stopRelay() {
 
 export const relayStatus = () => ({ installed: !!bin, ready, error: lastError });
 
-// Browser <-> go2rtc WebSocket bridge for /live?cam=<id>&profile=sub|main. Messages pass through unchanged:
-// the browser speaks go2rtc's MSE protocol ({type:'mse'} request, mime reply, binary fMP4 segments).
+// Browser <-> go2rtc WebSocket bridge for /live?cam=<id>&profile=sub|main. The browser speaks go2rtc's MSE
+// protocol ({type:'mse'} request, mime reply, binary fMP4 segments). Messages pass through unchanged, except the
+// init segment (the first binary one): it waits for the first media segment and goes out with that keyframe's
+// own parameter sets and picture size when the recorder announced others (fmp4.js: Safari shows the picture
+// small in a green frame otherwise).
+const corrected = new Set(); // relay names whose init segment was corrected: said once in the log
 export function bridge(client, url) {
   const cam = db.cameras.find(c => c.id === url.searchParams.get('cam'));
   const name = relayName(cam, url.searchParams.get('profile'));
   if (!ready || !name) { client.close(4404, ready ? 'Not a relay stream' : 'Relay not running'); return; }
   const up = new WebSocket(`ws://127.0.0.1:${port}/api/ws?src=${encodeURIComponent(name)}`);
   const pending = [];
+  let init = null, started = false;
   up.on('open', () => { for (const m of pending.splice(0)) up.send(m.data, { binary: m.binary }); });
   up.on('message', (data, binary) => {
     if (client.readyState !== 1) return;
     if (binary && client.bufferedAmount > 8e6) return client.close(4408, 'Connection too slow'); // a gap would corrupt MSE
+    if (binary && !started) {
+      if (!init) { init = data; return; }
+      started = true;
+      const fixed = initFromStream(init, data);
+      if (fixed !== init && !corrected.has(name)) { corrected.add(name); console.log(`Live relay: ${cam.name} (${url.searchParams.get('profile')}) is announced by its recorder with another picture size than its video has; the video's own is sent to browsers.`); }
+      client.send(fixed, { binary: true });
+    }
     client.send(data, { binary });
   });
   client.on('message', (data, binary) => { if (up.readyState === 1) up.send(data, { binary }); else pending.push({ data, binary }); });

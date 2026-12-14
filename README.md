@@ -105,6 +105,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   failed start); one that is slow to answer is checked again every 5 s. A go2rtc left over from a hard-killed
   server is stopped on start (`data/go2rtc.pid`). `/live?cam=…&profile=…` checks the login and bridges the tile to go2rtc's MSE
   WebSocket. go2rtc only connects to the recorder while someone watches. Without go2rtc everything uses JPEG.
+  The bridge passes go2rtc's messages on unchanged, except the stream's init segment (the fMP4 header):
+  go2rtc writes it from what the recorder announces when the stream opens, and some recorders announce one
+  fixed picture for every stream (2560×1440 for a 512×320 sub stream). Chrome decodes by the video itself;
+  Safari (iPhone, iPad, Mac) decodes by the header and showed the picture small in the corner of a green frame.
+  So the bridge holds the init segment until the first media segment arrives and, when that keyframe's parameter
+  sets differ from the header's, sends the header with the keyframe's parameter sets and picture size, shown in the shape the header announced
+  (16:9 for that sub stream: the shape Chrome gave it all along). `server/fmp4.js`, H.264 and H.265; the server
+  log says so once per stream.
 - **Browser video** (`public/js/video.js`): a tile plays the relay with Media Source Extensions when the server
   offers it for that camera (`camera.relay` in the API) and the browser decodes the codec. It falls back to
   JPEG frames on any failure (H.265 in a browser without HEVC support, recorder unreachable: the JPEG path then
@@ -802,6 +810,7 @@ server/
   index.js          HTTP server, WebSocket video multiplexer, /live upgrade routing
   web.js            The console's own files: the uncached page, its files under the running build's address (/b/<BUILD>/), cache rules
   relay.js          go2rtc manager and /live bridge (smooth live video)
+  fmp4.js           The relay's video header (init segment) corrected from the first keyframe's parameter sets
   api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
@@ -839,6 +848,7 @@ Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: 
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
+  fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
 public/
