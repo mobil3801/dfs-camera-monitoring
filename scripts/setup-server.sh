@@ -111,12 +111,17 @@ if [ -f "$STORAGE_PATH/database/db.json" ]; then
     echo "  The backup could not be written (disk full?). The update goes on; the database keeps its own .bak copies."
   fi
 fi
-before=$(docker image inspect -f '{{.Id}}' dfs-camera-app:latest 2>/dev/null || true)
+# The build that runs now gets a second name first: Docker removes an image that lost its only name.
+docker tag dfs-camera-app:latest dfs-camera-app:replaced 2>/dev/null || true
 
 echo "[5/5] Building and starting the app"
 docker compose up -d --build --remove-orphans
 # The build this one replaced stays as dfs-camera-app:previous (a run that built nothing new keeps the one before).
-if [ -n "$before" ] && [ "$before" != "$(docker image inspect -f '{{.Id}}' dfs-camera-app:latest)" ]; then docker tag "$before" dfs-camera-app:previous; fi
+image() { docker image inspect -f '{{.Id}}' "dfs-camera-app:$1" 2>/dev/null || true; }
+if [ -n "$(image replaced)" ]; then
+  if [ "$(image replaced)" != "$(image latest)" ]; then docker tag dfs-camera-app:replaced dfs-camera-app:previous; fi
+  docker rmi dfs-camera-app:replaced >/dev/null 2>&1 || true   # takes the extra name away, not the image
+fi
 for _ in $(seq 1 45); do
   state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)" 2>/dev/null || true)
   [ "$state" = healthy ] && break
