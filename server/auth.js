@@ -4,7 +4,10 @@
 import crypto from 'node:crypto';
 import { db, saveDb, audit } from './db.js';
 
-const sessions = new Map(); // token -> expiry
+// Logins are kept in the database (SHA-256 of the cookie's token -> expiry), so a restart, such as the one after
+// an update (deploy.js), signs nobody out.
+const sessions = () => (db.settings.security.sessions ||= {});
+const sid = token => crypto.createHash('sha256').update(token).digest('hex');
 const TTL = 30 * 864e5;
 const COOKIE = 'dfs_sid';
 
@@ -33,7 +36,7 @@ export function isLocal(req) {
 
 export function isAuthed(req) {
   if (!authEnabled()) return isLocal(req);
-  const t = tokenOf(req), exp = t && sessions.get(t);
+  const t = tokenOf(req), exp = t && sessions()[sid(t)];
   return !!exp && exp > Date.now();
 }
 
@@ -86,19 +89,23 @@ export function login(req, res) {
   }
   fails.delete(clientOf(req));
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, Date.now() + TTL);
+  const all = sessions();
+  for (const k of Object.keys(all)) if (all[k] < Date.now()) delete all[k];
+  all[sid(token)] = Date.now() + TTL;
+  saveDb();
   res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${TTL / 1000}`);
   res.json({ ok: true });
 }
 
 export function logout(req, res) {
-  sessions.delete(tokenOf(req));
+  const t = tokenOf(req);
+  if (t) { delete sessions()[sid(t)]; saveDb(); }
   res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; Max-Age=0`);
   res.json({ ok: true });
 }
 
 export function setPassword(pw) {
   db.settings.security.passwordHash = pw ? hashPassword(pw) : '';
-  if (!pw) sessions.clear();
+  if (!pw) db.settings.security.sessions = {};
   saveDb();
 }

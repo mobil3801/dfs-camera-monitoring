@@ -3,9 +3,21 @@
 # Run as root from the app's folder:   bash scripts/setup-server.sh
 # It installs Docker when missing, asks for the address, time zone and login password (kept in .env, never
 # printed), opens the web ports and starts the app with docker compose. Run it again after `git pull` to update:
-# it keeps .env and the data, rebuilds and restarts.
+# it keeps .env and the data, rebuilds and restarts. It also sets up a timer that does this by itself within a
+# minute of every `git push` (README "Automatic updates"): the timer runs this script with --auto.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# --auto (the dfs-camera-update timer): go on only when GitHub has a new commit for this branch. A commit that
+# fails to build is not tried again; the next push is.
+if [ "${1:-}" = --auto ]; then
+  [ -f .env ] || exit 0
+  git fetch --quiet || exit 0
+  [ "$(git rev-parse HEAD)" != "$(git rev-parse '@{u}')" ] || exit 0
+  git merge --quiet --ff-only '@{u}' || { echo "This copy has changes of its own, so it cannot follow GitHub. Update it by hand."; exit 0; }
+  echo "New commit $(git rev-parse --short HEAD): rebuilding"
+  exec bash scripts/setup-server.sh
+fi
 
 [ "$(id -u)" = 0 ] || { echo "Run this as root (sudo bash scripts/setup-server.sh)."; exit 1; }
 
@@ -65,6 +77,19 @@ done
 if [ "${state:-}" != healthy ]; then
   echo "The app did not come up. Its last lines:"; docker compose logs --tail 40 app; exit 1
 fi
+
+# Automatic updates: every minute systemd runs this script with --auto (above). AUTO_UPDATE=0 in .env turns it off.
+if command -v systemctl >/dev/null 2>&1 && [ -d .git ]; then
+  if [ "${AUTO_UPDATE:-1}" = 0 ]; then
+    systemctl disable --now dfs-camera-update.timer >/dev/null 2>&1 || true
+  else
+    printf '[Unit]\nDescription=DFS Camera Monitoring: update after a git push\n\n[Service]\nType=oneshot\nWorkingDirectory=%s\nExecStart=/usr/bin/env bash scripts/setup-server.sh --auto\n' "$PWD" > /etc/systemd/system/dfs-camera-update.service
+    printf '[Unit]\nDescription=DFS Camera Monitoring: look for pushed commits every minute\n\n[Timer]\nOnBootSec=2min\nOnUnitInactiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/dfs-camera-update.timer
+    systemctl daemon-reload
+    systemctl enable --now dfs-camera-update.timer >/dev/null
+  fi
+fi
+
 echo
 echo "Running. Open https://$DOMAIN (the first visit can take a minute while the certificate is made)."
-echo "Data: $STORAGE_PATH    Logs: docker compose logs -f app    Update: git pull && bash scripts/setup-server.sh"
+echo "Data: $STORAGE_PATH    Logs: docker compose logs -f app    Updates: by itself after every git push (journalctl -u dfs-camera-update)"

@@ -75,8 +75,11 @@ export const refresh = async () => { const top = $('#view').scrollTop; await ren
 // The server sends every site's events; the console shows the selected site's only (a record without a siteId, such
 // as a camera's track, is drawn only where that camera is on screen).
 const mine = d => !d.siteId || d.siteId === S.site;
+let build = '', updating = false;
 function startEvents() {
   const es = new EventSource('/api/events');
+  // A browser gives up on the stream when a proxy answers for a restarting server (502): connect again.
+  es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(startEvents, 5000); };
   const on = (type, fn) => es.addEventListener(type, ev => { const d = JSON.parse(ev.data); if (mine(d)) fn(d); });
   on('alert', a => {
     S.counts.openAlerts = (S.counts.openAlerts || 0) + 1; drawBell(); drawNav();
@@ -88,7 +91,18 @@ function startEvents() {
   on('alert-test', d => alertToast({ ...d, camId: '' }));
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('track', noteTrack);
+  on('hello', d => { if (!build) build = d.build; else if (d.build !== build) loadUpdate(); });
   on('observation', o => { noteObservation(o); window.dispatchEvent(new CustomEvent('dfs:obs', { detail: o })); });
+}
+// The server restarted with new code (after a git push, see server/deploy.js): load it, on the same page of the
+// console. Someone typing or in a dialog finishes first; a tab in the background updates at once.
+function loadUpdate() {
+  if (updating) return;
+  updating = true;
+  const busy = () => !document.hidden && ($('#modalroot').firstChild || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName));
+  if (!busy()) return location.reload();
+  toast('A new version is ready. This page loads it when you finish here.', 'plain', 10000);
+  setInterval(() => { if (!busy()) location.reload(); }, 2000);
 }
 function alertToast(a) {
   const cam = camOf(a.camId);

@@ -1,12 +1,13 @@
 // Server-Sent Events bus to the browser, plus outbound alert notifications (webhook, Telegram).
 import { siteSettings } from './db.js';
-import { sevRank } from './config.js';
+import { sevRank, BUILD } from './config.js';
 
 const clients = new Set();
 
 export function sseHandler(req, res) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-  res.write('retry: 3000\n\n');
+  // hello: the code this server runs. A page that was loaded from other code reloads itself (app.js startEvents).
+  res.write(`retry: 3000\n\nevent: hello\ndata: ${JSON.stringify({ build: BUILD })}\n\n`);
   clients.add(res);
   const ping = setInterval(() => res.write(': ping\n\n'), 25000);
   req.on('close', () => { clearInterval(ping); clients.delete(res); });

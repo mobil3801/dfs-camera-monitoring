@@ -1,6 +1,7 @@
 // Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer + face recognition + alert clips.
 import './instance.js'; // first: refuses to start a second copy on the same data folder
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { PORT, HOST, PUBLIC_DIR, APP_NAME, STORAGE_DIR } from './config.js';
@@ -15,6 +16,7 @@ import { startFaces } from './faces.js';
 import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
+import { startDeploy } from './deploy.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
@@ -85,7 +87,18 @@ server.listen(PORT, HOST, () => {
   startRelay();
   startViewers();
   startFaces();
+  startDeploy(restart);
 });
-const shutdown = () => { stopRelay(); stopAll(); flushAll(); process.exit(0); };
+const stop = () => { stopRelay(); stopAll(); flushAll(); };
+const shutdown = () => { stop(); process.exit(0); };
+// After an update (deploy.js): a new copy of this server takes over. It is started last, when this copy no longer
+// listens, so its start lock check (instance.js) finds the port free. It runs on its own, without this copy's
+// terminal window; its output is in the storage folder's logs.
+function restart() {
+  server.close();
+  stop();
+  spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { cwd: process.cwd(), detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  process.exit(0);
+}
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

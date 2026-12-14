@@ -53,6 +53,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Forces a login PIN (4–12 digits) or password (otherwise set one in Settings → Security) |
 | `FFMPEG_PATH` | the `ffmpeg-static` package's binary | The ffmpeg every module runs (`FFMPEG` in `server/config.js`); the Docker image sets Debian's `/usr/bin/ffmpeg` |
+| `AUTO_UPDATE` | on | `0` turns off the automatic update after a `git push` (see *Automatic updates*); on a rented server it goes in `.env` |
 | `GO2RTC_BIN` | `bin/go2rtc(.exe)`, then `PATH` | go2rtc binary for smooth live video |
 
 ## How it works
@@ -576,8 +577,35 @@ Tunnels** create a *Cloudflared* tunnel, add a public hostname (for example `cam
 `HTTP` → `localhost:8080`, and run it yourself with `cloudflared tunnel run --token <token>`. Set a login
 password first.
 
-The app does not install itself on a PC, set up the tunnel or update itself: there is no installer, no tunnel
-page and no Updates page in Settings. Update a copy with `git pull`, then `npm install` and a restart.
+The app does not install itself on a PC or set up the tunnel: there is no installer, no tunnel page and no
+Updates page in Settings. It updates from git (next section).
+
+## Automatic updates (after `git push`)
+
+A `git push` to the branch a copy follows (its upstream, normally `origin/main`) reaches that copy and every
+browser that has the console open, on a PC, tablet or phone, within about a minute, with nothing to click.
+
+- **A copy run from a git clone** (`npm start`; `server/deploy.js`): every minute the app runs `git fetch`. When
+  the upstream commit is not the one it started on, it fast-forwards the clone to it (`npm install` when
+  `package-lock.json` changed), checks the server files for syntax errors (`node --check`; on an error the old
+  code keeps running) and restarts: a new copy of the server is started and the old one ends (`restart` in
+  `server/index.js`). The clone the pushes come from is already at that commit, so it only restarts. Commits
+  that are not pushed change nothing. The restarted server no longer belongs to the terminal that started the
+  first one; its output is in the storage folder's `logs/`. A clone with local commits or changes that cannot be
+  fast-forwarded stays as it is (the log says why). Off with `AUTO_UPDATE=0`, under `npm run dev` (`node --watch`
+  restarts on changed files itself) and without a `.git` folder or an upstream branch. The repository must be
+  readable without a prompt (public, or with saved git credentials).
+- **A rented server (Docker)**: the container has no git, so `scripts/setup-server.sh` sets up a systemd timer on
+  the host (`dfs-camera-update.timer`) that runs `setup-server.sh --auto` every minute: `git fetch`, and on a new
+  commit a fast-forward, `docker compose up -d --build` and the health check. `AUTO_UPDATE=0` in `.env` and
+  running the script again removes the timer. Log: `journalctl -u dfs-camera-update`.
+- **Browsers**: when its event stream (`/api/events`) connects, the server sends `hello` with `BUILD`, a
+  fingerprint of `package.json`, `server/` and `public/` as read at start (`server/config.js`). A page that gets
+  another `BUILD` than its first one reloads itself on the page it is showing (`loadUpdate` in
+  `public/js/app.js`). While a dialog is open or a field has the focus it waits and says so; a tab in the
+  background reloads at once, and a phone that was asleep reloads when its stream reconnects. The stream
+  reconnects after the restart, also when a proxy answered for the stopped server. Logins are kept in the
+  database (`security.sessions` in `db.json`, as SHA-256 of the cookie's token), so a restart signs nobody out.
 
 ## Run on a rented server (Docker)
 
@@ -614,7 +642,8 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   and run the script again; that name then redirects to `https://<DOMAIN>`. The app's own port is not published, so every
   outside request goes through the login (`APP_PASSWORD` from `.env`; Settings → Security cannot change it there).
 - **Time zone**: `TZ` in `.env` must be the store's (alert times use local time).
-- **Update**: `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
+- **Update**: by itself within a minute of a `git push` (see *Automatic updates*); by hand with
+  `git pull && bash scripts/setup-server.sh` (keeps `.env` and the data, rebuilds, restarts).
   **Logs**: `docker compose logs -f app`.
 - **Bring the data from a PC**: stop the app on the PC, then copy the storage folder's subfolders (not `logs/`, and not an old `recordings/` folder: nothing reads it) into the server's storage folder before the first start,
   for example from PowerShell in the storage folder:
@@ -644,8 +673,9 @@ server/
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
   viewer.js         Cloud (UID) recorders: install, start, log in and keep the maker's PC viewer window usable
   wincap.js         Window capture: one shared PrintWindow helper per window title, frames to the window cameras
-  events.js         Server-Sent Events, webhook and Telegram notifications
-  auth.js           Optional PIN or password login, wrong-guess limits
+  events.js         Server-Sent Events (with the running build for page auto-reload), webhook and Telegram notifications
+  deploy.js         Automatic update after a git push: fetch, fast-forward, syntax check, restart
+  auth.js           Optional PIN or password login (logins survive a restart), wrong-guess limits
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
@@ -654,7 +684,7 @@ server/
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
-  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, login), docker compose up
+  setup-server.sh   Rented Linux server setup: Docker, .env (address, time zone, login), docker compose up, update timer
   viewer-window.ps1 Window helper for viewer.js: list windows, restore, fill the login screen, check signatures
   window-capture.ps1 Window capture helper for wincap.js: PrintWindow frames of one window as JPEGs
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
