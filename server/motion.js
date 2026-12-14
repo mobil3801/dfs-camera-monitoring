@@ -1,7 +1,9 @@
 // Local motion detection, the free first stage before any AI call: a coarse grayscale grid of each frame, and the
 // AI's motion gate on it (MotionGate), so the analyzer (and the face worker, motionScore) skip frames in which
-// nothing in the scene changed. Also scales down full-size HTTP snapshots (ffmpeg pipelines scale their own frames).
+// nothing in the scene changed. Also scales down full-size HTTP snapshots (ffmpeg pipelines scale their own frames),
+// and runs the picture work that would hold up the server's one thread in a worker thread (imageWork).
 import jpeg from 'jpeg-js';
+import { Worker } from 'node:worker_threads';
 
 // JPEG -> { width, height, data: RGBA bytes }.
 export const decode = buf => jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 256 });
@@ -51,27 +53,37 @@ export function motionScore(prev, cur) {
 // fractions of the picture or null, blank: the frame has no usable picture (blankFrame; such a frame is not learned) }.
 // sens: the camera's motion sensitivity (SENSITIVITY): how far a cell must differ to count, times this. The first
 // frame is the background, not movement (score 0).
+// t: when the frame was taken (ms). Frames come at any rate (4 a second from a sub-stream, a keyframe every few
+// seconds, a snapshot every 5 s) and the gate must behave the same at each: how fast it learns is per second
+// (LEARN), and a frame that comes sooner than a second after the last one learns only its share of it. A frame
+// that comes later learns as one second (what the gate was tuned with); so does every frame when no t is given.
 const NOISE_START = 4, NOISE_MAX = 40, MIN_DIFF = 12, NOISE_FACTOR = 3.5, SCENE_CHANGE = 45;
+// Per second, [a still cell, a moving one]: how far the background follows the picture, and the noise level the
+// cell's difference from it.
+const LEARN = { bg: [0.4, 0.08], noise: [0.1, 0.03] };
+const share = (a, k) => k === 1 ? a : 1 - (1 - a) ** k;
 // Monitoring's "Motion sensitivity" (analysis.motionSensitivity, a camera's own detect.sensitivity): low needs a
 // stronger change per cell (ignores shadows and reflections), high a weaker one (dark or low-contrast pictures).
 export const SENSITIVITY = { low: 1.5, normal: 1, high: 0.7 };
 export class MotionGate {
-  constructor() { this.bg = null; this.noise = null; }
-  update(g, sens = 1) {
+  constructor() { this.bg = null; this.noise = null; this.t = 0; }
+  update(g, sens = 1, t = 0) {
     const n = g.length;
     if (!this.bg || this.bg.length !== n) {
-      this.bg = Float32Array.from(g); this.noise = new Float32Array(n).fill(NOISE_START);
+      this.bg = Float32Array.from(g); this.noise = new Float32Array(n).fill(NOISE_START); this.t = t;
+      // Working arrays, kept: the gate runs several times a second for every camera.
+      this.hist = new Uint16Array(511); this.hot = new Uint8Array(n); this.keep = new Uint8Array(n); this.diff = new Float32Array(n);
       return { score: 0, box: null, blank: blankFrame(g) };
     }
     if (blankFrame(g)) return { score: 0, box: null, blank: true };
-    const { bg, noise } = this, hist = new Uint16Array(511);
+    const k = t && this.t ? Math.min(1, Math.max(0, (t - this.t) / 1000)) : 1; this.t = t;
+    const { bg, noise, hist, hot, keep, diff } = this;
+    hist.fill(0); hot.fill(0); keep.fill(0);
     for (let i = 0; i < n; i++) hist[Math.round(g[i] - bg[i]) + 255]++;
     let shift = -255; for (let c = 0; shift < 255 && (c += hist[shift + 255]) < n / 2; shift++);
-    const hot = new Uint8Array(n), diff = new Float32Array(n);
     let raw = 0;
     for (let i = 0; i < n; i++) { diff[i] = Math.abs(g[i] - bg[i] - shift); if (diff[i] > sens * Math.max(MIN_DIFF, NOISE_FACTOR * noise[i])) { hot[i] = 1; raw++; } }
     let moving = 0, x0 = GW, y0 = GH, x1 = -1, y1 = -1;
-    const keep = new Uint8Array(n);
     for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
       const i = y * GW + x; if (!hot[i]) continue;
       let near = 0;
@@ -86,12 +98,13 @@ export class MotionGate {
     // The whole picture changed (lights on or off, day/night switch, the camera moved): that is one event, and the
     // new picture is the background from here on.
     const sceneChange = raw * 100 / n >= SCENE_CHANGE;
+    // A still cell follows the picture fast and learns its noise; a moving one slowly, so a person who stops
+    // stays "movement" for some seconds, and a cell that never stops (a screen, a fan) ends up ignored.
+    const bgStill = share(LEARN.bg[0], k), bgMoving = share(LEARN.bg[1], k), noiseStill = share(LEARN.noise[0], k), noiseMoving = share(LEARN.noise[1], k);
     for (let i = 0; i < n; i++) {
-      // A still cell follows the picture fast and learns its noise; a moving one slowly, so a person who stops
-      // stays "movement" for some frames, and a cell that never stops (a screen, a fan) ends up ignored.
-      const a = sceneChange ? 1 : keep[i] ? 0.08 : 0.4, d = Math.min(NOISE_MAX, diff[i]);
-      bg[i] += (g[i] - bg[i]) * a;
-      noise[i] += (d - noise[i]) * (keep[i] ? 0.03 : 0.1);
+      const d = Math.min(NOISE_MAX, diff[i]);
+      bg[i] += (g[i] - bg[i]) * (sceneChange ? 1 : keep[i] ? bgMoving : bgStill);
+      noise[i] += (d - noise[i]) * (keep[i] ? noiseMoving : noiseStill);
     }
     return { score: moving * 100 / n, box: moving ? [x0 / GW, y0 / GH, (x1 - x0 + 1) / GW, (y1 - y0 + 1) / GH] : null, blank: false };
   }
@@ -111,8 +124,12 @@ export function blankFrame(g) {
 }
 
 // A JPEG at most `width` pixels wide (box-averaged), or the same buffer when it already fits.
-export function fitWidth(buf, width) {
-  const img = decode(buf);
+export const fitWidth = (buf, width) => fit(decode(buf), buf, width);
+// A full-size snapshot as the AI's pipeline passes it on, from one decoding: { jpeg: at most `width` pixels wide,
+// grid: its motion grid }.
+export function fitFrame(buf, width) { const img = decode(buf); return { jpeg: fit(img, buf, width), grid: gridOf(img) }; }
+// img: buf, decoded.
+function fit(img, buf, width) {
   if (img.width <= width) return buf;
   const w = width, h = Math.max(1, Math.round(img.height * width / img.width));
   const out = new Uint8Array(w * h * 4), sx = img.width / w, sy = img.height / h;
@@ -127,4 +144,32 @@ export function fitWidth(buf, width) {
     }
   }
   return encode(out, w, h);
+}
+
+// ---------- picture work off the main thread ----------
+// Decoding and encoding a JPEG in JavaScript takes from a tenth of a second (a full-size snapshot) to half a second
+// (a 1280 px frame with zones to outline), and while it runs on the server's one thread every camera's frames, every
+// page and every API call wait. So that work goes to one worker thread (image-worker.js), started on first use.
+// imageWork(msg) resolves to the worker's reply, or to null when the worker cannot be used (the caller then does the
+// work itself). The worker keeps the program running only while a job is out (ref/unref: a 'message' listener alone
+// would hold it open for good, which a test run never ends on).
+let worker = null, seq = 0;
+const waiting = new Map(); // id -> resolve
+function imageWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL('./image-worker.js', import.meta.url));
+  worker.on('message', m => { waiting.get(m.id)?.(m); waiting.delete(m.id); if (!waiting.size) worker?.unref(); });
+  const fail = () => { worker = null; for (const done of waiting.values()) done(null); waiting.clear(); };
+  worker.on('error', fail); worker.on('exit', fail);
+  return worker;
+}
+export const imageWork = msg => new Promise(resolve => {
+  const id = ++seq; waiting.set(id, resolve);
+  try { const w = imageWorker(); w.ref(); w.postMessage({ ...msg, id }); } catch { waiting.delete(id); resolve(null); }
+});
+// fitFrame in the worker thread (the AI's snapshot polling, stream.js). Rejects when the picture cannot be decoded.
+export async function fitFrameAsync(buf, width) {
+  const r = await imageWork({ jpeg: buf, fit: width });
+  if (r?.error) throw new Error(r.error);
+  return r ? { jpeg: Buffer.from(r.jpeg), grid: r.grid } : fitFrame(buf, width);
 }

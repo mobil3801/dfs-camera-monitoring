@@ -5,21 +5,29 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, siteSettings, camDetect } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
-import { fitWidth, GW, GH, TRACK_W, TRACK_H } from './motion.js';
+import { fitWidth, fitFrameAsync, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { once } from './shared.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js), 'rec' the alert clips of a camera whose AI reads another stream (clips.js).
-// keyframes: decode only an RTSP stream's keyframes (keyframesOnly).
+// fps: pictures a second, at most. The AI's are what its motion gate sees (analyzer.js): how often they come is how
+// soon a movement is noticed; the AI itself is asked far less often (a camera's interval).
+// keyframes: decode only an RTSP stream's keyframes, unless it is the camera's small sub-stream (keyframesOnly).
+// asCome: the pictures are passed on as they come, never held back or repeated to make a steady rate (outputArgs).
+// threads: how many threads ffmpeg's decoder, filters and JPEG encoder each get (default: one per CPU core). The AI's
+// pipelines handle one small picture at a time, where more threads only cost: measured, one thread halves the CPU
+// such an ffmpeg uses, on keyframes and on every frame alike.
 // gray: [w, h] of a grayscale picture ffmpeg also makes of each frame (outputArgs): the AI's motion grid, the tracker's picture.
 // copy: the pipeline makes no pictures; it only passes the camera's own compressed video on (`video` events).
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub', gray: [TRACK_W, TRACK_H] },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
-  ai: { fps: 1, width: 768, q: 4, stream: 'sub', keyframes: true, gray: [GW, GH] },
+  ai: { fps: 4, width: 768, q: 4, stream: 'sub', keyframes: true, asCome: true, threads: 1, gray: [GW, GH] },
   face: { fps: 1, width: 1280, q: 3, stream: 'main' },
   rec: { copy: true, stream: 'sub' }
 };
@@ -41,6 +49,8 @@ const noCopy = new Set(), COPY_FAILS = 3;
 // The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
 // sends one JPEG per channel per 5 s instead of a continuous stream.
 const AI_SNAPSHOT_FPS = 0.2;
+// A camera whose own source is a snapshot URL is polled for the AI once a second.
+const AI_POLL_FPS = 1;
 
 // The HTTP JPEG snapshot URL of a camera, or null: a DVR/NVR channel's brand (or custom) snapshot template,
 // the snapshot URI an ONVIF import stored (or one typed in) for an RTSP camera, or a snapshot camera's own URL.
@@ -78,10 +88,63 @@ export function sourceFor(cam, stream = 'main') {
   }
 }
 
-// A profile that needs about one frame a second (the AI) decodes only the keyframes of an RTSP stream (the full
-// pictures a camera sends every 1–4 s) instead of every frame: far less CPU, so the main stream costs the AI less
-// than the sub stream did with every frame decoded. The download is the same; a frame is up to one keyframe gap old.
-const keyframesOnly = (prof, src) => !!prof.keyframes && src.type === 'rtsp';
+// How much of an RTSP stream the AI's pipeline decodes. Its pictures are what the motion gate sees, so a movement is
+// noticed only as soon as the next one comes.
+//  - A camera's sub-stream (a stream of its own beside the main one: a small picture, cheap to decode): every frame,
+//    so the gate gets up to PROFILES.ai.fps pictures a second and sees a movement within a quarter of a second.
+//  - The main stream (a big picture; also a "sub" stream that is the main one, for want of another): only its
+//    keyframes, the full pictures a camera sends every 1–4 s: far less CPU, but a movement is seen up to one
+//    keyframe gap late, and one that begins and ends between two keyframes is not seen at all.
+// The download is the same either way. Decoding every frame costs CPU (measured on a 704x480 stream at 15 frames a
+// second: about 1.2% of a CPU core for H.264 and 1.5% for H.265, against 0.2% on keyframes), so it has a budget
+// (watchMotionCost) and is given up while the server's CPU is full (easeLoad): such streams are on keyframes.
+const keyframesOnly = (prof, src, cam) => !!prof.keyframes && src.type === 'rtsp' && (Date.now() < lightUntil || eased.has(cam.id) || prof.stream !== 'sub' || !ownSubStream(cam, src));
+function ownSubStream(cam, src) { try { return sourceFor(cam, 'main').url !== src.url; } catch { return true; } }
+// The budget: all the ffmpegs that decode every frame may together use at most MOTION_CPU of the machine's CPU.
+// metrics.js calls watchMotionCost with every sample (10 s), which measures what each of them used since the last
+// one (Linux: /proc; where that cannot be read there is no budget, only easeLoad). Over the budget OVER_SAMPLES
+// times in a row (three minutes): the costliest streams go back to keyframes (eased; checkPlan starts them anew)
+// until the rest fits. They stay there until the camera is saved or the server restarts, like noCopy.
+const MOTION_CPU = 0.1, OVER_SAMPLES = 18;
+const eased = new Set(); // camIds
+let overRun = 0;
+export const motionEased = () => eased.size;
+// CPU seconds a process has used so far, all its threads (fields 14 and 15 of /proc/<pid>/stat, in 1/100 s); null
+// where there is no /proc.
+function cpuSeconds(pid) {
+  try { const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'), f = s.slice(s.lastIndexOf(')') + 2).split(' '); return (+f[11] + +f[12]) / 100; } catch { return null; }
+}
+export function watchMotionCost() {
+  const now = Date.now(), used = []; // [{ p, cpu: CPU cores it used }]
+  for (const p of pipelines.values()) {
+    if (!p.everyFrame || !p.proc) continue;
+    const sec = cpuSeconds(p.proc.pid); if (sec === null) return;
+    const m = p.meter;
+    if (m && m.pid === p.proc.pid && now > m.at) used.push({ p, cpu: (sec - m.sec) * 1000 / (now - m.at) });
+    p.meter = { pid: p.proc.pid, sec, at: now };
+  }
+  const budget = MOTION_CPU * os.availableParallelism();
+  let total = used.reduce((n, x) => n + x.cpu, 0);
+  overRun = total > budget ? overRun + 1 : 0;
+  if (overRun < OVER_SAMPLES) return;
+  overRun = 0;
+  const cut = [];
+  for (const x of used.sort((a, b) => b.cpu - a.cpu)) { if (total <= budget) break; eased.add(x.p.camId); total -= x.cpu; cut.push(x.p.cam?.name || x.p.camId); }
+  console.warn(`[stream] following movement on every frame took more than ${MOTION_CPU * 100}% of the server's CPU: the ${cut.length} costliest sub-stream${cut.length === 1 ? ' is' : 's are'} on keyframes from now on (${cut.join(', ')})`);
+}
+// Decoding every frame is also the first thing the server gives up when its CPU is full, whatever fills it (metrics.js
+// calls easeLoad after three minutes at 90% or more): the AI's pipelines go back to keyframes (checkPlan starts them anew) for LIGHT_MS, and
+// twice as long each time it happens again, up to a day. motionLight(): until when (0 = not now).
+const LIGHT_MS = 30 * 60e3, LIGHT_MAX_MS = 24 * 3600e3;
+let lightUntil = 0, lightHold = LIGHT_MS;
+export const motionLight = () => (Date.now() < lightUntil ? lightUntil : 0);
+export function easeLoad() {
+  const n = [...pipelines.values()].filter(p => p.everyFrame && p.proc).length;
+  if (!n || Date.now() < lightUntil) return;
+  lightUntil = Date.now() + lightHold;
+  console.warn(`[stream] the server's CPU is full: the AI follows movement on keyframes only for the next ${Math.round(lightHold / 60e3)} minutes (${n} sub-stream${n === 1 ? ' was' : 's were'} decoded in full)`);
+  lightHold = Math.min(LIGHT_MAX_MS, lightHold * 2);
+}
 
 // A camera's compressed video (MPEG-TS) on stdin: an alert clip's cut (clips.js encode) or one picture of it (grabOnce).
 export const TS_INPUT = ['-fflags', '+genpts+discardcorrupt', '-f', 'mpegts', '-i', 'pipe:0'];
@@ -97,8 +160,8 @@ function inputArgs(src, keyOnly = false) {
     default: throw new Error('Unsupported input ' + src.type);
   }
 }
-// keyOnly: keyframes arrive unevenly, so instead of fps= (which repeats a frame to fill the gaps) keep at most one
-// frame per 1/fps seconds and pass them on as they come.
+// asCome: instead of fps= (which holds a frame back until the next one is in, and repeats one to fill a gap:
+// keyframes arrive unevenly) keep at most one frame per 1/fps seconds and pass each on the moment it is decoded.
 // gray: [w, h]: each frame also goes out on pipe 3 as a grayscale picture of that size, area-averaged (the AI's
 // motion grid, like motion.js gridOf; the tracker's picture, like track.js gray), so neither decodes JPEGs in
 // JavaScript (with 20+ AI cameras that decoding kept the server's main thread busy and every page slow).
@@ -111,9 +174,10 @@ function inputArgs(src, keyOnly = false) {
 // half the starts of a recorder's H.265 main stream, whose pictures are large and few); such a piece is dropped
 // here instead. It reads H.264 and H.265.
 const COPY_ARGS = ['-map', '0:v:0', '-c', 'copy', '-bsf:v', 'filter_units=remove_types=63', '-f', 'mpegts', '-mpegts_flags', '+pat_pmt_at_frames', '-flush_packets', '1', 'pipe:4'];
-function outputArgs(fps, width, q, src, keyOnly = false, gray = null) {
-  const pick = keyOnly ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`;
-  const vfr = keyOnly ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
+// threads: PROFILES threads (the JPEG encoder's here; the decoder's and the filters' are set in Pipeline.start).
+function outputArgs(fps, width, q, asCome = false, gray = null, threads = 0) {
+  const pick = asCome ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`;
+  const vfr = asCome ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, ...(threads ? ['-threads', String(threads)] : []), '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
   if (!gray) return ['-an', '-sn', '-dn', '-vf', `${pick},scale='min(${width},iw)':-2`, ...jpeg];
   return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]scale='min(${width},iw)':-2[jo];[g]scale=${gray[0]}:${gray[1]}:flags=area,format=gray[go]`,
     '-map', '[jo]', ...jpeg, '-map', '[go]', ...vfr, '-flush_packets', '1', '-f', 'rawvideo', 'pipe:3'];
@@ -251,7 +315,7 @@ class Pipeline extends EventEmitter {
     this.setMaxListeners(0);
     Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: 'starting', error: '',
       lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false,
-      plan: '', copyFails: 0 });
+      plan: '', copyFails: 0, everyFrame: false, meter: null }); // meter: watchMotionCost's last reading of this ffmpeg's CPU time
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
@@ -273,8 +337,8 @@ class Pipeline extends EventEmitter {
     if (PROFILES[this.profileName].copy) { this.lastFrameAt = Date.now(); this.retry = 0; if (this.status !== 'live') this.setStatus('live'); }
     this.emit('video', chunk, first);
   }
-  // What this pipeline reads and makes, by the settings as they are now: { prof, src, copy, plan }. plan names all
-  // of it in one string; a running pipeline whose plan is no longer this one is started anew (checkPlan).
+  // What this pipeline reads and makes, by the settings as they are now: { prof, src, copy, keyOnly, plan }. plan
+  // names all of it in one string; a running pipeline whose plan is no longer this one is started anew (checkPlan).
   resolve(cam) {
     const prof = { ...PROFILES[this.profileName] };
     if (this.profileName === 'ai') {
@@ -289,22 +353,30 @@ class Pipeline extends EventEmitter {
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
     if (this.profileName === 'rec') prof.stream = clipStreamOf(cam) || prof.stream;
-    const src = { ...sourceFor(cam, prof.stream), fps: prof.fps };
+    const from = sourceFor(cam, prof.stream);
+    // A camera that is itself a snapshot URL is asked for one picture a second for the AI, not for as many as a
+    // stream would give it.
+    if (this.profileName === 'ai' && from.type === 'snapshot') prof.fps = Math.min(prof.fps, AI_POLL_FPS);
+    const src = { ...from, fps: prof.fps };
     // The compressed video goes along when this is the pipeline the camera's clips read it from (videoProfile).
     const copy = src.type === 'rtsp' && videoProfile(cam) === this.profileName;
-    return { prof, src, copy, plan: JSON.stringify([src.type, src.url, src.transport, prof.fps, prof.width, copy]) };
+    const keyOnly = keyframesOnly(prof, src, cam);
+    return { prof, src, copy, keyOnly, plan: JSON.stringify([src.type, src.url, src.transport, prof.fps, prof.width, copy, keyOnly]) };
   }
   start() {
     if (this.stopped) return;
     const cam = this.cam;
     if (!cam) return this.setStatus('error', 'Camera deleted');
-    let prof, src, copy;
-    try { ({ prof, src, copy, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
+    let prof, src, copy, keyOnly;
+    try { ({ prof, src, copy, keyOnly, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
     this.setStatus('starting');
+    this.everyFrame = !!prof.keyframes && src.type === 'rtsp' && !keyOnly; // what easeLoad can take back
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     if (prof.copy && !copy) return this.setStatus('error', 'This camera has no compressed video to keep for alert clips.');
-    const keyOnly = keyframesOnly(prof, src), gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
-    const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(src, keyOnly), ...(prof.copy ? [] : outputArgs(prof.fps, prof.width, prof.q, src, keyOnly, gray)), ...(copy ? COPY_ARGS : [])];
+    const gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
+    const threads = prof.threads ? String(prof.threads) : '';
+    const args = ['-hide_banner', '-loglevel', 'error', ...(threads ? ['-filter_complex_threads', threads, '-threads', threads] : []), ...inputArgs(src, keyOnly),
+      ...(prof.copy ? [] : outputArgs(prof.fps, prof.width, prof.q, !!prof.asCome, gray, prof.threads)), ...(copy ? COPY_ARGS : [])];
     this.startedAt = Date.now(); this.stalled = false;
     // Pipes: 0 in (window sources), 1 JPEG frames, 2 messages, 3 grayscale pictures, 4 the compressed video.
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', gray ? 'pipe' : 'ignore', copy ? 'pipe' : 'ignore'] });
@@ -321,7 +393,11 @@ class Pipeline extends EventEmitter {
       while (jpegs.length > 3) this.frame(jpegs.shift());
       if (grays.length > 8) grays.splice(0, grays.length - 8);
     };
-    const split = new JpegSplitter(b => { if (!gray) return this.frame(b); jpegs.push(b); pair(); });
+    // What ffmpeg says before its first picture is about the start (a stream joined between two keyframes: the
+    // frames that cannot be decoded yet); once pictures come it is dropped, so that a stream that ends later is
+    // explained by what was said then.
+    let err = '', started = false;
+    const split = new JpegSplitter(b => { if (!started) { started = true; err = ''; } if (!gray) return this.frame(b); jpegs.push(b); pair(); });
     if (gray) {
       let gbuf = Buffer.alloc(0);
       p.stdio[3].on('data', d => {
@@ -331,7 +407,6 @@ class Pipeline extends EventEmitter {
       });
       p.stdio[3].on('error', () => {});
     }
-    let err = '';
     p.stdout.on('data', d => split.push(d));
     p.stderr.on('data', d => { err += d; if (err.length > 8000) err = err.slice(-4000); });
     p.on('error', e => this.setStatus('error', e.message));
@@ -372,8 +447,12 @@ class Pipeline extends EventEmitter {
       let delay = Math.max(250, 1000 / prof.fps);
       try {
         const jpeg = await fetchSnapshot(src.url);
-        // Recorder snapshots come at full resolution: the AI gets them at its frame width (fewer tokens).
-        this.frame(this.profileName === 'ai' ? fitWidth(jpeg, prof.width) : jpeg);
+        // Recorder snapshots come at full resolution: the AI gets them at its frame width (fewer tokens), with the
+        // motion grid of the same decoding, made in a worker thread (decoding a full-size JPEG here would hold up
+        // every other camera's frames).
+        const fit = this.profileName === 'ai' ? await fitFrameAsync(jpeg, prof.width) : { jpeg, grid: null };
+        if (this.stopped) return;
+        this.frame(fit.jpeg, fit.grid);
       } catch (e) { this.setStatus('error', e.message); delay = this.backoff(); }
       if (!this.stopped) this.snapTimer = setTimeout(tick, delay);
     };
@@ -450,6 +529,7 @@ export function follow(camId, profile, onFrame, onStatus, onVideo) {
 // Restart every pipeline of a camera (after its settings or its recorder changed).
 export function restartCamera(camId) {
   for (const k of [...noCopy]) if (k.startsWith(camId + ':')) noCopy.delete(k); // its streams may be others now
+  eased.delete(camId);
   for (const p of [...pipelines.values()]) if (p.camId === camId) { p.stop(); p.emit('closed'); }
 }
 

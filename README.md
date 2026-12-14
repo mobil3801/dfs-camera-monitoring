@@ -62,7 +62,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 ```
 DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──► WebSocket /live (one per tile) ─► browser <video> (MSE)
                       ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
-                                                                                └─► AI worker (1 fps, motion gate)
+                                                                                └─► AI worker (up to 4 fps, motion gate)
                                 the AI's ffmpeg also passes the camera's own video on, not decoded ──► pre-roll of the alert clips
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (remote/slow links)
 AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
@@ -71,7 +71,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; cash tracking; alert clips of a source that is not RTSP),
-  `main` (the main stream: live grid tiles in HD and the focused (double-clicked) live view, 1280 px, 15 fps), `ai` (at most 1 fps; from an RTSP stream it decodes only the keyframes, so main-stream AI frames cost about half the CPU of decoding every frame, and a frame is up to one keyframe gap old), `face` (face recognition: the main or sub stream as set on the
+  `main` (the main stream: live grid tiles in HD and the focused (double-clicked) live view, 1280 px, 15 fps), `ai` (the pictures the AI's motion gate sees, at most 4 a second, each passed on the moment it is decoded. From a camera's own sub-stream, a small picture, it decodes every frame, so a movement is seen within a quarter of a second. From the main stream, or a "sub" stream that is the main one for want of another, it decodes only the keyframes (`keyframesOnly`): far less CPU, but a movement is seen up to one keyframe gap late, 1–4 s, and one that begins and ends between two keyframes is not seen. A camera that is itself a snapshot URL is polled once a second. Each of these ffmpegs runs its decoder, filters and JPEG encoder on one thread (`threads: 1`): on one small picture at a time more threads only cost, and one thread halves the CPU it uses. **What decoding every frame costs, and its limits**: measured on a 704×480 stream at 15 frames a second, about 1.2% of a CPU core for H.264 and 1.5% for H.265, against 0.2% on keyframes (a 2560×1440 H.265 main stream on keyframes: 0.8%). All the ffmpegs that decode every frame may together use at most a tenth of the server's CPU (`MOTION_CPU`; `watchMotionCost` measures each one every 10 s from `/proc`, on Linux): over that for three minutes, the costliest sub-streams go back to keyframes until the rest fits, and stay there until the camera is saved or the server restarts. And when the server's CPU is full whatever fills it, 90% or more for three minutes, decoding every frame is the first thing given up (`easeLoad`): every AI stream goes back to keyframes for 30 minutes, twice as long each time it happens again, up to a day. Both are called by `server/metrics.js`; the log and **Admin Panel → System** say so), `face` (face recognition: the main or sub stream as set on the
   Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `rec` (no pictures: only the
   compressed video for alert clips, see below). **The camera's own video for alert clips**: an RTSP camera's
   H.264/H.265 video is passed on as it came, without decoding a frame (`COPY_ARGS`: a second output of the same
@@ -94,7 +94,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
   HTTP snapshots log in with Basic or Digest auth (MD5/SHA-256), whichever the device asks for; the first request
   goes without credentials, so learning the scheme never counts as a failed login. Full-size snapshots for the
-  AI are scaled to the AI frame width (`server/motion.js`).
+  AI are scaled to the AI frame width, and their motion grid is made from the same decoding, in a worker thread
+  (`fitFrameAsync` in `server/motion.js`): decoding a full-size JPEG on the server's one thread held up every other
+  camera's frames.
   ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host), including the
   bare error numbers Windows builds of ffmpeg print for network failures ("Error number -107" = refused).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
@@ -170,17 +172,35 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     a stream that fails or stalls is already restarted by `server/stream.js` with a backoff. Both counts are in
     `/api/status` per camera, with the engine's summary (`ai.engine`: workers, browsers connected, `joined`,
     `reused`), which **Settings → AI models** shows under the agents.
-- **AI worker** (`server/analyzer.js`): detection runs in stages, the free one first. For each AI camera it decodes a 1 fps
-  stream (or polls a snapshot every 5 s) and measures motion on the server (`MotionGate` in `server/motion.js`): each
+- **AI worker** (`server/analyzer.js`): detection runs in stages, the free one first. For each AI camera it gets up to 4 pictures
+  a second from the camera's stream (the `ai` profile above; or polls a snapshot once a second) and measures motion on the server (`MotionGate` in `server/motion.js`): each
   frame is a 64×36 grid of mean brightness, compared with a background the gate keeps per camera. A cell counts as
   moving only when it differs from the background by clearly more than that cell's own usual noise (night grain,
   compression, a flickering screen and a swaying branch raise their cells' bar), after the whole picture's
   brightness shift is taken out (auto exposure, a cloud), and when neighbouring cells move too; a picture that
   changes all over (lights on or off) is one event and becomes the new background. *Motion sensitivity*
   (`SENSITIVITY`: low, normal, high) scales how far a cell must differ to count. A camera's first frame is the
-  background, not movement, so starting the server costs no AI call. At most every *interval*
-  seconds the worker sends a frame, only if at least *Motion threshold* percent of the picture moved since the
-  last look or a heartbeat is set and due (`heartbeatSec`, 0 = off, the default: a still camera makes no AI call).
+  background, not movement, so starting the server costs no AI call. The gate learns by the second, not by the
+  frame (`LEARN`: a frame that comes sooner than a second after the last learns its share of one), so it judges
+  the same at 4 frames a second, at a keyframe every few seconds and at a snapshot every 5 s
+  (`test/motion.test.js`). **The AI is driven by motion events** (monitoring mode *On motion*, the default;
+  `EVENT_END_MS`, `inEvent`). A camera whose picture is still is *idle*: nothing of it is sent, and it costs no AI
+  call and no AI work on the server beyond the motion measuring itself. A movement of at least *Motion threshold*
+  percent of the picture begins an *event*; for as long as the movement goes on the worker sends a frame every
+  *interval* seconds, each look needing movement since the look before (a picture that has not changed is never
+  sent twice), so the looks end with the movement; the last movement is always looked at. Once the camera has
+  been still for 10 s and nothing is owed, the event is over and the camera is idle until the next movement.
+  `/api/status` has each camera's state (`eventAt`: when its event began, 0 = idle) and its events since the
+  server started (`motionEvents`); the camera list shows it. The only look an idle camera can get is a heartbeat,
+  when one is set (`heartbeatSec`, 0 = off, the default). `test/engine.test.js` shows all of it end to end on a
+  camera whose picture the test controls: no call while still, calls while moving, none after.
+  How often the gate sees a picture changes how soon a movement is noticed, never how often the AI is asked.
+  A movement that begins on a still camera is noticed at its first frame, when whoever moves is only just coming
+  into the picture; the look waits until the movement is 0.7 s old (`SETTLE_MS`) and takes its strongest frame so
+  far, unless the movement is strong already or the frames come slower than that (keyframes, snapshots). A
+  movement that by then was in one frame alone and in none since (a flash, a damaged frame, a flicker) is
+  forgotten without a look: more frames a second never mean more AI calls, and a camera still makes at most one
+  call per interval.
   The interval is also the wait between two looks while a camera keeps moving. The frame it sends is the one of the strongest movement since the last look
   (up to 30 s old, `PEAK_MAX_MS`: a quick crossing is gone from the newest frame by the time the look is due),
   and the observation and any alert carry that frame's time; a heartbeat look, and one the cash tracker asked for,
@@ -459,7 +479,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
   the user may see), says in plain words what needs attention (`warnings`: CPU, memory, disk, a slow thread, streams
-  that deliver nothing, failing AI calls), writes a `[health]` line to the log when that changes (with the name and
+  that deliver nothing, failing AI calls, and that the AI follows movement on keyframes only, on every stream for now because the CPU was full or on the costliest ones because of the budget: `easeLoad` and `watchMotionCost` under *Streams*), writes a `[health]` line to the log when that changes (with the name and
   error of each stream that delivers nothing) and a summary line
   every 10 minutes. **Browsers report their own trouble** (`report` in `public/js/core.js`, `POST
   /api/client-report`): a script error, or smooth video that did not start or kept stopping on a phone, tablet or
@@ -561,7 +581,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Vehicles | Every plate the AI read on AI cameras: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for its close-up, the whole frame with the vehicle marked, every sighting, and to add it to the plate watchlist; refreshes as new plates are read |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, motion, waiting for motion), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
@@ -572,8 +592,9 @@ is kept per site, and every page shows and changes the selected site only:
 
 - **Monitoring** (**Settings → AI models → Monitoring**, `settings.analysis`, per site) is the one place that sets
   how every agent watches the site's AI cameras. Mode: **Continuous** (`motionGate: false`: every camera at every
-  interval, moving or not) or **On motion** (`motionGate: true`: the AI is called only while the picture moves; a
-  still camera makes no call unless a heartbeat is set). **Analyze every** (`defaultIntervalSec`, 5 s at least) is the interval of all cameras; *Interval
+  interval, moving or not) or **On motion** (`motionGate: true`, event-driven: an idle camera makes no call, a
+  movement begins a motion event, the camera is analyzed while it goes on and is idle again when it ends; see AI
+  worker above. A heartbeat, when set, is the only call an idle camera makes). **Analyze every** (`defaultIntervalSec`, 5 s at least) is the interval of all cameras; *Interval
   applies to → Each camera's own interval* (`cameraIntervals: true`) lets a camera's own value from its edit
   dialog come first (`camDetect` in `server/db.js`, `aiInterval` in `public/js/core.js`). On upgrade a
   site whose AI cameras had differing intervals keeps them (`cameraIntervals: true`). **Cameras without an alert
@@ -582,8 +603,9 @@ is kept per site, and every page shows and changes the selected site only:
   the older gate, which counted picture noise as motion, starts at 0.5 unless its value was lower: `motionGateV`);
   **Motion sensitivity** (`motionSensitivity`: low, normal, high) is how strongly a part of the picture must change
   to count as moving; **Heartbeat** (`heartbeatSec`, 0 = off, else 30 s and up) has a still camera looked at
-  that often anyway. On upgrade every existing site is put on motion with the heartbeat off, once
-  (`motionOnlyV`). The card names the cameras that have detection settings of their own. **Fast first look**
+  that often anyway. On upgrade every existing site is put on motion with the heartbeat off, once, and its
+  cameras' own *continuous* mode and heartbeat are cleared so that they follow the site
+  (`motionOnlyV`: 2); all of it can be set again afterwards. The card names the cameras that have detection settings of their own. **Fast first look**
   (`fastFirstLook`) is described under AI worker above.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
@@ -798,7 +820,9 @@ app's cloud ID (UID) cannot be used.
 **The server saves alert clips only**: there is no around-the-clock recording.
 
 **Size it by the cameras.** An AI camera downloads the stream its AI reads all day (a sub-stream 0.3–1 Mbps, a
-main stream 2–6 Mbps) and decodes only its keyframes (a few percent of a CPU core); its alert clips come from the
+main stream 2–6 Mbps). It decodes every frame of a sub-stream, so that movement is seen at once (a small picture:
+1–2% of a CPU core, and never more than a tenth of the server's CPU for all cameras together), and only the
+keyframes of a main stream (under 1%); its alert clips come from the
 same connection (see *Alert video clips*). Face recognition decodes its stream once a second. Clips take about 3–10 MB per 30 s in HD (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream.
 **Admin Panel → System** shows what the server really uses (see *System health*).
 
@@ -870,7 +894,7 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate, retry of a failed look, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), retry of a failed look, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
@@ -880,7 +904,7 @@ server/
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
-  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity), snapshot downscaling, near-black share (jpeg-js); gray picture sizes
+  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings, problems reported by browsers (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
@@ -891,7 +915,7 @@ server/
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
-  image-worker.js   Worker thread for image work off the main thread: zone outlines (zones.js drawZones)
+  image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
   storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
@@ -905,7 +929,8 @@ test/
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser (npm test)
+  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, and event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, idle again after) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, calls from before models were recorded, a refused key
 public/

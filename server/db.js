@@ -42,12 +42,12 @@ const SITE_DEFAULTS = {
     enabled: true,
     defaultIntervalSec: 20,   // seconds between two looks at one camera
     cameraIntervals: false,   // false: defaultIntervalSec is every camera's interval; true: a camera's own (camera.ai.intervalSec) comes first
-    motionGate: true,         // monitoring mode: true = on motion (plus the heartbeat), false = continuous (every interval, moving or not)
+    motionGate: true,         // monitoring mode: true = on motion, driven by motion events (analyzer.js EVENT_END_MS; plus the heartbeat, when set), false = continuous (every interval, moving or not)
     motionThreshold: 0.5,     // % of the picture that must be moving (motion.js MotionGate) to spend an AI call
     motionSensitivity: 'normal', // 'low' | 'normal' | 'high': how strongly a part of the picture must change to count as moving (motion.js SENSITIVITY)
     motionGateV: 2,           // which motion gate motionThreshold was set for (the upgrade below)
-    heartbeatSec: 0,          // on motion: a still camera is analyzed this often anyway; 0 = never (AI calls only on motion)
-    motionOnlyV: 1,           // the upgrade to AI calls on motion only was done (below)
+    heartbeatSec: 0,          // on motion: an idle camera is analyzed this often anyway; 0 = never (AI calls only in a motion event)
+    motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
     noRuleIntervalSec: 30,    // a camera no alert rule is watching right now is looked at this often at most (its looks only feed AI Search); at or below the interval = like the others
     verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
     fastFirstLook: true,      // the first look at a frame does not think when a second look checks its matches: half the time and fewer tokens per frame
@@ -309,10 +309,16 @@ for (const site of data.sites) {
   // site starts at the new default; thresholds below it are kept.
   const oldGate = a && a.motionGateV === undefined;
   // Upgrade to AI calls on motion only (owner, 2026-12-13): every existing site is put on motion once, with the
-  // heartbeat off. Both stay changeable under Settings → AI models → Monitoring.
-  const motionOnly = a && a.motionOnlyV === undefined;
+  // heartbeat off. Again for event-driven monitoring (owner, 2026-12-14: an idle camera makes no AI call), this
+  // time with the cameras' own detection settings, which the first one left alone: a camera set to continuous, or
+  // with a heartbeat of its own, follows its site. All of it stays changeable under Settings → AI models →
+  // Monitoring and in a camera's Detection settings.
+  const motionOnly = a && (a.motionOnlyV || 0) < SITE_DEFAULTS.analysis.motionOnlyV;
   data.siteSettings[site.id] = complete(s);
-  if (motionOnly) Object.assign(data.siteSettings[site.id].analysis, { motionGate: true, heartbeatSec: 0 });
+  if (motionOnly) {
+    Object.assign(data.siteSettings[site.id].analysis, { motionGate: true, heartbeatSec: 0, motionOnlyV: SITE_DEFAULTS.analysis.motionOnlyV });
+    for (const c of data.cameras) if (c.siteId === site.id && c.ai?.detect) { if (c.ai.detect.mode === 'continuous') delete c.ai.detect.mode; delete c.ai.detect.heartbeatSec; }
+  }
   if (own) data.siteSettings[site.id].analysis.cameraIntervals = true;
   if (oldGate) data.siteSettings[site.id].analysis.motionThreshold = Math.min(data.siteSettings[site.id].analysis.motionThreshold, SITE_DEFAULTS.analysis.motionThreshold);
 }

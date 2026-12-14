@@ -11,11 +11,12 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { STORAGE_DIR, VERSION } from './config.js';
 import { disk } from './storage.js';
 import { db, siteUsage } from './db.js';
-import { pipelineStats, streamCounts } from './stream.js';
+import { pipelineStats, streamCounts, easeLoad, motionLight, motionEased, watchMotionCost } from './stream.js';
 import { relayStatus } from './relay.js';
 import { clientCount } from './events.js';
 import { aiStatus } from './analyzer.js';
 import { usageDay } from './openrouter.js';
+import { fmtHM } from '../public/js/time.js';
 
 const SAMPLE_MS = 10e3, KEEP = 360, LOG_MS = 600e3, MAX_REPORTS = 100;
 const startedAt = Date.now();
@@ -63,11 +64,18 @@ function sample() {
 // Every video stream with its camera: { ...pipelineStats, camId, profile, name, siteId }.
 const streams = () => pipelineStats().map(p => { const [camId, profile] = p.key.split(':'), cam = db.cameras.find(c => c.id === camId); return { ...p, camId, profile, name: cam?.name || camId, siteId: cam?.siteId }; });
 
+// The CPU has been full (90% or more) for the last n samples: a minute is a warning; after EASE_SAMPLES (three
+// minutes: longer than the encoding of a few alert clips keeps it busy) the AI's streams stop decoding every frame
+// (stream.js easeLoad), which starts each of them anew.
+const EASE_SAMPLES = 18;
+const cpuFull = (n = 6) => { const recent = samples.slice(-n); return recent.length >= n && recent.every(x => x.cpu >= 90); };
 // What is wrong right now, in words an operator can act on ([] = all well).
 function warnings(s = samples.at(-1)) {
   if (!s) return [];
-  const out = [], recent = samples.slice(-6), cores = os.cpus().length, d = disk(STORAGE_DIR);
-  if (recent.length >= 6 && recent.every(x => x.cpu >= 90)) out.push(`The server's CPU has been at ${s.cpu}% for a minute: video and AI results arrive late. Fewer cameras on the main stream, or a bigger server, help.`);
+  const out = [], recent = samples.slice(-6), cores = os.cpus().length, d = disk(STORAGE_DIR), light = motionLight(), eased = motionEased();
+  if (cpuFull()) out.push(`The server's CPU has been at ${s.cpu}% for a minute: video and AI results arrive late. Fewer cameras on the main stream, or a bigger server, help.`);
+  if (light) out.push(`The CPU was full, so until ${fmtHM(light)} the AI follows movement on each stream's keyframes only: a movement is noticed up to a few seconds later.`);
+  else if (eased) out.push(`${eased} camera${eased === 1 ? ' is' : 's are'} followed on keyframes only (a movement is noticed up to a few seconds later): decoding every frame of every sub-stream would take more than a tenth of the server's CPU.`);
   if (recent.length >= 6 && recent.every(x => x.loopMax >= 250)) out.push(`The server's main thread is held up (up to ${s.loopMax} ms at a time): pages and live video react slowly.`);
   if (s.mem >= 92) out.push(`Memory is ${s.mem}% full.`);
   if (d.size && d.free / d.size < 0.08) out.push(`The storage disk is almost full: ${(d.free / 1e9).toFixed(1)} GB free.`);
@@ -109,7 +117,10 @@ export function startMetrics() {
   sample();
   setInterval(() => {
     // Logged when the kind of trouble changes, not every time one of its numbers does.
-    const s = sample(), w = warnings(s).join(' '), kind = w.replace(/[\d.]+/g, '#');
+    const s = sample();
+    if (cpuFull(EASE_SAMPLES)) easeLoad();
+    watchMotionCost();
+    const w = warnings(s).join(' '), kind = w.replace(/[\d.]+/g, '#');
     // The log also names the streams that deliver nothing (the System tab lists them itself).
     const down = s.failing ? ' Not delivering: ' + streams().filter(p => p.status === 'error').map(p => `${p.name} (${p.profile}): ${p.error || 'no error message'}`).join('; ') : '';
     if (kind !== trouble) { if (w) console.warn(`[health] ${w}${down}`); else console.log('[health] All well again.'); trouble = kind; }

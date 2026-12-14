@@ -1,7 +1,9 @@
 // The central AI engine, end to end: the real server on a spare port with an empty data folder, two test-pattern
 // cameras with AI on, and a local stand-in for the AI provider that counts every call it gets. Shows that the AI
 // runs on the server alone, one worker per camera, and that the number of browsers changes nothing about how many
-// AI calls are made. Run with: npm test
+// AI calls are made. Last, event-driven monitoring on a camera whose picture the test controls (a snapshot URL
+// served here): no AI call while its picture is still, calls while it moves, none once it is still again.
+// Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { WebSocket } from 'ws';
+import { encode, GW, GH } from '../server/motion.js';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-engine-test-'));
 const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
@@ -19,11 +22,27 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, W
 const realLog = console.log; console.log = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// ---------- a camera whose picture the test controls ----------
+// A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
+// in one of six places. scene.moving: the figure walks, a place per snapshot; else the still scene, byte for byte.
+const picture = at => {
+  const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
+  let seed = 9;
+  const shade = Uint8Array.from({ length: GW * GH }, () => 60 + ((seed = (seed * 1664525 + 1013904223) >>> 0) >>> 25));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const cx = Math.floor(x / 10), cy = Math.floor(y / 10), figure = at !== null && cx >= 6 + at * 8 && cx < 14 + at * 8 && cy >= 12 && cy < 26;
+    data.fill(figure ? 245 : shade[cy * GW + cx], (y * w + x) * 4, (y * w + x) * 4 + 3); data[(y * w + x) * 4 + 3] = 255;
+  }
+  return encode(data, w, h, 90);
+};
+const scene = { still: picture(null), walk: [0, 1, 2, 3, 4, 5].map(picture), moving: false, n: 0 };
+
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names and the hash of the picture it carries.
 const calls = [];
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
+  if (req.url === '/door.jpg') return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(scene.moving ? scene.walk[scene.n++ % scene.walk.length] : scene.still);
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const user = JSON.parse(body).messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
@@ -206,4 +225,41 @@ test('every browser closed: the engine keeps running, and no picture was ever se
   const images = calls.filter(c => c.image).map(c => `${c.cam}:${c.image}`);
   assert.ok(images.length >= 10);
   assert.equal(new Set(images).size, images.length, 'each analyzed frame of a camera went to the AI once');
+});
+
+test('event-driven monitoring: idle while the picture is still, analyzed while it moves, idle again after', async () => {
+  // Its own mode is "on motion", whatever the site's; its picture is this test's (the snapshot URL above).
+  const door = (await admin.post('/api/cameras' + q(), { name: 'Door', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/door.jpg`, ai: { enabled: true, intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  assert.ok(door.id, JSON.stringify(door));
+  const state = async () => (await status()).ai.cameras[door.id];
+  for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
+  assert.ok((await state())?.lastFrameAt, 'its AI stream sends frames');
+  // Still: two intervals and more, and not one call.
+  await sleep(INTERVAL * 2000 + 1000);
+  let st = await state();
+  assert.equal(callsOf('Door'), 0, 'a still camera makes no AI call');
+  assert.deepEqual([st.onMotion, st.eventAt, st.motionEvents, st.runs], [true, 0, 0, 0], 'it is idle');
+  // Someone walks in: the event begins and the first look is made at once, then one per interval while they walk.
+  let from = Date.now(); scene.moving = true;
+  for (let i = 0; i < 50 && !callsOf('Door', from); i++) await sleep(100);
+  const first = calls.find(c => c.cam === 'Door' && c.t >= from);
+  assert.ok(first && first.t - from < 3500, `the first look comes with the movement (${first ? first.t - from : 'none in 5 000'} ms after it began)`);
+  await sleep(INTERVAL * 2000 + 2000);
+  st = await state();
+  assert.ok(st.eventAt >= from && st.motionEvents === 1, `it is in a motion event (${JSON.stringify([st.eventAt - from, st.motionEvents])})`);
+  followsInterval('Door', from, Date.now(), 'while it moves');
+  // They stop: the last of the movement is looked at, then nothing more is sent.
+  scene.moving = false;
+  await sleep(INTERVAL * 1000 + 3000);
+  const done = callsOf('Door');
+  await sleep(INTERVAL * 2000 + 1000);
+  st = await state();
+  assert.equal(callsOf('Door') - done, 0, 'no AI call after the movement ended');
+  assert.deepEqual([st.eventAt, st.motionEvents, st.busy], [0, 1, false], 'the event is over: idle again');
+  // New movement: a new event, looked at at once.
+  from = Date.now(); scene.moving = true;
+  for (let i = 0; i < 50 && !callsOf('Door', from); i++) await sleep(100);
+  scene.moving = false;
+  st = await state();
+  assert.ok(callsOf('Door', from) >= 1 && st.motionEvents === 2, `monitoring resumes with new movement (${callsOf('Door', from)} calls, ${st.motionEvents} events)`);
 });
