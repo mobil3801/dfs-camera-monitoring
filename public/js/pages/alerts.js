@@ -1,11 +1,12 @@
-// The alert list: filterable list + detail with AI snapshot, boxes, video clip, verdict, report, comments and activity.
+// The alert list: filterable list; an alert's detail (AI snapshot, boxes, video clip, verdict, report, comments and
+// activity) opens in a popup over it.
 // Two pages show it (alertList): Alerts holds the open alerts; Playback holds every decided one (resolved, with or
 // without a Not suspicious / Suspicious mark) of the chosen period, newest on top. Resolving or marking an alert
 // moves it to Playback, Reopen moves it back. The server deletes an alert after S.alertDays days.
 import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, modal, closeModal, camOptions, cap, copyText } from '../core.js';
 import { setTop, drawBell, drawNav, setSite, refresh } from '../app.js';
 
-// Each page keeps its own filters and selection; AF is the one on screen. days: Playback's period, the last 7 days
+// Each page keeps its own filters and selection (sel: the alert opened last, marked in the list); AF is the one on screen. days: Playback's period, the last 7 days
 // until another is chosen; its longest is everything the server keeps.
 const filters = page => ({ page, severity: 'all', ruleId: 'all', camId: 'all', days: 7, sel: null });
 const VIEWS = { alerts: filters('alerts'), playback: filters('playback') };
@@ -32,7 +33,7 @@ export async function alertList(view, id, page) {
     if (a && pageOf(a) !== page) { location.replace(`#${pageOf(a)}/${a.id}`); return; }
     if (a) list.unshift(a);
   }
-  if (!list.find(a => a.id === AF.sel)) AF.sel = list[0]?.id || null;
+  if (!list.find(a => a.id === AF.sel)) AF.sel = null;
   view.innerHTML = `<div class="toolbar">
       <span class="pill accent" id="alcount">${r.total} alerts</span>
     ${decided() ? `<select data-chg="al-f" data-k="days" aria-label="Period">${periods().map(([d, l]) => `<option value="${d}" ${+AF.days === d ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
@@ -40,32 +41,24 @@ export async function alertList(view, id, page) {
       <select data-chg="al-f" data-k="camId" aria-label="Camera"><option value="all">All cameras</option>${camOptions(AF.camId)}</select>
       <select data-chg="al-f" data-k="severity" aria-label="Severity">${['all', 'critical', 'warning', 'info'].map(s => `<option value="${s}" ${AF.severity === s ? 'selected' : ''}>${s === 'all' ? 'All severities' : cap(s)}</option>`).join('')}</select>
       <span class="sp"></span>${!decided() && list.length ?'<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div>
-    <div class="split"><div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || EMPTY()}</div><div id="adetail"></div></div>`;
-  pop = popup();
-  if (pop) {
-    // The detail is the popup's, not the page's. A link's alert opens in it; the link then names the page alone, so
-    // drawing the page again (refresh) does not open the popup a second time.
-    $('#adetail').remove();
-    if (id && AF.sel === id) { openPop(); history.replaceState(null, '', '#' + page); }
-  } else detail();
-  // The layout changed between one column and two (a phone turned, a window resized): draw the page for the new one.
-  const onResize = () => { if (popup() !== pop) { window.removeEventListener('resize', onResize); refresh(); } };
+    <div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || EMPTY()}</div>`;
+  // A link's alert opens in the popup; the link then names the page alone, so drawing the page again (refresh) does
+  // not open the popup a second time.
+  if (id && AF.sel === id) { openPop(); history.replaceState(null, '', '#' + page); }
   // A new alert joins the list when the list is the open alerts' and the alert passes the filters on screen.
   const onNew = e => {
     const a = e.detail, box = $('#alist');
     if (decided() || a.siteId !== S.site || !matches(a) || !box || list.some(x => x.id === a.id)) return;
     if (!list.length) box.innerHTML = ''; // the "no open alerts" card
-    list.unshift(a); if (!AF.sel) AF.sel = a.id;
-    box.insertAdjacentHTML('afterbegin', alertItem(a, a.id === AF.sel)); counted(1);
-    if (a.id === AF.sel) detail();
+    list.unshift(a);
+    box.insertAdjacentHTML('afterbegin', alertItem(a)); counted(1);
   };
   // A clip finishing (clips.js) or another console changing the alert.
   const onUpdate = e => replace(e.detail);
   window.addEventListener('dfs:alert', onNew);
   window.addEventListener('dfs:alert-update', onUpdate);
-  window.addEventListener('resize', onResize);
   // Leaving the page (or drawing it again) closes its popup.
-  return () => { window.removeEventListener('dfs:alert', onNew); window.removeEventListener('dfs:alert-update', onUpdate); window.removeEventListener('resize', onResize); if (popOpen()) closeModal(); };
+  return () => { window.removeEventListener('dfs:alert', onNew); window.removeEventListener('dfs:alert-update', onUpdate); if (popOpen()) closeModal(); };
 }
 
 // Does an alert pass the filters on screen (the server's GET /alerts applies the same ones to the list)?
@@ -74,19 +67,15 @@ const matches = a => (AF.severity === 'all' || a.severity === AF.severity) && (A
 // The count over the list, after an alert joined (1) or left (-1) it.
 const counted = by => { const n = $('#alcount'); if (n) n.textContent = `${Math.max(0, parseInt(n.textContent, 10) + by)} alerts`; };
 
-// One column (a phone; the width is app.css's, read from the layout it gives .split): the detail would be under the
-// whole list, so it opens in a popup over the list, which stays where it was scrolled to when the popup closes.
-// pop: the page on screen was drawn that way, so it has no detail of its own; #adetail is the popup's body while the
-// popup is open.
-let pop = false;
-const popup = () => { const s = $('#alist')?.parentElement; return !!s && getComputedStyle(s).gridTemplateColumns.trim().split(/\s+/).length < 2; };
+// An alert's detail opens in a popup over the list (every screen size), so the list stays where it was scrolled to
+// when the popup closes. #adetail is the popup's body: there is none while the popup is closed.
 const popOpen = () => !!$('#modalroot #adetail');
 function openPop() { if (!cur()) return; modal(cap(AF.page), '<div id="adetail"></div>', { wide: true }); detail(); }
 
+const cur = () => list.find(x => x.id === AF.sel);
 let fullId = null; // the alert whose extended video is playing instead of its alert clip (the clip-full button)
 function detail() {
-  const a = list.find(x => x.id === AF.sel), el = $('#adetail'); if (!el) return;
-  if (!a) { el.innerHTML = '<div class="card empty">Select an alert to see its snapshot.</div>'; return; }
+  const a = cur(), el = $('#adetail'); if (!a || !el) return;
   const cam = camOf(a.camId), rule = S.rules.find(r => r.id === a.ruleId);
   el.innerHTML = `<section class="card">
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
@@ -107,10 +96,9 @@ function detail() {
   clipMarks(el, a.clip, fullId === a.id);
 }
 
-const cur = () => list.find(x => x.id === AF.sel);
 // An alert changed (a verdict, Resolve/Reopen, a clip finishing, another console). When it no longer belongs to the
 // list shown (resolved or marked in Alerts: it is in Playback now; reopened in Playback: back in Alerts), it leaves
-// this list and the next alert opens (on one column its popup closes instead).
+// this list and its popup closes.
 const replace = a => {
   const i = list.findIndex(x => x.id === a.id); if (i < 0) return;
   const btn = document.querySelector(`.aitem[data-id="${a.id}"]`);
@@ -118,13 +106,7 @@ const replace = a => {
     list.splice(i, 1); btn?.remove();
     counted(-1);
     if (!list.length) $('#alist').innerHTML = EMPTY();
-    if (a.id === AF.sel) {
-      const shown = !!$('#adetail'); // not while the popup of one column is closed
-      AF.sel = (list[i] || list[i - 1])?.id || null;
-      document.querySelector(`.aitem[data-id="${AF.sel}"]`)?.classList.add('on');
-      if (popOpen()) closeModal(); else detail();
-      if (shown) toast(`Moved to ${cap(pageOf(a))}`);
-    }
+    if (a.id === AF.sel) { AF.sel = null; if (popOpen()) { closeModal(); toast(`Moved to ${cap(pageOf(a))}`); } }
     return;
   }
   list[i] = a;
@@ -133,14 +115,14 @@ const replace = a => {
 };
 async function countOpen() { const r = await api('/alerts?status=open&limit=1'); S.counts.openAlerts = r.total; drawBell(); drawNav(); }
 
-// An alert of the list on screen opens beside it; any other one (bell, dashboard) opens on the page that holds it.
-onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); if (pop) openPop(); else detail(); } else location.hash = '#alerts/' + t.dataset.id; });
+// An alert of the list on screen opens in the popup; any other one (bell, dashboard) opens on the page that holds it.
+onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); openPop(); } else location.hash = '#alerts/' + t.dataset.id; });
 onAct('clip-full', () => { fullId = fullId === AF.sel ? null : AF.sel; detail(); });
 onChange('al-f', t => { AF[t.dataset.k] = t.value; history.replaceState(null, '', '#' + AF.page); window.dispatchEvent(new Event('hashchange')); });
 onAct('al-verdict', async t => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { verdict: t.dataset.v } })); countOpen(); });
 onAct('al-resolve', async () => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { status: 'resolved' } })); countOpen(); });
 onAct('al-reopen', async () => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { status: 'open' } })); countOpen(); });
-onAct('al-del', async () => { if (!confirm('Delete this alert and its record?')) return; await api('/alerts/' + AF.sel, { method: 'DELETE' }); AF.sel = null; countOpen(); if (pop) refresh(); /* the list stays where it was */ else window.dispatchEvent(new Event('hashchange')); });
+onAct('al-del', async () => { if (!confirm('Delete this alert and its record?')) return; await api('/alerts/' + AF.sel, { method: 'DELETE' }); AF.sel = null; countOpen(); refresh(); /* the list stays where it was */ });
 onAct('al-report', async t => {
   t.disabled = true; t.innerHTML = '<span class="spin"></span> Writing report…';
   try { await api(`/alerts/${AF.sel}/report`, { body: {} }); toast('Report created in Case Management'); location.hash = '#cases'; }

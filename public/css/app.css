@@ -207,7 +207,6 @@ img.snap{display:block;width:100%;border-radius:8px;background:var(--video);aspe
 .aitem b{display:block;font-weight:550;line-height:1.25}
 .aitem small{color:var(--muted);font-size:12px}
 .aitem time{font-size:11.5px;color:var(--muted);white-space:nowrap;align-self:start;padding-top:4px}
-.split{display:grid;grid-template-columns:minmax(300px,420px) minmax(0,1fr);gap:14px;align-items:start}
 dl.kv{display:grid;grid-template-columns:120px 1fr;gap:7px 12px;margin:12px 0;font-size:13.5px}
 dl.kv dt{color:var(--muted)}
 dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
@@ -281,11 +280,9 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 @media (max-width:640px){.campreview,.camurls,.camai{grid-template-columns:1fr}}
 .modal>.hd{display:flex;align-items:center;margin-bottom:14px;gap:8px}
 .modal>.hd h3{margin:0;flex:1;font-size:17px}
-/* The alert list's popup (pages/alerts.js: an alert's detail on a one-column screen, in Alerts and Playback). The detail fills the dialog, a phone
-   gives the video more of its width, and the page behind does not scroll with the popup: the list is where it was
-   when the popup closes. */
+/* The alert list's popup (pages/alerts.js: an alert's detail, in Alerts and Playback). The detail fills the dialog
+   and a phone gives the video more of its width. */
 .modal #adetail>.card{border:0;border-radius:0;padding:0}
-body:has(#modalroot #adetail) #view{overflow:hidden}
 @media (max-width:640px){.modalbg:has(#adetail){padding:8px}.modalbg:has(#adetail) .modal{padding:12px}}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);background:var(--surface);border-left:1px solid var(--line);z-index:55;display:flex;flex-direction:column;box-shadow:-10px 0 40px #0002}
 .drawer .hd{display:flex;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--line)}
@@ -340,6 +337,6 @@ label.f .agmodel{max-width:none}
 #agcard[data-mode="auto"] .manual-only,#agcard[data-mode="manual"] .auto-only,#moncard[data-mon="continuous"] .motion-only{display:none!important}
 .agcams summary{cursor:pointer;white-space:nowrap;padding:6px 0}
 .agcamlist{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;min-width:200px;padding:4px 0}
-@media (max-width:1100px){.dgrid,.split{grid-template-columns:1fr}}
+@media (max-width:1100px){.dgrid{grid-template-columns:1fr}}
 /* Touch screens: iOS zooms the page in on a focused field whose text is under 16px. */
 @media (pointer:coarse){input,select,textarea,.slot select,.chcard input[type=text]{font-size:16px}}
