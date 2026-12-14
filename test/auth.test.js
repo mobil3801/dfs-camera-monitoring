@@ -179,6 +179,19 @@ test('camera-level access: other cameras, their alerts and events do not exist f
   assert.equal((await bob.put('/api/rules/' + db.rules[0].id, { enabled: false })).status, 200);
   // Administrators always see everything, whatever their record says.
   assert.equal((await admin.get('/api/alerts?siteId=')).data.items.length, 2);
+  // A user manager who sees one camera changes a user's access to that camera only: the rest stays as it is.
+  const carlCams = () => [...db.users.find(u => u.id === ids.carl).access.cameraIds].sort();
+  await admin.put('/api/admin/users/' + ids.bob, { roleIds: [db.roles.find(r => r.name === 'User manager').id], access: { all: false, siteIds: [], cameraIds: [a.id] } });
+  await admin.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [a.id, b.id] } });
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { name: 'Carl', access: { all: false, siteIds: [], cameraIds: [a.id] } })).status, 200);
+  assert.deepEqual(carlCams(), [a.id, b.id].sort());
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [] } })).status, 200);
+  assert.deepEqual(carlCams(), [b.id]);
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [a.id] } })).status, 200);
+  assert.deepEqual(carlCams(), [a.id, b.id].sort());
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: true, siteIds: [], cameraIds: [] } })).status, 403);
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [site], cameraIds: [] } })).status, 403);
+  await admin.put('/api/admin/users/' + ids.bob, { roleIds: [ids.guard], access: { all: false, siteIds: [site], cameraIds: [] } });
 });
 
 test('analytics covers only the cameras face recognition watches, and one answer serves everyone for a while', async () => {

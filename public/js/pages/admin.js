@@ -109,7 +109,7 @@ async function system(el) {
     $('#view').scrollTop = top;
   };
   await draw();
-  sysTimer = setInterval(draw, 10000);
+  if (el.isConnected) sysTimer = setInterval(draw, 10000); // not when the tab was left while the first numbers loaded
 }
 onAct('sys-chart', t => { sysChart = t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
 
@@ -143,7 +143,8 @@ onChange('adm-users-f', () => { const f = $('#userfilter'); Object.assign(A.user
 
 // The user form: account, roles, and which cameras the user may see (whole sites or single cameras).
 function userForm(u) {
-  const acc = u?.access || { all: true, siteIds: [], cameraIds: [] };
+  // A new user starts with all cameras when the one adding them has all cameras: nobody gives more than they see.
+  const acc = u?.access || { all: !!S.me.allCameras, siteIds: [], cameraIds: [] };
   const roleBox = r => `<label class="ck" title="${esc(r.description || '')}"><input type="checkbox" name="role" value="${r.id}" ${(u ? u.roleIds.includes(r.id) : r.id === meta.defaultRoleId) ? 'checked' : ''} ${r.id === meta.adminRole && !S.me.admin ? 'disabled' : ''}> <span><b>${esc(r.name)}</b><br><small class="muted">${esc(r.description || `${r.permissions.length} permissions`)}</small></span></label>`;
   modal(u ? `Edit ${u.username}` : 'Add user', `<form data-form="user" data-id="${u?.id || ''}" class="stack">
     <div class="formgrid"><label class="f">Name<input name="name" value="${esc(u?.name || '')}" maxlength="80"></label>
@@ -258,7 +259,7 @@ async function permissions(el, roleId) {
     ${r.system ? '<div class="note info">The Administrator role always has every permission. To give someone less, make another role.</div>' : ''}
     <form data-form="role-perms" data-id="${r.id}" class="stack"><div class="tablewrap"><table class="permtable"><thead><tr><th>Module</th>${meta.actions.map(a => `<th>${meta.actionLabels[a]}</th>`).join('')}</tr></thead>
       ${groups.map(g => `<tbody><tr class="grp"><th colspan="${meta.actions.length + 1}">${esc(g)}</th></tr>${meta.modules.filter(m => m.group === g).map(m => `<tr><th scope="row">${esc(m.label)}</th>${meta.actions.map(a => cell(m, a)).join('')}</tr>`).join('')}</tbody>`).join('')}</table></div>
-      <div class="row"><span class="muted small">"Manage" gives everything in its row. A dash means the module has no such action.</span><span class="sp"></span><button class="btn primary">Save permissions</button></div></form>
+      <div class="row"><span class="muted small">"Manage" gives everything in its row. A dash means the module has no such action.</span><span class="sp"></span>${fixed ? '' : '<button class="btn primary">Save permissions</button>'}</div></form>
     <details><summary class="small"><b>What each permission allows</b></summary><div class="stack" style="margin-top:10px;gap:10px">${meta.modules.map(m => `<div><b>${esc(m.label)}</b><dl class="kv" style="margin:4px 0 0">${Object.entries(m.actions).map(([a, d]) => `<dt>${meta.actionLabels[a]}</dt><dd>${esc(d)}</dd>`).join('')}</dl></div>`).join('')}</div></details></section>`;
 }
 onChange('adm-perm-role', t => { location.hash = '#admin/permissions/' + t.value; });

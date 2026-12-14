@@ -65,7 +65,8 @@ export async function showAuth(session) {
   }
   draw(sess.setup ? SCREENS.setup() : SCREENS.login());
 }
-onAct('auth-go', t => draw(SCREENS[t.dataset.v]()));
+// "Back to sign in" from the page of a link that did not work: someone who is signed in goes back to the console.
+onAct('auth-go', t => (sess.authed && t.dataset.v === 'login' ? location.reload() : draw(SCREENS[t.dataset.v]())));
 onForm('auth-setup', async fd => { await api('/auth/setup', { body: { proof: fd.get('proof') || '', ...whoBody(fd), ...pwBody(fd) } }); location.reload(); });
 onForm('login', async fd => {
   try { await api('/login', { body: { username: fd.get('username'), password: fd.get('password'), remember: fd.get('remember') === 'on' } }); location.reload(); }

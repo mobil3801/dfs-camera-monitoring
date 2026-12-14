@@ -694,7 +694,8 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - **No privilege escalation** (`server/admin.js`): nobody but an administrator can give the Administrator role,
   touch an administrator's account or change roles that hold more than they do; a user manager can only give
   roles, permissions and camera access they have themselves, and cannot change their own roles; the last active
-  administrator cannot be deleted, suspended or demoted.
+  administrator cannot be deleted, suspended or demoted. A user manager who sees only some cameras changes a
+  user's access to those only: what the user has outside them stays as it is.
 - **Sessions.** A random 32-byte token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` over https); the database
   keeps only its SHA-256. A session ends after the idle timeout (60 minutes by default; the page's own polling
   does not count as activity) or, with *Keep me signed in*, after 30 days. Suspending or deleting a user, a
