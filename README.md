@@ -1,7 +1,7 @@
 # DFS Camera Monitoring
 
 An AI security camera monitoring console for one or more sites. It connects to DVRs, NVRs and IP cameras
-(RTSP, ONVIF, brand URL templates, HTTP MJPEG/snapshot), shows live grids in the browser, and uses any
+(RTSP, ONVIF, brand URL templates, HTTP MJPEG/FLV/snapshot), shows live grids in the browser, and uses any
 vision model on [OpenRouter](https://openrouter.ai), or straight from an OpenAI-compatible server, Google Gemini
 or Anthropic Claude with their own keys, to describe scenes, raise alerts from plain-language
 rules, search past footage by description, and answer questions about the cameras. Face recognition runs
@@ -35,8 +35,8 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). No hardware
    yet? Use **Add a test-pattern camera** (test patterns are hidden from every camera view and picker once a real
    camera is on; DVR / NVR & Cameras still lists them). For a recorder reached over the internet (port forward,
-   DDNS), also enter its **HTTP (web) port** and import with AI frames from **recorder snapshots** (see *AI over remote
-   DVR/NVR links* below).
+   DDNS), also enter its **HTTP (web) port** and forward it too: the AI then follows the cameras over HTTP whenever
+   RTSP cannot be reached (see *AI over remote DVR/NVR links* below).
 2. **Settings → AI models**: paste your OpenRouter API key, pick the **default vision model** from the dropdown (it
    asks whether the AI agents should use it too), **Test key and default model**, save. The **AI agents** are in
    automatic mode: the system uses as many as your cameras need and splits the cameras between them (see *AI agents*
@@ -64,7 +64,8 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
                       ──RTSP──► ffmpeg (one per camera+profile) ──JPEG frames──┬─► WebSocket /ws ─► browser (fallback tiles)
                                                                                 └─► AI worker (up to 4 fps, motion gate)
                                 the AI's ffmpeg also passes the camera's own video on, not decoded ──► pre-roll of the alert clips
-DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (remote/slow links)
+DVR / NVR web port ──HTTP live stream (MJPEG/FLV) or snapshots 1 a second, while RTSP cannot be reached──► AI worker
+DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI on "Recorder snapshots": slow links)
 AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
 ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
@@ -95,7 +96,21 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   with, through every retry and when the AI's watchdog connects it anew, until a frame comes (`failed` in
   `server/stream.js`). So a camera that cannot be reached counts as not delivering the whole time, in the server's
   health, the pages' online counts and the System tab, not as fine during each attempt; a stream starts fresh when
-  the camera's settings changed or nobody followed it. Snapshot-URL cameras back
+  the camera's settings changed or nobody followed it.
+  **The AI reads whichever live source answers** (`liveSources` in `server/stream.js`): for an RTSP camera (a DVR/NVR
+  channel, an ONVIF import or an RTSP URL) on the sub or main stream, the `ai` pipeline tries in turn its RTSP stream,
+  its **HTTP live stream** over the recorder's web port (MJPEG or FLV: the brand's template, the recorder's own *HTTP
+  live stream URL template*, which an ONVIF recorder's imported cameras use too, or a camera's own *HTTP live stream
+  URL*; `httpStreamUrl`) and its **HTTP snapshots**, asked for once a second (`snapshotUrl`). A source that gave no
+  picture since it started makes way for the next one at once; after the last one the round starts again with RTSP
+  after the backoff, and the stream's error names what each source failed with ("RTSP: Timed out… · HTTP
+  snapshots: …"). A source that was delivering and stops is connected again first (`fail`). While the AI reads HTTP,
+  the camera's RTSP stream is tried for one picture every minute on the side (`probe`); when it answers, the AI goes
+  back to RTSP. The log says when the AI reads HTTP and when it goes back; **DVR / NVR & Cameras → Cameras** says
+  "AI reads the HTTP stream / HTTP snapshots: RTSP cannot be reached" (`via` in `/api/status`, `aiVia`), and the
+  streams of `/api/status` and `/api/admin/system` carry the same `via`. On HTTP the AI follows movement on every picture of a sub stream and on the keyframes of a main one, and its
+  pipeline passes no compressed video on, so the camera's alert clips get no video from it then. Analyze now, Ask AI,
+  the zone editor's picture and the plate close-up take a fresh picture the same way (`grabFirst`). Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
   HTTP snapshots log in with Basic or Digest auth (MD5/SHA-256), whichever the device asks for; the first request
   goes without credentials, so learning the scheme never counts as a failed login. Full-size snapshots for the
@@ -152,13 +167,18 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   Reolink, Hanwha/Wisenet, Axis, XMeye/Xiongmai, Tigersecu, generic `chNN/0`, ONVIF and custom templates
   (`{auth} {user} {pass} {host} {port} {http} {ch} {ch0} {ch2}`). *Auto-detect* tries every template on channel 1.
   HTTP snapshot templates (for the AI over remote links) exist for Hikvision, Dahua, Reolink, Hanwha and Axis;
-  any recorder can set its own **Snapshot URL template**, which replaces the brand's.
+  any recorder can set its own **Snapshot URL template**, which replaces the brand's. HTTP live stream templates
+  (`http`, `httpSub`: what the AI reads when RTSP cannot be reached) exist where the maker documents one: Hikvision
+  (`/ISAPI/Streaming/channels/{ch}02/httpPreview`, MJPEG of the sub stream), Dahua (`/cgi-bin/mjpg/video.cgi`, MJPEG
+  of the sub stream, which must be encoded as MJPEG on the recorder), Reolink (HTTP-FLV, `/flv?…channel{ch0}_main.bcs`
+  and `_sub`) and Axis (`/axis-cgi/mjpg/video.cgi`). Any recorder, ONVIF too, can set its own **HTTP live stream URL
+  template**, which replaces the brand's.
   The console does not play a DVR/NVR's own recording. The host field also accepts `host:port`, which
   sets the RTSP port, and refuses a phone app's cloud (P2P) device ID such as `5XA75FDJ1TXB63P6111A`
   (Tigersecu, XMeye, TUTK/Kalay apps) for RTSP brands: that closed cloud protocol is not supported, so the error
   lists the brand's remote-access steps instead. Every brand has those steps (`remoteSteps` in `brands.js`), shown on the
   recorder form under **Connecting from outside the store**: a fixed IP, DDNS, router port forwarding of RTSP 554
-  (and the HTTP port for AI snapshots). Channel scans of Hikvision/ANNKE DVRs also look
+  (and the HTTP port, which the AI reads over when RTSP cannot be reached). Channel scans of Hikvision/ANNKE DVRs also look
   for IP cameras numbered after the analog inputs (N+1…) or from 33, and list them when they have video.
 - **Tigersecu** (from the Tigersecu Super HD DVR manual): RTSP `rtsp://user:pass@host:554/main_N` and `/sub_N`
   with N = channel − 1 (0–15), TCP only; no documented HTTP snapshot, so remote AI uses the sub stream. The phone
@@ -319,8 +339,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   `info`, marked in the alert list and on the alert page, notified only as the notification settings say for that
   severity (the rule's own channels do not apply), and nothing goes into the rejection memory.
   `/api/status` counts rejected matches (`verifyRejected`) and gives per camera the AI call's `error`, and apart
-  from it the AI stream's `streamError` (cleared when the stream is live again) and `lastFrameAt`; Devices shows
-  "AI stream: no pictures for N s" when that is more than 15 s ago.
+  from it the AI stream's `streamError` (cleared when the stream is live again), `via` (the HTTP source it reads
+  because RTSP cannot be reached) and `lastFrameAt`; Devices shows "AI stream: no pictures for N s" when that is more
+  than 15 s ago.
   **Fewer false alarms**: the reading of a rule's text keeps only the situation that should alert (things to do
   all the time, such as marking cars or storing plates, and behaviour the operator calls normal are never the
   condition; "alert only when X" makes X the condition). Readings carry a version (`READ_V`); enabled rules read
@@ -405,13 +426,17 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the agents to *Default*. Upgrading from a single model turns agent 1 on with the
   old *Max AI calls at the same time* as its calls at once.
 - **AI over remote DVR/NVR links**: a camera's *AI frames from* setting (`camera.ai.stream`) is `sub`, `main` or
-  `snapshot`. With `snapshot` the AI polls the recorder's HTTP JPEG snapshot every 5 s (no ffmpeg, no RTSP
+  `snapshot`. With `sub` or `main` the AI follows the camera live over RTSP, or over HTTP while RTSP cannot be reached
+  (see *Streams*: the recorder's HTTP live stream, else its snapshots once a second), so forwarding the recorder's web
+  port as well as RTSP keeps the AI watching when only one of them gets through. With `snapshot` the AI polls the recorder's HTTP JPEG snapshot every 5 s (no ffmpeg, no RTSP
   session) and the motion gate compares consecutive snapshots: one JPEG per channel per 5 s instead of a
   continuous stream, and it works when only the recorder's web port is forwarded. The snapshot URL comes from
   the recorder's brand or own template (DVR/NVR channels), the ONVIF snapshot URI or a typed-in *HTTP snapshot
-  URL* (RTSP cameras); a camera without one cannot be saved with `snapshot`. **Test connection** and channel
-  scans also try the snapshot, so a recorder whose RTSP port is unreachable still lists its channels
-  ("Snapshot only"); Analyze now and Ask AI then take their frame from the snapshot too.
+  URL* (RTSP cameras); a camera without one cannot be saved with `snapshot`. **Test connection** also tries the
+  HTTP live stream and the snapshot, and channel scans try them when RTSP fails, so a recorder whose RTSP port is
+  unreachable still lists its channels ("HTTP only", "Snapshot only"; such channels are imported with AI on the
+  live sub stream, which then reads them over HTTP); the camera form's **Test** tries the HTTP live stream when RTSP
+  fails.
 - **AI client** (`server/openrouter.js` `chat()`, every AI call goes through it): an error (not an empty
   observation) when a reply has no text, with the reason (reply limit used up), usage tracking, and one model list
   (`listModels`) for every dropdown and for **Browse models**: only the providers the site has a key for, each
@@ -653,7 +678,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Vehicles | Every plate the AI read, on the cameras ticked in an alert rule about vehicles (the page's note names the cameras reading right now, or says that none does): a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for its close-up, the whole frame with the vehicle marked, every sighting, and to add it to the plate watchlist; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
@@ -700,7 +725,8 @@ is kept per site, and every page shows and changes the selected site only:
   toolbar; a double-clicked (focused) tile plays the main stream. Set the recorder's streams to H.264 so every browser can use the relay.
 - AI from a remote recorder: an RTSP AI camera downloads its stream continuously (the sub-stream bitrate, plus a
   second session next to live view); with recorder snapshots it downloads one JPEG every 5 s (typically
-  50–300 KB, so roughly 0.1–0.5 Mbps per channel).
+  50–300 KB, so roughly 0.1–0.5 Mbps per channel). While RTSP cannot be reached and the AI reads HTTP, an HTTP live
+  stream costs about its MJPEG/FLV bitrate, and snapshots once a second about 0.4–2.4 Mbps per channel.
 - Alert video clips of an RTSP camera cost nothing extra while its AI reads the stream the clips are cut from (the
   default, both the sub-stream): the pre-roll is the camera's compressed video from the AI's own connection, kept in
   memory (about 15–100 MB per camera) without decoding. With the AI on one stream and the clips on the other, the
@@ -1003,6 +1029,7 @@ test/
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
+  live-sources.test.js  The AI's live sources: the brands' and a recorder's own HTTP live stream templates, the order RTSP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's template), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)

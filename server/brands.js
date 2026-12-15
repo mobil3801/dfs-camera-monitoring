@@ -3,6 +3,10 @@
 // {ch} 1-based channel, {ch0} 0-based, {ch2} 2-digit 1-based,
 // {http} the recorder's HTTP (web) port. `snapshot` is the recorder's HTTP JPEG snapshot of a channel: the AI can use
 // it instead of a video stream over remote or slow links (login by Basic or Digest auth, stream.js).
+// `http` / `httpSub`: the recorder's live video over HTTP (its web port) of a channel's main / sub stream, where the
+// maker documents one (MJPEG or FLV; ffmpeg logs in by Basic or Digest auth). The AI reads it when the RTSP stream
+// cannot be reached (stream.js liveSources). Hikvision's and Dahua's are MJPEG of the sub stream only, and Dahua's
+// needs that stream encoded as MJPEG on the recorder.
 import { sameHost } from './shared.js';
 
 export const BRANDS = {
@@ -10,12 +14,14 @@ export const BRANDS = {
     label: 'Hikvision / ANNKE / LTS / HiLook', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/Streaming/Channels/{ch}01',
     sub: 'rtsp://{auth}{host}:{port}/Streaming/Channels/{ch}02',
+    httpSub: 'http://{auth}{host}:{http}/ISAPI/Streaming/channels/{ch}02/httpPreview',
     snapshot: 'http://{auth}{host}:{http}/ISAPI/Streaming/channels/{ch}01/picture'
   },
   dahua: {
     label: 'Dahua / Amcrest / Lorex', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype=0',
     sub: 'rtsp://{auth}{host}:{port}/cam/realmonitor?channel={ch}&subtype=1',
+    httpSub: 'http://{auth}{host}:{http}/cgi-bin/mjpg/video.cgi?channel={ch}&subtype=1',
     snapshot: 'http://{auth}{host}:{http}/cgi-bin/snapshot.cgi?channel={ch}'
   },
   uniview: {
@@ -27,6 +33,8 @@ export const BRANDS = {
     label: 'Reolink NVR / camera', rtspPort: 554, httpPort: 80, onvifPort: 8000,
     main: 'rtsp://{auth}{host}:{port}/h264Preview_{ch2}_main',
     sub: 'rtsp://{auth}{host}:{port}/h264Preview_{ch2}_sub',
+    http: 'http://{host}:{http}/flv?port=1935&app=bcs&stream=channel{ch0}_main.bcs&user={user}&password={pass}',
+    httpSub: 'http://{host}:{http}/flv?port=1935&app=bcs&stream=channel{ch0}_sub.bcs&user={user}&password={pass}',
     snapshot: 'http://{host}:{http}/cgi-bin/api.cgi?cmd=Snap&channel={ch0}&rs=dfs&user={user}&password={pass}'
   },
   hanwha: {
@@ -39,6 +47,8 @@ export const BRANDS = {
     label: 'Axis', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/axis-media/media.amp?camera={ch}',
     sub: 'rtsp://{auth}{host}:{port}/axis-media/media.amp?camera={ch}&resolution=640x360',
+    http: 'http://{auth}{host}:{http}/axis-cgi/mjpg/video.cgi?camera={ch}',
+    httpSub: 'http://{auth}{host}:{http}/axis-cgi/mjpg/video.cgi?camera={ch}&resolution=640x360',
     snapshot: 'http://{auth}{host}:{http}/axis-cgi/jpg/image.cgi?camera={ch}'
   },
   xmeye: {
@@ -81,7 +91,7 @@ export const BRANDS = {
 const REMOTE_STEPS = [
   'Give the recorder a fixed (static) IP address on the store network.',
   'Set up DDNS on the recorder or the store router (or use the store\'s public IP if it does not change).',
-  'On the store router, forward TCP port 554 (RTSP) to the recorder, and its HTTP port too if the AI should use recorder snapshots.',
+  'On the store router, forward TCP port 554 (RTSP) to the recorder, and its HTTP port too: the AI then reads the recorder over HTTP when RTSP cannot be reached, and can use recorder snapshots.',
   'Here: Host = the DDNS name or public IP, the forwarded ports, the recorder\'s user and password, then Test connection.'
 ];
 export const remoteSteps = brand => BRANDS[brand]?.remote || REMOTE_STEPS;
@@ -103,12 +113,18 @@ export function fillTemplate(tpl, rec, ch) {
   return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vals ? String(vals[k]) : m));
 }
 
-// Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'snapshot'.
-// A recorder's own snapshot template (any brand) overrides the brand's; null when neither exists.
+// Build the stream URL for one recorder channel. stream: 'main' | 'sub' | 'snapshot' | 'http' | 'httpSub'.
+// A recorder's own snapshot template (any brand) overrides the brand's, and its own HTTP stream template the brand's
+// `http` and `httpSub`; null when neither exists. 'http' falls back to the sub stream's HTTP URL and 'httpSub' to the
+// main one's, as 'sub' falls back to 'main' (stream.js sourceFor).
 export function recorderUrl(rec, ch, stream = 'main') {
   const b = BRANDS[rec.brand] || BRANDS.custom;
   if (stream === 'snapshot') {
     const tpl = rec.snapshotTemplate || b.snapshot;
+    return tpl ? fillTemplate(tpl, rec, ch) : null;
+  }
+  if (stream === 'http' || stream === 'httpSub') {
+    const tpl = rec.httpTemplate || (stream === 'http' ? b.http || b.httpSub : b.httpSub || b.http);
     return tpl ? fillTemplate(tpl, rec, ch) : null;
   }
   const tpl = b.custom ? (stream === 'sub' ? rec.subTemplate || rec.mainTemplate : rec.mainTemplate)
@@ -144,5 +160,5 @@ export function retargetUrl(uri, { host, rtspPort, username, password }) {
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,
-  onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', remote: remoteSteps(k)
+  onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', http: b.httpSub || b.http || '', remote: remoteSteps(k)
 }]));

@@ -42,7 +42,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, observations, saveObs, uid, siteSettings, camDetect } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES } from './config.js';
-import { follow, latestFrame, grabOnce, sourceFor, restartProfile } from './stream.js';
+import { follow, latestFrame, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
@@ -374,9 +374,10 @@ async function zoomPlates(cam, objects, model, t) {
       const [x, y, w, h] = o.box, x0 = Math.max(0, x - w * ZOOM_PAD), y0 = Math.max(0, y - h * ZOOM_PAD);
       const region = [x0, y0, Math.min(1, x + w * (1 + ZOOM_PAD)) - x0, Math.min(1, y + h * (1 + ZOOM_PAD)) - y0];
       // The frame's own moment, from the main video the server already holds for the camera's clips; else (none
-      // held) a new connection to the camera, whose picture comes seconds later.
-      const src = cam.ai?.stream === 'snapshot' ? sourceFor(cam, 'snapshot') : heldVideo(cam.id, t) || sourceFor(cam, 'main');
-      const { jpeg } = await grabOnce(src, { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
+      // held) a new connection to the camera, whose picture comes seconds later: the first of its live sources that
+      // answers (stream.js liveSources: RTSP, else HTTP).
+      const held = cam.ai?.stream === 'snapshot' ? sourceFor(cam, 'snapshot') : heldVideo(cam.id, t);
+      const { jpeg } = await grabFirst(held ? [held] : liveSources(cam, 'main'), { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
       const { text } = await chat({
         siteId: cam.siteId, camId: cam.id, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
         messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear", "box": [x, y, w, h] (where the plate you read is in this picture: left, top, width and height as fractions 0-1 of the picture; leave it out when you give no plate)}` }]
@@ -768,6 +769,7 @@ export function applyReport(siteId) {
 
 // One site's AI status: its switch and key, its agents and plan, and the workers of its cameras. A camera's error is
 // its last AI call's; its stream's trouble is apart: streamError (cleared when the stream is live again) and
+// via, the HTTP source it reads because RTSP cannot be reached (stream.js aiVia; '' on RTSP), and
 // lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
 // Per camera also: its motion (eventAt: when the motion event it is in began, 0 = idle; motionEvents since the
 // server started; lastMotionAt), its looks (runs, skipped: frames that were not sent,
@@ -787,7 +789,7 @@ export function aiStatus(siteId) {
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam) }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam) }];
     }))
   };
 }

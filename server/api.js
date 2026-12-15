@@ -8,7 +8,7 @@ import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
-import { grabOnce, sourceFor, snapshotUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
+import { grabOnce, sourceFor, snapshotUrl, httpStreamUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
@@ -56,13 +56,14 @@ const keepSecret = (incoming, old) => (kept(incoming) ? old : incoming);
 const text = v => String(v ?? '').trim();
 
 // ---------- public views ----------
-// snapshot: the recorder has an HTTP snapshot URL, so its cameras can use "Recorder snapshots" for AI.
+// snapshot: the recorder has an HTTP snapshot URL, so its cameras can use "Recorder snapshots" for AI. http: it has an
+// HTTP live stream URL (its brand's or its own template), which the AI reads when RTSP cannot be reached.
 const pubRecorder = r => ({ ...r, password: undefined, hasPassword: !!r.password, onvifChannels: undefined,
-  snapshot: r.brand === 'onvif' ? !!r.onvifChannels?.some(c => c.snap) : !!recorderUrl(r, 1, 'snapshot') });
+  snapshot: r.brand === 'onvif' ? !!r.onvifChannels?.some(c => c.snap) : !!recorderUrl(r, 1, 'snapshot'), http: !!recorderUrl(r, 1, 'httpSub') });
 // relay: which profiles the browser can play through go2rtc (relay.js); others use JPEG frames.
 // Someone who may watch a camera but not see its setup (no cameras.view) gets what the video pages need, without addresses.
 const pubCamera = (c, a) => ({ ...(a.can('cameras.view')
-  ? { ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', snapUrl: c.snapUrl ? maskUrl(c.snapUrl) : '' }
+  ? { ...c, url: c.url ? maskUrl(c.url) : '', subUrl: c.subUrl ? maskUrl(c.subUrl) : '', snapUrl: c.snapUrl ? maskUrl(c.snapUrl) : '', httpUrl: c.httpUrl ? maskUrl(c.httpUrl) : '' }
   : { ...pick(c, ['id', 'name', 'siteId', 'area', 'sourceType', 'enabled']), ai: pick(c.ai || {}, ['enabled', 'intervalSec', 'stream']) }),
   live: cameraStatus(c.id), relay: relayStatus().ready ? ['sub', 'main'].filter(p => relayName(c, p)) : [] });
 // One site's settings as the browser gets them (a: who asks), plus the server's locks.
@@ -229,7 +230,7 @@ api.delete('/sites/:id', (req, res) => {
 });
 
 // ---------- recorders (DVR / NVR / multi-channel devices) ----------
-const REC_FIELDS = ['name', 'siteId', 'kind', 'brand', 'host', 'rtspPort', 'httpPort', 'onvifPort', 'username', 'channels', 'transport', 'mainTemplate', 'subTemplate', 'snapshotTemplate', 'notes'];
+const REC_FIELDS = ['name', 'siteId', 'kind', 'brand', 'host', 'rtspPort', 'httpPort', 'onvifPort', 'username', 'channels', 'transport', 'mainTemplate', 'subTemplate', 'snapshotTemplate', 'httpTemplate', 'notes'];
 function normRecorder(body, old = {}) {
   const r = { ...old, ...pick(body, REC_FIELDS) };
   r.password = keepSecret(body.password, old.password) || '';
@@ -248,7 +249,7 @@ const TEMPLATE_HOST = /^[a-z][a-z0-9+.-]*:\/\/(?:\{auth\}|\{user\}(?::\{pass\})?
 function recSecretProblem(body, old, next) {
   if (!old.password || !kept(body.password)) return '';
   if (!sameHost(old.host, next.host)) return 'The recorder\'s address changed: enter its password again.';
-  if (['mainTemplate', 'subTemplate', 'snapshotTemplate'].some(k => next[k] && next[k] !== old[k] && !TEMPLATE_HOST.test(text(next[k]))))
+  if (['mainTemplate', 'subTemplate', 'snapshotTemplate', 'httpTemplate'].some(k => next[k] && next[k] !== old[k] && !TEMPLATE_HOST.test(text(next[k]))))
     return 'A changed URL template must address {host}, for example rtsp://{auth}{host}:{port}/stream. To use another address in it, enter the recorder\'s password again.';
   return '';
 }
@@ -317,10 +318,23 @@ async function snapshotStep(rec, ch, out, width = 640) {
   const where = `HTTP snapshot (port ${rec.httpPort || 80})`;
   try {
     const { jpeg } = await grabOnce({ type: 'snapshot', url }, { width, timeoutMs: 10000 });
-    out.steps.push({ ok: true, msg: `${where}: works, so AI can use "Recorder snapshots" (low bandwidth, for remote links)` });
+    out.steps.push({ ok: true, msg: `${where}: works, so AI can use "Recorder snapshots" (low bandwidth, for remote links), and reads them once a second while RTSP cannot be reached` });
     out.snapshot = true;
     return jpeg;
-  } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (needed only for AI "Recorder snapshots")` }); return null; }
+  } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (needed for AI "Recorder snapshots", and while neither RTSP nor an HTTP live stream can be reached)` }); return null; }
+}
+// Check a recorder channel's HTTP live stream (brands.js http/httpSub, or the recorder's own template): the AI reads it
+// when RTSP cannot be reached. Adds a step to `out`; returns the JPEG, or null when it failed or there is none.
+async function httpStep(rec, ch, out, width = 640) {
+  const url = recorderUrl(rec, ch, 'httpSub');
+  if (!url) return null;
+  const where = `HTTP live stream (port ${rec.httpPort || 80})`;
+  try {
+    const { jpeg } = await grabOnce({ type: 'http', url }, { width, timeoutMs: 12000 });
+    out.steps.push({ ok: true, msg: `${where}: works, so the AI follows this recorder live over HTTP when RTSP cannot be reached` });
+    out.http = true;
+    return jpeg;
+  } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (needed only when RTSP cannot be reached)` }); return null; }
 }
 
 // Test a recorder config (saved or unsaved). Optional auto-detect of the brand's URL format.
@@ -350,11 +364,13 @@ api.post('/recorders/test', async (req, res) => {
   const reach = await tcpCheck(rec.host, port);
   out.steps.push({ ok: reach, msg: reach ? `Port ${port} on ${rec.host} is reachable` : `Cannot reach ${rec.host}:${port} from this server` });
   if (!reach) {
-    // A remote recorder may forward only its web port: its snapshots still give the AI something to analyze.
-    const snap = await snapshotStep(rec, ch, out);
-    if (snap) out.thumb = thumb(snap);
+    // A remote recorder may forward only its web port: its HTTP live stream, or its snapshots, still give the AI
+    // something to analyze (stream.js liveSources).
+    const live = await httpStep(rec, ch, out), snap = await snapshotStep(rec, ch, out);
+    if (live || snap) out.thumb = thumb(live || snap);
     out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward). For a recorder at another site, follow "Connecting from outside the store" on this form.`
-      + (snap ? ' Live video needs RTSP, but the AI can already analyze this recorder: import its channels with AI on "Recorder snapshots".' : '');
+      + (live ? ' Live video in the browser needs RTSP, but the AI can already follow this recorder live over HTTP: import its channels with AI on the sub or main stream.'
+        : snap ? ' Live video needs RTSP, but the AI can already analyze this recorder over HTTP: import its channels with AI on the sub or main stream (it reads the recorder\'s HTTP snapshots once a second while RTSP cannot be reached), or on "Recorder snapshots" (one every 5 s).' : '');
     return res.json(out);
   }
   const order = req.body.autodetect ? AUTODETECT_ORDER : [rec.brand];
@@ -371,7 +387,12 @@ api.post('/recorders/test', async (req, res) => {
       if (/Login failed/.test(e.message) && !req.body.autodetect) break;
     }
   }
-  if (out.ok) { delete out.error; await snapshotStep({ ...rec, brand: out.brand }, ch, out); }
+  if (out.ok) { delete out.error; await httpStep({ ...rec, brand: out.brand }, ch, out); await snapshotStep({ ...rec, brand: out.brand }, ch, out); }
+  else if (!req.body.autodetect) {
+    // The port answers but RTSP gives no video: the AI would read the recorder over HTTP instead (stream.js liveSources).
+    const live = await httpStep(rec, ch, out), snap = await snapshotStep(rec, ch, out);
+    if (live || snap) out.thumb = thumb(live || snap);
+  }
   res.json(out);
 });
 
@@ -397,12 +418,15 @@ api.post('/recorders/:id/scan', async (req, res) => {
   const extra = rec.brand === 'hikvision' && rec.kind === 'dvr'
     ? [...new Set([...Array.from({ length: 8 }, (_, i) => rec.channels + 1 + i), ...Array.from({ length: 8 }, (_, i) => 33 + i)])].filter(ch => ch > rec.channels)
     : [];
-  // A channel whose RTSP stream fails (remote recorder with only its web port forwarded) is tried by HTTP snapshot.
+  // A channel whose RTSP stream fails (remote recorder with only its web port forwarded) is tried by its HTTP live
+  // stream, then by HTTP snapshot: the AI reads either while RTSP cannot be reached (stream.js liveSources).
   const results = await mapLimit([...list, ...extra], 4, async ch => {
     try {
       const { jpeg, info } = await grabOnce({ type: 'rtsp', url: recorderUrl(rec, ch, 'sub') || recorderUrl(rec, ch, 'main'), transport: rec.transport }, { width: 320, timeoutMs: 10000 });
       return { channel: ch, ok: true, thumb: thumb(jpeg), stream: info, imported: imported.has(ch) };
     } catch (e) {
+      const live = recorderUrl(rec, ch, 'httpSub');
+      if (live) try { const { jpeg } = await grabOnce({ type: 'http', url: live }, { width: 320, timeoutMs: 10000 }); return { channel: ch, ok: true, httpOnly: true, thumb: thumb(jpeg), error: e.message, imported: imported.has(ch) }; } catch { /* try the snapshot */ }
       const url = recorderUrl(rec, ch, 'snapshot');
       if (url) try { const { jpeg } = await grabOnce({ type: 'snapshot', url }, { width: 320, timeoutMs: 10000 }); return { channel: ch, ok: true, snapshotOnly: true, thumb: thumb(jpeg), error: e.message, imported: imported.has(ch) }; } catch { /* report the RTSP error */ }
       return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) };
@@ -442,15 +466,15 @@ async function mapLimit(items, n, fn) {
 api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));
 
 // ---------- cameras ----------
-const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'transport', 'enabled', 'notes'];
+const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'httpUrl', 'transport', 'enabled', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
     ai: { enabled: false, intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
 }
 function applyCamera(cam, body) {
-  const old = { url: cam.url, subUrl: cam.subUrl, snapUrl: cam.snapUrl };
+  const old = { url: cam.url, subUrl: cam.subUrl, snapUrl: cam.snapUrl, httpUrl: cam.httpUrl };
   Object.assign(cam, pick(body, CAM_FIELDS));
-  cam.url = unmaskUrl(cam.url, old.url); cam.subUrl = unmaskUrl(cam.subUrl, old.subUrl); cam.snapUrl = unmaskUrl(cam.snapUrl, old.snapUrl);
+  for (const k of ['url', 'subUrl', 'snapUrl', 'httpUrl']) cam[k] = unmaskUrl(cam[k], old[k]);
   if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['enabled', 'intervalSec', 'stream', 'context']) };
   // The camera's own detection settings (db.js camDetect): sent whole by the camera form, kept when not sent.
   if (body.ai?.detect !== undefined) cam.ai.detect = cleanDetect(body.ai.detect);
@@ -464,12 +488,12 @@ const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam
 // A URL that still has "***" where its password goes: the stored password is put back only into a URL of the host
 // it was saved for (brands.js unmaskUrl), so a URL that names another host needs its password typed.
 const MASKED = /:\*\*\*@|password=\*\*\*/i;
-const keptPassword = cam => ([cam.url, cam.subUrl, cam.snapUrl].some(u => MASKED.test(u || ''))
+const keptPassword = cam => ([cam.url, cam.subUrl, cam.snapUrl, cam.httpUrl].some(u => MASKED.test(u || ''))
   ? 'A camera URL has *** where its password goes: type the password. A saved password is kept only for the address it was saved for.' : '');
 const camProblem = cam => keptPassword(cam) || aiSourceProblem(cam);
 // Makes a record equal to another one, keeping the object itself (other modules hold on to camera records).
 const replaceWith = (obj, src) => { for (const k of Object.keys(obj)) delete obj[k]; Object.assign(obj, src); };
-const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
+const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.httpUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
 api.get('/cameras', (req, res) => res.json(db.cameras.filter(c => sc(req).cam(c.id)).map(c => pubCamera(c, req.auth))));
 api.post('/cameras', (req, res) => {
   const cam = applyCamera(newCamera({ siteId: req.body.siteId || siteId(req) || db.sites[0]?.id }), req.body);
@@ -545,7 +569,16 @@ api.post('/cameras/test', async (req, res) => {
   try {
     const { jpeg, info } = await grabOnce(sourceFor(cam, 'main'), { width: 640, timeoutMs: 15000 });
     res.json({ ok: true, thumb: thumb(jpeg), stream: info, snapshot });
-  } catch (e) { res.json({ ok: false, error: e.message, snapshot }); }
+  } catch (e) {
+    // RTSP failed: the AI would read the camera's HTTP live stream instead (stream.js liveSources), so that is tried.
+    let http = null;
+    const url = sourceFor(cam, 'main').type === 'rtsp' && httpStreamUrl(cam, cam.ai.stream === 'main' ? 'main' : 'sub');
+    if (url) {
+      try { http = { ok: true, thumb: thumb((await grabOnce({ type: 'http', url }, { width: 640, timeoutMs: 12000 })).jpeg) }; }
+      catch (he) { http = { ok: false, error: he.message }; }
+    }
+    res.json({ ok: false, error: e.message, snapshot, http });
+  }
 });
 // ?w: width; ?ai=1 (the zone editor): the picture the AI sees, where a frame up to a minute old will do (the AI's
 // keyframe-only pipeline may hand one out only every few seconds), else a quick grab from the AI's stream.
