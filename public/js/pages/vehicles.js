@@ -30,11 +30,12 @@ export default {
     form.addEventListener('change', () => form.requestSubmit());
     $('#vq').addEventListener('input', debounce(() => form.requestSubmit(), 300));
     await load();
-    // New plates arrive with the AI's observations; reload at most every few seconds.
-    const onObs = debounce(() => { if ($('#vlist')) load(); }, 3000);
-    const seen = e => { if (e.detail.objects?.some(o => o.plate)) onObs(); };
-    window.addEventListener('dfs:obs', seen);
-    return () => window.removeEventListener('dfs:obs', seen);
+    // New plates arrive with the AI's observations, and the cameras that read plates change when the AI has read a
+    // saved rule's text (dfs:rule: the note names them); reload at most every few seconds.
+    const again = debounce(() => { if ($('#vlist')) load(); }, 3000);
+    const seen = e => { if (e.detail.objects?.some(o => o.plate)) again(); };
+    window.addEventListener('dfs:obs', seen); window.addEventListener('dfs:rule', again);
+    return () => { window.removeEventListener('dfs:obs', seen); window.removeEventListener('dfs:rule', again); };
   }
 };
 
