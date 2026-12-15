@@ -367,9 +367,9 @@ class Pipeline extends EventEmitter {
       lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false,
       plan: '', copyFails: 0, everyFrame: false, meter: null, // meter: watchMotionCost's last reading of this ffmpeg's CPU time
       // The AI's live sources (liveSources): via, the one it reads now (an index); chainLen, how many it has; srcType,
-      // the kind read now; gotFrame, it gave a picture since it started; tried, what each failed with this round, and
-      // roundError, the whole of the last round that failed (fail); probeTimer, the check for RTSP (probe).
-      via: 0, chainLen: 1, srcType: '', streamName: '', gotFrame: false, tried: [], roundError: '', probeTimer: null, probing: false });
+      // the kind read now; gotFrame, it gave a picture since it started; tried, what each failed with this round (fail);
+      // probeTimer, the check for RTSP (probe).
+      via: 0, chainLen: 1, srcType: '', streamName: '', gotFrame: false, tried: [], probeTimer: null, probing: false });
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
@@ -383,7 +383,7 @@ class Pipeline extends EventEmitter {
   // gray: the frame's grayscale picture when ffmpeg made it (PROFILES gray), else null.
   frame(buf, gray = null) {
     if (!this.gotFrame && this.via > 0) console.warn(`[stream] ${this.cam?.name || this.camId}: RTSP cannot be reached; the AI reads its ${VIA[this.srcType]} instead`);
-    this.gotFrame = true; this.tried = []; this.roundError = '';
+    this.gotFrame = true; this.tried = []; roundErrors.delete(this.key);
     this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
     if (this.status !== 'live') this.setStatus('live');
     this.emit('frame', buf, gray);
@@ -489,15 +489,20 @@ class Pipeline extends EventEmitter {
   // The source failed with msg. One that gave pictures since it started is connected again after the backoff. One
   // that gave none makes way for the camera's next live source (liveSources) at once, and after the last one the
   // first is tried again after the backoff. With more than one source the error names what each failed with; while
-  // a round is under way the last whole round's error stays, so the status does not change at every source.
+  // a round is under way the last whole round's error stays (roundErrors: also through a reconnect by the AI's
+  // watchdog, which starts a new pipeline), so the status does not change at every source.
   fail(msg) {
     if (this.chainLen > 1) {
       this.tried.push(`${VIA[this.srcType] || this.srcType}: ${msg}`);
-      const all = this.tried.join(' · '), last = this.gotFrame || this.via >= this.chainLen - 1;
-      msg = last || !this.roundError ? all : this.roundError;
+      const all = this.tried.join(' · '), last = this.gotFrame || this.via >= this.chainLen - 1, prior = roundErrors.get(this.key);
+      msg = last || !prior ? all : prior;
+      if (last && !this.gotFrame) roundErrors.set(this.key, all);
+      // A change of source is no change of settings: plan '' keeps checkPlan from taking it for one (it would start
+      // the stream afresh, forgetting what it failed with and skipping the backoff) until start() plans the new source.
       if (!this.gotFrame) {
+        this.plan = '';
         if (!last) { this.setStatus('error', msg); this.via++; clearTimeout(this.restartTimer); this.restartTimer = setTimeout(() => this.start(), 500); return; }
-        this.via = 0; this.roundError = all;
+        this.via = 0;
       }
       this.tried = [];
     }
@@ -580,7 +585,7 @@ class Pipeline extends EventEmitter {
     this.stopped = true;
     clearTimeout(this.restartTimer); clearTimeout(this.snapTimer); clearTimeout(this.idleTimer); clearInterval(this.probeTimer);
     if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGKILL'); }
-    if (pipelines.get(this.key) === this) { pipelines.delete(this.key); if (!again) failed.delete(this.key); }
+    if (pipelines.get(this.key) === this) { pipelines.delete(this.key); if (!again) { failed.delete(this.key); roundErrors.delete(this.key); } }
   }
 }
 
@@ -592,6 +597,9 @@ const pipelines = new Map();
 // status (the server's health, the pages' online counts, the System tab), and not as fine during each retry. A
 // stream starts fresh when its settings changed (restartCamera, checkPlan, restartProfile) or nobody followed it.
 const failed = new Map();
+// The AI's streams with several live sources (Pipeline fail): what each source failed with in the last whole round
+// that gave no picture, by pipeline key; kept, like failed, when the AI's watchdog connects the stream anew.
+const roundErrors = new Map();
 const STALL_MS = 30000;
 const PROBE_MS = 60000; // how often an AI stream on HTTP checks whether its RTSP stream answers again (probe)
 // Since the server started: how often a stream had to be connected again, and how many of those were stalls (metrics.js).

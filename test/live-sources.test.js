@@ -16,7 +16,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-live-test-'));
 const { db } = await import('../server/db.js');
 const { FFMPEG } = await import('../server/config.js');
 const { recorderUrl } = await import('../server/brands.js');
-const { follow, liveSources, httpStreamUrl, pipelineStats, aiVia, stopAll } = await import('../server/stream.js');
+const { follow, liveSources, httpStreamUrl, pipelineStats, aiVia, restartProfile, streamCounts, stopAll } = await import('../server/stream.js');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (what, ok, ms = 30000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (ok()) return; assert.fail(`timed out waiting for ${what}`); };
@@ -30,8 +30,8 @@ const web = http.createServer((req, res) => {
   if (req.url.startsWith('/snap')) { snaps++; res.writeHead(200, { 'Content-Type': 'image/jpeg' }); return res.end(JPEG); }
   res.writeHead(404); res.end();
 });
-let unfollow = () => {};
-after(() => { unfollow(); stopAll(); rtsp.close(); web.close(); });
+let unfollow = () => {}, unfollow2 = () => {};
+after(() => { unfollow(); unfollow2(); stopAll(); rtsp.close(); web.close(); });
 
 test('brand and recorder HTTP live stream templates', () => {
   const rec = { brand: 'reolink', host: '10.0.0.5', httpPort: 8000, username: 'admin', password: 'p&w', channels: 4 };
@@ -68,4 +68,20 @@ test('the AI reads HTTP snapshots when RTSP and the HTTP live stream fail', asyn
   // Once a second, not as fast as it can.
   const n = snaps; await sleep(2500);
   assert.ok(snaps - n >= 1 && snaps - n <= 4, `about one snapshot a second (${snaps - n} in 2.5 s)`);
+});
+
+test('a camera none of whose sources answers names each, and keeps saying so when the AI\'s watchdog connects it anew', async () => {
+  const [rp, wp] = [rtsp.address().port, web.address().port];
+  const CAM = 'c_dead', KEY = `${CAM}:ai`, said = [];
+  db.cameras.push({ id: CAM, name: 'Dead', siteId: db.sites[0]?.id, sourceType: 'rtsp', url: `rtsp://127.0.0.1:${rp}/main`, snapUrl: `http://127.0.0.1:${wp}/none.jpg`, enabled: true, ai: { enabled: true, stream: 'sub' } });
+  unfollow2 = follow(CAM, 'ai', null, s => said.push(s.error));
+  const whole = e => /^RTSP: .* · HTTP snapshots: Snapshot URL not found \(404\)/.test(e || '');
+  await until('a whole round', () => whole(pipelineStats().find(p => p.key === KEY)?.error));
+  said.length = 0;
+  const tries = streamCounts.restarts;
+  restartProfile('ai', [CAM], true);
+  // The new pipeline's whole round: RTSP, then the snapshots, then the backoff (a restart counted).
+  await until('the new pipeline\'s round', () => streamCounts.restarts > tries);
+  assert.ok(said.length && said.every(whole), `every error names both sources: ${JSON.stringify(said)}`);
+  assert.ok(whole(pipelineStats().find(p => p.key === KEY)?.error), 'and so does the stream now');
 });
