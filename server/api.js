@@ -8,7 +8,7 @@ import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
-import { grabOnce, sourceFor, snapshotUrl, httpStreamUrl, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
+import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
@@ -310,31 +310,37 @@ function tcpCheck(host, port, timeout = 3000) {
 }
 const thumb = jpeg => 'data:image/jpeg;base64,' + jpeg.toString('base64');
 
-// Check a recorder channel's HTTP snapshot (used by the AI over remote or slow links). Adds a step to `out`;
-// returns the JPEG, or null when it failed or the recorder has no snapshot URL.
-async function snapshotStep(rec, ch, out, width = 640) {
-  const url = recorderUrl(rec, ch, 'snapshot');
-  if (!url) return null;
-  const where = `HTTP snapshot (port ${rec.httpPort || 80})`;
-  try {
-    const { jpeg } = await grabOnce({ type: 'snapshot', url }, { width, timeoutMs: 10000 });
-    out.steps.push({ ok: true, msg: `${where}: works, so AI can use "Recorder snapshots" (low bandwidth, for remote links), and reads them once a second while RTSP cannot be reached` });
-    out.snapshot = true;
-    return jpeg;
-  } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (needed for AI "Recorder snapshots", and while neither RTSP nor an HTTP live stream can be reached)` }); return null; }
+// What the AI reads of a recorder channel when its RTSP stream gives no video (stream.js liveSources), in the same
+// order: the stream as RTSP over HTTP on the web port, the HTTP live stream, the HTTP snapshot. c: { rtsp (the
+// channel's RTSP URL), web (the web port), http, snap (URLs or null) }. One source each, or null when there is none.
+const httpSources = c => [
+  rtspOverHttp(c.rtsp, c.web) && { type: 'rtsp', url: rtspOverHttp(c.rtsp, c.web), transport: 'http', key: 'tunnel', name: 'RTSP over HTTP' },
+  c.http && { type: 'http', url: c.http, key: 'http', name: 'HTTP live stream' },
+  c.snap && { type: 'snapshot', url: c.snap, key: 'snapshot', name: 'HTTP snapshot' }
+].filter(Boolean);
+// A recorder channel as httpSources takes it. An ONVIF recorder's web port is its ONVIF port; its channel's RTSP
+// and snapshot URLs come from the device (oc: the channel's onvif.probe entry or the stored one).
+const httpChannel = (rec, ch, oc) => rec.brand === 'onvif'
+  ? { rtsp: oc?.sub?.uri || oc?.sub, web: rec.onvifPort || 80, http: rec.httpTemplate ? recorderUrl({ ...rec, httpPort: rec.onvifPort || 80 }, ch, 'httpSub') : null, snap: oc?.snap || null }
+  : { rtsp: recorderUrl(rec, ch, 'sub') || recorderUrl(rec, ch, 'main'), web: rec.httpPort || 80, http: recorderUrl(rec, ch, 'httpSub'), snap: recorderUrl(rec, ch, 'snapshot') };
+// Check each of a channel's HTTP sources (httpSources) for the connection test: a step each, and out[key] = true for
+// each that works. Returns the first picture, or null.
+async function httpSteps(out, c, width = 640) {
+  let first = null;
+  for (const src of httpSources(c)) {
+    const where = `${src.name} (port ${c.web})`;
+    try {
+      const { jpeg } = await grabOnce(src, { width, timeoutMs: 12000 });
+      out.steps.push({ ok: true, msg: `${where}: works, so ${src.key === 'snapshot' ? 'AI can use "Recorder snapshots" (low bandwidth, for remote links), and reads them once a second while nothing else answers' : 'the AI follows this recorder live over HTTP when RTSP cannot be reached'}` });
+      out[src.key] = true; first ||= jpeg;
+    } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (${src.key === 'snapshot' ? 'needed for AI "Recorder snapshots", and when nothing else answers' : 'needed only when RTSP cannot be reached'})` }); }
+  }
+  return first;
 }
-// Check a recorder channel's HTTP live stream (brands.js http/httpSub, or the recorder's own template): the AI reads it
-// when RTSP cannot be reached. Adds a step to `out`; returns the JPEG, or null when it failed or there is none.
-async function httpStep(rec, ch, out, width = 640) {
-  const url = recorderUrl(rec, ch, 'httpSub');
-  if (!url) return null;
-  const where = `HTTP live stream (port ${rec.httpPort || 80})`;
-  try {
-    const { jpeg } = await grabOnce({ type: 'http', url }, { width, timeoutMs: 12000 });
-    out.steps.push({ ok: true, msg: `${where}: works, so the AI follows this recorder live over HTTP when RTSP cannot be reached` });
-    out.http = true;
-    return jpeg;
-  } catch (e) { out.steps.push({ ok: false, msg: `${where}: ${e.message} (needed only when RTSP cannot be reached)` }); return null; }
+// A channel's first HTTP source that gives a picture (the channel scan, when RTSP fails): { jpeg, key } or null.
+async function httpPicture(c, width = 320) {
+  for (const src of httpSources(c)) { try { return { jpeg: (await grabOnce(src, { width, timeoutMs: 10000 })).jpeg, key: src.key }; } catch { /* the next one */ } }
+  return null;
 }
 
 // Test a recorder config (saved or unsaved). Optional auto-detect of the brand's URL format.
@@ -353,9 +359,17 @@ api.post('/recorders/test', async (req, res) => {
       out.steps.push({ ok: true, msg: `ONVIF: ${info.manufacturer} ${info.model}, ${info.channels.length} channels` });
       out.onvif = { ...info, channels: info.channels.map(c => ({ channel: c.channel, name: c.name, main: { width: c.main.width, height: c.main.height, codec: c.main.codec }, sub: { width: c.sub.width, height: c.sub.height }, snapshot: !!c.snap })) };
       if (info.channels.some(c => c.snap)) out.steps.push({ ok: true, msg: 'ONVIF snapshots available: AI can use "Recorder snapshots" (low bandwidth, for remote links)' });
-      if (info.channels[0]) {
-        const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: info.channels[0].sub.uri, transport: rec.transport }, { width: 640, timeoutMs: 12000 });
-        out.thumb = thumb(jpeg); out.stream = si; out.ok = true;
+      const c = info.channels[0];
+      if (c) {
+        try {
+          const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: c.sub.uri, transport: rec.transport }, { width: 640, timeoutMs: 12000 });
+          out.thumb = thumb(jpeg); out.stream = si; out.ok = true;
+        } catch (e) {
+          // RTSP gives no video: what the AI would read instead (stream.js liveSources).
+          out.steps.push({ ok: false, msg: `RTSP: ${e.message}` }); out.error = e.message;
+          const pic = await httpSteps(out, httpChannel(rec, 1, c));
+          if (pic) out.thumb = thumb(pic);
+        }
       }
     } catch (e) { out.steps.push({ ok: false, msg: e.message }); out.error = e.message; }
     return res.json(out);
@@ -364,10 +378,10 @@ api.post('/recorders/test', async (req, res) => {
   const reach = await tcpCheck(rec.host, port);
   out.steps.push({ ok: reach, msg: reach ? `Port ${port} on ${rec.host} is reachable` : `Cannot reach ${rec.host}:${port} from this server` });
   if (!reach) {
-    // A remote recorder may forward only its web port: its HTTP live stream, or its snapshots, still give the AI
-    // something to analyze (stream.js liveSources).
-    const live = await httpStep(rec, ch, out), snap = await snapshotStep(rec, ch, out);
-    if (live || snap) out.thumb = thumb(live || snap);
+    // A remote recorder may forward only its web port: RTSP over HTTP, its HTTP live stream or its snapshots still give
+    // the AI something to analyze (stream.js liveSources).
+    const pic = await httpSteps(out, httpChannel(rec, ch)), live = out.tunnel || out.http, snap = !live && out.snapshot;
+    if (pic) out.thumb = thumb(pic);
     out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward). For a recorder at another site, follow "Connecting from outside the store" on this form.`
       + (live ? ' Live video in the browser needs RTSP, but the AI can already follow this recorder live over HTTP: import its channels with AI on the sub or main stream.'
         : snap ? ' Live video needs RTSP, but the AI can already analyze this recorder over HTTP: import its channels with AI on the sub or main stream (it reads the recorder\'s HTTP snapshots once a second while RTSP cannot be reached), or on "Recorder snapshots" (one every 5 s).' : '');
@@ -387,11 +401,11 @@ api.post('/recorders/test', async (req, res) => {
       if (/Login failed/.test(e.message) && !req.body.autodetect) break;
     }
   }
-  if (out.ok) { delete out.error; await httpStep({ ...rec, brand: out.brand }, ch, out); await snapshotStep({ ...rec, brand: out.brand }, ch, out); }
+  if (out.ok) { delete out.error; await httpSteps(out, httpChannel({ ...rec, brand: out.brand }, ch)); }
   else if (!req.body.autodetect) {
     // The port answers but RTSP gives no video: the AI would read the recorder over HTTP instead (stream.js liveSources).
-    const live = await httpStep(rec, ch, out), snap = await snapshotStep(rec, ch, out);
-    if (live || snap) out.thumb = thumb(live || snap);
+    const pic = await httpSteps(out, httpChannel(rec, ch));
+    if (pic) out.thumb = thumb(pic);
   }
   res.json(out);
 });
@@ -405,9 +419,15 @@ api.post('/recorders/:id/scan', async (req, res) => {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
       rec.onvifChannels = info.channels.map(c => ({ channel: c.channel, name: c.name, main: c.main.uri, sub: c.sub.uri, snap: c.snap }));
       rec.channels = info.channels.length; saveDb();
+      const webOk = await tcpCheck(rec.host, rec.onvifPort || 80);
       const results = await mapLimit(info.channels, 4, async c => {
         try { const { jpeg, info: si } = await grabOnce({ type: 'rtsp', url: c.sub.uri, transport: rec.transport }, { width: 320, timeoutMs: 10000 }); return { channel: c.channel, name: c.name, ok: true, thumb: thumb(jpeg), stream: si, snapshot: !!c.snap, imported: imported.has(c.channel) }; }
-        catch (e) { return { channel: c.channel, name: c.name, ok: false, error: e.message, imported: imported.has(c.channel) }; }
+        catch (e) {
+          // RTSP gives no video: the channel's HTTP sources (stream.js liveSources), when the web port answers at all.
+          const pic = webOk && await httpPicture(httpChannel(rec, c.channel, c));
+          if (pic) return { channel: c.channel, name: c.name, ok: true, thumb: thumb(pic.jpeg), error: e.message, [pic.key === 'snapshot' ? 'snapshotOnly' : 'httpOnly']: true, snapshot: !!c.snap, imported: imported.has(c.channel) };
+          return { channel: c.channel, name: c.name, ok: false, error: e.message, imported: imported.has(c.channel) };
+        }
       });
       return res.json({ channels: results });
     } catch (e) { return bad(res, e.message); }
@@ -418,17 +438,17 @@ api.post('/recorders/:id/scan', async (req, res) => {
   const extra = rec.brand === 'hikvision' && rec.kind === 'dvr'
     ? [...new Set([...Array.from({ length: 8 }, (_, i) => rec.channels + 1 + i), ...Array.from({ length: 8 }, (_, i) => 33 + i)])].filter(ch => ch > rec.channels)
     : [];
-  // A channel whose RTSP stream fails (remote recorder with only its web port forwarded) is tried by its HTTP live
-  // stream, then by HTTP snapshot: the AI reads either while RTSP cannot be reached (stream.js liveSources).
+  // A channel whose RTSP stream fails (remote recorder with only its web port forwarded) is tried by RTSP over HTTP,
+  // its HTTP live stream and its HTTP snapshot, when the web port answers at all: the AI reads them while RTSP cannot
+  // be reached (stream.js liveSources).
+  const webOk = await tcpCheck(rec.host, rec.httpPort || 80);
   const results = await mapLimit([...list, ...extra], 4, async ch => {
     try {
       const { jpeg, info } = await grabOnce({ type: 'rtsp', url: recorderUrl(rec, ch, 'sub') || recorderUrl(rec, ch, 'main'), transport: rec.transport }, { width: 320, timeoutMs: 10000 });
       return { channel: ch, ok: true, thumb: thumb(jpeg), stream: info, imported: imported.has(ch) };
     } catch (e) {
-      const live = recorderUrl(rec, ch, 'httpSub');
-      if (live) try { const { jpeg } = await grabOnce({ type: 'http', url: live }, { width: 320, timeoutMs: 10000 }); return { channel: ch, ok: true, httpOnly: true, thumb: thumb(jpeg), error: e.message, imported: imported.has(ch) }; } catch { /* try the snapshot */ }
-      const url = recorderUrl(rec, ch, 'snapshot');
-      if (url) try { const { jpeg } = await grabOnce({ type: 'snapshot', url }, { width: 320, timeoutMs: 10000 }); return { channel: ch, ok: true, snapshotOnly: true, thumb: thumb(jpeg), error: e.message, imported: imported.has(ch) }; } catch { /* report the RTSP error */ }
+      const pic = webOk && await httpPicture(httpChannel(rec, ch));
+      if (pic) return { channel: ch, ok: true, [pic.key === 'snapshot' ? 'snapshotOnly' : 'httpOnly']: true, thumb: thumb(pic.jpeg), error: e.message, imported: imported.has(ch) };
       return { channel: ch, ok: false, error: e.message, imported: imported.has(ch) };
     }
   });
@@ -570,12 +590,14 @@ api.post('/cameras/test', async (req, res) => {
     const { jpeg, info } = await grabOnce(sourceFor(cam, 'main'), { width: 640, timeoutMs: 15000 });
     res.json({ ok: true, thumb: thumb(jpeg), stream: info, snapshot });
   } catch (e) {
-    // RTSP failed: the AI would read the camera's HTTP live stream instead (stream.js liveSources), so that is tried.
+    // RTSP failed: the AI would read the camera over HTTP instead (stream.js liveSources: RTSP over HTTP, the HTTP live
+    // stream), so those are tried; the snapshot has its own check above.
     let http = null;
-    const url = sourceFor(cam, 'main').type === 'rtsp' && httpStreamUrl(cam, cam.ai.stream === 'main' ? 'main' : 'sub');
-    if (url) {
-      try { http = { ok: true, thumb: thumb((await grabOnce({ type: 'http', url }, { width: 640, timeoutMs: 12000 })).jpeg) }; }
-      catch (he) { http = { ok: false, error: he.message }; }
+    let alts = [];
+    try { if (cam.ai.stream !== 'snapshot') alts = liveSources(cam, cam.ai.stream === 'main' ? 'main' : 'sub').slice(1).filter(x => x.type !== 'snapshot'); } catch { /* no source at all: the error above says so */ }
+    for (const src of alts) {
+      try { http = { ok: true, via: src.via, thumb: thumb((await grabOnce(src, { width: 640, timeoutMs: 12000 })).jpeg) }; break; }
+      catch (he) { http = { ok: false, error: [http?.error, `${src.via}: ${he.message}`].filter(Boolean).join(' · ') }; }
     }
     res.json({ ok: false, error: e.message, snapshot, http });
   }

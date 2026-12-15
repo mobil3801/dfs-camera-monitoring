@@ -16,7 +16,7 @@ process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-live-test-'));
 const { db } = await import('../server/db.js');
 const { FFMPEG } = await import('../server/config.js');
 const { recorderUrl } = await import('../server/brands.js');
-const { follow, liveSources, httpStreamUrl, pipelineStats, aiVia, restartProfile, streamCounts, stopAll } = await import('../server/stream.js');
+const { follow, liveSources, httpStreamUrl, rtspOverHttp, pipelineStats, aiVia, restartProfile, streamCounts, stopAll } = await import('../server/stream.js');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (what, ok, ms = 30000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (ok()) return; assert.fail(`timed out waiting for ${what}`); };
@@ -41,6 +41,11 @@ test('brand and recorder HTTP live stream templates', () => {
   const hik = { brand: 'hikvision', host: '10.0.0.6', httpPort: 80, username: 'admin', password: 'x' };
   assert.equal(recorderUrl(hik, 3, 'http'), 'http://admin:x@10.0.0.6:80/ISAPI/Streaming/channels/302/httpPreview');
   assert.equal(recorderUrl({ brand: 'xmeye', host: 'h' }, 1, 'httpSub'), null, 'a brand without one has none');
+  assert.match(recorderUrl({ brand: 'hanwha', host: 'h', httpPort: 80 }, 2, 'http'), /\/stw-cgi\/video\.cgi\?msubmenu=stream&action=view&Channel=1&CodecType=MJPEG/);
+  // Uniview documents MJPEG over HTTP for its cameras only.
+  assert.equal(recorderUrl({ brand: 'uniview', host: 'h', httpPort: 80, kind: 'ipcam' }, 1, 'httpSub'), 'http://h:80/video/mjpeg/stream2');
+  assert.equal(recorderUrl({ brand: 'uniview', host: 'h', httpPort: 80, kind: 'ipcam' }, 1, 'http'), 'http://h:80/video/mjpeg/stream1');
+  assert.equal(recorderUrl({ brand: 'uniview', host: 'h', httpPort: 80, kind: 'nvr' }, 1, 'httpSub'), null, 'not for its NVRs');
   assert.equal(recorderUrl({ brand: 'xmeye', host: 'h', httpPort: 81, httpTemplate: 'http://{host}:{http}/live?ch={ch}' }, 5, 'httpSub'), 'http://h:81/live?ch=5', "the recorder's own template");
 });
 
@@ -48,7 +53,13 @@ test('the order of a camera\'s live sources', () => {
   db.recorders.push({ id: 'd_onvif', brand: 'onvif', host: '10.0.0.7', onvifPort: 8080, httpPort: 80, httpTemplate: 'http://{host}:{http}/mjpeg/{ch}', username: '', password: '' });
   const cam = { id: 'c_x', sourceType: 'rtsp', recorderId: 'd_onvif', channel: 3, url: 'rtsp://10.0.0.7/main', subUrl: 'rtsp://10.0.0.7/sub', snapUrl: 'http://10.0.0.7:8080/snap/3' };
   assert.equal(httpStreamUrl(cam, 'sub'), 'http://10.0.0.7:8080/mjpeg/3', 'an ONVIF import uses its recorder\'s template at its channel, on the ONVIF port');
-  assert.deepEqual(liveSources(cam, 'sub').map(s => [s.type, s.url]), [['rtsp', 'rtsp://10.0.0.7/sub'], ['http', 'http://10.0.0.7:8080/mjpeg/3'], ['snapshot', 'http://10.0.0.7:8080/snap/3']]);
+  assert.deepEqual(liveSources(cam, 'sub').map(s => [s.via, s.url, s.transport]), [['RTSP', 'rtsp://10.0.0.7/sub', 'tcp'], ['RTSP over HTTP', 'rtsp://10.0.0.7:8080/sub', 'http'],
+    ['HTTP stream', 'http://10.0.0.7:8080/mjpeg/3', undefined], ['HTTP snapshots', 'http://10.0.0.7:8080/snap/3', undefined]]);
+  // RTSP over HTTP: the same stream on the web port, the login and the rest of the address kept.
+  assert.equal(rtspOverHttp('rtsp://admin:p%40ss@10.0.0.1:554/mainStream1', 80), 'rtsp://admin:p%40ss@10.0.0.1:80/mainStream1');
+  assert.equal(rtspOverHttp('rtsp://[fe80::1]/s?channel=1&subtype=0', 8080), 'rtsp://[fe80::1]:8080/s?channel=1&subtype=0');
+  assert.equal(rtspOverHttp('rtsp://h:80/s', 80), null, 'not when RTSP is already on the web port');
+  assert.equal(liveSources({ ...cam, recorderId: undefined }, 'sub').some(s => s.via === 'RTSP over HTTP'), false, 'an RTSP camera of no recorder has no known web port');
   assert.equal(httpStreamUrl({ ...cam, httpUrl: 'http://cam/own' }, 'sub'), 'http://cam/own', 'its own URL first');
   assert.deepEqual(liveSources({ id: 'c_m', sourceType: 'mjpeg', url: 'http://cam/v.mjpg' }, 'sub').map(s => s.type), ['http'], 'a camera that is not RTSP has only its own source');
 });
@@ -73,9 +84,11 @@ test('the AI reads HTTP snapshots when RTSP and the HTTP live stream fail', asyn
 test('a camera none of whose sources answers names each, and keeps saying so when the AI\'s watchdog connects it anew', async () => {
   const [rp, wp] = [rtsp.address().port, web.address().port];
   const CAM = 'c_dead', KEY = `${CAM}:ai`, said = [];
-  db.cameras.push({ id: CAM, name: 'Dead', siteId: db.sites[0]?.id, sourceType: 'rtsp', url: `rtsp://127.0.0.1:${rp}/main`, snapUrl: `http://127.0.0.1:${wp}/none.jpg`, enabled: true, ai: { enabled: true, stream: 'sub' } });
+  // An ONVIF import, so RTSP over HTTP is tried too, on the recorder's ONVIF (web) port, which answers 404.
+  db.recorders.push({ id: 'd_dead', brand: 'onvif', host: '127.0.0.1', onvifPort: wp, username: '', password: '' });
+  db.cameras.push({ id: CAM, name: 'Dead', siteId: db.sites[0]?.id, sourceType: 'rtsp', recorderId: 'd_dead', channel: 1, url: `rtsp://127.0.0.1:${rp}/main`, snapUrl: `http://127.0.0.1:${wp}/none.jpg`, enabled: true, ai: { enabled: true, stream: 'sub' } });
   unfollow2 = follow(CAM, 'ai', null, s => said.push(s.error));
-  const whole = e => /^RTSP: .* · HTTP snapshots: Snapshot URL not found \(404\)/.test(e || '');
+  const whole = e => /^RTSP: .* · RTSP over HTTP: .* · HTTP snapshots: Snapshot URL not found \(404\)/.test(e || '');
   await until('a whole round', () => whole(pipelineStats().find(p => p.key === KEY)?.error));
   said.length = 0;
   const tries = streamCounts.restarts;

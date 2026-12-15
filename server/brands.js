@@ -6,7 +6,9 @@
 // `http` / `httpSub`: the recorder's live video over HTTP (its web port) of a channel's main / sub stream, where the
 // maker documents one (MJPEG or FLV; ffmpeg logs in by Basic or Digest auth). The AI reads it when the RTSP stream
 // cannot be reached (stream.js liveSources). Hikvision's and Dahua's are MJPEG of the sub stream only, and Dahua's
-// needs that stream encoded as MJPEG on the recorder.
+// needs that stream encoded as MJPEG on the recorder. Hanwha's (SUNAPI) asks the device for MJPEG. `httpCam` /
+// `httpCamSub`: the same for a single camera of the brand (recorder kind 'ipcam'), where the maker documents one only
+// for its cameras (Uniview: MJPEG, with the stream's compression set to MJPEG on the camera).
 import { sameHost } from './shared.js';
 
 export const BRANDS = {
@@ -27,7 +29,9 @@ export const BRANDS = {
   uniview: {
     label: 'Uniview (UNV)', rtspPort: 554, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/unicast/c{ch}/s0/live',
-    sub: 'rtsp://{auth}{host}:{port}/unicast/c{ch}/s1/live'
+    sub: 'rtsp://{auth}{host}:{port}/unicast/c{ch}/s1/live',
+    httpCam: 'http://{auth}{host}:{http}/video/mjpeg/stream1',
+    httpCamSub: 'http://{auth}{host}:{http}/video/mjpeg/stream2'
   },
   reolink: {
     label: 'Reolink NVR / camera', rtspPort: 554, httpPort: 80, onvifPort: 8000,
@@ -41,6 +45,7 @@ export const BRANDS = {
     label: 'Hanwha Vision / Wisenet NVR', rtspPort: 558, httpPort: 80, onvifPort: 80,
     main: 'rtsp://{auth}{host}:{port}/LiveChannel/{ch0}/media.smp',
     sub: 'rtsp://{auth}{host}:{port}/LiveChannel/{ch0}/media.smp/profile=2',
+    httpSub: 'http://{auth}{host}:{http}/stw-cgi/video.cgi?msubmenu=stream&action=view&Channel={ch0}&CodecType=MJPEG&FrameRate=4',
     snapshot: 'http://{auth}{host}:{http}/stw-cgi/video.cgi?msubmenu=snapshot&action=view&Channel={ch0}'
   },
   axis: {
@@ -124,7 +129,8 @@ export function recorderUrl(rec, ch, stream = 'main') {
     return tpl ? fillTemplate(tpl, rec, ch) : null;
   }
   if (stream === 'http' || stream === 'httpSub') {
-    const tpl = rec.httpTemplate || (stream === 'http' ? b.http || b.httpSub : b.httpSub || b.http);
+    const own = rec.kind === 'ipcam' && (b.httpCam || b.httpCamSub) ? { http: b.httpCam, httpSub: b.httpCamSub } : b;
+    const tpl = rec.httpTemplate || (stream === 'http' ? own.http || own.httpSub : own.httpSub || own.http);
     return tpl ? fillTemplate(tpl, rec, ch) : null;
   }
   const tpl = b.custom ? (stream === 'sub' ? rec.subTemplate || rec.mainTemplate : rec.mainTemplate)
@@ -160,5 +166,5 @@ export function retargetUrl(uri, { host, rtspPort, username, password }) {
 
 export const publicBrands = () => Object.fromEntries(Object.entries(BRANDS).map(([k, b]) => [k, {
   label: b.label, rtspPort: b.rtspPort, httpPort: b.httpPort, onvifPort: b.onvifPort,
-  onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', http: b.httpSub || b.http || '', remote: remoteSteps(k)
+  onvif: !!b.onvif, custom: !!b.custom, note: b.note || '', main: b.main || '', sub: b.sub || '', snapshot: b.snapshot || '', http: b.httpSub || b.http || '', httpCam: b.httpCamSub || b.httpCam || '', remote: remoteSteps(k)
 }]));

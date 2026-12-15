@@ -73,17 +73,34 @@ export function httpStreamUrl(cam, stream = 'sub') {
   return cam.sourceType === 'recorder' && rec ? recorderUrl(rec, Number(cam.channel) || 1, which) : null;
 }
 
+// The web (HTTP) port of the recorder a camera belongs to, or 0: an ONVIF recorder's is its ONVIF port.
+function webPort(cam) {
+  const rec = cam.recorderId && db.recorders.find(r => r.id === cam.recorderId);
+  return !rec ? 0 : Number(rec.brand === 'onvif' ? rec.onvifPort || rec.httpPort : rec.httpPort) || 80;
+}
+// The same RTSP stream carried inside HTTP on the device's web port ("RTSP over HTTP": ffmpeg -rtsp_transport http),
+// or null: the RTSP URL with its port changed to the web port. ONVIF devices must offer it (ONVIF Streaming Spec,
+// RTP/RTSP/HTTP/TCP), and many recorders of other makes do; it gets through where only the web port is forwarded.
+export function rtspOverHttp(url, port) {
+  const m = /^(rtsp:\/\/(?:[^@/]*@)?(?:\[[^\]]+\]|[^:/?#]+))(?::(\d+))?/i.exec(url || '');
+  if (!m || !port || Number(m[2] || 554) === Number(port)) return null;
+  return `${m[1]}:${port}${url.slice(m[0].length)}`;
+}
+
 // Where a camera's live pictures can come from (stream 'main' or 'sub'), in the order they are tried: its RTSP
-// stream; then, over the recorder's web port, its HTTP live video (httpStreamUrl) and its HTTP snapshots, which the
-// AI's pipeline asks for once a second (snapshotUrl). A camera that is not RTSP has only its own source. VIA names
-// each kind for people (the camera's status, the log). Throws when the camera has no source at all (sourceFor).
-export const VIA = { rtsp: 'RTSP', http: 'HTTP stream', snapshot: 'HTTP snapshots' };
+// stream; then, over the recorder's web port, the same stream as RTSP over HTTP (rtspOverHttp, for a DVR/NVR channel
+// or an ONVIF import), its HTTP live video (httpStreamUrl) and its HTTP snapshots, which the AI's pipeline asks for
+// once a second (snapshotUrl). A camera that is not RTSP has only its own source. Each source's `via` names it for
+// people (the camera's status, the log; VIA by kind). Throws when the camera has no source at all (sourceFor).
+export const VIA = { rtsp: 'RTSP', tunnel: 'RTSP over HTTP', http: 'HTTP stream', snapshot: 'HTTP snapshots' };
 export function liveSources(cam, stream = 'sub') {
   const first = sourceFor(cam, stream);
   if (first.type !== 'rtsp') return [first];
-  const list = [first], http = httpStreamUrl(cam, stream), snap = snapshotUrl(cam);
-  if (http) list.push({ type: 'http', url: http });
-  if (snap) list.push({ type: 'snapshot', url: snap });
+  const list = [{ ...first, via: VIA.rtsp }], tunnel = rtspOverHttp(first.url, webPort(cam)), http = httpStreamUrl(cam, stream), snap = snapshotUrl(cam);
+  // base: the stream's own RTSP URL (keyframesOnly tells a sub stream from the main one by it).
+  if (tunnel) list.push({ type: 'rtsp', url: tunnel, transport: 'http', base: first.url, via: VIA.tunnel });
+  if (http) list.push({ type: 'http', url: http, via: VIA.http });
+  if (snap) list.push({ type: 'snapshot', url: snap, via: VIA.snapshot });
   return list;
 }
 
@@ -126,7 +143,7 @@ export function sourceFor(cam, stream = 'main') {
 // An HTTP main stream the AI reads while RTSP cannot be reached (liveSources: FLV of a big picture) is on keyframes
 // too; an MJPEG stream is all keyframes, so the same option leaves it whole.
 const keyframesOnly = (prof, src, cam) => !!prof.keyframes && (src.type === 'rtsp' ? Date.now() < lightUntil || eased.has(cam.id) || prof.stream !== 'sub' || !ownSubStream(cam, src) : src.type === 'http' && prof.stream === 'main');
-function ownSubStream(cam, src) { try { return sourceFor(cam, 'main').url !== src.url; } catch { return true; } }
+function ownSubStream(cam, src) { try { return sourceFor(cam, 'main').url !== (src.base || src.url); } catch { return true; } }
 // The budget: all the ffmpegs that decode every frame may together use at most MOTION_CPU of the machine's CPU.
 // metrics.js calls watchMotionCost with every sample (10 s), which measures what each of them used since the last
 // one (Linux: /proc; where that cannot be read there is no budget, only easeLoad). Over the budget OVER_SAMPLES
@@ -277,7 +294,7 @@ export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null }
 export async function grabFirst(sources, opts) {
   const errs = [];
   for (const s of sources) {
-    try { return await grabOnce(s, opts); } catch (e) { errs.push(sources.length > 1 ? `${VIA[s.type] || s.type}: ${e.message}` : e.message); }
+    try { return await grabOnce(s, opts); } catch (e) { errs.push(sources.length > 1 ? `${s.via || VIA[s.type] || s.type}: ${e.message}` : e.message); }
   }
   throw new Error(errs.join(' · ') || 'No source');
 }
@@ -366,10 +383,10 @@ class Pipeline extends EventEmitter {
     Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: failed.has(key) ? 'error' : 'starting', error: failed.get(key) || '',
       lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false,
       plan: '', copyFails: 0, everyFrame: false, meter: null, // meter: watchMotionCost's last reading of this ffmpeg's CPU time
-      // The AI's live sources (liveSources): via, the one it reads now (an index); chainLen, how many it has; srcType,
-      // the kind read now; gotFrame, it gave a picture since it started; tried, what each failed with this round (fail);
+      // The AI's live sources (liveSources): via, the one it reads now (an index); chainLen, how many it has; srcVia,
+      // the name of the one read now; gotFrame, it gave a picture since it started; tried, what each failed with this round (fail);
       // probeTimer, the check for RTSP (probe).
-      via: 0, chainLen: 1, srcType: '', streamName: '', gotFrame: false, tried: [], probeTimer: null, probing: false });
+      via: 0, chainLen: 1, srcVia: '', streamName: '', gotFrame: false, tried: [], probeTimer: null, probing: false });
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
@@ -382,7 +399,7 @@ class Pipeline extends EventEmitter {
   }
   // gray: the frame's grayscale picture when ffmpeg made it (PROFILES gray), else null.
   frame(buf, gray = null) {
-    if (!this.gotFrame && this.via > 0) console.warn(`[stream] ${this.cam?.name || this.camId}: RTSP cannot be reached; the AI reads its ${VIA[this.srcType]} instead`);
+    if (!this.gotFrame && this.via > 0) console.warn(`[stream] ${this.cam?.name || this.camId}: RTSP cannot be reached; the AI reads its ${this.srcVia} instead`);
     this.gotFrame = true; this.tried = []; roundErrors.delete(this.key);
     this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
     if (this.status !== 'live') this.setStatus('live');
@@ -429,7 +446,7 @@ class Pipeline extends EventEmitter {
     if (!cam) return this.setStatus('error', 'Camera deleted');
     let prof, src, copy, keyOnly;
     try { ({ prof, src, copy, keyOnly, chainLen: this.chainLen, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
-    this.srcType = src.type; this.streamName = prof.stream; this.gotFrame = false;
+    this.srcVia = src.via || VIA[src.type]; this.streamName = prof.stream; this.gotFrame = false;
     clearInterval(this.probeTimer); this.probeTimer = this.via > 0 ? setInterval(() => this.probe(), PROBE_MS) : null;
     if (!failed.has(this.key)) this.setStatus('starting'); // one that failed stays 'error' while it tries again
     this.everyFrame = !!prof.keyframes && src.type === 'rtsp' && !keyOnly; // what easeLoad can take back
@@ -493,7 +510,7 @@ class Pipeline extends EventEmitter {
   // watchdog, which starts a new pipeline), so the status does not change at every source.
   fail(msg) {
     if (this.chainLen > 1) {
-      this.tried.push(`${VIA[this.srcType] || this.srcType}: ${msg}`);
+      this.tried.push(`${this.srcVia}: ${msg}`);
       const all = this.tried.join(' · '), last = this.gotFrame || this.via >= this.chainLen - 1, prior = roundErrors.get(this.key);
       msg = last || !prior ? all : prior;
       if (last && !this.gotFrame) roundErrors.set(this.key, all);
@@ -681,15 +698,15 @@ export function cameraStatus(camId) {
   return err ? { status: 'error', error: err.error } : { status: 'starting' };
 }
 
-// via: the live source an AI stream reads now, when it has several (liveSources: 'RTSP', 'HTTP stream', 'HTTP snapshots').
+// via: the live source an AI stream reads now, when it has several (liveSources VIA: 'RTSP', 'RTSP over HTTP', 'HTTP stream', 'HTTP snapshots').
 export function pipelineStats() {
-  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? VIA[p.srcType] || '' : '' }));
+  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? p.srcVia : '' }));
 }
-// The HTTP source a camera's AI reads because its RTSP stream cannot be reached ('HTTP stream', 'HTTP snapshots'),
-// or '' (it reads RTSP, or nothing yet).
+// The HTTP source a camera's AI reads because its RTSP stream cannot be reached ('RTSP over HTTP', 'HTTP stream',
+// 'HTTP snapshots'), or '' (it reads RTSP, or nothing yet).
 export function aiVia(camId) {
   const p = pipelines.get(pipelineKey(camId, 'ai'));
-  return p && p.via > 0 && p.status === 'live' ? VIA[p.srcType] || '' : '';
+  return p && p.via > 0 && p.status === 'live' ? p.srcVia : '';
 }
 
 export function stopAll() { for (const p of [...pipelines.values()]) p.stop(); }
