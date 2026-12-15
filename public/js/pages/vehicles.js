@@ -1,7 +1,8 @@
-// Vehicles: every license plate the vision model has read on AI cameras (objects[].plate on the observations,
-// /api/vehicles), with how often and where each was seen, search, camera and date filters, and a link to the
-// plate watchlist. Each row's picture is the license plate alone: the close-up the plate was read on, zoomed in on
-// the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
+// Vehicles: every license plate the vision model has read (objects[].plate on the observations, /api/vehicles),
+// with how often and where each was seen, search, camera and date filters, and a link to the plate watchlist.
+// Plates are read only on the cameras ticked in an alert rule about vehicles: the note names the ones reading
+// right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
+// the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up and the whole frame with the vehicle marked.
 import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, ago, dayOf, dayStart, dayEnd, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
@@ -18,7 +19,7 @@ export default {
   title: 'Vehicles',
   async render(view) {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
-    view.innerHTML = `<div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles seen by AI-enabled cameras, kept as long as the AI's observations (${S.settings.analysis?.retentionDays || 7} days). Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
+    view.innerHTML = `<div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept as long as the AI's observations (${S.settings.analysis?.retentionDays || 7} days). Plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. <span id="vreading"></span> Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
@@ -42,6 +43,8 @@ async function load() {
   V.items = r.items;
   if (!$('#vlist')) return;
   $('#vcount').textContent = `${r.total} ${r.total === 1 ? 'plate' : 'plates'}`;
+  const names = r.reading.map(id => camOf(id)?.name).filter(Boolean);
+  $('#vreading').innerHTML = names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>.` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles, with AI on for them.';
   $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
       <td style="width:168px">${plateImg(v, 160)}</td>
       <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>
@@ -49,7 +52,7 @@ async function load() {
       <td>${esc(camOf(v.camId)?.name || 'Deleted camera')}${v.cams.length > 1 ? `<br><small class="muted">+${v.cams.length - 1} more</small>` : ''}</td>
       <td>${fmt(v.lastSeen)}<br><small class="muted">${ago(v.lastSeen)}</small></td><td>${fmt(v.firstSeen)}</td>
       <td class="mono">${v.count}×</td></tr>`).join('')}</tbody></table></div>`
-    : `<div class="card empty">${V.q ? 'No plates match this search.' : 'No plates read in this period. Turn on AI for a camera that sees vehicles; plates the AI can read appear here.'}</div>`;
+    : `<div class="card empty">${V.q ? 'No plates match this search.' : 'No plates read in this period. Plates the AI can read on the cameras of an alert rule about vehicles appear here.'}</div>`;
 }
 
 onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')) }); await load(); });

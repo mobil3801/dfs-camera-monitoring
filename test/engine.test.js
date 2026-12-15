@@ -5,7 +5,8 @@
 // here): no AI call while the picture is still, calls while it moves, one look at the still picture once the event
 // is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
-// and that a movement that goes on waits for the interval.
+// and that a movement that goes on waits for the interval. Last, license plates: read only on a camera ticked in an
+// alert rule about vehicles, on no other camera of the site.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,9 +44,12 @@ const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
 const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
-// calls: one entry per request, with the camera its prompt names and the hash of the picture it carries.
+// calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, and whether
+// the prompt asks for the vehicles' license plates.
 // failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
-const calls = [], failing = {};
+// CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, asked for it or not (as some models do).
+// A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates.
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471';
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -55,9 +59,12 @@ const ai = http.createServer((req, res) => {
     const user = JSON.parse(body).messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
     const image = typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', down = failing[cam];
-    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex') });
+    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only') });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
-    const content = JSON.stringify({ description: `scene ${calls.length}`, people: 1, vehicles: 0, objects: [], tags: ['test'], rules: [] });
+    const car = CAR_CAMS.includes(cam);
+    const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
+      ? { detect: 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok' }
+      : { description: `scene ${calls.length}`, people: 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : [], tags: ['test'], rules: [] });
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
   });
 });
@@ -385,4 +392,40 @@ test('a failed look is made again within seconds: with its own frame when it fai
   const st = await state();
   assert.deepEqual([st.runs, st.errors], [3, 3], 'three looks failed, and each was made good by the look after it');
   console.warn = realWarn;
+});
+
+test('license plates are read only on the cameras ticked in an alert rule about vehicles', async () => {
+  // Two AI cameras that both show a car whose plate the model gives every time, asked for it or not.
+  const [lot, shop] = await Promise.all(CAR_CAMS.map(async name => (await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { enabled: true, intervalSec: INTERVAL } })).data));
+  assert.ok(lot.id && shop.id, JSON.stringify([lot, shop]));
+  const looksOf = (name, from) => calls.filter(c => c.cam === name && c.t >= from);
+  // Both cameras looked at (and their results stored) since `from`.
+  const bothSeen = async from => { for (let i = 0; i < 100 && !CAR_CAMS.every(n => looksOf(n, from).length); i++) await sleep(200); await sleep(1000); };
+  const vehicles = async () => (await admin.get('/api/vehicles' + q())).data;
+  const objectsOf = async cam => (await admin.get(`/api/observations${q()}&camId=${cam.id}`)).data.flatMap(o => o.objects);
+  // A rule about vehicles with no camera ticked: it watches every AI camera for its situation, but no camera was
+  // chosen for plates, so none reads them.
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Vehicle', prompt: 'Recognize the vehicle number plates and store them to the Vehicles page. Alert only on a collision.', cameraIds: [] })).data;
+  assert.ok(rule.id, JSON.stringify(rule));
+  let read;
+  for (let i = 0; i < 50 && read?.plates === undefined; i++) { await sleep(100); read = (await admin.get('/api/rules' + q())).data.find(r => r.id === rule.id).actions; }
+  assert.equal(read.plates, true, `the rule's text is read as one about vehicles (${JSON.stringify(read)})`);
+  await bothSeen(Date.now());
+  assert.ok(CAR_CAMS.every(n => looksOf(n, 0).every(c => !c.plate)), 'no camera is ticked: the AI is asked for no plate');
+  let v = await vehicles();
+  assert.deepEqual([v.total, v.reading], [0, []], 'no plate is kept, and no camera reads plates');
+  // The rule gets one camera: that one reads plates, the other still does not.
+  assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { cameraIds: [lot.id] })).status, 200);
+  const ticked = Date.now() + 500;
+  await bothSeen(ticked);
+  assert.ok(looksOf('Lot', ticked).every(c => c.plate), 'the ticked camera is asked for the plates');
+  assert.ok(looksOf('Shop', 0).every(c => !c.plate), 'the other camera never is');
+  v = await vehicles();
+  assert.deepEqual([v.total, v.items[0]?.plate, v.items[0]?.cams, v.reading], [1, PLATE, [lot.id], [lot.id]], 'Vehicles lists the plate from the ticked camera alone, and names that camera as the one reading');
+  const seen = await objectsOf(shop);
+  assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), 'the other camera still lists the car, without the plate the model gave unasked');
+  // The rule switched off: no camera reads plates; what was read stays.
+  assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
+  v = await vehicles();
+  assert.deepEqual([v.total, v.reading], [1, []], 'with the rule off no camera reads plates');
 });

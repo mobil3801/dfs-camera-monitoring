@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
@@ -824,6 +824,9 @@ api.delete('/plates/:id', (req, res) => {
 // Every plate read on a vehicle is kept on its observation (objects[].plate, analyzer.js), so the plates seen are
 // the observations' plates: kept as long as the observations (AI retention), never a second store. shot: the
 // close-up the plate was read on and where the plate is in it (objects[].plateShot), when the zoomed read kept one.
+// Plates are read only on the cameras ticked in an active alert rule about vehicles (analyzer.js readsPlates):
+// the list says which of the user's cameras those are right now (reading), so the page can name them. A plate
+// read on a camera before it left such a rule stays listed until its observation goes.
 function plateSightings(req) {
   const { siteId: site, camId, from = 0, to = Date.now() + 1 } = req.query, out = [];
   for (const o of observations.items) {
@@ -842,7 +845,8 @@ api.get('/vehicles', (req, res) => {
     by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, shot: s.shot, cams: new Set([s.camId]) });
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
-  res.json({ total: items.length, items: items.slice(0, lim(req.query.limit, 500, 2000)) });
+  const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.ai?.enabled && readsPlates(c)).map(c => c.id);
+  res.json({ total: items.length, items: items.slice(0, lim(req.query.limit, 500, 2000)), reading });
 });
 api.get('/vehicles/:plate', (req, res) => {
   const items = plateSightings(req).filter(s => s.plate === req.params.plate);

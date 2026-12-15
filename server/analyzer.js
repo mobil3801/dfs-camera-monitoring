@@ -145,9 +145,10 @@ const SYSTEM = `You are the AI analyst of a professional video surveillance syst
 const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly visible with small doubt, 0.5-0.69 = likely but partly hidden or blurry, below 0.5 = unsure or only suggestive.';
 
 // What the operator's rule text asks for, read once when the rule is saved (api.js): the situation to detect, what to
-// mark on the video, which channels to notify, and whether to alert at all. Kept with the text it was read from, so
+// mark on the video, which channels to notify, whether to alert at all, and whether it is a rule about vehicles
+// (plates: its ticked cameras read license plates, readsPlates). Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
-const READ_V = 2; // raise when the prompt below changes what a reading means: enabled rules are then read again
+const READ_V = 3; // raise when the prompt below changes what a reading means: enabled rules are then read again
 // The same text is read once (for an hour), however many rules or saves carry it.
 export const readRuleText = (text, siteId) => once('read:' + digest(siteId, text, READ_V, siteSettings(siteId).openrouter.chatModel), () => readText(text, siteId), READ_KEEP_MS)
   .then(a => ({ ...a, notify: a.notify && { ...a.notify } })); // each rule keeps its own copy
@@ -162,13 +163,14 @@ Reply with JSON only:
  "mark": "auto" when the rule says nothing about marking, "none" when it says not to mark or draw anything, else what to mark on the video in the operator's words (e.g. "only the hand and the cash"),
  "notify": null when the rule says nothing about notifications, else {"browser": true|false, "telegram": true|false, "webhook": true|false}, true only for the channels the operator asks for (phone, Telegram, message -> telegram; pop-up, desktop, browser, screen -> browser; webhook, API, server, integration -> webhook; all or everyone -> all true; do not notify, silent, quietly -> all false),
  "alert": false only when the operator wants no alerts at all from this rule (for example only mark it on the video); a rule that alerts in some cases only is true,
+ "plates": true when the rule is about vehicles (cars, trucks, motorcycles: what they do or what happens to them) or asks to read, recognize, record or store their license (number) plates; false for every other rule, also one that only names a vehicle or a parking area as the place of something else,
  "understood": "one short sentence to the operator restating what the AI will do"}` }]
   });
   const j = parseJson(out), m = String(j.mark ?? 'auto').trim();
   const n = j.notify && typeof j.notify === 'object' ? { browser: truthy(j.notify.browser), telegram: truthy(j.notify.telegram), webhook: truthy(j.notify.webhook) } : null;
   return {
     v: READ_V, text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
-    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), understood: String(j.understood || '').trim().slice(0, 300)
+    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300)
   };
 }
 // The reading of a rule's current text, or null (none yet, still pending, failed, or the text changed since).
@@ -248,10 +250,17 @@ export function scheduleActive(rule, now = Date.now()) {
 export function rulesFor(cam) {
   return db.rules.filter(r => r.siteId === cam.siteId && r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
 }
+// Whether license plates are read on this camera: only when a rule about vehicles (its text's reading says so:
+// readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked. A vehicle rule with no camera
+// ticked still watches every AI camera for its situation, but reads plates on none: plates are never read on a
+// camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the zoomed
+// read and its close-up (zoomPlates), the plate watchlist, and the Vehicles page's list of reading cameras (api.js).
+export const readsPlates = (cam, rules = rulesFor(cam)) => rules.some(r => r.cameraIds?.includes(cam.id) && ruleActions(r)?.plates === true);
 
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
 // moved: where the picture changed since the last look ('' when all over, or unknown).
-function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '') {
+// plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false) {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
@@ -263,7 +272,7 @@ Return JSON with exactly these keys:
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
  "people": <integer count of people visible>,
  "vehicles": <integer count of vehicles visible>,
- "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action", "plate": "vehicles only: the license plate text, only when every character is sharp and certain. Never guess, complete or invent characters: \"\" when there is no plate or any character is unclear (small, far, blurred, glare, dark, partly hidden)"${rules.length ? ', "rules": ["R1"]' : ''}}],
+ "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action"${plates ? ', "plate": "vehicles only: the license plate text, only when every character is sharp and certain. Never guess, complete or invent characters: "" when there is no plate or any character is unclear (small, far, blurred, glare, dark, partly hidden)"' : ''}${rules.length ? ', "rules": ["R1"]' : ''}}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
@@ -322,7 +331,8 @@ const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) 
 // A box as the model gave it ([x, y, w, h], fractions of the picture or 0-1000), as stored: fractions; null when it is not one.
 const normBox = b => Array.isArray(b) && b.length === 4 && b.every(n => typeof n === 'number') ? b.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null;
 
-// Zoomed plate read (settings.analysis.plateZoom). In the frame the AI analyzes, a plate is a few dozen pixels and
+// Zoomed plate read (settings.analysis.plateZoom), on a camera that reads plates (readsPlates; analyze asks no
+// other camera's vehicles for a close-up). In the frame the AI analyzes, a plate is a few dozen pixels and
 // similar characters run together. So each vehicle the look found is cut out of the camera's full-size main
 // picture (its box plus a margin, taken now: that takes some seconds) and the model reads the plate from that
 // picture alone; the result replaces the first look's reading, also when it is "cannot read". When the vehicle
@@ -389,11 +399,12 @@ async function zoomPlates(cam, objects, model, t) {
 // still: the frame is the camera's still picture, with nothing moving in it (onFrame: the still look).
 export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', around, moved = '', t = Date.now(), still = false } = {}) {
   const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
+  const plates = readsPlates(cam, rules); // a vehicle rule has this camera ticked: its vehicles' plates are read
   const started = Date.now();
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
   const groups = zoneGroups(rules, cam.id);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved) }],
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates) }],
     images: [await drawZones(jpeg, groups)], json: true, model: model || undefined,
     // The fast first look: no thinking when there is nothing to decide (no rules) or a second look checks the matches.
     think: !(rules.length === 0 || (st.analysis.fastFirstLook && det.verifyMatches)),
@@ -419,8 +430,9 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => {
     const obj = {
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
-      // The plate the model read on a vehicle: kept on the observation, the one record of plates seen (Vehicles page, /api/vehicles).
-      ...(readPlate(o) && { plate: readPlate(o) }),
+      // The plate the model read on a vehicle: kept on the observation, the one record of plates seen (Vehicles page,
+      // /api/vehicles). Only on a camera that reads plates: one a model gives unasked on another camera is not kept.
+      ...(plates && readPlate(o) && { plate: readPlate(o) }),
       box: normBox(o.box),
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
     };
@@ -428,7 +440,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     if (tr) { obj.label = trackOf(tr).label; if (!obj.rules.includes(tr.id)) obj.rules.push(tr.id); followed.add(obj); }
     return obj;
   });
-  const zoom = zoomPlates(cam, objects, model, t); // runs while the rules below are handled
+  const zoom = plates && zoomPlates(cam, objects, model, t); // runs while the rules below are handled
   const obs = {
     id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }),
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
@@ -478,8 +490,9 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, review ? null : act?.notify);
   }));
-  // License plate watchlist, on the zoomed readings. A camera's own looks do not wait for the close-ups (they take
-  // seconds and the camera is due again): its watchlist is checked when they are in. Analyze now waits for them.
+  // License plate watchlist, on the zoomed readings, of a camera that reads plates. A camera's own looks do not wait
+  // for the close-ups (they take seconds and the camera is due again): its watchlist is checked when they are in.
+  // Analyze now waits for them.
   const watch = async () => {
    if (await zoom) saveObs();
    if (db.plates.some(p => p.siteId === cam.siteId)) for (const o of objects) {
@@ -491,7 +504,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     alerts.push(a); notifyAlert(a, cam, site, jpeg);
    }
   };
-  if (manual) await watch(); else watch().catch(e => console.warn('[ai] plates', cam.name, e.message));
+  if (plates) { if (manual) await watch(); else watch().catch(e => console.warn('[ai] plates', cam.name, e.message)); }
   return { observation: obs, alerts };
 }
 
@@ -501,10 +514,11 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
 export const analyzeNow = cam => once(`look:${cam.id}`, async () => analyze(cam, await latestFrame(cam, { width: camDetect(cam).frameWidth }), { manual: true }), MANUAL_REUSE_MS);
 
 // Seconds between two looks at a camera, at most: its interval (camDetect), or the longer noRuleIntervalSec while
-// no alert rule (and no plate watchlist) is watching it, when its looks only feed AI Search.
+// no alert rule is watching it, when its looks only feed AI Search. (The plate watchlist needs no word here: plates
+// are read only on a camera a vehicle rule is watching, readsPlates.)
 const camIntervalSec = cam => {
   const sec = camDetect(cam).intervalSec;
-  return rulesFor(cam).length || db.plates.some(p => p.siteId === cam.siteId) ? sec : Math.max(sec, siteSettings(cam.siteId).analysis.noRuleIntervalSec || 0);
+  return rulesFor(cam).length ? sec : Math.max(sec, siteSettings(cam.siteId).analysis.noRuleIntervalSec || 0);
 };
 
 // The wait between two looks at a camera as it is now, in ms: its interval (camIntervalSec), longer on motion while

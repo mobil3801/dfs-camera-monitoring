@@ -9,7 +9,7 @@ export default {
     const q = kind => (can('alerts.view') ? api(`/alerts?siteId=${S.site}&ruleId=${kind}&status=all&limit=30`) : { items: [] });
     const [plates, pl, fa] = await Promise.all([api('/plates'), q('plate'), q('face')]);
     const found = [...pl.items, ...fa.items].sort((a, b) => b.time - a.time).slice(0, 30);
-    view.innerHTML = `<div class="note info" style="margin-bottom:14px"><b>How it works:</b> the vision model reads license plates in frames from AI-enabled cameras. When a plate matches this list you get a <b>critical</b> alert. Plate reading needs a camera that sees plates clearly (close, well lit). To watch for people, use <a href="#faces">Faces</a> (face recognition).</div>
+    view.innerHTML = `<div class="note info" style="margin-bottom:14px"><b>How it works:</b> the vision model reads license plates on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>; <a href="#vehicles">Vehicles</a> names them). When a plate matches this list you get a <b>critical</b> alert. Plate reading needs a camera that sees plates clearly (close, well lit). To watch for people, use <a href="#faces">Faces</a> (face recognition).</div>
     <div class="dgrid">
       <section class="card"><div class="hd"><h3>${ic('vehicles', 'sm')} Watchlist plates</h3></div>
           <form data-form="plate" class="row" style="margin-bottom:12px"><input name="plate" placeholder="Plate, e.g. ABC1234" required maxlength="12" aria-label="Plate"><input name="note" placeholder="Note (reason, vehicle)" style="flex:1" aria-label="Note"><button class="btn primary">${ic('plus', 'sm')} Add plate</button></form>

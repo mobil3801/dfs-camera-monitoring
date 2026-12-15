@@ -12,16 +12,21 @@ export default {
     const aiCams = camsOfSite().filter(c => c.ai?.enabled).length;
     const groups = [...new Set([...S.ruleGroups, ...S.rules.map(r => r.group)])];
     view.innerHTML = `${!S.ai.hasKey ? '<div class="note" style="margin-bottom:12px">Rules run only when an AI provider key is set (Settings → AI models).</div>' : ''}${!aiCams ? '<div class="note info" style="margin-bottom:12px">No camera has AI turned on yet. Turn it on per camera in <a href="#devices/cameras">DVR / NVR & Cameras → Cameras</a>.</div>' : ''}
-    <p class="muted" style="margin-top:0">Each rule is a sentence the vision model checks on every analyzed frame of the cameras you pick (no cameras picked = every AI camera). A match above the confidence threshold creates an alert with a snapshot. More rules per frame do not cost more calls, only a little more text.</p>`
+    <p class="muted" style="margin-top:0">Each rule is a sentence the vision model checks on every analyzed frame of the cameras you pick (no cameras picked = every AI camera). A match above the confidence threshold creates an alert with a snapshot. More rules per frame do not cost more calls, only a little more text. License plates are read only on the cameras ticked in a rule about vehicles (<a href="#vehicles">Vehicles</a>).</p>`
     + groups.map(g => { const rs = S.rules.filter(r => r.group === g); return rs.length ? `<h3 style="font-size:16px;margin:20px 0 2px">${esc(g)}</h3><p class="muted small" style="margin:0 0 10px">${esc(DESC[g] || '')}</p><div class="cards3">${rs.map(card).join('')}</div>` : ''; }).join('');
   }
 };
 
+// The cameras ticked in a rule about vehicles (the AI's reading of its text says so: actions.plates) read license
+// plates, and no other camera does (server: analyzer.js readsPlates). A reading of an older text does not count.
+const vehicleRule = r => r.actions?.text === r.prompt && r.actions.plates === true;
+const ticked = r => (r.cameraIds || []).filter(id => camOf(id)).length;
+
 function card(r) {
-  const n = r.cameraIds?.length ? r.cameraIds.filter(id => camOf(id)).length : camsOfSite().filter(c => c.ai?.enabled).length;
+  const n = r.cameraIds?.length ? ticked(r) : camsOfSite().filter(c => c.ai?.enabled).length;
   return `<div class="card rule"><div class="ill">${ic(ICON[r.key] || 'ai')}</div><div class="row"><b style="flex:1">${esc(r.name)}</b><label class="sw"><input type="checkbox" data-chg="rule-toggle" data-id="${r.id}" ${r.enabled ? 'checked' : ''} aria-label="Enable ${esc(r.name)}"><span></span></label></div>
   <div class="muted small">${esc(r.description || r.prompt)}</div>
-  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}${Object.keys(r.zones || {}).length ? '<span class="pill">Zones</span>' : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
+  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${r.enabled ? `${n} active camera${n === 1 ? '' : 's'}` : 'Off'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}${Object.keys(r.zones || {}).length ? '<span class="pill">Zones</span>' : ''}${r.enabled && vehicleRule(r) && ticked(r) ? '<span class="pill">Plates</span>' : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
 }
 
 // What the AI read from the rule's text when it was saved (server: analyzer.js readRuleText).
@@ -30,10 +35,11 @@ function understood(r) {
   const a = r.actions;
   if (!a || a.text !== r.prompt) return '';
   if (a.pending) return '<div class="note info small">The AI is reading the instructions. Until it finishes, the whole text is used as what to watch for.</div>';
-  if (a.error) return `<div class="note err small">The AI could not read the instructions (${esc(a.error)}). The whole text is used as what to watch for; marks and notifications follow the defaults. Save again to retry.</div>`;
+  if (a.error) return `<div class="note err small">The AI could not read the instructions (${esc(a.error)}). The whole text is used as what to watch for; marks and notifications follow the defaults, and its cameras read no license plates. Save again to retry.</div>`;
   const notify = !a.notify ? 'the notification settings' : Object.keys(CH).filter(k => a.notify[k]).map(k => CH[k]).join(', ') || 'nobody';
   const mark = a.mark === 'none' ? 'nothing' : a.mark === 'auto' ? 'what shows the event' : a.mark;
-  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}</div>`;
+  const n = ticked(r), plates = !vehicleRule(r) ? '' : `<br><span class="muted">License plates:</span> ${n ? `read on the ${n} camera${n === 1 ? '' : 's'} ticked below, while this rule is on` : 'not read yet. Tick the cameras below that should read plates: with none ticked the rule watches every AI camera, but no camera reads plates'}`;
+  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}${plates}</div>`;
 }
 
 // ---------- zones ----------
