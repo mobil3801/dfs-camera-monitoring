@@ -746,7 +746,7 @@ export function reconcile() {
       console.warn('[ai] watchdog: look given up,', db.cameras.find(c => c.id === id)?.name || id);
     }
     if (now - Math.max(w.lastFrameAt, w.since) > STREAM_STALE_MS) {
-      w.since = now; w.restarts++; restartProfile('ai', [id]);
+      w.since = now; w.restarts++; restartProfile('ai', [id], true);
       console.warn('[ai] watchdog: no frames, AI stream restarted,', db.cameras.find(c => c.id === id)?.name || id);
     }
   }

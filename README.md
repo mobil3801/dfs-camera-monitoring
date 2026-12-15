@@ -90,7 +90,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   tracker's 480×270 picture), so the server never decodes their JPEGs in JavaScript: with 20+ AI cameras that
   decoding kept its main thread busy and every page and API call waited seconds. Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
-  the connection open but stops sending video) is killed and restarts the same way. Snapshot-URL cameras back
+  the connection open but stops sending video) is killed and restarts the same way. A stream's status is
+  `starting` only until its first frame or its first failure: one that failed stays `error`, with what it failed
+  with, through every retry and when the AI's watchdog connects it anew, until a frame comes (`failed` in
+  `server/stream.js`). So a camera that cannot be reached counts as not delivering the whole time, in the server's
+  health, the pages' online counts and the System tab, not as fine during each attempt; a stream starts fresh when
+  the camera's settings changed or nobody followed it. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
   HTTP snapshots log in with Basic or Digest auth (MD5/SHA-256), whichever the device asks for; the first request
   goes without credentials, so learning the scheme never counts as a failed login. Full-size snapshots for the
@@ -189,7 +194,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     has finished what they were editing. The tab that made the change is named on the event (`X-Client`) and
     skips it.
   - *Health*: every 5 s `reconcile` checks each worker. A look that has not ended after 15 minutes is given up
-    (`stuck`), and a worker whose AI stream has sent no frame for 2 minutes gets a new stream (`restarts`);
+    (`stuck`), and a worker whose AI stream has sent no frame for 2 minutes gets a new stream (`restarts`; one
+    that was failing stays `error` until the new one delivers);
     a stream that fails or stalls is already restarted by `server/stream.js` with a backoff. Both counts are in
     `/api/status` per camera, with the engine's summary (`ai.engine`: workers, browsers connected, `joined`,
     `reused`), which **Settings → AI models** shows under the agents.
@@ -996,6 +1002,7 @@ test/
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
+  stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)

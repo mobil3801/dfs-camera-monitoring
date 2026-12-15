@@ -313,13 +313,15 @@ class Pipeline extends EventEmitter {
   constructor(key, cam, profileName) {
     super();
     this.setMaxListeners(0);
-    Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: 'starting', error: '',
+    Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: failed.has(key) ? 'error' : 'starting', error: failed.get(key) || '',
       lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false,
       plan: '', copyFails: 0, everyFrame: false, meter: null }); // meter: watchMotionCost's last reading of this ffmpeg's CPU time
     this.start();
   }
   get cam() { return db.cameras.find(c => c.id === this.camId); }
   setStatus(status, error = '') {
+    // A pipeline that was stopped no longer speaks for its stream (failed).
+    if (!this.stopped) { if (status === 'error') failed.set(this.key, error); else if (status === 'live') failed.delete(this.key); }
     if (this.status === status && this.error === error) return;
     this.status = status; this.error = error;
     this.emit('status', { key: this.key, status, error });
@@ -369,7 +371,7 @@ class Pipeline extends EventEmitter {
     if (!cam) return this.setStatus('error', 'Camera deleted');
     let prof, src, copy, keyOnly;
     try { ({ prof, src, copy, keyOnly, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
-    this.setStatus('starting');
+    if (!failed.has(this.key)) this.setStatus('starting'); // one that failed stays 'error' while it tries again
     this.everyFrame = !!prof.keyframes && src.type === 'rtsp' && !keyOnly; // what easeLoad can take back
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     if (prof.copy && !copy) return this.setStatus('error', 'This camera has no compressed video to keep for alert clips.');
@@ -479,15 +481,23 @@ class Pipeline extends EventEmitter {
       if (--this.subs <= 0 && !this.stopped) this.idleTimer = setTimeout(() => this.stop(), 15000);
     };
   }
-  stop() {
+  // again: the same stream is only connected anew (restartProfile), so what it failed with is kept.
+  stop(again = false) {
     this.stopped = true;
     clearTimeout(this.restartTimer); clearTimeout(this.snapTimer); clearTimeout(this.idleTimer);
     if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGKILL'); }
-    if (pipelines.get(this.key) === this) pipelines.delete(this.key);
+    if (pipelines.get(this.key) === this) { pipelines.delete(this.key); if (!again) failed.delete(this.key); }
   }
 }
 
 const pipelines = new Map();
+// What a stream that is not delivering last failed with, by pipeline key. A stream is 'starting' only until its
+// first frame or its first failure: after a failure it stays 'error', with that reason, while it tries again, also
+// when its pipeline is connected anew meanwhile (restartProfile with again: the AI's watchdog), until a frame
+// comes. So a camera that cannot be reached counts as not delivering all the time, for everything that reads the
+// status (the server's health, the pages' online counts, the System tab), and not as fine during each retry. A
+// stream starts fresh when its settings changed (restartCamera, checkPlan, restartProfile) or nobody followed it.
+const failed = new Map();
 const STALL_MS = 30000;
 // Since the server started: how often a stream had to be connected again, and how many of those were stalls (metrics.js).
 export const streamCounts = { restarts: 0, stalls: 0 };
@@ -534,10 +544,11 @@ export function restartCamera(camId) {
 }
 
 // Restart the pipelines of one profile for these cameras (after the settings they read changed: the AI's frame
-// width, the face stream's fps). Other cameras' pipelines keep running.
-export function restartProfile(profile, camIds) {
+// width, the face stream's fps). Other cameras' pipelines keep running. again: nothing changed, the streams are
+// only connected anew (the AI's watchdog): one that was not delivering stays so until it delivers (failed).
+export function restartProfile(profile, camIds, again = false) {
   const ids = new Set(camIds);
-  for (const p of [...pipelines.values()]) if (p.profileName === profile && ids.has(p.camId)) { p.stop(); p.emit('closed'); }
+  for (const p of [...pipelines.values()]) if (p.profileName === profile && ids.has(p.camId)) { p.stop(again); p.emit('closed'); }
 }
 
 // Latest frame for a camera: reuse a running pipeline's frame when no older than maxAgeMs, otherwise grab one (one
