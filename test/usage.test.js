@@ -3,7 +3,8 @@
 // and nothing else, that every call is counted under the model its reply names with the token kinds and cost of
 // that reply, that a failed call is counted without tokens or cost, and that calls counted before models were
 // recorded come as rows without a model. And that the model list is what the site's key may use (OpenRouter's
-// GET /models/user with that key), with a model's price per call. Run with: npm test
+// GET /models/user with that key), with a model's price per call, and that every call asks for the cheapest host of
+// its model first. Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,7 +25,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const KEY = { label: 'sk-or-v1-abc...123', usage: 12.5, usage_daily: 0.25, usage_weekly: 1.5, usage_monthly: 6, limit: 20, limit_remaining: 7.5, limit_reset: 'monthly', is_free_tier: false, free_model_daily_requests: { used: 3, limit: 1000, remaining: 997 } };
 const REPLY_USAGE = { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20, cost: 0.0015, prompt_tokens_details: { cached_tokens: 4 }, completion_tokens_details: { reasoning_tokens: 3 } };
 const THOUGHT_AWAY = { prompt_tokens: 12, completion_tokens: 4608, total_tokens: 4620, cost: 0.002, completion_tokens_details: { reasoning_tokens: 4608 } };
-const thinkers = []; // the requests the two thinking models got
+const thinkers = [], sent = []; // the requests the two thinking models got; every chat request
 let keyDown = false;
 // The models this key may use (GET /models/user), one of them a music model priced per call, and the public list,
 // which has one more.
@@ -39,6 +40,7 @@ const ai = http.createServer((req, res) => {
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const asked = JSON.parse(body);
+    sent.push(asked);
     if (asked.model === 'bad/model') return json(res, 500, { error: { message: 'The model is down' } });
     // vendor/thinker thinks its whole reply limit away whenever it may think; vendor/mute answers nothing either way.
     if (['vendor/thinker', 'vendor/mute'].includes(asked.model)) {
@@ -126,4 +128,9 @@ test('the model list is what the site\'s key may use, a price per call included'
   const list = (await call('GET', `/api/openrouter/models?siteId=${site}&refresh=1`)).data;
   assert.equal(modelsAuth, 'Bearer test-key', 'read with the site\'s key');
   assert.deepEqual(list.map(m => [m.id, m.vision, m.requestPrice]), [['vendor/eye', true, 0], ['vendor/song', true, 0.04]], 'only the key\'s models, the music model with its price per call');
+});
+
+test('every call asks for the cheapest host of its model first', async () => {
+  assert.ok(sent.length >= 4, `${sent.length} calls were made`);
+  assert.ok(sent.every(b => b.provider?.sort === 'price'), JSON.stringify(sent.map(b => b.provider)));
 });

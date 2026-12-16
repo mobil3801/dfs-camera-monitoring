@@ -481,15 +481,17 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   naming the providers that have a key: OpenRouter, OpenAI-compatible, Google Gemini and Anthropic Claude, the last
   three each with a **Test** button that lists its models.
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
-    filter and prices. OpenRouter spreads the calls over the hosts that run the model asked for: `sendOpenRouter`
-    sets no host order. Sorted by price (`provider: {sort: "price"}`) the calls went to hosts that think although
-    thinking is off: 792 reasoning tokens a call instead of 37, 8.6 s instead of 1.8, and dearer per call than the
-    spread (which pays 1.41 times the model's list price).
+    filter and prices. Every call goes to the model asked for at its cheapest host (`provider: {sort: "price"}` in
+    `sendOpenRouter`): OpenRouter tries the hosts that run that one model from the lowest price up, the next when a
+    host is down. Left to spread the calls over the hosts itself, it charged 1.41 times the model's list price.
     Reasoning ("thinking") models are set per site in **Settings → AI models → Reply
     options**: the **Let the model think** switch and the **Thinking limit (tokens)** field (128–4096, default 512;
     `settings.openrouter.thinking`, `thinkingTokens`). On sends `reasoning: {max_tokens: <limit>, exclude: true}`
     with the limit added to `max_tokens`; off sends `reasoning: {enabled: false}`. Some models ignore an effort hint and would think for thousands of paid tokens
-    per frame, or spend the whole reply limit and answer nothing. A reply that is empty because the whole limit
+    per frame, or spend the whole reply limit and answer nothing. Some think while it is off: GLM-5.3 Flash called by
+    its own id (`z-ai/glm-5.3-flash`) thought about 800 tokens on a busy camera's look that asked for no thinking
+    (seen live: about 5 s a look instead of 1.8), where the same model under the `~z-ai/glm-flash-latest` alias
+    hardly thought. A reply that is empty because the whole limit
     went to thinking is asked for once more without thinking (`send` in `server/openrouter.js`): that call is
     quick and cheap and answers, where the same request again would think the limit away again. Both calls are
     counted; only when the second is empty too is it the error "returned an empty answer".

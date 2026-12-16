@@ -185,9 +185,9 @@ async function sendOpenRouter(siteId, { id, messages, images, maxTokens, tempera
     // budget on top of the reply room, or is switched off, and stays out of the reply. Models without reasoning ignore this; a model that
     // refuses the field is asked again without it (sendOpenAI).
     reasoning: thinkTokens ? { max_tokens: thinkTokens, exclude: true } : { enabled: false },
-    // No host order (provider.sort): OpenRouter spreads the calls over the model's hosts itself. Sorted by price
-    // they went to hosts that think although thinking is off (seen live with GLM-5.3 Flash: 792 reasoning tokens a
-    // call instead of 37, 8.6 s instead of 1.8, and dearer per call than the spread, which pays 1.41 times the list price).
+    // The model asked for, at its cheapest host: OpenRouter tries the hosts of that one model from the lowest price
+    // up, the next one when a host is down. Its own spread over the hosts cost 1.41 times the list price (seen live).
+    provider: { sort: 'price' },
     usage: { include: true }
   };
   if (json) body.response_format = { type: 'json_object' };
