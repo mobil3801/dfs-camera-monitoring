@@ -64,7 +64,7 @@ function zoneField(ids) {
   const cams = zoneCams(ids);
   if (!cams.some(c => c.id === Z.cam)) { Z.cam = cams[0]?.id || ''; Z.draft = []; }
   return `<fieldset id="zonefs"><legend>Zones (no zone on a camera = the AI watches its whole picture)</legend>${cams.length ? `<div class="stack">
-    <div class="row"><select data-chg="zone-cam" aria-label="Camera to mark zones on" style="flex:1;min-width:0">${cams.map(c => `<option value="${c.id}" ${c.id === Z.cam ? 'selected' : ''}>${esc(zoneLabel(c))}</option>`).join('')}</select>
+    <div class="row"><select data-chg="zone-cam" aria-label="Camera to mark zones on" style="flex:1 1 200px;min-width:0">${cams.map(c => `<option value="${c.id}" ${c.id === Z.cam ? 'selected' : ''}>${esc(zoneLabel(c))}</option>`).join('')}</select>
       <button type="button" class="btn sm" data-act="zone-close">Close zone</button><button type="button" class="btn sm" data-act="zone-undo">Undo</button><button type="button" class="btn sm" data-act="zone-clear">Clear</button></div>
     <div class="zoneed"><img data-cam="${Z.cam}" alt="Current picture of the camera"><canvas data-act="zone-pt"></canvas></div>
     <label class="ck" id="zonenum" hidden><input type="checkbox" data-chg="zone-num"> Number the zones on this camera 1, 2, 3 (in the order they were drawn)</label>
