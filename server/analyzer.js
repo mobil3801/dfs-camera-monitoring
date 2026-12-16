@@ -18,6 +18,11 @@
 //     with no usable picture are not sent. A look whose AI call failed is made again within seconds (RETRIES):
 //     with the same frame while that is fresh or nothing has moved since, so an API error does not lose the
 //     movement, and on the newer movement otherwise (RETRY_FRESH_MS).
+//  1b. The person check, on the server, free (settings.analysis.personCheck, on motion; detector.js): on a camera
+//     whose rules can only be met with someone in view (checkPlan), a movement seen while the last look saw nobody
+//     goes to the AI only when a local detector finds a person (or a vehicle, for a rule about vehicles) in its
+//     frame, once the check has proven itself on that camera (trustOf). Night noise, shadows and flicker in an
+//     empty aisle then cost no AI call.
 //  2. The look, one AI call: the frame plus the camera's active rules go to a vision model, each rule with its own
 //     instructions and its own numbered zones on this camera (zones.js). Its JSON reply becomes an "observation"
 //     (searchable scene description with objects) and a verdict per rule. It does not think: it is the call an
@@ -41,7 +46,7 @@
 // AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
+import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
@@ -52,6 +57,7 @@ import { removeStored } from './storage.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { heldVideo } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
+import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { noteLook, onMovement } from './track.js';
 import { zoneGroups, drawZones, zoneText } from './zones.js';
 import { clock, fmtFull } from '../public/js/time.js';
@@ -132,6 +138,20 @@ const OCCUPIED_MOTION = 0.12;
 // vehicle that is only in view (a parked car, traffic beyond the lot): it counts once a rule ties it to itself, and
 // one driving in moves strongly enough to keep the camera's own interval (STRONG_MOTION).
 export const keepsBusy = o => o.people > 0 || o.rules.some(r => r.matched) || o.objects.some(x => x.rules.length > 0);
+// The person check (stage 1b). It decides only the looks of a movement seen while the camera's last look saw nobody
+// (w.inView: a person is never dropped from a look while one is known to be there, even half hidden), and only once
+// it has proven itself on that camera: every look at it is also checked, and the check must have found someone in
+// CHECK_RECALL of the looks that saw someone, over at least CHECK_MIN of them (trustOf; the last CHECK_WINDOW or
+// so count, so the record follows the camera's view, light and season). A movement the check finds nobody in is
+// a look not made: it is paced like one (the camera's interval, longer while nothing keeps it busy), but costs no
+// look in hand. One in AUDIT_EVERY of them is looked at all the same, and a person the AI then sees counts as
+// AUDIT_EVERY misses (it stands for the others that were skipped). While the detector is not running (starting,
+// downloading its model, failed) and on any error, every look goes to the AI as without the check.
+const CHECK_V = 1;           // raise when what a check finds changes (the model, CHECK_SCORE): every camera learns anew
+const CHECK_SCORE = 0.25;    // how sure the detector must be of an object to count it
+const CHECK_MIN = 50, CHECK_RECALL = 0.95, CHECK_WINDOW = 200, AUDIT_EVERY = 10;
+const CHECK_STALE_MS = 3000; // a check's answer is used for this long, then the movement is checked again
+const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'bus', 'truck']);
 // A frame nothing points to any more is deleted (cleanup), but never in its first minutes: it is saved a moment
 // before its observation or alert points to it.
 const ORPHAN_GRACE_MS = 10 * 60e3;
@@ -530,6 +550,51 @@ function inEvent(cam, w, at) {
 }
 function endEvent(camId, w) { w.eventAt = 0; w.endedAt = Date.now(); tell(camId, w); }
 
+// Whether the person check applies to a camera now (stage 1b), and what it looks for: null when it does not (the
+// site has it off, the camera is analyzed continuously, or one of its active rules can be met with nobody in view:
+// fire, a spill, a bag left behind, an unattended counter, a rule of the operator's own that is not about vehicles),
+// else { vehicles }: a vehicle counts as much as a person (a rule about vehicles has the camera ticked).
+function checkPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
+  if (!d.personCheck || !d.motionGate || !rules.length) return null;
+  let vehicles = false;
+  for (const r of rules) {
+    if (ruleActions(r)?.plates === true) vehicles = true;
+    else if (ruleGuide(r)?.needs !== 'person') return null;
+  }
+  return { vehicles };
+}
+// What the check looks for, in a look's result (the AI's counts) and in the detector's objects.
+const seesSomeone = (o, plan) => o.people > 0 || (!!plan?.vehicles && o.vehicles > 0);
+const findsSomeone = (objects, plan) => objects.some(o => o.label === 'person' || (plan.vehicles && VEHICLES.has(o.label)));
+// The detector's objects in a frame: one run per frame, however many ask (the gate, then the look at that frame).
+const checked = new WeakMap(); // jpeg -> promise of its objects
+const objectsIn = jpeg => checked.get(jpeg) || checked.set(jpeg, detect(jpeg, CHECK_SCORE)).get(jpeg);
+// A camera's record (db.checks, kept across restarts): hit, miss = looks that saw someone, in which the check did or
+// did not find anyone; the oldest weigh less and less once there are CHECK_WINDOW of them.
+function trustOf(camId) {
+  let t = db.checks[camId];
+  if (t?.v !== CHECK_V) t = db.checks[camId] = { v: CHECK_V, hit: 0, miss: 0 };
+  return t;
+}
+const trusted = t => t.hit + t.miss >= CHECK_MIN && t.hit >= CHECK_RECALL * (t.hit + t.miss);
+function learn(camId, found, weight) {
+  const t = trustOf(camId), was = trusted(t);
+  if (found) t.hit += weight; else t.miss += weight;
+  const n = t.hit + t.miss, k = n > CHECK_WINDOW ? CHECK_WINDOW / n : 1;
+  t.hit = Math.round(t.hit * k * 1000) / 1000; t.miss = Math.round(t.miss * k * 1000) / 1000;
+  if (trusted(t) !== was) console.log(`[check] ${db.cameras.find(c => c.id === camId)?.name || camId}: person check ${was ? 'off again, learning' : 'on'} (found someone in ${Math.round(t.hit / (t.hit + t.miss) * 100)}% of the looks that saw someone)`);
+  saveDb(2000);
+}
+// Checks the frame a look would be given (w.check, read by onFrame at the next frames). found: the detector saw
+// someone; failed: it could not tell (the look then goes ahead, as without the check); audit: it saw nobody, and
+// this one of AUDIT_EVERY is looked at all the same.
+function runCheck(w, shot, plan) {
+  const c = w.check = { t: shot.t, jpeg: shot.jpeg, at: Date.now(), pending: true, found: false, failed: false, audit: false };
+  w.checks.runs++;
+  objectsIn(shot.jpeg).then(objects => { c.found = findsSomeone(objects, plan); }, () => { c.failed = true; })
+    .finally(() => { c.pending = false; if (!c.found && !c.failed && ++w.checks.empty % AUDIT_EVERY === 0) c.audit = true; });
+}
+
 // g: the frame's motion grid from its pipeline (stream.js: ffmpeg's, or a snapshot's own); should one come without,
 // the JPEG is decoded here (NO_GRID_MS).
 function onFrame(cam, w, jpeg, g) {
@@ -595,6 +660,8 @@ function onFrame(cam, w, jpeg, g) {
   // frame) waits for the heartbeat in both modes, and is never the frame an urgent look uses. A look made again
   // has its own frame and waits for neither.
   if (blank && !heartbeatDue && !again) { w.skipped++; return; }
+  const plan = checkPlan(cam, d);
+  let checkedShot = null; // the frame the person check let through: the look is given that one
   if (!urgent && !heartbeatDue && !again && !stillLook && d.motionGate) {
     // Nothing moved since the last look: the camera is idle, or its event's movement has been looked at.
     if (w.motion < gate) { w.skipped++; return; }
@@ -603,6 +670,24 @@ function onFrame(cam, w, jpeg, g) {
       if (now - w.movedAt < SETTLE_MS) return;
       // It was in one frame and in none since: not a movement, no event, and no AI call.
       if (w.hits === 1) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.skipped++; return; }
+    }
+    // The person check (stage 1b), on a camera whose last look saw nobody, once the check is trusted there: the
+    // look waits for the check of the frame it would be given (a few hundred ms).
+    if (plan && !w.inView && detectorReady() && trusted(trustOf(cam.id))) {
+      let c = w.check;
+      if (c?.pending) return;
+      if (c && !c.failed && now - c.at > CHECK_STALE_MS) c = null; // an answer about an older frame: check again
+      if (!c) { runCheck(w, peak || { t: now, jpeg }, plan); return; }
+      w.check = null;
+      if (!c.found && !c.failed && !c.audit) {
+        // Nobody in view: a look not made. The movement is over for the camera as after a look that saw nobody
+        // (the next look waits as long), but no look in hand is spent.
+        w.lastRun = now; w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null;
+        w.quiet = Math.min(QUIET_STEPS, w.quiet + 1); w.skipped++; w.checks.skipped++;
+        return;
+      }
+      if (c.audit) w.checks.audits++;
+      if (!c.failed) checkedShot = c;
     }
     // On motion, every look is part of an event (a movement too small to count when it was seen counts once
     // someone is in view: OCCUPIED_MOTION).
@@ -617,18 +702,25 @@ function onFrame(cam, w, jpeg, g) {
   // again with the frame of the look that failed (again) leaves what moved since then (and what the tracker asked
   // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
   // since are not.
-  const shot = again ? w.retry : urgent ? { t: now, jpeg } : peak || { t: now, jpeg };
+  const shot = checkedShot || (again ? w.retry : urgent ? { t: now, jpeg } : peak || { t: now, jpeg });
   // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
   // holds for as long as nothing moves, and the camera owes no still look after it.
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
   // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
   const moved = again ? w.retry.moved : !settled && w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
-  w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.agent = slot.name; st.busy++;
+  w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.check = null; w.agent = slot.name; st.busy++;
   tell(cam.id, w);
   if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; }
+  // On a camera with the person check, every look's frame is checked too (the frame the check let through already
+  // was): what the check finds there against what the AI sees is the camera's record (learn). null: no answer.
+  const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg).then(objects => findsSomeone(objects, plan), () => null) : null;
   const started = Date.now();
   analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled })
     .then(({ observation: o }) => {
+      // Someone the person check looks for is in view: the camera's next looks do not wait for a check.
+      w.inView = seesSomeone(o, plan);
+      if (checking && w.inView) checking.then(found => { if (found !== null) learn(cam.id, found, audit && !found ? AUDIT_EVERY : 1); })
+        .catch(e => console.warn('[check]', cam.name, e.message));
       // Nothing in view that keeps the camera busy: one more quiet look in a row (a look at the still picture is not
       // one more look that found nothing in a moving one).
       w.occupied = keepsBusy(o);
@@ -707,7 +799,9 @@ export function reconcile() {
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); motionState(id, false, Date.now(), false); }
   for (const id of want) if (!workers.has(id)) {
-    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null };
+    // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
+    // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
+    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
@@ -723,6 +817,8 @@ export function reconcile() {
       console.warn('[ai] watchdog: no frames, AI stream restarted,', db.cameras.find(c => c.id === id)?.name || id);
     }
   }
+  // The person check's detector runs while a camera has the check (also to learn, before it decides anything).
+  wantDetector([...workers.keys()].some(id => { const cam = db.cameras.find(c => c.id === id); return !!cam && !!checkPlan(cam); }));
 }
 
 // After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
@@ -747,21 +843,29 @@ export function applyReport(siteId) {
 // server started; lastMotionAt), its looks (runs, skipped: frames that were not sent,
 // errors, retry: a failed look is owed again, inHand: the looks it has in hand, LOOKS_IN_HAND), its health (restarts: its AI stream was started anew after sending
 // nothing; stuck: looks given up) and today's AI calls made for it (usage: openrouter.js camUsageToday).
+// check: the person check on the camera (stage 1b), null where it does not apply: state (learning, on, or waiting
+// while the detector is not running), its record (looks that saw someone, the share of them it found someone in),
+// and since the server started its checks, the looks it skipped and its audits.
 // engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now
 // (they only receive), requests that were answered by another's call (joined) or by a kept result (reused:
-// shared.js), and how long it has run.
+// shared.js), how long it has run, and the person check's detector (detector.js detectorStatus).
 export function aiStatus(siteId) {
   const cfg = siteSettings(siteId), stats = statsOf(siteId), states = cfg.agents.slots.map(s => [s.id, agentState(siteId, s.id)]);
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, now = Date.now();
+  const checkOf = (cam, w) => {
+    if (!checkPlan(cam)) return null;
+    const t = trustOf(cam.id), n = t.hit + t.miss;
+    return { state: !detectorReady() ? 'waiting' : trusted(t) ? 'on' : 'learning', samples: Math.round(n), found: n ? Math.round(t.hit / n * 100) : null, ...w.checks };
+  };
   return {
-    engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000) },
+    engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000), detector: detectorStatus() },
     hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt,
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam) }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w) }];
     }))
   };
 }

@@ -548,11 +548,13 @@ function unlinkCameras(camIds, rules = true) {
     s.faces.cameraIds = (s.faces.cameraIds || []).filter(keep);
   }
 }
-// Removes cameras: their pipelines stop, and everything that named them forgets them. The caller saves.
+// Removes cameras: their pipelines stop, and everything that named them forgets them (their person check's record
+// too: analyzer.js trustOf). The caller saves.
 function dropCameras(cams) {
   const ids = new Set(cams.map(c => c.id));
   cams.forEach(c => restartCamera(c.id)); db.cameras = db.cameras.filter(c => !ids.has(c.id));
   unlinkCameras(ids);
+  for (const id of ids) delete db.checks[id];
   reconcile();
 }
 api.delete('/cameras/:id', (req, res) => {

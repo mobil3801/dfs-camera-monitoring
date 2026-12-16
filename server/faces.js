@@ -8,20 +8,20 @@
 //    sent like every other alert (browser, webhook, Telegram).
 // Each site is independent: a person belongs to one site (person.siteId) and is matched only against faces seen or
 // enrolled in that site, by that site's face settings (db.js siteSettings). Only the worker threads are shared.
-// The face models (OpenCV Zoo, Apache-2.0) are downloaded once into data/models and checked by SHA-256.
+// The face models (OpenCV Zoo, Apache-2.0) are downloaded once into the storage folder's models/ (models.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { db, faceDb, saveFaces, saveDb, audit, siteSettings } from './db.js';
-import { FACES_DIR, FRAMES_DIR, MODELS_DIR } from './config.js'; // live: they follow a storage move, so read them at call time
+import { FACES_DIR, FRAMES_DIR } from './config.js'; // live: they follow a storage move, so read them at call time
 import { follow } from './stream.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { writeFileAtomic, removeStored } from './storage.js';
+import { ZOO, ensureModel } from './models.js';
 
-const ZOO = 'https://github.com/opencv/opencv_zoo/raw/main/models';
 const MODELS = {
   det: { file: 'face_detection_yunet_2023mar.onnx', url: `${ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx`, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
   rec: { file: 'face_recognition_sface_2021dec.onnx', url: `${ZOO}/face_recognition_sface/face_recognition_sface_2021dec.onnx`, sha256: '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79' }
@@ -78,28 +78,13 @@ function bestMatch(emb, skip, threshold, siteId) {
 }
 
 // ---------- models and worker ----------
-async function sha256(file) {
-  const h = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(file)) h.update(chunk);
-  return h.digest('hex');
-}
-async function ensureModel(m) {
-  const file = path.join(MODELS_DIR, m.file);
-  if (fs.existsSync(file) && await sha256(file) === m.sha256) return file;
-  state.status = 'downloading';
-  const res = await fetch(m.url, { signal: AbortSignal.timeout(300000) });
-  if (!res.ok) throw new Error(`Downloading the face model ${m.file} failed: HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (crypto.createHash('sha256').update(buf).digest('hex') !== m.sha256) throw new Error(`The downloaded face model ${m.file} is damaged (checksum mismatch). Try again later.`);
-  return writeFileAtomic(file, buf);
-}
-
 function startEngine() {
   if (pool.length || starting) return starting;
   starting = (async () => {
     try {
       state.status = 'starting'; state.error = '';
-      const det = await ensureModel(MODELS.det), rec = await ensureModel(MODELS.rec);
+      const downloading = () => { state.status = 'downloading'; };
+      const det = await ensureModel(MODELS.det, downloading), rec = await ensureModel(MODELS.rec, downloading);
       state.status = 'starting';
       const slots = Array.from({ length: poolSize() }, () => ({ w: new Worker(new URL('./face-worker.js', import.meta.url), { workerData: { det, rec } }), ready: false, busy: false }));
       pool = slots; assigned.clear(); nextSlot = 0;

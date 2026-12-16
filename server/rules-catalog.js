@@ -44,38 +44,47 @@ export const DEFAULT_RULES = [
 
 // key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter,
 //          track: { label, what, match } objects the AI always marks (label, as "what" says) and the server then
-//          follows between AI looks (track.js); `match` catches the labels models use for them instead }
+//          follows between AI looks (track.js); `match` catches the labels models use for them instead,
+//          needs: 'person' when the rule can only be met with someone in view: the person check (analyzer.js stage
+//          1b) may then skip a look at a movement with nobody in it. Fire, a spill or a bag left behind need no one,
+//          and neither does an unattended counter (operators write it as "the counter is left with nobody at it") }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
     no: 'putting items into a store basket, cart or shopping bag at or after the register; staff stocking shelves; a customer simply holding, reading or comparing a product, or holding one at their side or behind their back; people with their own bags who are not handling merchandise; hands in or near the person\'s own pockets or waist with no store item seen going there; a hood, dark or bulky clothing; walking fast, running, or walking without a basket or cart; a cart or bags left standing in an aisle',
-    history: true
+    history: true,
+    needs: 'person'
   },
   grazing: {
     yes: 'a product package opened, torn or unsealed in the aisle; a person eating food or drinking from a store bottle or can away from the register and seating area',
     no: 'a person eating or drinking in a seating area or after paying (receipt, bag, at the exit); staff on a break; a person holding a closed product',
-    history: true
+    history: true,
+    needs: 'person'
   },
   cash: {
     yes: 'banknotes seen going from the drawer, the counter or a hand into a pocket, clothing, a personal bag or another hiding place instead of a customer\'s hand or the drawer; cash a customer just paid being put aside or pocketed instead of into the drawer; cash taken out of the drawer and carried away from the register while no sale is happening',
     no: 'a normal sale with a customer at the counter paying or receiving change; an employee holding, counting, sorting or straightening banknotes at the open drawer or on the counter, at any time of day, when the cash is not seen going anywhere but the drawer, the counter or a customer (counting the till, making change, preparing a cash drop); a closed drawer; an employee merely standing at the register, or with a hand near or in an open drawer, with no banknotes seen leaving it; an employee putting cash into the drawer; no customer in the picture, which by itself proves nothing: many counter cameras do not show the customer side',
     history: true,
+    needs: 'person',
     track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b/ }
   },
   intrusion: {
     yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames without shopping or working',
     no: 'staff in uniform doing normal work; customers shopping or walking through during open hours; a person passing by in a single frame; people waiting in line',
-    history: true
+    history: true,
+    needs: 'person'
   },
   behavior: {
     yes: 'a person lying or sitting on the floor in an unnatural posture, collapsed or just falling; people punching, kicking, shoving, grabbing or wrestling each other; a person attacking or threatening another',
     no: 'a person kneeling or crouching to reach a low shelf, tie a shoe or stock goods; children playing; people hugging, greeting or standing close; someone sitting on a chair or bench',
-    history: false
+    history: false,
+    needs: 'person'
   },
   weapon: {
     yes: 'a clearly visible handgun, rifle or shotgun; a knife, machete or blade held in a hand or pointed at someone; a bat, crowbar or club raised in a threatening way',
     no: 'phones, wallets, keys, umbrellas, tools used normally, price guns, scanners, card terminals or a dark object you cannot identify; a box cutter used by staff to open boxes; knives on display or in packaging; toys clearly sold as toys',
-    history: false
+    history: false,
+    needs: 'person'
   },
   fire: {
     yes: 'open flames, a burning object, glowing embers, or grey/black smoke rising or filling part of the room or sky',
@@ -90,7 +99,8 @@ export const RULE_GUIDES = {
   crowd: {
     yes: 'count every visible person, including partly hidden people; the condition is met only when the count is above the limit in the rule',
     no: 'mannequins, posters, people in pictures or on screens, reflections in glass or mirrors',
-    history: false
+    history: false,
+    needs: 'person'
   },
   unattended: {
     yes: 'one or more customers standing at the counter or register facing it and waiting, while no employee is behind the counter or at the register',

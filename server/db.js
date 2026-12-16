@@ -49,6 +49,7 @@ const SITE_DEFAULTS = {
     motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
+    personCheck: true,        // on motion: a local detector checks a frame for people (and vehicles) before it goes to the AI, and a camera whose checks have proven themselves skips the looks with nobody in view (analyzer.js stage 1b)
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000
@@ -156,7 +157,9 @@ const main = new Store('db.json', {
   sites: [], recorders: [], cameras: [], rules: [], alerts: [], cases: [], plates: [], audit: [],
   // Accounts (auth.js): users -> roles by user.roleIds; sessions and tokens -> users by userId.
   users: [], roles: [], sessions: {}, tokens: [],
-  settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {}
+  settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},
+  // The person check's record per camera (analyzer.js trustOf): how often it found what the AI's looks found.
+  checks: {}
 });
 const obs = new Store('observations.json', { items: [] });
 // The plate log (analyzer.js logPlates, the Vehicles page): one entry per visit of a plate to a camera, kept
@@ -220,11 +223,13 @@ export function cleanDetect(d) {
 // The one place a camera's detection settings are read: its site's Monitoring settings (analysis), each replaced by
 // the camera's own where it has one. Read at every frame, so a change applies at once (frameWidth: api.js restarts
 // the camera's AI stream). minConfidence: 0 = each rule's own only, else no rule alerts on this camera below it.
+// personCheck: the site's person check (on motion only; whether it applies to the camera's rules: analyzer.js).
 export function camDetect(cam) {
   const a = siteSettings(cam.siteId).analysis, d = cam.ai?.detect || {};
   return {
     intervalSec: (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20,
     motionGate: d.mode ? d.mode === 'motion' : !!a.motionGate,
+    personCheck: a.personCheck !== false,
     motionThreshold: d.motionThreshold ?? a.motionThreshold ?? SITE_DEFAULTS.analysis.motionThreshold,
     motionSensitivity: d.sensitivity || a.motionSensitivity || 'normal',
     heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 0,

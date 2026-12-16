@@ -7,7 +7,8 @@
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
 // and that a movement that goes on waits for the interval. Then license plates: read only on a camera ticked in an
 // alert rule about vehicles, on no other camera of the site. Last, what keeps a camera busy (someone in view, a rule
-// match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), and that the
+// match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
+// check (it learns on every look, then skips the movements in an empty view it finds nobody in), and that the
 // clean-up deletes a frame nothing points to, also before its retention.
 // Run with: npm test
 import { test, before, after } from 'node:test';
@@ -25,12 +26,16 @@ const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
 Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, OPENROUTER_API_KEY: 'test-key' });
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
+// The person check's detector (server/detector.js): a stand-in, so no model is downloaded. It finds a person in
+// every frame while someone is true, nobody while it is false. Imported once DATA_DIR is set (config.js reads it).
+const detector = { someone: true };
+(await import('../server/detector.js')).useDetector(() => detector.someone ? [{ label: 'person', score: 0.9, box: [0.3, 0.3, 0.2, 0.5] }] : []);
 const realLog = console.log; console.log = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- cameras whose picture the test controls ----------
 // A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
-// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg) has its own moving: the figure walks, a place
+// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg) has its own moving: the figure walks, a place
 // per snapshot; else the still scene, byte for byte.
 const picture = at => {
   const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
@@ -43,15 +48,16 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 } };
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, and whether
 // the prompt asks for the vehicles' license plates.
 // failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
 // CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, asked for it or not (as some models do).
+// EMPTY_CAMS: on these it sees nobody (everywhere else one person).
 // A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates.
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471';
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set();
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -66,7 +72,7 @@ const ai = http.createServer((req, res) => {
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
       ? { detect: 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok' }
-      : { description: `scene ${calls.length}`, people: 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : [], tags: ['test'], rules: [] });
+      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : [], tags: ['test'], rules: [] });
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
   });
 });
@@ -456,6 +462,48 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   v = await vehicles();
   assert.deepEqual([v.total, v.reading], [1, []], 'with the rule off no camera reads plates');
+});
+
+test('the person check: it learns on every look, then a movement in an empty view goes to the AI only when it finds someone', async () => {
+  // A camera on motion whose one rule needs someone in view (the built-in intrusion rule).
+  const aisle = (await admin.post('/api/cameras' + q(), { name: 'Aisle', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/aisle.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  assert.ok(aisle.id, JSON.stringify(aisle));
+  const intrusion = (await admin.get('/api/rules' + q())).data.find(r => r.key === 'intrusion');
+  assert.equal((await admin.put(`/api/rules/${intrusion.id}` + q(), { enabled: true, cameraIds: [aisle.id] })).status, 200);
+  const check = async () => (await status()).ai.cameras[aisle.id]?.check;
+  const callsSince = async (from, n, ms) => { for (const end = Date.now() + ms; callsOf('Aisle', from) < n && Date.now() < end;) await sleep(100); return callsOf('Aisle', from); };
+  // Learning: someone walks about, the AI sees them and the check finds them in every look's frame.
+  scenes.aisle.moving = true;
+  assert.ok(await callsSince(0, 3, 20000) >= 3, 'the moving camera is looked at');
+  await sleep(1000);
+  let c = await check();
+  assert.deepEqual([c.state, c.samples >= 2, c.found], ['learning', true, 100], `it learns from every look (${JSON.stringify(c)})`);
+  // While it learns it decides nothing: when it finds nobody, the AI is asked all the same, and that counts against it.
+  detector.someone = false;
+  let from = Date.now();
+  assert.ok(await callsSince(from, 2, 15000) >= 2, 'a check that finds nobody does not stop a look while it learns');
+  await sleep(1000);
+  c = await check();
+  assert.ok(c.state === 'learning' && c.found < 100 && c.skipped === 0, `what it missed is in its record (${JSON.stringify(c)})`);
+  // It has proven itself (its record, as the server keeps it, says so), and the view is empty for the AI too: the
+  // look after the one that saw nobody waits for the check, which finds nobody: no more AI calls.
+  const { db } = await import('../server/db.js');
+  Object.assign(db.checks[aisle.id], { hit: 100, miss: 0 });
+  EMPTY_CAMS.add('Aisle');
+  from = Date.now();
+  assert.ok(await callsSince(from, 1, 15000) >= 1, 'a look sees the empty view');
+  await sleep(1500);
+  const quiet = Date.now();
+  await sleep(INTERVAL * 2000 + 1000);
+  c = await check();
+  assert.equal(callsOf('Aisle', quiet), 0, 'no AI call while the check finds nobody in the moving picture');
+  assert.ok(c.state === 'on' && c.skipped >= 1 && c.runs >= 1, `the looks it skipped are counted (${JSON.stringify(c)})`);
+  // Someone comes in: the check finds them and the AI is asked at once.
+  detector.someone = true; EMPTY_CAMS.delete('Aisle');
+  from = Date.now();
+  assert.ok(await callsSince(from, 1, 20000) >= 1, 'a movement the check finds someone in goes to the AI');
+  scenes.aisle.moving = false;
+  assert.equal((await admin.put(`/api/rules/${intrusion.id}` + q(), { enabled: false })).status, 200);
 });
 
 test('what keeps a camera busy: someone in view, a rule match or an object tied to a rule; never a "no" or a parked car', async () => {

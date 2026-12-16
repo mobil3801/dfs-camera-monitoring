@@ -23,7 +23,7 @@ npm start
 
 Open http://localhost:8080 and create the administrator account (see *Security*). Requirements: Node.js 20+ (the `ffmpeg-static` package downloads its own ffmpeg
 binary during `npm install`; if your npm blocks install scripts, run `npm install-scripts approve ffmpeg-static`
-and `npm rebuild ffmpeg-static`). Face recognition uses `onnxruntime-node` (about 300 MB installed, prebuilt for
+and `npm rebuild ffmpeg-static`). Face recognition and the person check use `onnxruntime-node` (about 300 MB installed, prebuilt for
 Windows, macOS and Linux); its install script only fetches optional Linux GPU files, so it is denied in
 `allowScripts` and is not needed.
 
@@ -309,7 +309,38 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   such look (up to 30 s; not while the movement is strong). A rule verdict that did not match never keeps a camera
   busy, however sure the model said it was (models rate a clear "no" 0.9 on one empty frame and 0.3 on the next),
   and neither does a vehicle that is only in view (a parked car, traffic beyond the lot): one driving in moves
-  strongly enough to keep the camera's own interval. When the movement was in one part of the picture the prompt says where, so small or distant
+  strongly enough to keep the camera's own interval.
+  **The person check** (*Person check* in **Settings → AI models → Monitoring**, `settings.analysis.personCheck`, on
+  by default, on motion only; `checkPlan` and `trustOf` in `server/analyzer.js`, `server/detector.js`,
+  `server/detector-worker.js`). On a camera whose active rules can all be met only with someone in view (the
+  built-in rules marked `needs: 'person'` in `server/rules-catalog.js`: shoplifting, grazing, cash, intrusion,
+  behaviour, weapon, crowd; and rules about vehicles, for which a vehicle counts as much as a person), a movement
+  seen while the camera's last look saw nobody goes to the AI only when a detector on the server finds a person (or
+  a vehicle) in the frame the look would be given: YOLOX-S (OpenCV Zoo, Apache-2.0, 36 MB, downloaded once into
+  `models/` and checked by SHA-256 like the face models, `server/models.js`) on one worker thread with two cores,
+  about a quarter of a second a picture, counting objects it is at least 25% sure of (`CHECK_SCORE`). Night noise,
+  shadows and flicker in an empty aisle then cost no AI call. A camera with any other rule (fire, a spill, a bag left behind,
+  an unattended counter, a rule of the operator's own that is not about vehicles) is looked at as without the
+  check. A look is never held back while the last look saw someone (they may be half hidden), nor is a retry, a
+  heartbeat, a still look or a look the cash tracker asked for. A movement the check finds nobody in is a look not
+  made: it is paced like one (the camera's interval, longer while nothing keeps the camera busy), but spends no
+  look in hand. The check decides on a camera only once it has proven itself there: every look at the camera is
+  checked too, and it must have found someone in 95% of the looks that saw someone (`CHECK_RECALL`), over at least
+  50 of them (`CHECK_MIN`); until then it only learns and every look is made as before. The record weighs about
+  the last 200 such looks (`CHECK_WINDOW`), so it follows the camera's view, light and season, and is kept per
+  camera in `db.json` (`checks`) across restarts and updates. One in 10 movements the check finds nobody in is
+  looked at all the same (`AUDIT_EVERY`), and a person the AI then sees counts as 10 misses (it stands for the
+  ones that were skipped), so a camera where the check starts missing people goes back to learning by itself.
+  While the detector is not running (starting, downloading its model, failed: it is started again a minute later)
+  and on any error or an answer later than 4 s, every look goes to the AI. The detector runs while a camera has the
+  check and stops a minute after none does. `/api/status` has each camera's `check` (learning or on, its record,
+  and since the server started its checks, skipped looks and audits) and the detector's state
+  (`engine.detector`); the camera list and the Monitoring card show them. Measured on the MOBIL site before it was
+  built (2026-12-16, 20 000 looks in 37 hours): on the cameras it applies to, 17% of the looks saw nobody after a
+  look that saw nobody, which are the looks it can skip.
+  `test/engine.test.js` shows it end to end with a stand-in detector, `test/detector.test.js` the reading of the
+  model's output.
+  When the movement was in one part of the picture the prompt says where, so small or distant
   people are not overlooked. The look does not think (`think: false`): it is the call an alert waits for.
   The model returns a description, people/vehicle counts, objects with boxes (each tied to the
   rules it is evidence for), search tags
@@ -520,7 +551,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     model, camera, day and model, or all three.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
-  about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256. Each watched camera
+  about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256 (`server/models.js`). Each watched camera
   (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
   a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips scenes that did not change (re-checked every 10 s), finds faces, aligns each one on its
   eyes, nose and mouth, and turns it into a 128-number signature. Faces narrower than *Smallest face* (40 px) are
@@ -742,7 +773,8 @@ is kept per site, and every page shows and changes the selected site only:
   to count as moving; **Heartbeat** (`heartbeatSec`, 0 = off, else 30 s and up) has a still camera looked at
   that often anyway. On upgrade every existing site is put on motion with the heartbeat off, once, and its
   cameras' own *continuous* mode and heartbeat are cleared so that they follow the site
-  (`motionOnlyV`: 2); all of it can be set again afterwards. The card names the cameras that have detection settings of their own.
+  (`motionOnlyV`: 2); all of it can be set again afterwards. **Person check** (`personCheck`, on by default) has a
+  detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). The card names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
   camera below it; it raises a rule's own, never lowers it), and the frame width sent to
@@ -752,7 +784,7 @@ is kept per site, and every page shows and changes the selected site only:
   rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
   two looks it has in hand, see AI worker); on motion, the
-  motion gate skips unchanged scenes, quiet cameras are looked at less often (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
+  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made.
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
   2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
@@ -774,6 +806,9 @@ is kept per site, and every page shows and changes the selected site only:
   for the pre-roll (one ffmpeg that decodes all day and up to 450 MB of memory per camera on the main stream, 2 GB
   for all cameras together). Every alert costs CPU for a few seconds (decoding its seconds and H.264 encoding) and takes about 3–10 MB per 30 s of HD video on the
   local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). With *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all: a clip then starts when its alert is raised.
+- The person check costs CPU, not money: about a quarter of a second of two cores per checked picture (the frames
+  the AI gets, at *Frame width sent to AI*, JPEG decoding included), memory for the model while it runs, and a 36 MB
+  model in `models/`.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
@@ -793,7 +828,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 | `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
-| `models/` | Face recognition models, downloaded on first use |
+| `models/` | The local AI models (face recognition, the person check), downloaded on first use (`server/models.js`) |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
 
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
@@ -1032,17 +1067,20 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, retry of a failed look within seconds, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, retry of a failed look within seconds, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
+  detector.js       The person check's detector: its worker thread's start, stop and restarts, model download, queue and time limit
+  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node)
+  models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check)
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
-  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes
+  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings, problems reported by browsers (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
@@ -1051,7 +1089,7 @@ server/
   admin.js          Admin Panel API: users, roles, sign-in settings, security and audit log, system health, with the rules against privilege escalation
   mail.js           Small SMTP client for account emails (reset, verification, invitation)
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
-  rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
+  rules-catalog.js  Default alert rules and their visual criteria, tracked objects and whether they need someone in view (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, the rule's zone text
   image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
   storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
@@ -1069,8 +1107,9 @@ test/
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
-  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept) (npm test)
+  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture) (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
 public/

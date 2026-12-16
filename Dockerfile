@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 WORKDIR /app
 
-# Face recognition runs on the CPU: skip onnxruntime-node's optional download of the CUDA libraries.
+# Face recognition and the person check run on the CPU: skip onnxruntime-node's optional download of the CUDA libraries.
 ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip ONNXRUNTIME_NODE_INSTALL=skip
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-fund --no-audit && npm cache clean --force

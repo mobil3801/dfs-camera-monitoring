@@ -10,7 +10,7 @@
 //               {box:[x,y,w,h] in pixels, score, frontal 0-1, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
 import { parentPort, workerData } from 'node:worker_threads';
 import ort from 'onnxruntime-node';
-import { decode, encode, gridOf, motionScore } from './motion.js';
+import { decode, encode, gridOf, motionScore, letterbox, nms } from './motion.js';
 
 const DET = 640;                         // YuNet's fixed input size
 const STRIDES = [8, 16, 32];
@@ -36,40 +36,11 @@ function sample(img, x, y, c) {
   return (a * (1 - fx) + b * fx) * (1 - fy) + (e * (1 - fx) + f * fx) * fy;
 }
 
-// Letterbox the frame into 640x640 (zero padding right/bottom), BGR planes, 0-255: YuNet's input. Bilinear, with
-// the source columns and weights worked out once per frame (this runs for every pixel of every frame).
-function detInput(img) {
-  const W = img.width, H = img.height, d = img.data;
-  const s = Math.min(DET / W, DET / H), w = Math.round(W * s), h = Math.round(H * s);
-  const t = new Float32Array(3 * DET * DET), plane = DET * DET;
-  const cx0 = new Int32Array(w), cx1 = new Int32Array(w), cfx = new Float32Array(w);
-  for (let x = 0; x < w; x++) {
-    const sx = Math.min(W - 1, Math.max(0, (x + 0.5) / s - 0.5)), x0 = sx | 0;
-    cx0[x] = x0 * 4; cx1[x] = Math.min(W - 1, x0 + 1) * 4; cfx[x] = sx - x0;
-  }
-  for (let y = 0; y < h; y++) {
-    const sy = Math.min(H - 1, Math.max(0, (y + 0.5) / s - 0.5)), y0 = sy | 0, fy = sy - y0;
-    const r0 = y0 * W * 4, r1 = Math.min(H - 1, y0 + 1) * W * 4, row = y * DET;
-    for (let x = 0; x < w; x++) {
-      const a = r0 + cx0[x], b = r0 + cx1[x], c = r1 + cx0[x], e = r1 + cx1[x], fx = cfx[x], o = row + x;
-      const w00 = (1 - fx) * (1 - fy), w01 = fx * (1 - fy), w10 = (1 - fx) * fy, w11 = fx * fy;
-      t[o] = d[a + 2] * w00 + d[b + 2] * w01 + d[c + 2] * w10 + d[e + 2] * w11;
-      t[plane + o] = d[a + 1] * w00 + d[b + 1] * w01 + d[c + 1] * w10 + d[e + 1] * w11;
-      t[2 * plane + o] = d[a] * w00 + d[b] * w01 + d[c] * w10 + d[e] * w11;
-    }
-  }
-  return { tensor: new ort.Tensor('float32', t, [1, 3, DET, DET]), scale: s };
-}
-
-const iou = (a, b) => {
-  const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)), y = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-  const i = x * y; return i / (a.w * a.h + b.w * b.h - i || 1);
-};
-
-// YuNet output decoding, as OpenCV's FaceDetectorYN does it; boxes and landmarks in frame pixels.
+// YuNet output decoding, as OpenCV's FaceDetectorYN does it; boxes and landmarks in frame pixels. Its input: the
+// frame letterboxed into 640x640 with zero padding (motion.js letterbox).
 async function detect(img, minScore) {
-  const { tensor, scale } = detInput(img);
-  const out = await det.run({ input: tensor });
+  const { data, scale } = letterbox(img, DET);
+  const out = await det.run({ input: new ort.Tensor('float32', data, [1, 3, DET, DET]) });
   const found = [];
   for (const st of STRIDES) {
     const cols = DET / st, cls = out[`cls_${st}`].data, obj = out[`obj_${st}`].data, bb = out[`bbox_${st}`].data, kp = out[`kps_${st}`].data;
@@ -82,10 +53,7 @@ async function detect(img, minScore) {
       found.push({ x: (cx - w / 2) / scale, y: (cy - h / 2) / scale, w: w / scale, h: h / scale, score, lm });
     }
   }
-  found.sort((a, b) => b.score - a.score);
-  const keep = [];
-  for (const f of found) if (keep.every(k => iou(k, f) < NMS_IOU)) keep.push(f);
-  return keep;
+  return nms(found, NMS_IOU);
 }
 
 // Is this detection laid out like a face? The detector also fires on the top of a head, a hand or a pattern; its

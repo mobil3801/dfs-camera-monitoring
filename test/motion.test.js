@@ -1,10 +1,12 @@
 // The AI's motion gate (server/motion.js MotionGate), on made-up pictures: what counts as movement and what does
 // not, that a movement is seen in the first frame it is in, and that the gate behaves the same at every frame rate
 // (4 frames a second from a sub-stream, a keyframe a second, a snapshot every 5 s). Also the picture work the
-// worker thread does (image-worker.js): a snapshot's frame and motion grid, and a frame with its zones outlined.
+// worker thread does (image-worker.js): a snapshot's frame and motion grid, and a frame with its zones outlined. And
+// the detection models' input and output (face-worker.js, detector-worker.js): a picture letterboxed into the
+// model's square, and overlapping detections reduced to the surest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MotionGate, GW, GH, decode, encode, gridOf, fitFrame, fitFrameAsync } from '../server/motion.js';
+import { MotionGate, GW, GH, decode, encode, gridOf, fitFrame, fitFrameAsync, letterbox, iou, nms } from '../server/motion.js';
 import { drawZones, outlineZones, zoneText } from '../server/zones.js';
 
 const N = GW * GH, T0 = 1e9;
@@ -112,4 +114,24 @@ test('zones are numbered 1, 2, 3 only when numbering is on; the words of the rul
   const plain = zoneText({ name: 'cyan', zones: zones.slice(0, 1), numbered: false });
   assert.doesNotMatch(plain, /numbered|zone 1/); assert.match(plain, /a zone .*by what it is, such as "the register zone": with one zone that is this zone/);
   assert.equal(zoneText(null), '');
+});
+
+test('a picture for a detection model: scaled into the top left of its square, blue-green-red planes, the rest padded', () => {
+  // 4 x 2 pixels: red on the left, blue on the right. Into an 8 x 8 square: twice the size, 4 rows, then padding.
+  const img = { width: 4, height: 2, data: new Uint8Array(4 * 2 * 4) };
+  for (let i = 0; i < 8; i++) img.data.set(i % 4 < 2 ? [200, 0, 0, 255] : [0, 0, 100, 255], i * 4);
+  const { data, scale } = letterbox(img, 8, 114), at = (plane, x, y) => data[plane * 64 + y * 8 + x];
+  assert.equal(scale, 2);
+  assert.deepEqual([at(0, 0, 0), at(1, 0, 0), at(2, 0, 0)], [0, 0, 200], 'a red pixel: blue, green, red');
+  assert.deepEqual([at(0, 7, 3), at(2, 7, 3)], [100, 0], 'a blue one');
+  assert.deepEqual([at(0, 0, 4), at(1, 7, 7), at(2, 3, 6)], [114, 114, 114], 'below the picture: the padding');
+  assert.equal(letterbox(img, 8).data[4 * 8], 0, 'no padding given: zeros');
+});
+
+test('overlapping detections: the surest stays; one of another class stays when classes do not compete', () => {
+  const a = { x: 0, y: 0, w: 10, h: 10, score: 0.9, cls: 0 }, b = { x: 1, y: 1, w: 10, h: 10, score: 0.8, cls: 0 };
+  const c = { ...b, score: 0.7, cls: 2 }, d = { x: 50, y: 50, w: 10, h: 10, score: 0.5, cls: 0 };
+  assert.equal(iou(a, a), 1); assert.equal(iou(a, d), 0); assert.ok(Math.abs(iou(a, b) - 81 / 119) < 1e-9);
+  assert.deepEqual(nms([b, d, a, c], 0.45), [a, d]);
+  assert.deepEqual(nms([b, d, a, c], 0.45, (p, q) => p.cls === q.cls), [a, c, d]);
 });

@@ -99,6 +99,7 @@ async function ai(el) {
     <div class="formgrid motion-only"><label class="f">Motion threshold: smallest moving area (% of picture)<input type="number" name="motionThreshold" min="0.1" max="50" step="0.1" value="${a.motionThreshold}">${hint('Affects: <i>On motion</i> mode. How much of the picture must really move (grain, flicker and brightness changes are filtered out). Lower = smaller movement counts, for small or distant people; higher = only big movement counts. 0.5 suits most cameras. While a person is in view, any real movement keeps the camera being analyzed.')}</label>
       <label class="f">Motion sensitivity<select name="motionSensitivity">${SENSITIVITY_OPTS.map(([v, l]) => `<option value="${v}" ${a.motionSensitivity === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint('Affects: <i>On motion</i> mode. How strongly a part of the picture must change to count as moving. <i>High</i> for dark or low-contrast pictures; <i>Low</i> when shadows, reflections or screens cause AI calls.')}</label>
       <label class="f">Heartbeat: analyze a still camera every (s)<input type="number" name="heartbeatSec" min="0" value="${a.heartbeatSec}">${hint('Affects: idle cameras. <b>0 = off</b>: no AI call outside a motion event. Set 30 or more to have every camera looked at this often even when nothing moves (a lens that was covered, something that appeared without movement).')}</label></div>
+    <label class="ck motion-only"><span class="sw"><input type="checkbox" name="personCheck" ${a.personCheck !== false ? 'checked' : ''}><span></span></span> Person check: before the AI is asked about a movement in a view that was empty, a detector on this server checks the picture for people (and vehicles, on a camera in an alert rule about vehicles), for free, and the AI is asked only when it finds someone. Night noise, shadows and flicker in an empty aisle then make no AI call. It applies to cameras whose rules all need someone in view (not fire, spills, bags left behind or an unattended counter), and on each camera only once it has proven itself there: it first learns by checking what the AI sees, and takes over once it has found someone in 95% of 50 looks that saw someone.</label>
     <label class="ck"><span class="sw"><input type="checkbox" name="plateZoom" ${a.plateZoom ? 'checked' : ''}><span></span></span> Zoomed plate reading: each vehicle the AI finds on a camera that reads plates (one ticked in an alert rule about vehicles) is cut out of the camera's full-size picture and its license plate is read from that close-up. Far fewer wrong plates; one extra call per newly seen vehicle (a parked car is read again every 10 minutes).</label>
     <div id="agcost"></div><div id="aiengine" class="muted small" style="margin-top:8px"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>${S.me.admin ? `
@@ -160,7 +161,15 @@ function drawEngine() {
   const e = S.ai.engine, mine = Object.values(S.ai.cameras || {}); if (!e) return;
   const restarts = mine.reduce((n, c) => n + (c.restarts || 0) + (c.stuck || 0), 0), saved = e.joined + e.reused;
   $('#aiengine').textContent = `AI engine: runs on this server only, one worker per camera (${mine.length} here, ${e.workers} on the server), with or without a browser open. ${e.viewers} browser${e.viewers === 1 ? '' : 's'} connected now; every browser gets the same results and adds no AI calls.`
-    + (saved ? ` ${saved} repeated request${saved === 1 ? ' was' : 's were'} answered from a shared result.` : '') + (restarts ? ` ${restarts} automatic recover${restarts === 1 ? 'y' : 'ies'} of a camera's AI worker.` : '');
+    + (saved ? ` ${saved} repeated request${saved === 1 ? ' was' : 's were'} answered from a shared result.` : '') + (restarts ? ` ${restarts} automatic recover${restarts === 1 ? 'y' : 'ies'} of a camera's AI worker.` : '') + checkLine(e.detector, mine);
+}
+// The person check (server/analyzer.js stage 1b) on this site: its detector, on how many cameras it decides, and the
+// looks it skipped. '' when no camera has it (or the server is older than this page).
+const DETECTOR = { off: 'off', downloading: 'downloading its model', starting: 'starting', ready: 'running', error: 'not running' };
+function checkLine(d, mine) {
+  const cs = mine.map(c => c.check).filter(Boolean); if (!d || !cs.length) return '';
+  const on = cs.filter(c => c.state === 'on').length, skipped = cs.reduce((n, c) => n + c.skipped, 0);
+  return ` Person check: ${DETECTOR[d.status] || d.status}${d.status === 'ready' && d.avgMs ? ` (${d.avgMs} ms a picture)` : d.status === 'error' && d.error ? ` (${d.error})` : ''}; it decides on ${on} of ${cs.length} camera${cs.length === 1 ? '' : 's'}${on < cs.length ? ' and is still learning on the others' : ''}; ${skipped} look${skipped === 1 ? '' : 's'} with nobody in view skipped since the server started.`;
 }
 
 // Live state of one agent from /status (analyzer.js aiStatus).
@@ -308,7 +317,7 @@ onForm('set-ai', async (fd, f) => {
   const r = await saveSettings({
     providers: Object.fromEntries(Object.keys(S.aiProviders).map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
     openrouter: { apiKey: b.apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, thinking: fd.get('thinking') === 'on', thinkingTokens: b.thinkingTokens, jsonMode: fd.get('jsonMode') === 'on' },
-    analysis: { motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, plateZoom: fd.get('plateZoom') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
+    analysis: { motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, plateZoom: fd.get('plateZoom') === 'on', personCheck: fd.get('personCheck') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
     agents: { mode: fd.get('agMode'), maxAgents: b.maxAgents, slots: S.settings.agents.slots.map(g => ({ id: g.id, enabled: fd.get(`${g.id}_on`) === 'on', name: fd.get(`${g.id}_name`), model: fd.get(`${g.id}_model`), cameraIds: fd.getAll(`${g.id}_cam`), calls: fd.get(`${g.id}_calls`) })) }
   });
   savedToast('AI settings saved.', r.notes, f, appliedText(r.applied)); drawShell(); window.dispatchEvent(new Event('hashchange'));
