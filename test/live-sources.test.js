@@ -68,7 +68,7 @@ test('the AI reads HTTP snapshots when RTSP and the HTTP live stream fail', asyn
   const [rp, wp] = [await listen(rtsp), await listen(web)];
   const CAM = 'c_fallback', KEY = `${CAM}:ai`;
   db.cameras.push({ id: CAM, name: 'Fallback', siteId: db.sites[0]?.id, sourceType: 'rtsp', url: `rtsp://127.0.0.1:${rp}/main`, subUrl: `rtsp://127.0.0.1:${rp}/sub`,
-    httpUrl: `http://127.0.0.1:${wp}/video.mjpg`, snapUrl: `http://127.0.0.1:${wp}/snap.jpg`, enabled: true, ai: { enabled: true, stream: 'sub' } });
+    httpUrl: `http://127.0.0.1:${wp}/video.mjpg`, snapUrl: `http://127.0.0.1:${wp}/snap.jpg`, enabled: true, ai: { stream: 'sub' } });
   const errors = []; let frames = 0;
   unfollow = follow(CAM, 'ai', () => { frames++; }, s => { if (s.error) errors.push(s.error); });
   await until('pictures from the snapshots', () => frames >= 2);
@@ -86,7 +86,7 @@ test('a camera none of whose sources answers names each, and keeps saying so whe
   const CAM = 'c_dead', KEY = `${CAM}:ai`, said = [];
   // An ONVIF import, so RTSP over HTTP is tried too, on the recorder's ONVIF (web) port, which answers 404.
   db.recorders.push({ id: 'd_dead', brand: 'onvif', host: '127.0.0.1', onvifPort: wp, username: '', password: '' });
-  db.cameras.push({ id: CAM, name: 'Dead', siteId: db.sites[0]?.id, sourceType: 'rtsp', recorderId: 'd_dead', channel: 1, url: `rtsp://127.0.0.1:${rp}/main`, snapUrl: `http://127.0.0.1:${wp}/none.jpg`, enabled: true, ai: { enabled: true, stream: 'sub' } });
+  db.cameras.push({ id: CAM, name: 'Dead', siteId: db.sites[0]?.id, sourceType: 'rtsp', recorderId: 'd_dead', channel: 1, url: `rtsp://127.0.0.1:${rp}/main`, snapUrl: `http://127.0.0.1:${wp}/none.jpg`, enabled: true, ai: { stream: 'sub' } });
   unfollow2 = follow(CAM, 'ai', null, s => said.push(s.error));
   const whole = e => /^RTSP: .* · RTSP over HTTP: .* · HTTP snapshots: Snapshot URL not found \(404\)/.test(e || '');
   await until('a whole round', () => whole(pipelineStats().find(p => p.key === KEY)?.error));

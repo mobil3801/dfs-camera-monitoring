@@ -1,5 +1,7 @@
 // AI worker. Detection runs in stages, the cheap ones first, so the vision model is asked only when it is worth it:
-//  1. Motion, on the server, free (motion.js MotionGate): every camera with AI on is followed at up to 4 frames a
+//  0. Which cameras: only those an alert rule watches now (rulesFor: ticked in an enabled rule, within its hours).
+//     A camera that no rule watches gets no worker and makes no AI call (reconcile); there is no other AI switch.
+//  1. Motion, on the server, free (motion.js MotionGate): every camera an alert rule watches is followed at up to 4 frames a
 //     second (stream.js PROFILES.ai: a movement is noticed within a quarter of a second on a sub-stream). The AI
 //     is driven by motion events (monitoring mode "on motion", the default: EVENT_END_MS): a camera whose picture
 //     is still is idle and nothing of it is sent; a movement begins an event, and for as long as it goes on the
@@ -26,7 +28,7 @@
 //     are reviewed at the same time, and each alert is raised and sent the moment its own review is done.
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
 // camDetect). A camera that keeps moving with nothing in view that keeps it busy (keepsBusy) is looked at less often
-// (QUIET_MAX_MS), and one that no alert rule watches right now at most every analysis.noRuleIntervalSec.
+// (QUIET_MAX_MS).
 // The calls are made by AI agents (settings.agents.slots, up to 20): each agent is one model with a number of calls
 // at once. In automatic mode (the default) autoPlan picks how many agents to use and gives each camera a lead agent;
 // in manual mode each agent's on/off and camera ticks (none = all) decide. A due frame goes to a free agent for its
@@ -40,7 +42,7 @@
 // AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect } from './db.js';
+import { db, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
@@ -257,17 +259,18 @@ export function scheduleActive(rule, now = Date.now()) {
   return a <= b ? cur >= a && cur < b : cur >= a || cur < b;
 }
 
-export function rulesFor(cam) {
-  return db.rules.filter(r => r.siteId === cam.siteId && r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
-}
+// The alert rules that watch a camera now: the enabled rules that have it ticked (db.js camRules), within their hours.
+// A camera with none is not analyzed (reconcile); only Analyze now looks at it, with no rule.
+export const rulesFor = cam => camRules(cam).filter(r => scheduleActive(r));
+// Whether the AI analyzes a camera now: it is enabled and an alert rule watches it.
+const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
 // Whether license plates are read on this camera: only while its site's plate reading is on (analysis.plateReading,
 // the Vehicles page's switch: off reads plates on no camera of the site) and a rule about vehicles (its text's
-// reading says so: readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked. A vehicle rule
-// with no camera ticked still watches every AI camera for its situation, but reads plates on none: plates are never
-// read on a camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the
+// reading says so: readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked: plates are
+// never read on a camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the
 // zoomed read and its close-up (zoomPlates), the plate log, the plate watchlist, and the Vehicles page's list of
 // reading cameras (api.js).
-export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.siteId).analysis.plateReading !== false && rules.some(r => r.cameraIds?.includes(cam.id) && ruleActions(r)?.plates === true);
+export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.siteId).analysis.plateReading !== false && rules.some(r => ruleActions(r)?.plates === true);
 
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
 // moved: where the picture changed since the last look ('' when all over, or unknown).
@@ -571,13 +574,8 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
 // every other browser as an event, like any look's.
 export const analyzeNow = cam => once(`look:${cam.id}`, async () => analyze(cam, await latestFrame(cam, { width: camDetect(cam).frameWidth }), { manual: true }), MANUAL_REUSE_MS);
 
-// Seconds between two looks at a camera, at most: its interval (camDetect), or the longer noRuleIntervalSec while
-// no alert rule is watching it, when its looks only feed AI Search. (The plate watchlist needs no word here: plates
-// are read only on a camera a vehicle rule is watching, readsPlates.)
-const camIntervalSec = cam => {
-  const sec = camDetect(cam).intervalSec;
-  return rulesFor(cam).length ? sec : Math.max(sec, siteSettings(cam.siteId).analysis.noRuleIntervalSec || 0);
-};
+// Seconds between two looks at a camera, at most: its interval (camDetect).
+const camIntervalSec = cam => camDetect(cam).intervalSec;
 
 // The wait between two looks at a camera as it is now, in ms: its interval (camIntervalSec), longer on motion while
 // its looks keep finding nothing (w.quiet, up to QUIET_MAX_MS), unless the movement is strong.
@@ -741,12 +739,12 @@ function onFrame(cam, w, jpeg, g) {
 
 const agentState = (siteId, id) => { const k = `${siteId}:${id}`; return agents.get(k) || agents.set(k, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(k); };
 const covers = (slot, cam) => !slot.cameraIds.length || slot.cameraIds.includes(cam.id);
-const aiCameras = siteId => db.cameras.filter(c => c.siteId === siteId && c.enabled !== false && c.ai?.enabled);
+const aiCameras = siteId => db.cameras.filter(c => c.siteId === siteId && monitored(c));
 // Frames a minute: what one camera asks for at most, and what one agent can do at its measured speed.
 const camPerMin = c => 60 / camIntervalSec(c);
 const agentPerMin = (siteId, s) => s.calls * 60000 / (agentState(siteId, s.id).avgMs || ASSUMED_MS);
 
-// Automatic mode, per site: agents 1, 2, 3… are added until they can analyze every AI camera of the site at its interval with all of
+// Automatic mode, per site: agents 1, 2, 3… are added until they can analyze every camera of the site an alert rule watches at its interval with all of
 // them in motion, plus headroom (at most maxAgents); the cameras are then dealt out to them in turn as their lead
 // agent. Recomputed every minute (agent speeds change) and after a settings save.
 const plans = new Map(); // siteId -> { at, ids, lead, need, capacity }
@@ -783,12 +781,12 @@ function pickAgent(cam, now) {
 }
 const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
 
-// Start/stop workers so they match the current settings: a camera runs when its site has analysis on and an AI key.
-// Called on a timer and after changes.
+// Start/stop workers so they match the current settings: a camera runs while an alert rule watches it (monitored: a
+// rule's hours start and end it) and its site has an AI key. Called on a timer and after changes.
 export function reconcile() {
-  const on = new Map(db.sites.map(s => [s.id, siteSettings(s.id).analysis.enabled && hasKey(s.id)]));
-  const want = new Set(db.cameras.filter(c => on.get(c.siteId) && c.enabled !== false && c.ai?.enabled).map(c => c.id));
-  // A camera turned AI on or off: the automatic plan deals the cameras out again.
+  const on = new Map(db.sites.map(s => [s.id, hasKey(s.id)]));
+  const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
+  // A camera's AI started or stopped: the automatic plan deals the cameras out again.
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); motionState(id, false, Date.now(), false); }
   for (const id of want) if (!workers.has(id)) {
@@ -810,14 +808,14 @@ export function reconcile() {
   }
 }
 
-// After a settings or camera save (api.js): how many of the site's AI cameras are analyzed with the settings as they
-// are now, and why each of the others is not. Call it after reconcile().
+// After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
+// analyzed with the settings as they are now, and why each of the others is not. Call it after reconcile().
 export function applyReport(siteId) {
   const cfg = siteSettings(siteId), key = hasKey(siteId), manual = cfg.agents.mode !== 'auto', on = cfg.agents.slots.filter(s => s.enabled), idle = [];
   let running = 0;
   for (const c of db.cameras) {
-    if (c.siteId !== siteId || !c.ai?.enabled) continue;
-    const reason = c.enabled === false ? 'the camera is disabled' : !cfg.analysis.enabled ? 'AI analysis is switched off' : !key ? 'no AI key is set'
+    if (c.siteId !== siteId || !camRules(c).length) continue;
+    const reason = c.enabled === false ? 'the camera is disabled' : !rulesFor(c).length ? 'its alert rules are outside their hours' : !key ? 'no AI key is set'
       : manual && !on.length ? 'no agent is on' : manual && !on.some(s => covers(s, c)) ? 'no agent that is on watches it' : !workers.has(c.id) ? 'its AI worker did not start' : '';
     if (reason) idle.push({ id: c.id, name: c.name, reason }); else running++;
   }
@@ -840,7 +838,7 @@ export function aiStatus(siteId) {
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, now = Date.now();
   return {
     engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000) },
-    enabled: cfg.analysis.enabled, hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
+    hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, verifyRejected: stats.rejected, verifyHeld: stats.held,
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),

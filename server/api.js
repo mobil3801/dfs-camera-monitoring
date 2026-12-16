@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, saveDb, commitDb, saveObs, saveVehicles, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, saveDb, commitDb, saveObs, saveVehicles, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, PLATE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
@@ -199,8 +199,8 @@ api.put('/sites/:id', (req, res) => {
   Object.assign(s, f); audit(`Site updated: ${s.name}`); res.json(s);
 });
 // Moves one site into another: its recorders, cameras, alerts, cases, AI observations, plate log, people and their face
-// sightings, and its alert rules, each limited to the moved cameras (a rule for "every camera" gets the moved
-// cameras ticked), so they keep watching what they watched and never the other site's cameras. The other site's own
+// sightings, and its alert rules, each with the moved cameras it has ticked, so they keep watching what they watched
+// and never the other site's cameras. The other site's own
 // rules, settings and watchlist plates apply to the moved cameras too from then on. The emptied site keeps its
 // settings and plates, and its rules when it had no camera to limit them to.
 api.post('/sites/:id/move', (req, res) => {
@@ -209,7 +209,7 @@ api.post('/sites/:id/move', (req, res) => {
   if (from.id === to.id) return bad(res, 'Pick a different site');
   let n = 0;
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
-  if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { if (!r.cameraIds?.length) r.cameraIds = [...camIds]; r.siteId = to.id; n++; }
+  if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; }
   unlinkCameras(camIds, false); // the old site's agents and face recognition forget them; the moved rules keep them
   for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
   reconcile();
@@ -383,8 +383,8 @@ api.post('/recorders/test', async (req, res) => {
     const pic = await httpSteps(out, httpChannel(rec, ch)), live = out.tunnel || out.http, snap = !live && out.snapshot;
     if (pic) out.thumb = thumb(pic);
     out.error = `Cannot reach ${rec.host}:${port}. Check the IP, the RTSP port and that this server is on the same network (or VPN / port forward). For a recorder at another site, follow "Connecting from outside the store" on this form.`
-      + (live ? ' Live video in the browser needs RTSP, but the AI can already follow this recorder live over HTTP: import its channels with AI on the sub or main stream.'
-        : snap ? ' Live video needs RTSP, but the AI can already analyze this recorder over HTTP: import its channels with AI on the sub or main stream (it reads the recorder\'s HTTP snapshots once a second while RTSP cannot be reached), or on "Recorder snapshots" (one every 5 s).' : '');
+      + (live ? ' Live video in the browser needs RTSP, but the AI can already follow this recorder live over HTTP: import its channels with AI frames from the sub or main stream.'
+        : snap ? ' Live video needs RTSP, but the AI can already analyze this recorder over HTTP: import its channels with AI frames from the sub or main stream (it reads the recorder\'s HTTP snapshots once a second while RTSP cannot be reached), or from "Recorder snapshots" (one every 5 s).' : '');
     return res.json(out);
   }
   const order = req.body.autodetect ? AUTODETECT_ORDER : [rec.brand];
@@ -455,16 +455,16 @@ api.post('/recorders/:id/scan', async (req, res) => {
   res.json({ channels: results.filter(r => r.ok || r.channel <= rec.channels) });
 });
 
-// Create cameras from recorder channels. body.ai ({ enabled, stream }) turns AI on for them right away;
-// stream 'snapshot' falls back to the sub stream for a channel without a snapshot URL.
+// Create cameras from recorder channels. body.ai.stream: where their AI frames come from (they are analyzed once an
+// alert rule has them ticked: db.js camRules); 'snapshot' falls back to the sub stream for a channel without a snapshot URL.
 api.post('/recorders/:id/import', (req, res) => {
   const rec = recOf(req, res); if (!rec) return;
-  const ai = pick(req.body.ai || {}, ['enabled', 'stream']);
+  const ai = pick(req.body.ai || {}, ['stream']);
   const made = [];
   for (const c of Array.isArray(req.body.channels) ? req.body.channels : []) {
     const ch = Number(c?.channel); if (!ch) continue;
     if (db.cameras.some(x => x.recorderId === rec.id && Number(x.channel) === ch)) continue;
-    const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch, ai: { ...ai, enabled: !!ai.enabled } });
+    const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch, ai });
     if (rec.brand === 'onvif') {
       const oc = rec.onvifChannels?.find(x => x.channel === ch);
       if (!oc) continue;
@@ -489,13 +489,13 @@ api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Nu
 const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'httpUrl', 'transport', 'enabled', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
-    ai: { enabled: false, intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
+    ai: { intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
 }
 function applyCamera(cam, body) {
   const old = { url: cam.url, subUrl: cam.subUrl, snapUrl: cam.snapUrl, httpUrl: cam.httpUrl };
   Object.assign(cam, pick(body, CAM_FIELDS));
   for (const k of ['url', 'subUrl', 'snapUrl', 'httpUrl']) cam[k] = unmaskUrl(cam[k], old[k]);
-  if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['enabled', 'intervalSec', 'stream', 'context']) };
+  if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['intervalSec', 'stream', 'context']) };
   // The camera's own detection settings (db.js camDetect): sent whole by the camera form, kept when not sent.
   if (body.ai?.detect !== undefined) cam.ai.detect = cleanDetect(body.ai.detect);
   cam.ai.intervalSec = Math.max(5, Number(cam.ai.intervalSec) || 20);
@@ -538,21 +538,6 @@ api.put('/cameras/:id', (req, res) => {
   if (before !== CAM_SOURCE(cam)) restartCamera(cam.id);
   reconcile(); res.json({ ...pubCamera(cam, req.auth), applied: applyReport(cam.siteId) });
 });
-// Bulk change (AI on or off for all). skipped: the cameras that were left as they are, each with the reason.
-api.put('/cameras', (req, res) => {
-  const old = structuredClone(db.cameras), skipped = [], restart = [];
-  for (const u of Array.isArray(req.body.updates) ? req.body.updates.filter(x => x && typeof x === 'object') : []) {
-    const cam = sc(req).cam(u.id) && find(db.cameras, u.id), next = cam && applyCamera(structuredClone(cam), u);
-    const problem = !next ? 'Camera not found' : next.siteId !== cam.siteId || next.recorderId !== cam.recorderId ? 'A bulk change cannot move a camera.' : camProblem(next); // switches, never a move
-    if (problem) { skipped.push({ id: u.id, name: cam?.name || '', error: problem }); continue; }
-    const before = CAM_SOURCE(cam);
-    replaceWith(cam, next);
-    if (before !== CAM_SOURCE(cam)) restart.push(cam.id); // its streams run with the new source, as after PUT /cameras/:id
-  }
-  if (!commit(res, () => { db.cameras.forEach(c => { const o = find(old, c.id); if (o) replaceWith(c, o); }); })) return;
-  restart.forEach(id => restartCamera(id));
-  reconcile(); res.json({ ok: true, skipped });
-});
 // Rules and their zones (unless rules is false), AI agents and face recognition (of every site) forget these
 // cameras. The caller saves.
 function unlinkCameras(camIds, rules = true) {
@@ -580,7 +565,7 @@ api.post('/cameras/test', async (req, res) => {
   const cam = applyCamera(newCamera(old ? structuredClone(old) : {}), req.body);
   if (cam.recorderId !== old?.recorderId && !recorderOk(req, cam)) return bad(res, 'Not found', 404);
   if (keptPassword(cam)) return res.json({ ok: false, error: keptPassword(cam), snapshot: null });
-  // With AI on "Recorder snapshots" the snapshot is checked too (over a remote link it may be all that works).
+  // With AI frames from "Recorder snapshots" the snapshot is checked too (over a remote link it may be all that works).
   let snapshot = null;
   if (cam.ai.stream === 'snapshot') {
     try { snapshot = { ok: true, thumb: thumb((await grabOnce(sourceFor(cam, 'snapshot'), { width: 640, timeoutMs: 10000 })).jpeg) }; }
@@ -648,7 +633,7 @@ api.post('/rules', (req, res) => {
   const site = needSite(req, res); if (!site) return;
   const r = applyRule({ id: uid('r_'), siteId: site.id, group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
   if (ruleProblem(r)) return bad(res, ruleProblem(r));
-  db.rules.push(r); readRule(r); audit(`Rule added: ${r.name}`); res.json(r);
+  db.rules.push(r); readRule(r); reconcile(); audit(`Rule added: ${r.name}`); res.json(r);
 });
 api.put('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r || !sc(req).site(r.siteId)) return bad(res, 'Not found', 404);
@@ -659,11 +644,11 @@ api.put('/rules/:id', (req, res) => {
   // Saved from the form: read the text again when it changed or has no good reading. A plain on/off calls the AI
   // only to replace a reading from an older version (analyzer.js staleReading).
   if (('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error || r.actions?.pending)) || (r.enabled && staleReading(r))) readRule(r);
-  audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
+  reconcile(); audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
 });
 api.delete('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r || !sc(req).site(r.siteId)) return bad(res, 'Not found', 404);
-  db.rules = db.rules.filter(x => x !== r); audit(`Rule deleted: ${r.name}`); res.json({ ok: true });
+  db.rules = db.rules.filter(x => x !== r); reconcile(); audit(`Rule deleted: ${r.name}`); res.json({ ok: true });
 });
 
 // ---------- alerts ----------
@@ -776,7 +761,7 @@ api.post('/ask', async (req, res) => {
   const scope = observations.items.filter(o => o.t >= since && sc(req).rec(o) && (cam ? o.camId === cam.id : o.siteId === site)).slice(0, 60);
   const camName = id => find(db.cameras, id)?.name || id;
   const alerts = req.auth.can('alerts.view') ? db.alerts.filter(a => sc(req).rec(a) && (cam ? a.camId === cam.id : a.siteId === site)).slice(0, 15) : [];
-  const ctx = `Current time: ${fmtFull()}.\nCameras: ${db.cameras.filter(c => c.siteId === site && sc(req).cam(c.id)).map(c => `${c.name} (${c.area}${c.ai?.enabled ? ', AI on' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${fmtT(o.t)} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${fmtFull(a.time)} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
+  const ctx = `Current time: ${fmtFull()}.\nCameras: ${db.cameras.filter(c => c.siteId === site && sc(req).cam(c.id)).map(c => `${c.name} (${c.area}${aiWatched(c) ? ', AI on: in an alert rule' : ''})`).join(', ')}.\nRecent AI observations (newest first):\n${scope.map(o => `- ${fmtT(o.t)} ${camName(o.camId)}: ${o.description} (people ${o.people}, vehicles ${o.vehicles})`).join('\n') || 'none'}\nRecent alerts:\n${alerts.map(a => `- ${fmtFull(a.time)} ${a.severity} ${a.title} at ${camName(a.camId)} [${a.status}]: ${a.summary}`).join('\n') || 'none'}`;
   let images = [];
   if (cam) { try { images = [await latestFrame(cam, { width: 1024 })]; } catch (e) { return bad(res, `Could not get a frame from ${cam.name}: ${e.message}`, 502); } }
   try {
@@ -897,7 +882,7 @@ api.get('/vehicles', (req, res) => {
     by.set(s.plate, { plate: s.plate, count: s.count, lastSeen: s.lastSeen, firstSeen: s.firstSeen, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, shot: s.shot, cams: new Set([s.camId]) });
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
-  const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.ai?.enabled && readsPlates(c)).map(c => c.id);
+  const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.enabled !== false && readsPlates(c)).map(c => c.id);
   res.json({ ...paged(items, req.query, 50, 500), reading }); // every plate the filters match, a page at a time (?page, ?limit)
 });
 // One plate's visits within the filters, all of them, newest first (t: the last sighting of the visit); total: how
@@ -966,8 +951,8 @@ api.get('/settings', (req, res) => res.json(pubSettings(siteId(req), req.auth)))
 // puts everything back and answers with the error), and only then apply (streams, agents, face engine, workers).
 // rev: the revision of the settings the page was filled from; a save made from older ones is refused (409), so a
 // page that was open while the settings changed elsewhere cannot put its old values back.
-// The answer is the settings as stored (the page compares them with what it sent) plus applied: the AI cameras
-// that run with them now, and why the others do not (analyzer.js applyReport).
+// The answer is the settings as stored (the page compares them with what it sent) plus applied: the cameras in
+// an alert rule that run with them now, and why the others do not (analyzer.js applyReport).
 api.put('/settings', (req, res) => {
   const b = req.body || {}, site = find(db.sites, siteId(req)), sections = Object.keys(b).filter(k => k !== 'rev');
   if (sections.some(k => !SECTION_PERM[k] || !req.auth.can(SECTION_PERM[k]))) return denied(res);
@@ -1010,7 +995,7 @@ api.put('/settings', (req, res) => {
       const widths = new Map(cams.map(c => [c.id, camDetect(c).frameWidth]));
       const { motionGateV, motionOnlyV, heartbeatSec, ...input } = b.analysis; // the upgrade marks are the server's
       mergeSection(s.analysis, DEFAULTS.analysis, input, SETTING_LIMITS.analysis);
-      for (const k of ['defaultIntervalSec', 'noRuleIntervalSec', 'frameWidth', 'retentionDays', 'maxObservations']) s.analysis[k] = Math.round(s.analysis[k]);
+      for (const k of ['defaultIntervalSec', 'frameWidth', 'retentionDays', 'maxObservations']) s.analysis[k] = Math.round(s.analysis[k]);
       if (heartbeatSec !== undefined && heartbeatSec !== '') s.analysis.heartbeatSec = cleanHeartbeat(heartbeatSec); // 0 = no heartbeat
       if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
       after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));

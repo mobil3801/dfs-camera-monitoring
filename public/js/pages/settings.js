@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
 // appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, camOf, aiInterval, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
@@ -35,7 +35,7 @@ export default {
 };
 
 // ---------- AI ----------
-// Every field says in one line what it changes. AI agents (analyzer.js): up to 20 models sharing the AI cameras.
+// Every field says in one line what it changes. AI agents (analyzer.js): up to 20 models sharing the cameras in alert rules.
 const hint = t => `<small>${t}</small>`;
 const camSummary = n => n ? `${n} camera${n === 1 ? '' : 's'}` : 'All cameras';
 const ASSUMED_MS = 6000; // time per AI call for an agent that has not run yet
@@ -72,7 +72,7 @@ async function ai(el) {
 
   <section class="card stack" id="agcard" data-mode="${ag.mode}"><div class="hd"><h3>${ic('cameras', 'sm')} AI agents <span class="pill">${slots.length}</span></h3></div>
     <p class="muted" style="margin:0">An agent is one AI model that looks at camera frames. When a camera is due for analysis, a free agent for it takes the frame, so more agents keep more cameras on time. Agents with different free models also spread OpenRouter's per-model rate limits: an agent that hits a limit rests for a minute and the others take over.</p>
-    <label class="ck"><input type="radio" name="agMode" value="auto" ${ag.mode === 'auto' ? 'checked' : ''}> <span><b>Automatic</b> (recommended): the system works out how many agents it needs from your AI cameras, their intervals and each agent's speed, and splits the cameras between them.</span></label>
+    <label class="ck"><input type="radio" name="agMode" value="auto" ${ag.mode === 'auto' ? 'checked' : ''}> <span><b>Automatic</b> (recommended): the system works out how many agents it needs from the cameras in your alert rules, their intervals and each agent's speed, and splits the cameras between them.</span></label>
     <label class="ck"><input type="radio" name="agMode" value="manual" ${ag.mode === 'manual' ? 'checked' : ''}> <span><b>Manual</b>: you turn agents on and tick the cameras each one watches.</span></label>
     <div class="formgrid auto-only"><label class="f">Most agents to use<input type="number" name="maxAgents" min="1" max="${slots.length}" value="${ag.maxAgents}">${hint(`Affects: automatic mode only. The system uses as few agents as the cameras need, never more than this (1–${slots.length}).`)}</label></div>
     <div class="row"><span class="row manual-only"><button type="button" class="btn sm" data-act="ag-add">${ic('plus', 'sm')} Add agent</button><button type="button" class="btn sm" data-act="ag-all">Use all ${slots.length} on all cameras</button><button type="button" class="btn sm" data-act="ag-split">Split cameras between the agents that are on</button></span><span class="sp"></span><button type="button" class="btn sm ghost" data-act="ag-showall">Show all ${slots.length}</button></div>
@@ -81,23 +81,21 @@ async function ai(el) {
       <td><label class="ck manual-only"><span class="sw"><input type="checkbox" name="${g.id}_on" ${g.enabled ? 'checked' : ''}><span></span></span></label><span class="auto-only" id="agin-${g.id}"></span></td>
       <td><input name="${g.id}_name" value="${esc(g.name)}" maxlength="40" style="width:110px"></td>
       <td><div class="row" style="gap:6px;flex-wrap:nowrap"><select name="${g.id}_model" class="agmodel">${agentModelOptions(g.model)}</select><button type="button" class="btn sm" data-act="ag-copy" data-id="${g.id}" title="Copy this agent's model to other agents">Copy to…</button></div></td>
-      <td><span class="auto-only small" id="agcam-${g.id}"></span><details class="agcams manual-only"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${camsOfSite().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
+      <td><span class="auto-only small" id="agcam-${g.id}"></span><details class="agcams manual-only"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${camsOfSite().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${aiWatched(c) ? '' : ' <span class="muted">(in no alert rule)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = every camera in an alert rule.</span></div></details></td>
       <td><input type="number" name="${g.id}_calls" min="1" max="10" value="${g.calls}" style="width:64px"></td>
       <td class="small" id="agst-${g.id}"></td></tr>`).join('')}</tbody></table></div>
     <div class="muted small"><b>On</b> (manual): the agent takes frames; in automatic mode it shows whether the system uses the agent. <b>Model</b>: which AI it uses, from the live list of the models your API keys can use (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: automatic mode shows the cameras the system gave the agent (it also helps with others when they are busy); manual mode lets you tick them, and agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
     <div id="agcap"></div></section>
 
   <section class="card stack" id="moncard" data-mon="${a.motionGate ? 'motion' : 'continuous'}"><div class="hd"><h3>${ic('cameras', 'sm')} Monitoring</h3></div>
-    <p class="muted" style="margin:0">How the AI watches this site's cameras. Every agent follows what is set here, on every camera that has AI turned on.</p>
+    <p class="muted" style="margin:0">How the AI watches this site's cameras. Every agent follows what is set here, on every camera ticked in an enabled <a href="#rules">alert rule</a>: the AI analyzes no other camera.</p>
     ${ownDetectNote()}
-    <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${a.enabled ? 'checked' : ''}><span></span></span> AI analysis running: master switch. Off stops every AI call on all cameras; live view keeps working.</label>
     <label class="ck"><input type="radio" name="monMode" value="continuous" ${a.motionGate ? '' : 'checked'}> <span><b>Continuous</b>: every camera is analyzed at every interval, around the clock, whether its picture moves or not. Nothing is skipped; the most AI calls.</span></label>
     <label class="ck"><input type="radio" name="monMode" value="motion" ${a.motionGate ? 'checked' : ''}> <span><b>On motion</b> (event-driven): every camera is watched for movement on the server, for free. A camera whose picture is still is idle and makes no AI call. A movement starts a motion event: the camera is analyzed as the movement begins, every interval for as long as it goes on, and once more as it ends. If that last look saw people, the still picture is looked at one more time, so the count on the live tile is what the camera shows while it is idle. Then it is idle again until the next movement (unless you set a heartbeat below).</span></label>
     <div class="formgrid"><label class="f">Analyze every (s)<input type="number" name="defaultIntervalSec" min="5" value="${a.defaultIntervalSec}">${hint('Affects: how often one camera is looked at, at most: one AI call per interval. It is also the wait between two AI calls while a camera keeps moving, so one long movement is not sent again and again. A camera that was idle keeps up to two unused calls in hand, so the start and the end of a movement are analyzed at once, not an interval later. Shorter catches more and costs more calls; 5 s is the shortest.')}</label>
       <label class="f">Interval applies to<select name="cameraIntervals"><option value="" ${a.cameraIntervals ? '' : 'selected'}>All cameras (the interval set here)</option><option value="1" ${a.cameraIntervals ? 'selected' : ''}>Each camera's own interval</option></select>${hint('Affects: where a camera\'s interval comes from. <i>Each camera\'s own</i> uses the value under DVR / NVR &amp; Cameras → edit camera → Analyze every; this one is then only for cameras without one.')}</label>
       <label class="f">Frame width sent to AI (px)<input type="number" name="frameWidth" min="320" max="1920" step="64" value="${a.frameWidth}">${hint('Affects: picture size of every AI call. Wider shows more detail (faces, plates, labels) but costs more tokens and time.')}</label>
       <label class="f">Keep frames and observations (days)<input type="number" name="retentionDays" min="1" max="90" value="${a.retentionDays}">${hint(`Affects: AI Search and storage space. Pictures that belong to alerts are kept, and the Vehicles page's plates with their pictures are kept ${S.plateDays} days.`)}</label></div>
-    <div class="formgrid"><label class="f">Cameras without an alert rule: analyze every (s)<input type="number" name="noRuleIntervalSec" min="5" value="${a.noRuleIntervalSec}">${hint('Affects: cameras no alert rule is watching at the moment (none set for them, or outside the rule\'s hours). Their looks only feed AI Search, so they can be rarer. At or below the interval above = no difference.')}</label></div>
     <div class="formgrid motion-only"><label class="f">Motion threshold: smallest moving area (% of picture)<input type="number" name="motionThreshold" min="0.1" max="50" step="0.1" value="${a.motionThreshold}">${hint('Affects: <i>On motion</i> mode. How much of the picture must really move (grain, flicker and brightness changes are filtered out). Lower = smaller movement counts, for small or distant people; higher = only big movement counts. 0.5 suits most cameras. While a person is in view, any real movement keeps the camera being analyzed.')}</label>
       <label class="f">Motion sensitivity<select name="motionSensitivity">${SENSITIVITY_OPTS.map(([v, l]) => `<option value="${v}" ${a.motionSensitivity === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint('Affects: <i>On motion</i> mode. How strongly a part of the picture must change to count as moving. <i>High</i> for dark or low-contrast pictures; <i>Low</i> when shadows, reflections or screens cause AI calls.')}</label>
       <label class="f">Heartbeat: analyze a still camera every (s)<input type="number" name="heartbeatSec" min="0" value="${a.heartbeatSec}">${hint('Affects: idle cameras. <b>0 = off</b>: no AI call outside a motion event. Set 30 or more to have every camera looked at this often even when nothing moves (a lens that was covered, something that appeared without movement).')}</label></div>
@@ -121,7 +119,7 @@ async function ai(el) {
 
 // Cameras with detection settings of their own (camera.ai.detect): those come before the Monitoring card's.
 function ownDetectNote() {
-  const own = camsOfSite().filter(c => c.ai?.enabled && Object.keys(c.ai.detect || {}).length);
+  const own = camsOfSite().filter(c => aiWatched(c) && Object.keys(c.ai?.detect || {}).length);
   return own.length ? `<div class="note small"><b>${own.length} camera${own.length === 1 ? ' has' : 's have'} detection settings of ${own.length === 1 ? 'its' : 'their'} own</b>, which come before the ones here: ${own.map(c => esc(c.name)).join(', ')}. To make ${own.length === 1 ? 'it' : 'them'} follow this card, clear them in <a href="#devices/cameras">DVR / NVR &amp; Cameras</a> → Edit → Detection settings.</div>` : '';
 }
 
@@ -192,11 +190,11 @@ function drawAuto(f) {
   }
 }
 
-// Capacity (frames a minute the agents can analyze) against what the AI cameras ask for, plus cost.
+// Capacity (frames a minute the agents can analyze) against what the cameras in alert rules ask for, plus cost.
 function drawCapacity(f) {
-  const slots = S.settings.agents.slots, aiCams = camsOfSite().filter(c => c.ai?.enabled), master = f.enabled.checked;
+  const slots = S.settings.agents.slots, aiCams = camsOfSite().filter(aiWatched);
   if (isAuto(f)) drawAutoCapacity(f, aiCams); else drawManualCapacity(f, slots, aiCams);
-  drawCost(f, aiCams, master);
+  drawCost(f, aiCams);
 }
 // A camera's interval and the monitoring mode as the form shows them now (unsaved).
 const camInterval = (f, c) => aiInterval(c, { cameraIntervals: !!f.cameraIntervals.value, defaultIntervalSec: f.defaultIntervalSec.value });
@@ -204,7 +202,7 @@ const onMotion = f => f.monMode.value === 'motion';
 function drawAutoCapacity(f, aiCams) {
   const p = autoPlan();
   $('#agcap').innerHTML = !p ? '<div class="note info">Save to let the system plan the agents and split the cameras.</div>'
-    : `<div class="note ${p.capacity >= p.need ? 'info' : ''}"><b>Automatic plan:</b> ${p.ids.length} agent${p.ids.length === 1 ? '' : 's'} (at most ${S.settings.agents.maxAgents}) for ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'}. They can analyze about <b>${p.capacity} frames a minute</b>; the cameras ask for up to <b>${p.need}</b> at their saved interval (planned with 25% spare, measured speed or ${ASSUMED_MS / 1000} s a call assumed). Re-planned every minute as agents get faster or slower.
+    : `<div class="note ${p.capacity >= p.need ? 'info' : ''}"><b>Automatic plan:</b> ${p.ids.length} agent${p.ids.length === 1 ? '' : 's'} (at most ${S.settings.agents.maxAgents}) for ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} in alert rules. They can analyze about <b>${p.capacity} frames a minute</b>; the cameras ask for up to <b>${p.need}</b> at their saved interval (planned with 25% spare, measured speed or ${ASSUMED_MS / 1000} s a call assumed). Re-planned every minute as agents get faster or slower.
       ${p.capacity < p.need ? ' <b>Not enough:</b> raise <i>Most agents to use</i> or <i>Calls at once</i>, pick faster models, or analyze cameras less often.' : ''}</div>`;
 }
 function drawManualCapacity(f, slots, aiCams) {
@@ -215,12 +213,12 @@ function drawManualCapacity(f, slots, aiCams) {
   const lost = aiCams.filter(c => !on.some(g => { const ids = camsOf(g); return !ids.length || ids.includes(c.id); }));
   const enough = perMin >= need;
   $('#agcap').innerHTML = !on.length ? `<div class="note err"><b>No agent is on</b>, so no camera is analyzed. Turn on at least one agent.</div>`
-    : `<div class="note ${enough && !lost.length ? 'info' : ''}"><b>Capacity:</b> the ${on.length} agent${on.length === 1 ? '' : 's'} on can analyze about <b>${Math.round(perMin)} frames a minute</b> (measured speed, else ${ASSUMED_MS / 1000} s a call assumed). Your ${aiCams.length} AI camera${aiCams.length === 1 ? '' : 's'} ask for <b>${Math.round(need)} a minute</b>${onMotion(f) ? ' when all of them see motion; quiet scenes need far less' : ', all the time (continuous monitoring)'}.
+    : `<div class="note ${enough && !lost.length ? 'info' : ''}"><b>Capacity:</b> the ${on.length} agent${on.length === 1 ? '' : 's'} on can analyze about <b>${Math.round(perMin)} frames a minute</b> (measured speed, else ${ASSUMED_MS / 1000} s a call assumed). The ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} in alert rules ask for <b>${Math.round(need)} a minute</b>${onMotion(f) ? ' when all of them see motion; quiet scenes need far less' : ', all the time (continuous monitoring)'}.
       ${enough ? '' : ' When every camera is busy, some frames wait: add agents, raise <i>Calls at once</i>, or analyze cameras less often.'}
       ${lost.length ? `<div style="margin-top:6px"><b>Not covered by any agent, so never analyzed:</b> ${lost.map(c => esc(c.name)).join(', ')}. Tick them on an agent or set one agent to all cameras.</div>` : ''}</div>`;
 }
-function drawCost(f, aiCams, master) {
-  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} with AI on. ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? (+f.heartbeatSec.value > 0 ? '; a still camera costs one call per heartbeat' : '; a still camera costs nothing') : ', moving or not'}. Agents change who answers, not how many calls are made. ${S.me.admin ? 'Real spend is under <b>AI usage</b> below.' : ''}${master ? '' : ' <b>AI analysis is off</b> (master switch).'}</div>`;
+function drawCost(f, aiCams) {
+  $('#agcost').innerHTML = `<div class="note info"><b>Cost estimate:</b> ${aiCams.length} camera${aiCams.length === 1 ? '' : 's'} in enabled alert rules (any other camera makes no AI call). ${onMotion(f) ? 'Worst case (constant motion) that is up to' : 'Continuous monitoring makes'} <b>${aiCams.reduce((s, c) => s + Math.floor(86400 / camInterval(f, c)), 0).toLocaleString()}</b> calls a day${onMotion(f) ? (+f.heartbeatSec.value > 0 ? '; a still camera costs one call per heartbeat' : '; a still camera costs nothing') : ', moving or not'}. Agents change who answers, not how many calls are made. ${S.me.admin ? 'Real spend is under <b>AI usage</b> below.' : ''}</div>`;
 }
 
 // Quick setups for the agent table. They only fill the form: Save applies them.
@@ -269,9 +267,9 @@ onAct('agc-apply', t => {
   closeModal(); agChanged(`Model set on ${ids.length} agent${ids.length === 1 ? '' : 's'}.`);
 });
 onAct('ag-split', () => {
-  const f = agForm(), on = agRows().filter(r => f[`${r.dataset.agent}_on`].checked), cams = camsOfSite().filter(c => c.ai?.enabled);
+  const f = agForm(), on = agRows().filter(r => f[`${r.dataset.agent}_on`].checked), cams = camsOfSite().filter(aiWatched);
   if (!on.length) return toast('Turn on at least one agent first');
-  if (!cams.length) return toast('No camera has AI turned on');
+  if (!cams.length) return toast('No camera is ticked in an enabled alert rule');
   on.forEach((r, i) => agSet(r, { cams: cams.filter((_, j) => j % on.length === i).map(c => c.id) }));
   agChanged(`${cams.length} cameras split between ${on.length} agents.`);
 });
@@ -312,7 +310,7 @@ onForm('set-ai', async (fd, f) => {
   const r = await saveSettings({
     providers: Object.fromEntries(Object.keys(S.aiProviders).map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
     openrouter: { apiKey: b.apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, thinking: fd.get('thinking') === 'on', thinkingTokens: b.thinkingTokens, jsonMode: fd.get('jsonMode') === 'on' },
-    analysis: { enabled: fd.get('enabled') === 'on', motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, verifyMatches: fd.get('verifyMatches') === 'on', fastFirstLook: fd.get('fastFirstLook') === 'on', noRuleIntervalSec: b.noRuleIntervalSec, plateZoom: fd.get('plateZoom') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
+    analysis: { motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, verifyMatches: fd.get('verifyMatches') === 'on', fastFirstLook: fd.get('fastFirstLook') === 'on', plateZoom: fd.get('plateZoom') === 'on', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
     agents: { mode: fd.get('agMode'), maxAgents: b.maxAgents, slots: S.settings.agents.slots.map(g => ({ id: g.id, enabled: fd.get(`${g.id}_on`) === 'on', name: fd.get(`${g.id}_name`), model: fd.get(`${g.id}_model`), cameraIds: fd.getAll(`${g.id}_cam`), calls: fd.get(`${g.id}_calls`) })) }
   });
   savedToast('AI settings saved.', r.notes, f, appliedText(r.applied)); drawShell(); window.dispatchEvent(new Event('hashchange'));

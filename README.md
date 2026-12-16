@@ -32,7 +32,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 
 1. **DVR / NVR & Cameras → Add DVR / NVR** (also on **Live View**): pick the brand (or *Auto-detect* / *Any ONVIF device*), enter IP,
    RTSP port, user and password, press **Test connection**, then **Save and scan channels** and import the
-   channels that show video (tick **Turn on AI for the imported cameras** to start AI right away). No hardware
+   channels that show video (the AI analyzes them once they are ticked in an enabled alert rule, step 3). No hardware
    yet? Use **Add a test-pattern camera** (test patterns are hidden from every camera view and picker once a real
    camera is on; DVR / NVR & Cameras still lists them). For a recorder reached over the internet (port forward,
    DDNS), also enter its **HTTP (web) port** and forward it too: the AI then follows the cameras over HTTP whenever
@@ -41,8 +41,9 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    asks whether the AI agents should use it too), **Test key and default model**, save. The **AI agents** are in
    automatic mode: the system uses as many as your cameras need and splits the cameras between them (see *AI agents*
    below).
-3. **DVR / NVR & Cameras → Cameras**: turn **AI analysis** on for the cameras to watch (if not done on import).
-4. **Alert Rules**: enable rules or write your own ("A person is carrying a gas can away from the pumps").
+3. **Alerts** (Manage Alerts): open a rule with **Configure**, tick the cameras it should watch and turn it on, or
+   write your own ("A person is carrying a gas can away from the pumps"). The rules are the only AI switch: the AI
+   analyzes a camera only while an enabled rule has it ticked, and makes no call for any other camera.
 
 ## Environment variables
 
@@ -65,7 +66,7 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
                                                                                 └─► AI worker (up to 4 fps, motion gate)
                                 the AI's ffmpeg also passes the camera's own video on, not decoded ──► pre-roll of the alert clips
 DVR / NVR web port ──RTSP over HTTP, HTTP live stream (MJPEG/FLV) or snapshots 1 a second, while RTSP cannot be reached──► AI worker
-DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI on "Recorder snapshots": slow links)
+DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI frames from "Recorder snapshots": slow links)
 AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
 ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
@@ -152,15 +153,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   so the tag never shows it as the present: *AI · motion · 2 ppl · 6 s ago* while the camera is in a motion event
   (the age counts in seconds; green while a look is in flight or the count is fresh). Before the event's first
   look is in it says *analyzing* while that look is in flight, and *AI · motion · checked 12 min ago*, not
-  green, when the camera moves but is not being looked at: it waits for its interval, as a camera that no alert
-  rule covers does (`noRuleIntervalSec`). Idle, it says *AI · idle · 0 ppl* when the count is of the still
+  green, when the camera moves but is not being looked at: it waits for its interval. Idle, it says *AI · idle · 0 ppl* when the count is of the still
   picture (the still look after the event, see *AI worker* below; a look made since the event ended; or a last
   look that saw nobody), and *AI · idle · checked 4 min ago*, with no count, when the last look saw people who
   may have left since (*analyzing* while the still look is in flight). Every tile has a tag. With no look known
   to the page, a monitored camera says *AI · idle* (a page that opens is told a camera's newest look only while
   it is 10 minutes old or less, and a restarted server has made none yet). A camera that no AI is looking at says
-  *AI · off*, in grey: its AI analysis is switched off, or it has no AI worker (the camera is disabled, the
-  site's analysis is off, or the site has no AI key; `S.ai.cameras` from `/api/status` names the cameras that
+  *AI · off*, in grey: it has no AI worker (no enabled alert rule has it ticked, or none is within its hours, the
+  camera is disabled, or the site has no AI key; `S.ai.cameras` from `/api/status` names the cameras that
   have one). The state comes from the server's `motion` events, not from a guess in the browser. A camera in
   continuous mode shows its last look's count and age. On a phone the tag goes without its *AI ·* (the
   stylesheet adds it), so it stays on one line where two tiles are side by side. The tag shows whether the AI
@@ -226,6 +226,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     a stream that fails or stalls is already restarted by `server/stream.js` with a backoff. Both counts are in
     `/api/status` per camera, with the engine's summary (`ai.engine`: workers, browsers connected, `joined`,
     `reused`), which **Settings → AI models** shows under the agents.
+- **Which cameras the AI analyzes: the alert rules decide** (owner, 2026-12-16). An *AI camera* is a camera ticked in
+  an enabled alert rule of its site (`camRules` in `server/db.js`, `camRules` / `aiWatched` in
+  `public/js/core.js`), while that rule is within its hours (`rulesFor` in `server/analyzer.js`). A rule watches
+  only the cameras ticked in it: none ticked = none (its card says *No camera ticked*). Any other camera gets no AI
+  worker, no AI stream and no AI call; only **Analyze** on its tile looks at it, when someone asks. There is no
+  other AI switch: no per-camera AI toggle, no *AI on/off for all*, no site master switch. On upgrade
+  (`aiByRules` in `server/db.js`) an enabled rule with no camera ticked got the cameras that had AI on, and a site
+  whose master switch was off had its rules turned off, so what was analyzed before still is.
 - **AI worker** (`server/analyzer.js`): detection runs in stages, the free one first. For each AI camera it gets up to 4 pictures
   a second from the camera's stream (the `ai` profile above; or polls a snapshot once a second) and measures motion on the server (`MotionGate` in `server/motion.js`): each
   frame is a 64×36 grid of mean brightness, compared with a background the gate keeps per camera. A cell counts as
@@ -301,10 +309,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   such look (up to 30 s; not while the movement is strong). A rule verdict that did not match never keeps a camera
   busy, however sure the model said it was (models rate a clear "no" 0.9 on one empty frame and 0.3 on the next),
   and neither does a vehicle that is only in view (a parked car, traffic beyond the lot): one driving in moves
-  strongly enough to keep the camera's own interval. A camera no alert
-  rule is watching right now is looked at every `noRuleIntervalSec`
-  (30 s) at most (a plate watchlist changes nothing for it: plates are read only on a camera a rule about vehicles
-  is watching, see below). When the movement was in one part of the picture the prompt says where, so small or distant
+  strongly enough to keep the camera's own interval. When the movement was in one part of the picture the prompt says where, so small or distant
   people are not overlooked. The first look does not think when a second look checks its matches or the camera has
   no rules (*Fast first look*, `settings.analysis.fastFirstLook`: about half the time and fewer tokens per frame).
   The model returns a description, people/vehicle counts, objects with boxes (each tied to the
@@ -379,8 +384,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   plates hangs on): the rule's
   reading says `plates` (its text is about vehicles or asks for their plates, such as *Recognize the vehicle
   number plate and store it to the Vehicles page*), the rule is active now (enabled, within its hours) and the
-  camera is ticked in it. A vehicle rule with no camera ticked still watches every AI camera for its situation
-  but reads plates on none. On any other camera the first look is not asked for plates, a plate a model gives
+  camera is ticked in it. On any other camera the first look is not asked for plates, a plate a model gives
   unasked is not kept, no close-up is made and the plate watchlist is not checked; its vehicles are still listed
   as objects of the scene (description, counts, AI Search). The rule form says how many cameras read plates for
   the rule, its card carries a *Plates* pill, and the Vehicles page names the cameras reading right now
@@ -440,8 +444,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
     every AI camera at its interval with all of them in motion, plus 25% spare, at each agent's measured speed
     (6 s a call assumed before it has run), up to *Most agents to use* (`maxAgents`). The AI cameras are dealt out
-    to those agents in turn as their lead agent. Re-planned every minute, after a settings save and when a camera
-    turns AI on or off. The settings page shows each agent as *In use* or *Standby* with the cameras it leads.
+    to those agents in turn as their lead agent. Re-planned every minute, after a settings save and when a camera's
+    AI starts or stops (a rule ticks or unticks it, is turned on or off, or its hours begin or end). The settings page shows each agent as *In use* or *Standby* with the cameras it leads.
   - **Manual**: each agent's own on/off and camera ticks (none ticked = every AI camera) decide.
 
   A due frame goes to a free agent for its camera: its lead agent (automatic) or an agent that ticks it (manual)
@@ -465,7 +469,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   URL* (RTSP cameras); a camera without one cannot be saved with `snapshot`. **Test connection** also tries
   RTSP over HTTP, the HTTP live stream and the snapshot (an ONVIF recorder's too, when its RTSP gives no video), and
   channel scans try them when RTSP fails and the web port answers, so a recorder whose RTSP port is
-  unreachable still lists its channels ("HTTP only", "Snapshot only"; such channels are imported with AI on the
+  unreachable still lists its channels ("HTTP only", "Snapshot only"; such channels are imported with their AI frames from the
   live sub stream, which then reads them over HTTP); the camera form's **Test** tries RTSP over HTTP and the HTTP live
   stream when RTSP fails.
 - **AI client** (`server/openrouter.js` `chat()`, every AI call goes through it): an error (not an empty
@@ -553,7 +557,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   Looks, alerts and AI calls of every other camera are left out; with face recognition off, or watching none of
   the user's cameras, the page and the Dashboard's chart say so instead of showing numbers. Analytics is a report
   over what is already stored (the AI's looks, the alerts, the AI usage counters): it starts no stream and makes
-  no AI call, so it adds nothing to what the cameras cost. A camera that face recognition watches with AI off has
+  no AI call, so it adds nothing to what the cameras cost. A camera that face recognition watches and no alert rule ticks has
   alerts and no people or vehicle counts. The report is worked out once per site, period and set of cameras, in one
   pass that drops the other cameras' records first, and kept for 30 s (`once`): the Dashboard, the Analytics page
   and every user with the same cameras get that one answer. The page asks for it once per period; People,
@@ -562,7 +566,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   go to administrators only: for anyone else the route leaves them out and the page draws no Cameras table and no
   AI usage card.
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
-  every camera that can raise an alert (AI on, or watched by face recognition: `faceCameraIds` in
+  every camera that can raise an alert (ticked in an enabled alert rule, or watched by face recognition: `faceCameraIds` in
   `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`), plus 120 s because an alert is raised
   only after the AI looked at its frame, which can itself be 30 s old. What the buffer holds (`openBuffer`): for an
   **RTSP camera** its own compressed video (H.264/H.265 in MPEG-TS packets, from the pipeline `videoProfile` in
@@ -679,9 +683,9 @@ is kept per site, and every page shows and changes the selected site only:
   (`rev`): a save made from a page that loaded older settings (another tab or device saved since) is refused and
   the page shows the current ones. Every other open page is told of the change (`config` event) and loads the new
   settings by itself, see *One AI engine, on the server*. The answer is the settings as stored plus `applied` (`applyReport` in
-  `server/analyzer.js`): how many AI cameras run with them now, and why each of the others does not. The page
+  `server/analyzer.js`): how many of the site's cameras in alert rules run with them now, and why each of the others does not. The page
   names every value the server stored differently from what was entered (`storedDiff`). A camera save
-  (`PUT /api/cameras/:id`, the bulk AI switch) is written and confirmed the same way.
+  (`PUT /api/cameras/:id`) is written and confirmed the same way.
 - **Applied without a restart.** Cameras read their settings at every frame (`camDetect`, `siteSettings`), agents
   and models at every call. Only two things are built into a running stream and restart it on a change, for the
   cameras concerned only: the AI frame width (the site's cameras that follow it) and the face stream, fps and width
@@ -712,7 +716,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Page | What it does |
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
-| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when AI analysis is off for the camera; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
 | Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
@@ -721,10 +725,10 @@ is kept per site, and every page shows and changes the selected site only:
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does). Every plate the AI read in the last 30 days (the plate log, see *License plates*), on the cameras ticked in an alert rule about vehicles: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days), every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its close-up, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
-| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
-| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
+| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
+| DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status, the alert rules each camera is in (the AI analyzes it only then; no AI switch here) and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
-| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (limited to the moved cameras) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
+| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
 | Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
@@ -738,8 +742,7 @@ is kept per site, and every page shows and changes the selected site only:
   worker above. A heartbeat, when set, is the only call an idle camera makes). **Analyze every** (`defaultIntervalSec`, 5 s at least) is the interval of all cameras; *Interval
   applies to → Each camera's own interval* (`cameraIntervals: true`) lets a camera's own value from its edit
   dialog come first (`camDetect` in `server/db.js`, `aiInterval` in `public/js/core.js`). On upgrade a
-  site whose AI cameras had differing intervals keeps them (`cameraIntervals: true`). **Cameras without an alert
-  rule** (`noRuleIntervalSec`, 30 s) is the interval of a camera no rule is watching at the moment; **Motion
+  site whose AI cameras had differing intervals keeps them (`cameraIntervals: true`). **Motion
   threshold** (`motionThreshold`, default 0.5) is the percent of the picture that must move (a site upgraded from
   the older gate, which counted picture noise as motion, starts at 0.5 unless its value was lower: `motionGateV`);
   **Motion sensitivity** (`motionSensitivity`: low, normal, high) is how strongly a part of the picture must change
@@ -753,10 +756,11 @@ is kept per site, and every page shows and changes the selected site only:
   camera below it; it raises a rule's own, never lowers it), double-check on or off, and the frame width sent to
   the AI. Each one left empty follows the site's Monitoring setting. `camDetect` in `server/db.js` is the one place
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
-  After a save the page says when the camera has AI on but is not analyzed, and why.
+  The camera form names the alert rules that have the camera ticked; after a save it says when the camera is in a
+  rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
   two looks it has in hand, see AI worker); on motion, the
-  motion gate skips unchanged scenes, quiet and rule-less cameras are looked at less often (see AI worker), and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
+  motion gate skips unchanged scenes, quiet cameras are looked at less often (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
   would alert (never more than one per rule cooldown, and none while a rejected match is held back).
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example

@@ -74,6 +74,10 @@ export const aiInterval = (c, a = S.settings.analysis) => (a?.cameraIntervals &&
 // Is the camera monitored on motion (not continuously), as the server works it out (db.js camDetect)?
 export const aiOnMotion = (c, a = S.settings.analysis) => c.ai?.detect?.mode ? c.ai.detect.mode === 'motion' : !!a?.motionGate;
 export const camsOfSite = (site = S.site) => shownCams(S.cameras.filter(c => c.siteId === site));
+// The alert rules a camera is in (server: db.js camRules): the enabled rules of the selected site that have it
+// ticked. Only such a camera is analyzed by the AI; there is no other AI switch.
+export const camRules = c => S.rules.filter(r => r.enabled && r.cameraIds?.includes(c.id));
+export const aiWatched = c => c.enabled !== false && camRules(c).length > 0;
 export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } } localStorage.setItem(key, JSON.stringify(v)); };
 
 // ---------- who is signed in, and what they may use ----------
@@ -100,7 +104,7 @@ const CONTROL_PERMS = {
     'al-verdict': ['alerts.edit'], 'al-resolve': ['alerts.edit'], 'al-reopen': ['alerts.edit'], 'resolve-all': ['alerts.edit'], 'al-del': ['alerts.delete'],
     'al-report': ['cases.create'], 'case-from-alert': ['cases.create'], 'case-new': ['cases.create'], 'case-edit': ['cases.edit'], 'case-close': ['cases.edit'], 'case-del': ['cases.delete'],
     'rec-new': ['cameras.create'], 'rec-edit': ['cameras.edit'], 'rec-test': CAM_SETUP, 'rec-auto': CAM_SETUP, 'rec-scan': CAM_SETUP, 'rec-del': ['cameras.delete'],
-    'cam-new': ['cameras.create'], 'cam-demo': ['cameras.create'], 'cam-edit': ['cameras.edit'], 'cam-test': CAM_SETUP, 'cam-del': ['cameras.delete'], 'ai-all': ['cameras.edit'],
+    'cam-new': ['cameras.create'], 'cam-demo': ['cameras.create'], 'cam-edit': ['cameras.edit'], 'cam-test': CAM_SETUP, 'cam-del': ['cameras.delete'],
     'onvif-scan': ['cameras.create'], 'onvif-add': ['cameras.create'],
     'face-add': ['watchlist.create'], 'face-del': ['watchlist.delete'], 'face-sight-del': ['watchlist.delete'], 'face-merge': ['watchlist.edit'], 'face-settings': ['watchlist.configure'],
     'veh-watch': ['watchlist.create'], 'plate-del': ['watchlist.delete'],
@@ -118,7 +122,7 @@ const CONTROL_PERMS = {
     'storage-move': ['settings.configure'], 'set-auth': ['security.configure'], user: ['users.create', 'users.edit'], 'user-reset': ['users.manage'], role: ['roles.create', 'roles.edit'],
     'role-perms': ['roles.edit'], 'role-del': ['roles.delete']
   },
-  chg: { 'cam-ai': ['cameras.edit'], 'rule-toggle': ['ai.edit'], 'face-photo': ['watchlist.create'], 'faces-on': ['watchlist.configure'], 'veh-plates': ['ai.configure'] }
+  chg: { 'rule-toggle': ['ai.edit'], 'face-photo': ['watchlist.create'], 'faces-on': ['watchlist.configure'], 'veh-plates': ['ai.configure'] }
 };
 const allowed = (kind, name) => !CONTROL_PERMS[kind][name] || can(...CONTROL_PERMS[kind][name]);
 // Applied to everything a page draws, as it is drawn.
@@ -182,7 +186,7 @@ export async function reload() {
 // it, writes its database and applies it before it answers, and refuses a save made from settings that changed
 // somewhere else since this page loaded them (rev): the page then shows the current ones. Resolves to
 // { notes, applied }: notes: every value the server stored differently from what was sent (storedDiff); applied:
-// the AI cameras that run with the settings now and why the others do not (server/analyzer.js applyReport).
+// the cameras in alert rules that run with the settings now and why the others do not (server/analyzer.js applyReport).
 export async function saveSettings(body) {
   let got;
   try { got = await api('/settings', { method: 'PUT', body: { ...body, rev: S.settings.rev } }); }
@@ -231,7 +235,7 @@ export function savedToast(what, notes = [], form = null, applied = '') {
   toast([what, applied, ...lines].filter(Boolean).join(' '), notes.some(n => n.stored === undefined) ? 'error' : 'plain', lines.length || applied ? 12000 : 5000);
 }
 // applyReport (server/analyzer.js) in words.
-export const appliedText = a => !a ? '' : `${a.running} AI camera${a.running === 1 ? ' runs' : 's run'} with these settings now.` + (a.idle.length ? ` Not analyzed: ${a.idle.map(c => `${c.name} (${c.reason})`).join('; ')}.` : '');
+export const appliedText = a => !a ? '' : `${a.running} camera${a.running === 1 ? '' : 's'} in alert rules ${a.running === 1 ? 'runs' : 'run'} with these settings now.` + (a.idle.length ? ` Not analyzed: ${a.idle.map(c => `${c.name} (${c.reason})`).join('; ')}.` : '');
 
 // ---------- actions (event delegation) ----------
 const acts = {}, chgs = {}, forms = {};
@@ -344,7 +348,7 @@ export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<o
 
 // AI marks on camera pictures: only objects the AI tied to an alert rule that is on for that camera (the rule's
 // schedule was already applied when the frame was analyzed). A rule turned off removes its marks at once.
-const ruleOn = (ruleId, camId) => { const r = S.rules.find(x => x.id === ruleId); return !!r?.enabled && (!r.cameraIds?.length || r.cameraIds.includes(camId)); };
+const ruleOn = (ruleId, camId) => { const r = S.rules.find(x => x.id === ruleId); return !!r?.enabled && !!r.cameraIds?.includes(camId); };
 export const ruleMarks = (objects, camId) => (objects || []).filter(o => o.rules?.some(id => ruleOn(id, camId)));
 // An alert's marks: for a rule alert, the objects tied to its rule (older alerts without links: all of them).
 export const alertMarks = a => { const own = a.kind === 'rule' || !a.kind ? (a.objects || []).filter(o => o.rules?.includes(a.ruleId)) : []; return own.length ? own : a.objects || []; };

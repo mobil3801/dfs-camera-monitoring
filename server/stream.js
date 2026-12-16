@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { FFMPEG as ffmpegPath } from './config.js';
-import { db, siteSettings, camDetect } from './db.js';
+import { db, siteSettings, camDetect, aiWatched } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, fitFrameAsync, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { once } from './shared.js';
@@ -42,7 +42,7 @@ export const clipStreamOf = cam => { const c = siteSettings(cam.siteId).clips; r
 export function videoProfile(cam) {
   const stream = clipStreamOf(cam);
   try { if (!stream || noCopy.has(`${cam.id}:${stream}`) || sourceFor(cam, stream).type !== 'rtsp') return null; } catch { return null; }
-  return cam.ai?.enabled && (cam.ai.stream || 'sub') === stream ? 'ai' : 'rec';
+  return aiWatched(cam) && (cam.ai?.stream || 'sub') === stream ? 'ai' : 'rec';
 }
 // Streams (camId:stream) whose compressed video ffmpeg could not pass on (COPY_FAILS starts in a row gave nothing,
 // with the camera reachable): not tried again until the camera is saved or the server restarts.

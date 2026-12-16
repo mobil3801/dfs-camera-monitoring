@@ -105,7 +105,7 @@ export function systemStatus(siteIds) {
     pipelines: streams().filter(p => siteIds(p.siteId)),
     ai: db.sites.filter(x => siteIds(x.id)).map(x => {
       const a = aiStatus(x.id), u = siteUsage(x.id).byDay[day] || {}, ran = Object.values(a.agents).filter(g => g.runs);
-      return { siteId: x.id, name: x.name, enabled: a.enabled && a.hasKey, cameras: Object.keys(a.cameras).length, inFlight: a.inFlight, calls: u.calls || 0, errors: u.errors || 0, cost: u.cost || 0,
+      return { siteId: x.id, name: x.name, enabled: a.hasKey, cameras: Object.keys(a.cameras).length, inFlight: a.inFlight, calls: u.calls || 0, errors: u.errors || 0, cost: u.cost || 0,
         avgMs: ran.length ? Math.round(ran.reduce((n, g) => n + g.avgMs, 0) / ran.length) : 0, lastError: a.lastError, lastErrorAt: a.lastErrorAt, rejected: a.verifyRejected, held: a.verifyHeld };
     }),
     engine: aiStatus(db.sites[0]?.id).engine, reports

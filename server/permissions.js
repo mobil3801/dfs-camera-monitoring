@@ -10,7 +10,7 @@ export const MODULES = [
   { id: 'cameras', label: 'Cameras', group: 'Monitoring', actions: {
     view: 'See recorders, cameras and their connection settings (DVR / NVR & Cameras)',
     create: 'Add recorders and cameras, import channels, find ONVIF devices',
-    edit: 'Edit, test and scan recorders and cameras, turn a camera\'s AI on or off',
+    edit: 'Edit, test and scan recorders and cameras, set a camera\'s AI frames and detection settings',
     delete: 'Delete recorders and cameras',
     manage: all('recorders and cameras') } },
   { id: 'live', label: 'Live streaming', group: 'Monitoring', actions: {

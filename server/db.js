@@ -39,7 +39,6 @@ const SITE_DEFAULTS = {
     anthropic: { apiKey: '' }
   },
   analysis: {
-    enabled: true,
     defaultIntervalSec: 20,   // one camera costs one look per this many seconds, and waits this long between two looks while it keeps moving (analyzer.js LOOKS_IN_HAND: the start and the end of a motion event do not wait for it)
     cameraIntervals: false,   // false: defaultIntervalSec is every camera's interval; true: a camera's own (camera.ai.intervalSec) comes first
     motionGate: true,         // monitoring mode: true = on motion, driven by motion events (analyzer.js EVENT_END_MS; plus the heartbeat, when set), false = continuous (every interval, moving or not)
@@ -48,7 +47,6 @@ const SITE_DEFAULTS = {
     motionGateV: 2,           // which motion gate motionThreshold was set for (the upgrade below)
     heartbeatSec: 0,          // on motion: an idle camera is analyzed this often anyway; 0 = never (AI calls only in a motion event)
     motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
-    noRuleIntervalSec: 30,    // a camera no alert rule is watching right now is looked at this often at most (its looks only feed AI Search); at or below the interval = like the others
     verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
     fastFirstLook: true,      // the first look at a frame does not think when a second look checks its matches: half the time and fewer tokens per frame
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
@@ -180,6 +178,7 @@ const data = main.data;
 function complete(s) {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
   delete s.recording; // around-the-clock recording was removed: only alert clips are saved
+  delete s.analysis.noRuleIntervalSec; // a camera no alert rule watches makes no AI call (camRules), so it has no interval
   delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
   s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
@@ -204,7 +203,7 @@ const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], m
 // The limits of every number in a site's settings (api.js PUT /settings keeps a saved value inside them), by section.
 // A number without an entry is not one the settings pages can set (analysis.motionGateV, heartbeatSec: cleanHeartbeat).
 export const SETTING_LIMITS = {
-  analysis: { defaultIntervalSec: [5, 86400], noRuleIntervalSec: [5, 86400], motionThreshold: DETECT_LIMITS.motionThreshold, frameWidth: DETECT_LIMITS.frameWidth, retentionDays: [1, 90], maxObservations: [1000, 200000] },
+  analysis: { defaultIntervalSec: [5, 86400], motionThreshold: DETECT_LIMITS.motionThreshold, frameWidth: DETECT_LIMITS.frameWidth, retentionDays: [1, 90], maxObservations: [1000, 200000] },
   faces: { fps: [0.2, 5], frameWidth: [320, 1920], workers: [0, 8], minFacePx: [20, 200], detectScore: [0.3, 0.99], matchThreshold: [0.25, 0.9], alertCooldownSec: [10, 86400], sightingGapSec: [5, 3600], retentionDays: [1, 365] },
   clips: { preSeconds: [0, 25], clipSeconds: [15, 30], extendedSeconds: [45, 60], retentionDays: [1, ALERT_DAYS] }
 };
@@ -236,6 +235,12 @@ export function camDetect(cam) {
     frameWidth: d.frameWidth || a.frameWidth || 768
   };
 }
+// The alert rules a camera is in: the enabled rules of its site that have it ticked. A rule watches only the cameras
+// ticked in it (none ticked = none), and a camera that no enabled rule ticks gets no AI call (analyzer.js rulesFor
+// adds each rule's hours, reconcile starts the cameras' AI workers). There is no other AI switch: not per camera,
+// not per site (the upgrade below).
+export const camRules = cam => data.rules.filter(r => r.enabled && r.siteId === cam.siteId && r.cameraIds?.includes(cam.id));
+export const aiWatched = cam => cam.enabled !== false && camRules(cam).length > 0;
 // A site's AI usage counters (openrouter.js track, Analytics).
 export const siteUsage = siteId => data.siteUsage[siteId] || (data.sites.some(s => s.id === siteId) ? (data.siteUsage[siteId] = newUsage()) : newUsage());
 // A new site starts from the defaults: default settings and the built-in rules. The first site made after every
@@ -326,6 +331,22 @@ for (const site of data.sites) {
   }
   if (own) data.siteSettings[site.id].analysis.cameraIntervals = true;
   if (oldGate) data.siteSettings[site.id].analysis.motionThreshold = Math.min(data.siteSettings[site.id].analysis.motionThreshold, SITE_DEFAULTS.analysis.motionThreshold);
+}
+// Upgrade to AI by alert rules only (owner, 2026-12-16: "AI monitoring will only work on the cameras configured in
+// the Alert Rules"): the cameras' own AI switch (camera.ai.enabled) and the site's master switch (analysis.enabled)
+// are gone (camRules). What was analyzed before stays so: an enabled rule with no camera ticked (it watched every
+// camera with AI on) gets those cameras ticked, and a site whose master switch was off has its rules turned off.
+if (!data.aiByRules) {
+  for (const site of data.sites) {
+    const off = data.siteSettings[site.id]?.analysis?.enabled === false, aiCams = data.cameras.filter(c => c.siteId === site.id && c.ai?.enabled).map(c => c.id);
+    for (const r of data.rules) if (r.siteId === site.id) {
+      if (r.enabled && !r.cameraIds?.length) r.cameraIds = [...aiCams];
+      if (off) r.enabled = false;
+    }
+  }
+  for (const c of data.cameras) if (c.ai) delete c.ai.enabled;
+  for (const s of Object.values(data.siteSettings)) delete s.analysis?.enabled;
+  data.aiByRules = true;
 }
 main.save(0);
 

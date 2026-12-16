@@ -23,12 +23,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
 let FFMPEG, tsItems, tsCut, grabOnce;
 
-// ---------- the AI provider's stand-in: every look matches rule R1 ----------
+// ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
+let matching = false;
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
   req.resume();
   req.on('end', () => {
-    const content = JSON.stringify({ description: 'a test picture', people: 0, vehicles: 0, objects: [], tags: ['test'], rules: [{ id: 'R1', evidence: 'the test picture is on', matched: true, confidence: 0.95, summary: 'The test picture is on.' }] });
+    const content = JSON.stringify({ description: 'a test picture', people: 0, vehicles: 0, objects: [], tags: ['test'], rules: matching ? [{ id: 'R1', evidence: 'the test picture is on', matched: true, confidence: 0.95, summary: 'The test picture is on.' }] : [] });
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }));
   });
 });
@@ -155,17 +156,20 @@ test('an RTSP camera: one connection for the AI and its clips, and a clip that s
   assert.equal((await post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await get('/api/bootstrap')).data.siteId;
   const url = name => `rtsp://127.0.0.1:${rtspPort}/${name}`;
-  const saved = await put('/api/settings' + q(), { analysis: { enabled: true, defaultIntervalSec: 5, noRuleIntervalSec: 5, motionGate: false, verifyMatches: false, plateZoom: false }, clips: { enabled: true, preSeconds: 5, clipSeconds: 15, extended: false, stream: 'sub' } });
+  const saved = await put('/api/settings' + q(), { analysis: { defaultIntervalSec: 5, motionGate: false, verifyMatches: false, plateZoom: false }, clips: { enabled: true, preSeconds: 5, clipSeconds: 15, extended: false, stream: 'sub' } });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   // Door: the AI reads the stream the clips are cut from. Yard: the AI reads the main stream, the clips the sub
   // stream. Pattern: no RTSP, so its clips are made of JPEG frames.
   const add = async body => { const r = await post('/api/cameras' + q(), body); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
-  const door = await add({ name: 'Door', sourceType: 'rtsp', url: url('big'), subUrl: url('small'), ai: { enabled: true, intervalSec: 5, stream: 'sub' } });
-  const yard = await add({ name: 'Yard', sourceType: 'rtsp', url: url('big'), subUrl: url('small'), ai: { enabled: true, intervalSec: 5, stream: 'main' } });
-  const pattern = await add({ name: 'Pattern', sourceType: 'demo', ai: { enabled: true, intervalSec: 5 } });
+  const door = await add({ name: 'Door', sourceType: 'rtsp', url: url('big'), subUrl: url('small'), ai: { intervalSec: 5, stream: 'sub' } });
+  const yard = await add({ name: 'Yard', sourceType: 'rtsp', url: url('big'), subUrl: url('small'), ai: { intervalSec: 5, stream: 'main' } });
+  const pattern = await add({ name: 'Pattern', sourceType: 'demo', ai: { intervalSec: 5 } });
   const cams = [door, yard, pattern];
+  // The rule that has them ticked: the AI analyzes only the cameras of an enabled rule.
+  const rule = await post('/api/rules' + q(), { name: 'Test picture', prompt: 'The test picture is on.', severity: 'warning', minConfidence: 0.5, cooldownSec: 600, cameraIds: cams.map(c => c.id) });
+  assert.equal(rule.status, 200, JSON.stringify(rule.data));
 
-  // The streams run and the pre-roll fills, with no browser watching and no rule yet.
+  // The streams run and the pre-roll fills, with no browser watching and no match yet.
   const pipes = async () => (await get('/api/status' + q())).data.pipelines;
   const of = (list, cam) => list.filter(p => p.key.startsWith(cam.id + ':')).map(p => p.key.split(':')[1]).sort();
   let list;
@@ -176,9 +180,8 @@ test('an RTSP camera: one connection for the AI and its clips, and a clip that s
   assert.ok(list.every(p => p.status === 'live'), JSON.stringify(list.filter(p => p.status !== 'live')));
   await sleep(9000);
 
-  // The rule: from now on every look raises an alert (one per camera: the rule's cooldown).
-  const rule = await post('/api/rules' + q(), { name: 'Test picture', prompt: 'The test picture is on.', severity: 'warning', minConfidence: 0.5, cooldownSec: 600 });
-  assert.equal(rule.status, 200, JSON.stringify(rule.data));
+  // From now on every look matches the rule and raises an alert (one per camera: the rule's cooldown).
+  matching = true;
   const alerts = async () => { const d = (await get('/api/alerts' + q())).data; return Array.isArray(d) ? d : d.alerts || d.items; };
   let got = [];
   for (let i = 0; i < 160; i++) { got = await alerts(); if (cams.every(c => got.some(a => a.camId === c.id && a.clip && a.clip.status !== 'recording'))) break; await sleep(500); }

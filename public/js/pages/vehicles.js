@@ -57,7 +57,7 @@ async function load() {
   $('#vpage').innerHTML = pages;
   const names = r.reading.map(id => camOf(id)?.name).filter(Boolean);
   $('#vreading').innerHTML = !platesOn() ? `Off for every camera of this site. Plates already read stay ${S.plateDays} days.`
-    : names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles, with AI on for them.';
+    : names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles.';
   $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
       <td style="width:168px">${plateImg(v, 160)}</td>
       <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>

@@ -1,5 +1,5 @@
 // Alert video clips, by the clip settings of the camera's site (db.js siteSettings: settings.clips, clipPlan below).
-// Every camera that can raise an alert (AI on, or watched by face recognition) keeps a pre-roll buffer: the last
+// Every camera that can raise an alert (in an enabled alert rule, or watched by face recognition) keeps a pre-roll buffer: the last
 // seconds of its stream that a clip starts before the alert, plus LATENCY_MS because an alert is raised only after
 // the AI looked at its frame. What the buffer holds (openBuffer):
 // - an RTSP camera: its own compressed video (H.264/H.265 as MPEG-TS), as it came from the camera. Nothing is
@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
-import { db, saveDb, siteSettings } from './db.js';
+import { db, saveDb, siteSettings, aiWatched } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
 import { tempPath, commitTemp, removeStored } from './storage.js';
@@ -174,7 +174,7 @@ export function heldVideo(camId, t, stream = 'main') {
 // the alert (clipPlan lead 0); stop the others (one that is recording is kept until its recording ends). Runs every 5 s.
 function reconcileBuffers() {
   const faces = new Set(faceCameraIds()), want = new Map(); // camId -> sourceOf
-  for (const x of db.cameras) if (clipStreamOf(x) && clipPlan(clipsOf(x)).lead > 0 && x.enabled !== false && (x.ai?.enabled || faces.has(x.id))) want.set(x.id, sourceOf(x));
+  for (const x of db.cameras) if (clipStreamOf(x) && clipPlan(clipsOf(x)).lead > 0 && x.enabled !== false && (aiWatched(x) || faces.has(x.id))) want.set(x.id, sourceOf(x));
   for (const [id, b] of buffers) if (want.has(id) ? want.get(id) !== b.source : !recording.has(id)) { b.stop(); buffers.delete(id); }
   for (const id of want.keys()) if (!buffers.has(id)) buffers.set(id, openBuffer(db.cameras.find(x => x.id === id)));
 }

@@ -24,7 +24,7 @@ after(() => { unfollow(); stopAll(); device.close(); });
 
 test('a stream that cannot be read stays "error" while it retries and when it is connected anew; new settings start it fresh', async () => {
   await new Promise(r => device.listen(0, '127.0.0.1', r));
-  db.cameras.push({ id: CAM, name: 'Unreachable', siteId: db.sites[0]?.id, sourceType: 'rtsp', url: `rtsp://127.0.0.1:${device.address().port}/none`, enabled: true, ai: { enabled: false } });
+  db.cameras.push({ id: CAM, name: 'Unreachable', siteId: db.sites[0]?.id, sourceType: 'rtsp', url: `rtsp://127.0.0.1:${device.address().port}/none`, enabled: true, ai: {} });
   const seen = [], said = [];
   unfollow = follow(CAM, 'sub', null, s => { seen.push(s.status); said.push(s.error); });
   assert.deepEqual(seen, ['starting'], 'before its first try has ended it is starting');

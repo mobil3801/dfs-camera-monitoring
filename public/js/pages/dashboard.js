@@ -1,5 +1,5 @@
 // Dashboard: shortcuts, live view widget, recent open alerts, 7-day detections.
-import { ic, S, api, camsOfSite, alertItem, areaChart, can, canPage, fmtDay } from '../core.js';
+import { ic, S, api, camsOfSite, aiWatched, alertItem, areaChart, can, canPage, fmtDay } from '../core.js';
 import { gridToolbar, renderGrid } from './grid.js';
 import { noCoverage } from './analytics.js';
 
@@ -12,9 +12,9 @@ export default {
     // Each widget is drawn for the users who may open its page (core.js PAGE_PERMS), and only its data is asked for.
     const [al, an] = await Promise.all([canPage('alerts') ? api(`/alerts?siteId=${S.site}&status=open&limit=8`) : null, canPage('analytics') ? api(`/analytics?siteId=${S.site}&days=7`) : null]);
     const shortcuts = SHORTCUTS.filter(([k]) => canPage(k));
-    const setup = !can('cameras.create', 'ai.configure') ? '' : !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a> and turn AI on for the cameras you want watched.</div>`
+    const setup = !can('cameras.create', 'ai.configure') ? '' : !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a>, then tick the cameras you want watched in the <a href="#rules">alert rules</a>.</div>`
       : !S.ai.hasKey ? `<div class="note" style="margin-bottom:14px">AI analysis is off until you add an AI provider key in <a href="#settings/ai">Settings → AI models</a>.</div>` : '';
-    const aiOn = cams.filter(c => c.ai?.enabled).length;
+    const aiOn = cams.filter(aiWatched).length;
     view.innerHTML = `${setup}
     <section class="card" style="margin-bottom:14px"><div class="hd"><h3>${ic('zap', 'sm')} Shortcuts <span class="pill">${shortcuts.length}</span></h3></div>
       <div class="shortcuts">${shortcuts.map(([k, t, s, i]) => `<a href="#${k}"><i>${ic(i)}</i><span>${t}<small>${s}</small></span></a>`).join('')}</div></section>
@@ -26,7 +26,7 @@ export default {
         ${an ? `<section class="card"><div class="hd"><h3>${ic('analytics', 'sm')} People seen by AI, last 7 days</h3><span class="sp"></span><a class="btn sm" href="#analytics">Analytics</a></div>${noCoverage(an) || areaChart(an.days.map(d => an.daily[d].people), an.days.map(fmtDay))}</section>` : ''}
       </div>
       <div class="stack">
-        ${al ? `<section class="card"><div class="hd"><h3>${ic('alerts', 'sm')} Recent Alerts</h3><span class="sp"></span><a class="btn sm" href="#alerts">All alerts</a></div><div class="alist" id="dashalerts">${al.items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts. Alerts appear when an enabled rule matches on an AI camera.</div>'}</div></section>` : ''}
+        ${al ? `<section class="card"><div class="hd"><h3>${ic('alerts', 'sm')} Recent Alerts</h3><span class="sp"></span><a class="btn sm" href="#alerts">All alerts</a></div><div class="alist" id="dashalerts">${al.items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts. Alerts appear when an enabled rule matches on a camera ticked in it.</div>'}</div></section>` : ''}
       </div>
     </div>`;
     if (canPage('live')) renderGrid(view.querySelector('#dashgrid'), 'dash');

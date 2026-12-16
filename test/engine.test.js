@@ -1,7 +1,7 @@
 // The central AI engine, end to end: the real server on a spare port with an empty data folder, two test-pattern
-// cameras with AI on, and a local stand-in for the AI provider that counts every call it gets. Shows that the AI
-// runs on the server alone, one worker per camera, and that the number of browsers changes nothing about how many
-// AI calls are made. Then event-driven monitoring on cameras whose picture the test controls (snapshot URLs served
+// cameras ticked in an alert rule (and a third in none, which the AI never looks at), and a local stand-in for the AI provider that counts every call it gets. Shows that the AI
+// runs on the server alone, one worker per camera an enabled rule has ticked, that the number of browsers changes
+// nothing about how many AI calls are made, and that turning the rule off stops its cameras' AI calls. Then event-driven monitoring on cameras whose picture the test controls (snapshot URLs served
 // here): no AI call while the picture is still, calls while it moves, one look at the still picture once the event
 // is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
@@ -118,8 +118,14 @@ const admin = browser('tab-admin');
 // Three devices (sessions), each with the console open in two tabs.
 const jars = [{ cookie: '' }, { cookie: '' }, { cookie: '' }];
 const browsers = Array.from({ length: 6 }, (_, i) => browser(`tab-${i}`, jars[i >> 1]));
-let site, cams;
+let site, cams, spare, watchRule;
 const q = () => `?siteId=${site}`;
+// The alert rule that has the test's cameras ticked: the AI analyzes only the cameras of an enabled rule. Its text
+// never matches (the stand-in's looks match no rule). watch: more cameras ticked in it.
+const watch = async (...ids) => {
+  const r = await admin.put(`/api/rules/${watchRule.id}` + q(), { cameraIds: [...watchRule.cameraIds, ...ids] });
+  assert.equal(r.status, 200, JSON.stringify(r.data)); watchRule = r.data;
+};
 const status = async () => (await admin.get('/api/status' + q())).data;
 
 before(async () => {
@@ -130,15 +136,18 @@ before(async () => {
 });
 after(() => { console.log = realLog; setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 200); });
 
-test('setup: two AI cameras, continuous looks every 5 s', async () => {
+test('setup: two cameras in an alert rule, one in none, continuous looks every 5 s', async () => {
   assert.equal((await admin.post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await admin.get('/api/bootstrap')).data.siteId;
   // Continuous mode: every camera is looked at every interval, so the number of calls to expect is known.
-  const saved = await admin.put('/api/settings' + q(), { analysis: { enabled: true, defaultIntervalSec: INTERVAL, noRuleIntervalSec: INTERVAL, motionGate: false, verifyMatches: false, plateZoom: false } });
+  const saved = await admin.put('/api/settings' + q(), { analysis: { defaultIntervalSec: INTERVAL, motionGate: false, verifyMatches: false, plateZoom: false } });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   cams = [];
-  for (const name of ['Front', 'Back']) cams.push((await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { enabled: true, intervalSec: INTERVAL } })).data);
-  assert.ok(cams.every(c => c.id && c.ai.enabled));
+  for (const name of ['Front', 'Back']) cams.push((await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data);
+  spare = (await admin.post('/api/cameras' + q(), { name: 'Spare', sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data;
+  assert.ok([...cams, spare].every(c => c.id && c.ai && !('enabled' in c.ai)), 'a camera has no AI switch of its own');
+  watchRule = (await admin.post('/api/rules' + q(), { name: 'Watch', prompt: 'Someone climbs over the counter.', cameraIds: cams.map(c => c.id) })).data;
+  assert.deepEqual(watchRule.cameraIds, cams.map(c => c.id), JSON.stringify(watchRule));
 });
 
 test('with no browser connected: the AI runs, one worker and one AI stream per camera', async () => {
@@ -152,6 +161,7 @@ test('with no browser connected: the AI runs, one worker and one AI stream per c
   assert.equal(st.ai.engine.workers, 2);
   for (const c of cams) assert.equal(st.pipelines.filter(p => p.key === `${c.id}:ai`).length, 1, 'one AI stream per camera');
   assert.deepEqual(Object.keys(st.ai.cameras).sort(), cams.map(c => c.id).sort());
+  assert.deepEqual([callsOf('Spare'), st.pipelines.some(p => p.key === `${spare.id}:ai`)], [0, false], 'a camera in no alert rule: no AI call, no AI stream');
 });
 
 test('six browsers on three devices: no more AI calls, identical results everywhere', async () => {
@@ -193,25 +203,27 @@ test('a browser that connects later gets each camera\'s latest result at once, w
   }
 });
 
-test('a settings change reaches every browser, and the engine follows it', async () => {
+test('a settings change reaches every browser; with the alert rule off, the engine stops', async () => {
   browsers.forEach(b => { b.events.length = 0; });
   const rev = (await browsers[0].get('/api/settings' + q())).data.rev;
-  const saved = await browsers[0].put('/api/settings' + q(), { rev, analysis: { enabled: false } });
+  const saved = await browsers[0].put('/api/settings' + q(), { rev, analysis: { retentionDays: 6 } });
   assert.equal(saved.status, 200);
   await sleep(300);
   for (const b of browsers) {
     const e = b.events.find(x => x.type === 'config');
     assert.ok(e, `${b.tab} was told`);
     assert.deepEqual(e.data, { siteId: site, what: 'settings', by: browsers[0].tab });
-    assert.equal((await b.get('/api/settings' + q())).data.analysis.enabled, false, 'every browser reads the same settings');
+    assert.equal((await b.get('/api/settings' + q())).data.analysis.retentionDays, 6, 'every browser reads the same settings');
   }
   // A save made from the settings as they were before is refused: nobody puts old values back.
   assert.equal((await browsers[3].put('/api/settings' + q(), { rev, analysis: { defaultIntervalSec: 60 } })).status, 409);
-  // The engine stopped: no worker, and no call once the looks in flight are done.
+  // The rule off: its cameras are in no enabled rule, so the engine stops: no worker, and no call once the looks in
+  // flight are done.
+  assert.equal((await admin.put(`/api/rules/${watchRule.id}` + q(), { enabled: false })).status, 200);
   await sleep(1500);
   assert.equal((await status()).ai.engine.workers, 0);
   const n = calls.length; await sleep(INTERVAL * 1000 + 1000);
-  assert.equal(calls.length, n, 'AI analysis off: no AI call');
+  assert.equal(calls.length, n, 'no enabled rule: no AI call');
 });
 
 test('Analyze now by five users at once is one AI call with one result for all', async () => {
@@ -230,8 +242,7 @@ test('Analyze now by five users at once is one AI call with one result for all',
 });
 
 test('every browser closed: the engine keeps running, and no picture was ever sent twice', async () => {
-  const rev = (await admin.get('/api/settings' + q())).data.rev;
-  assert.equal((await admin.put('/api/settings' + q(), { rev, analysis: { enabled: true } })).status, 200);
+  assert.equal((await admin.put(`/api/rules/${watchRule.id}` + q(), { enabled: true })).status, 200);
   browsers.forEach(b => b.close());
   await sleep(1000);
   const from = Date.now(); await sleep(INTERVAL * 2000 + 2000); const to = Date.now();
@@ -247,8 +258,9 @@ test('every browser closed: the engine keeps running, and no picture was ever se
 
 test('event-driven monitoring: idle while the picture is still, analyzed while it moves, idle again after', async () => {
   // Its own mode is "on motion", whatever the site's; its picture is this test's (the snapshot URL above).
-  const door = (await admin.post('/api/cameras' + q(), { name: 'Door', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/door.jpg`, ai: { enabled: true, intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  const door = (await admin.post('/api/cameras' + q(), { name: 'Door', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/door.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   assert.ok(door.id, JSON.stringify(door));
+  await watch(door.id);
   const state = async () => (await status()).ai.cameras[door.id];
   // What a browser is told about this camera: its state (on: in a motion event since t; busy: a look at it is in
   // flight) and its results (still: of the still picture after an event).
@@ -312,8 +324,9 @@ test('looks in hand: the start and the end of a movement are looked at at once, 
   const SLOW = 20, rev = (await admin.get('/api/settings' + q())).data.rev;
   assert.equal((await admin.put('/api/settings' + q(), { rev, analysis: { cameraIntervals: true } })).status, 200);
   const began = Date.now();
-  const gate = (await admin.post('/api/cameras' + q(), { name: 'Gate', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/gate.jpg`, ai: { enabled: true, intervalSec: SLOW, detect: { mode: 'motion' } } })).data;
+  const gate = (await admin.post('/api/cameras' + q(), { name: 'Gate', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/gate.jpg`, ai: { intervalSec: SLOW, detect: { mode: 'motion' } } })).data;
   assert.equal(gate.ai?.intervalSec, SLOW, JSON.stringify(gate));
+  await watch(gate.id);
   const state = async () => (await status()).ai.cameras[gate.id];
   const looks = () => calls.filter(c => c.cam === 'Gate').map(c => c.t);
   // The camera's looks once it has made n of them, or after ms at the latest.
@@ -353,8 +366,9 @@ test('looks in hand: the start and the end of a movement are looked at at once, 
 
 test('a failed look is made again within seconds: with its own frame when it failed fast or nothing moved since, on the newer movement when it failed slowly', async () => {
   const realWarn = console.warn; console.warn = () => {}; // the three failed calls of this test
-  const yard = (await admin.post('/api/cameras' + q(), { name: 'Yard', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/yard.jpg`, ai: { enabled: true, intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  const yard = (await admin.post('/api/cameras' + q(), { name: 'Yard', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/yard.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   assert.ok(yard.id, JSON.stringify(yard));
+  await watch(yard.id);
   const state = async () => (await status()).ai.cameras[yard.id];
   const looks = () => calls.filter(c => c.cam === 'Yard');
   const until = async (n, ms) => { for (const end = Date.now() + ms; looks().length < n && Date.now() < end;) await sleep(100); return looks(); };
@@ -397,16 +411,18 @@ test('a failed look is made again within seconds: with its own frame when it fai
 });
 
 test('license plates are read only on the cameras ticked in an alert rule about vehicles', async () => {
-  // Two AI cameras that both show a car whose plate the model gives every time, asked for it or not.
-  const [lot, shop] = await Promise.all(CAR_CAMS.map(async name => (await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { enabled: true, intervalSec: INTERVAL } })).data));
+  // Two cameras in an alert rule (not about vehicles) that both show a car whose plate the model gives every time,
+  // asked for it or not.
+  const [lot, shop] = await Promise.all(CAR_CAMS.map(async name => (await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data));
   assert.ok(lot.id && shop.id, JSON.stringify([lot, shop]));
+  await watch(lot.id, shop.id);
   const looksOf = (name, from) => calls.filter(c => c.cam === name && c.t >= from);
   // Both cameras looked at (and their results stored) since `from`.
   const bothSeen = async from => { for (let i = 0; i < 100 && !CAR_CAMS.every(n => looksOf(n, from).length); i++) await sleep(200); await sleep(1000); };
   const vehicles = async () => (await admin.get('/api/vehicles' + q())).data;
   const objectsOf = async cam => (await admin.get(`/api/observations${q()}&camId=${cam.id}`)).data.flatMap(o => o.objects);
-  // A rule about vehicles with no camera ticked: it watches every AI camera for its situation, but no camera was
-  // chosen for plates, so none reads them.
+  // A rule about vehicles with no camera ticked: it watches no camera, so none reads plates (both are still analyzed
+  // for the other rule).
   const rule = (await admin.post('/api/rules' + q(), { name: 'Vehicle', prompt: 'Recognize the vehicle number plates and store them to the Vehicles page. Alert only on a collision.', cameraIds: [] })).data;
   assert.ok(rule.id, JSON.stringify(rule));
   let read;
