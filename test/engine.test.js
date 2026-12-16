@@ -5,8 +5,10 @@
 // here): no AI call while the picture is still, calls while it moves, one look at the still picture once the event
 // is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
-// and that a movement that goes on waits for the interval. Last, license plates: read only on a camera ticked in an
-// alert rule about vehicles, on no other camera of the site.
+// and that a movement that goes on waits for the interval. Then license plates: read only on a camera ticked in an
+// alert rule about vehicles, on no other camera of the site. Last, what keeps a camera busy (someone in view, a rule
+// match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), and that the
+// clean-up deletes a frame nothing points to, also before its retention.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -438,4 +440,32 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   v = await vehicles();
   assert.deepEqual([v.total, v.reading], [1, []], 'with the rule off no camera reads plates');
+});
+
+test('what keeps a camera busy: someone in view, a rule match or an object tied to a rule; never a "no" or a parked car', async () => {
+  const { keepsBusy } = await import('../server/analyzer.js');
+  const look = o => keepsBusy({ people: 0, vehicles: 0, objects: [], rules: [], ...o });
+  const no = confidence => ({ id: 'r1', matched: false, confidence }), car = { label: 'car', box: [0.8, 0.2, 0.2, 0.2], rules: [] };
+  assert.equal(look({ rules: [no(0.9), no(0.3)] }), false, 'a rule that did not match, however sure the model was');
+  assert.equal(look({ vehicles: 1, objects: [car] }), false, 'a vehicle that is only in view');
+  assert.equal(look({ people: 1 }), true, 'someone in view');
+  assert.equal(look({ rules: [{ id: 'r1', matched: true, confidence: 0.7 }] }), true, 'a rule that matched');
+  assert.equal(look({ vehicles: 1, objects: [{ ...car, rules: ['r1'] }] }), true, 'a vehicle a rule ties to itself');
+  assert.equal(look({ objects: [{ label: 'cash', box: [0.4, 0.5, 0.05, 0.03], rules: ['r2'] }] }), true, 'tracked cash');
+});
+
+test('the clean-up deletes a frame nothing points to, also one whose observation the cap dropped before its retention', async () => {
+  const { cleanup } = await import('../server/analyzer.js');
+  const { observations } = await import('../server/db.js');
+  const { FRAMES_DIR } = await import('../server/config.js');
+  const dir = path.join(FRAMES_DIR, 'c_cleanup'), file = t => path.join(dir, `${t}.jpg`);
+  // An hour old with no observation left (the cap dropped it), an hour old with its observation, and one saved just now.
+  const dropped = Date.now() - 3600e3, kept = dropped + 1, fresh = Date.now();
+  fs.mkdirSync(dir, { recursive: true });
+  for (const t of [dropped, kept, fresh]) fs.writeFileSync(file(t), 'jpeg');
+  observations.items.push({ id: 'o_cleanup', t: kept, camId: 'c_cleanup', siteId: site, frame: `c_cleanup/${kept}.jpg`, objects: [], rules: [], tags: [] });
+  cleanup();
+  assert.deepEqual([dropped, kept, fresh].map(t => fs.existsSync(file(t))), [false, true, true], 'the dropped one goes; the one with its observation and the one just saved stay');
+  const looked = observations.items.filter(o => o.camId !== 'c_cleanup');
+  assert.ok(looked.length && looked.every(o => fs.existsSync(path.join(FRAMES_DIR, o.frame))), 'every frame an observation of the test cameras points to stays');
 });

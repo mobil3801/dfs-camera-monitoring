@@ -25,8 +25,8 @@
 //     same unchanged scene is not reviewed (and paid for) again and again (rejections). The matches of one look
 //     are reviewed at the same time, and each alert is raised and sent the moment its own review is done.
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
-// camDetect). A camera that keeps moving with nothing in view is looked at less often (QUIET_MAX_MS), and one that
-// no alert rule watches right now at most every analysis.noRuleIntervalSec.
+// camDetect). A camera that keeps moving with nothing in view that keeps it busy (keepsBusy) is looked at less often
+// (QUIET_MAX_MS), and one that no alert rule watches right now at most every analysis.noRuleIntervalSec.
 // The calls are made by AI agents (settings.agents.slots, up to 20): each agent is one model with a number of calls
 // at once. In automatic mode (the default) autoPlan picks how many agents to use and gives each camera a lead agent;
 // in manual mode each agent's on/off and camera ticks (none = all) decide. A due frame goes to a free agent for its
@@ -122,15 +122,25 @@ const startedAt = Date.now();
 // The frames that follow a look's frame (look = { t, after }): the first one at about each SEQ_AFTER time after it.
 const addAfter = (look, f) => { if (look.after.length < SEQ_AFTER.length && f.t - look.t >= SEQ_AFTER[look.after.length] - 500) look.after.push(f); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-// A camera whose picture keeps moving while the looks find nobody, no vehicle and nothing a rule cares about (a
-// screen, a fan, branches, rain) is looked at less often with every such look, up to this long between looks (lookGapMs).
-// Not while the movement is strong (STRONG_MOTION times its threshold, at least STRONG_MIN percent of the picture):
-// that keeps the camera's own interval, and is looked at without the wait of SETTLE_MS.
+// A camera whose picture keeps moving while its looks find nothing that keeps it busy (keepsBusy: a screen, a fan,
+// branches, rain, headlights, a parked car) is looked at less often with every such look, up to this long between
+// looks (lookGapMs). Not while the movement is strong (STRONG_MOTION times its threshold, at least STRONG_MIN percent
+// of the picture): that keeps the camera's own interval, and is looked at without the wait of SETTLE_MS.
 const QUIET_MAX_MS = 30e3, QUIET_STEPS = 3, STRONG_MOTION = 4, STRONG_MIN = 5;
-// While the last look saw a person or something a rule cares about, the smallest real movement (a hand, an arm:
-// this percent of the picture) is enough for the next look, whatever the camera's threshold: what the rules are
-// about (hiding an item, pocketing cash) is a small movement by someone who is already there.
+// While the last look found something that keeps the camera busy, the smallest real movement (a hand, an arm: this
+// percent of the picture) is enough for the next look, whatever the camera's threshold: what the rules are about
+// (hiding an item, pocketing cash) is a small movement by someone who is already there.
 const OCCUPIED_MOTION = 0.12;
+// What a look found that keeps its camera busy (onFrame: OCCUPIED_MOTION, and no backing off): someone in view, a
+// rule that matched, or an object tied to a rule (tracked cash among them). A verdict that did not match counts for
+// nothing, however sure the model said it was: models give a clear "no" 0.9 on one empty frame and 0.3 on the next
+// (seen live: in one hour 739 of 913 looks at empty pictures kept their cameras at full speed that way). Nor does a
+// vehicle that is only in view (a parked car, traffic beyond the lot): it counts once a rule ties it to itself, and
+// one driving in moves strongly enough to keep the camera's own interval (STRONG_MOTION).
+export const keepsBusy = o => o.people > 0 || o.rules.some(r => r.matched) || o.objects.some(x => x.rules.length > 0);
+// A frame nothing points to any more is deleted (cleanup), but never in its first minutes: it is saved a moment
+// before its observation or alert points to it.
+const ORPHAN_GRACE_MS = 10 * 60e3;
 // A match the second look turned down is not reviewed again for REJECT_HOLD_MS, twice as long after every further
 // rejection in a row (up to REJECT_HOLD_MAX), unless the first look is nearly certain (HOLD_BYPASS). The count
 // starts over after REJECT_MEMORY_MS without one, and when a match is confirmed.
@@ -597,8 +607,8 @@ function onFrame(cam, w, jpeg, g) {
   const gap = at - w.sampledAt; w.sampledAt = at; // since the frame before this one
   const d = camDetect(cam);
   let blank = false, moving = false;
-  // How much of the picture must move for a look: the camera's threshold, or the smallest real movement while
-  // someone is in view.
+  // How much of the picture must move for a look: the camera's threshold, or the smallest real movement while the
+  // last look found something that keeps the camera busy (keepsBusy).
   const gate = w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold;
   try {
     // The strongest movement since the last look, where it was, and its frame: the one the look is given.
@@ -704,10 +714,10 @@ function onFrame(cam, w, jpeg, g) {
   };
   analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, around, moved, t: shot.t, still: settled })
     .then(({ observation: o }) => {
-      // Nothing in view that anyone asked about: one more quiet look in a row (a look at the still picture is not
+      // Nothing in view that keeps the camera busy: one more quiet look in a row (a look at the still picture is not
       // one more look that found nothing in a moving one).
-      w.occupied = !!(o.people || o.rules.length || o.objects.some(x => x.rules.length));
-      w.quiet = w.occupied || o.vehicles ? 0 : settled ? w.quiet : Math.min(QUIET_STEPS, w.quiet + 1);
+      w.occupied = keepsBusy(o);
+      w.quiet = w.occupied ? 0 : settled ? w.quiet : Math.min(QUIET_STEPS, w.quiet + 1);
       // People in a picture that was moving: the still picture after it is looked at once more (the still look).
       w.owesStill = !settled && o.people > 0;
       w.error = ''; w.fails = 0; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
@@ -841,17 +851,17 @@ export function aiStatus(siteId) {
   };
 }
 
-// Delete old frames/observations after their site's retention, keeping frames that alerts point to and the plate
-// close-ups of the observations that stay. The plate log's entries go PLATE_DAYS after their last sighting; until
-// then their frames and close-ups stay, also past the AI retention. A folder whose
-// camera is gone is kept as long as the longest retention of any site.
+// Delete observations after their site's retention, and every frame nothing points to any more: the frame of an
+// observation that went (past the retention, or earlier, dropped by its site's cap: analyze, maxObservations), never
+// one an alert, an observation that stays or the plate log points to. The plate log's entries go PLATE_DAYS after
+// their last sighting; until then their frames and close-ups stay, also past the AI retention.
 export function cleanup() {
   const cut = siteId => Date.now() - (siteSettings(siteId).analysis.retentionDays || 7) * 864e5;
   const cuts = new Map(db.sites.map(s => [s.id, cut(s.id)])), oldest = cuts.size ? Math.min(...cuts.values()) : cut();
   const keep = new Set(db.alerts.map(a => a.frame));
   observations.items = observations.items.filter(o => o.t >= (cuts.get(o.siteId) ?? oldest) || keep.has(o.frame));
-  // A plate close-up stays as long as an observation points to it (a parked vehicle's looks share one for some minutes).
-  for (const o of observations.items) for (const x of o.objects || []) if (x.plateShot) keep.add(x.plateShot.frame);
+  // The frames of the observations that stay, and their plate close-ups (a parked vehicle's looks share one for some minutes).
+  for (const o of observations.items) { keep.add(o.frame); for (const x of o.objects || []) if (x.plateShot) keep.add(x.plateShot.frame); }
   saveObs();
   const plateCut = Date.now() - PLATE_DAYS * 864e5, visits = vehicleLog.visits.length;
   vehicleLog.visits = vehicleLog.visits.filter(v => v.lastSeen >= plateCut); visitOf.clear();
@@ -862,14 +872,14 @@ export function cleanup() {
   // would stop the server, so a folder that cannot be listed is skipped and a file that cannot be removed stays for
   // the next sweep (storage.js removeStored).
   let dirs; try { dirs = fs.readdirSync(FRAMES_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return; }
+  const settled = Date.now() - ORPHAN_GRACE_MS;
   for (const dir of dirs) {
     const full = path.join(FRAMES_DIR, dir);
     if (full === FACES_DIR) continue; // face crops have their own retention (faces.js)
-    const cutoff = cuts.get(db.cameras.find(c => c.id === dir)?.siteId) ?? oldest;
     let files; try { files = fs.readdirSync(full); } catch { continue; }
     for (const f of files) {
       const t = parseInt(f, 10);
-      if (t < cutoff && !keep.has(`${dir}/${f}`)) removeStored(path.join(full, f));
+      if (t < settled && !keep.has(`${dir}/${f}`)) removeStored(path.join(full, f));
     }
   }
 }

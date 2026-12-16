@@ -296,8 +296,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   camera that has gone still). A call that took longer to fail on a camera that still moves left old news: its
   next look goes to the newer movement, as any look does (`test/engine.test.js` shows the three cases). Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
   content filter's words in the error): the same frame is refused again, and every try is a paid call.
-  While the looks at a moving picture keep finding nobody, no vehicle and nothing a rule cares about, the camera's
-  interval grows with every such look (up to 30 s; not while the movement is strong), and a camera no alert
+  While the looks at a moving picture keep finding nothing that keeps the camera busy (`keepsBusy`: someone in view,
+  a rule that matched, or an object tied to a rule such as tracked cash), the camera's interval grows with every
+  such look (up to 30 s; not while the movement is strong). A rule verdict that did not match never keeps a camera
+  busy, however sure the model said it was (models rate a clear "no" 0.9 on one empty frame and 0.3 on the next),
+  and neither does a vehicle that is only in view (a parked car, traffic beyond the lot): one driving in moves
+  strongly enough to keep the camera's own interval. A camera no alert
   rule is watching right now is looked at every `noRuleIntervalSec`
   (30 s) at most (a plate watchlist changes nothing for it: plates are read only on a camera a rule about vehicles
   is watching, see below). When the movement was in one part of the picture the prompt says where, so small or distant
@@ -405,7 +409,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   its visit adds to that visit (how many times, first and last sighting, the newest sighting's frame and the newest
   close-up), so a parked vehicle read on every look is one entry. **An entry is kept 30 days** (`PLATE_DAYS` in
   `server/config.js`) after its last sighting, with its frame and close-up, whatever the AI retention and the
-  observation cap (*Max observations*, which on a busy site holds only a day or two): the hourly clean-up deletes
+  observation cap (`maxObservations`, which on a busy site holds only hours): the hourly clean-up deletes
   older entries and their pictures (`cleanup`, a `[ai]` line in the log says how many). The log holds at most
   100,000 entries over all sites (`PLATE_MAX`; past it the oldest go). The first start with the
   plate log copies the plates the observations still held into it (`seedPlateLog`, once). `/api/vehicles` answers
@@ -466,15 +470,21 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   stream when RTSP fails.
 - **AI client** (`server/openrouter.js` `chat()`, every AI call goes through it): an error (not an empty
   observation) when a reply has no text, with the reason (reply limit used up), usage tracking, and one model list
-  (`listModels`) for every dropdown and for **Browse models**: only the providers the site has a key for, each
-  read live with that key (OpenRouter's models need an OpenRouter key; with no key at all the list is empty and
-  says so), with price, context and reply limit per model. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
+  (`listModels`) for every dropdown and for **Browse models**: only the models the site's keys can use, each
+  provider's list read live with its key. OpenRouter's is `GET /models/user` with the site's OpenRouter key, which
+  leaves out what the key's account does not allow (its guardrails, provider preferences and privacy settings);
+  with no key at all the list is empty and says so. Each model shows its price per 1M input / output tokens, plus
+  its price per call where it has one (music models such as Lyria: never "free"), its context and reply limit; a
+  router's price varies with the model it picks. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
   provider with its own key (`settings.providers`, `server/providers.js`); any other id is an OpenRouter model.
   Every key is entered in one section, **Settings → AI models → AI providers**, closed until it is clicked and
   naming the providers that have a key: OpenRouter, OpenAI-compatible, Google Gemini and Anthropic Claude, the last
   three each with a **Test** button that lists its models.
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
-    filter and prices. Reasoning ("thinking") models are set per site in **Settings → AI models → Reply
+    filter and prices. Every call goes to the model asked for at its cheapest host (`provider: {sort: "price"}` in
+    `sendOpenRouter`): OpenRouter tries the hosts that run that one model from the lowest price up, the next when a
+    host is down. Left to spread the calls over the hosts itself, it charged 1.41 times the model's list price.
+    Reasoning ("thinking") models are set per site in **Settings → AI models → Reply
     options**: the **Let the model think** switch and the **Thinking limit (tokens)** field (128–4096, default 512;
     `settings.openrouter.thinking`, `thinkingTokens`). On sends `reasoning: {max_tokens: <limit>, exclude: true}`
     with the limit added to `max_tokens`; off sends `reasoning: {enabled: false}`. Some models ignore an effort hint and would think for thousands of paid tokens
@@ -617,9 +627,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the alert), and that it was saved or why not. On the server: `docker compose logs app`, or the hosting panel's
   container logs.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
-  atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
-  retention period are deleted hourly; frames referenced by alerts or by the plate log (kept 30 days, see *License
-  plates*) are kept. **An alert is kept 31 days**
+  atomic writes (`faces.json` holds the people and their signatures). Observations older than the retention period
+  are deleted hourly, and with them every frame nothing points to any more (`cleanup` in `server/analyzer.js`): the
+  frame of an observation that went, also one the site's observation cap dropped long before its retention
+  (`maxObservations`, 20,000 a site, which on a busy site is a few hours of looks; frames younger than 10 minutes are
+  left for the next sweep). Frames referenced by alerts, by the observations that stay or by the plate log (kept 30
+  days, see *License plates*) are kept. **An alert is kept 31 days**
   (`ALERT_DAYS` in `server/config.js`), counted from its time: at the start and every hour the server deletes the
   older ones, open or resolved (`cleanupAlerts` in `server/alerts.js`, a `[alerts]` line in the log says how many),
   and the same hour's sweeps delete their snapshots and videos, which no alert points to any more. A case made from

@@ -25,40 +25,43 @@ const openRouterKey = siteId => !!(siteSettings(siteId).openrouter.apiKey || pro
 // Any AI provider set up for the site: OpenRouter or a direct one.
 export const hasKey = siteId => openRouterKey(siteId) || readyProviders(siteId).length > 0;
 
-// Every model the site's keys can use: OpenRouter's live list when the site has an OpenRouter key, plus the models
-// each set-up provider lists for its own key. OpenRouter's list is public and is always read, as the price list for
-// the direct providers' models (withListInfo). A provider that fails is left out (and logged) instead of failing
-// the list.
+// Every model the site's keys can use, and only those: the models its OpenRouter key may use, plus the models each
+// set-up provider lists for its own key. OpenRouter's public list is read only as the price list for the direct
+// providers' models (withListInfo). A provider that fails is left out (and logged) instead of failing the list.
 export function listModels(siteId, force = false) {
   const cached = modelCache.get(siteId);
   if (!force && cached && Date.now() - cached.at < 3600e3 && cached.list.length) return Promise.resolve(cached.list);
   return once(`models:${siteId}`, () => fetchModels(siteId)); // several settings pages opening at once fetch one list
 }
 async function fetchModels(siteId) {
-  const ready = readyProviders(siteId), jobs = [openRouterModels(), ...ready.map(p => providerModels(siteId, p))];
-  const got = await Promise.allSettled(jobs), list = [];
-  const useOpenRouter = openRouterKey(siteId), ref = got[0].status === 'fulfilled' ? got[0].value : [];
-  got.forEach((r, i) => {
-    if (r.status === 'rejected') console.warn('[ai] model list', i ? PROVIDERS[ready[i - 1]]?.label : 'OpenRouter', r.reason?.message);
-    else if (i) list.push(...withListInfo(r.value, ref, listVendor(siteId, ready[i - 1])));
-    else if (useOpenRouter) list.push(...r.value);
+  const ready = readyProviders(siteId), keyed = openRouterKey(siteId);
+  const [own, ref, ...direct] = await Promise.allSettled([keyed ? openRouterModels(siteId) : [], ready.length ? openRouterModels() : [], ...ready.map(p => providerModels(siteId, p))]);
+  const list = own.status === 'fulfilled' ? [...own.value] : [], prices = ref.status === 'fulfilled' ? ref.value : [];
+  if (own.status === 'rejected') console.warn('[ai] model list OpenRouter', own.reason?.message);
+  if (ref.status === 'rejected') console.warn('[ai] model list OpenRouter (list prices)', ref.reason?.message);
+  direct.forEach((r, i) => {
+    if (r.status === 'rejected') console.warn('[ai] model list', PROVIDERS[ready[i]]?.label, r.reason?.message);
+    else list.push(...withListInfo(r.value, prices, listVendor(siteId, ready[i])));
   });
-  if (!list.length && useOpenRouter && got[0].status === 'rejected') throw got[0].reason;
+  if (!list.length && own.status === 'rejected') throw own.reason;
   list.sort((a, b) => a.name.localeCompare(b.name));
   modelCache.set(siteId, { at: Date.now(), list });
   return list;
 }
 // After a provider's settings change, the next list is fetched again.
 export const resetModels = siteId => modelCache.delete(siteId);
-async function openRouterModels() {
-  const res = await fetch(`${BASE}/models`, { signal: AbortSignal.timeout(20000) });
+// OpenRouter's models. With a site: the ones its key may use (GET /models/user, with the account's guardrails,
+// provider preferences and privacy settings applied: a model the key cannot call is not listed). Without: the public list.
+async function openRouterModels(siteId) {
+  const res = await fetch(`${BASE}/models${siteId ? '/user' : ''}`, { ...(siteId && { headers: headers(siteId) }), signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`OpenRouter models: HTTP ${res.status}`);
   const { data } = await res.json();
   return data.map(m => ({
     id: m.id, name: m.name, context: m.context_length, maxOutput: m.top_provider?.max_completion_tokens || 0, provider: 'openrouter', priced: true,
     vision: (m.architecture?.input_modalities || []).includes('image') || /image/.test(m.architecture?.modality || ''),
-    promptPrice: Number(m.pricing?.prompt || 0) * 1e6,       // USD per 1M input tokens
+    promptPrice: Number(m.pricing?.prompt || 0) * 1e6,       // USD per 1M input tokens; -1 for a router (the price of the model it picks)
     completionPrice: Number(m.pricing?.completion || 0) * 1e6,
+    requestPrice: Number(m.pricing?.request || 0),           // USD per call, on top (music models: $0.04 and more a call)
     imagePrice: Number(m.pricing?.image || 0)
   }));
 }
@@ -182,6 +185,9 @@ async function sendOpenRouter(siteId, { id, messages, images, maxTokens, tempera
     // budget on top of the reply room, or is switched off, and stays out of the reply. Models without reasoning ignore this; a model that
     // refuses the field is asked again without it (sendOpenAI).
     reasoning: thinkTokens ? { max_tokens: thinkTokens, exclude: true } : { enabled: false },
+    // The model asked for, at its cheapest host: OpenRouter tries the hosts of that one model from the lowest price
+    // up, the next one when a host is down. Its own spread over the hosts cost 1.41 times the list price (seen live).
+    provider: { sort: 'price' },
     usage: { include: true }
   };
   if (json) body.response_format = { type: 'json_object' };

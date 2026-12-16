@@ -84,7 +84,7 @@ async function ai(el) {
       <td><span class="auto-only small" id="agcam-${g.id}"></span><details class="agcams manual-only"><summary>${camSummary(g.cameraIds.length)}</summary><div class="agcamlist">${camsOfSite().map(c => `<label class="ck small"><input type="checkbox" name="${g.id}_cam" value="${c.id}" ${g.cameraIds.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.ai?.enabled ? '' : ' <span class="muted">(AI off)</span>'}</label>`).join('') || '<span class="muted">No cameras yet</span>'}<span class="muted small">None ticked = all cameras with AI on.</span></div></details></td>
       <td><input type="number" name="${g.id}_calls" min="1" max="10" value="${g.calls}" style="width:64px"></td>
       <td class="small" id="agst-${g.id}"></td></tr>`).join('')}</tbody></table></div>
-    <div class="muted small"><b>On</b> (manual): the agent takes frames; in automatic mode it shows whether the system uses the agent. <b>Model</b>: which AI it uses, from OpenRouter's full live list (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: automatic mode shows the cameras the system gave the agent (it also helps with others when they are busy); manual mode lets you tick them, and agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
+    <div class="muted small"><b>On</b> (manual): the agent takes frames; in automatic mode it shows whether the system uses the agent. <b>Model</b>: which AI it uses, from the live list of the models your API keys can use (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. <b>Cameras</b>: automatic mode shows the cameras the system gave the agent (it also helps with others when they are busy); manual mode lets you tick them, and agents that tick a camera get its frames before agents set to all cameras. <b>Calls at once</b>: how many frames it analyzes at the same time (raise it for fast paid models; free models are usually limited to a few).</div>
     <div id="agcap"></div></section>
 
   <section class="card stack" id="moncard" data-mon="${a.motionGate ? 'motion' : 'continuous'}"><div class="hd"><h3>${ic('cameras', 'sm')} Monitoring</h3></div>
@@ -133,16 +133,19 @@ const providerBlock = (p, title, ph, extra = '') => `<fieldset><legend>${esc(tit
   <div id="pvtest-${p}"></div></div></fieldset>`;
 // The provider a model id belongs to, as the lists label it ("anthropic:claude-opus-5-5" -> Anthropic Claude).
 const providerName = m => !S.aiProviders[m.provider] ? 'OpenRouter' : m.provider === 'openai' && S.settings.providers.openai.label || S.aiProviders[m.provider].label;
-// Price of a model as the model lists show it. A direct provider's model has its list price when the server found
-// one (m.listPrice, openrouter.js withListInfo); otherwise it depends on your plan with the provider.
-const modelPrice = m => m.priced === false ? 'your plan' : m.promptPrice || m.completionPrice ? `$${m.promptPrice.toFixed(2)} / $${m.completionPrice.toFixed(2)}` : 'free';
+// Price of a model as the model lists show it: per 1M input / output tokens, and per call for a model that charges
+// one (openrouter.js requestPrice: music models, never free); a router's depends on the model it picks (a price of
+// -1). A direct provider's model has its list price when the server found one (m.listPrice, openrouter.js
+// withListInfo); otherwise it depends on your plan with the provider.
+const modelPrice = m => m.priced === false ? 'your plan' : m.promptPrice < 0 || m.completionPrice < 0 ? 'varies with the model it picks'
+  : [m.promptPrice || m.completionPrice ? `$${m.promptPrice.toFixed(2)} / $${m.completionPrice.toFixed(2)}` : '', m.requestPrice ? `$${m.requestPrice} a call` : ''].filter(Boolean).join(' + ') || 'free';
 // An agent's model dropdown: Default, then each direct provider's models and OpenRouter's (vision free, vision
 // paid, text-only), for the providers that have a key. A saved
 // model that is not in the list stays selectable.
 function agentModelOptions(cur, withDefault = true) {
   const opt = (v, t) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
   const list = models || [], group = (label, ms) => ms.length ? `<optgroup label="${esc(label)}">${ms.map(m => opt(m.id, `${m.name} · ${modelPrice(m)}`)).join('')}</optgroup>` : '';
-  const or = list.filter(m => m.provider === 'openrouter' || !m.provider), free = m => !m.promptPrice && !m.completionPrice;
+  const or = list.filter(m => m.provider === 'openrouter' || !m.provider), free = m => modelPrice(m) === 'free';
   const direct = Object.keys(S.aiProviders).map(p => list.filter(m => m.provider === p)).filter(ms => ms.length)
     .map(ms => group(`${providerName(ms[0])} (direct, your key)`, [...ms.filter(m => m.vision), ...ms.filter(m => !m.vision)])).join('');
   return (withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model}`) : '')
