@@ -1,6 +1,6 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, and the security and audit log (server/admin.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
@@ -36,7 +36,6 @@ const LOG_GROUPS = [['', 'All events'], ['login,logout', 'Sign-ins and sign-outs
 const eventPill = x => { const [l, c] = EVENTS[x.type] || EVENTS.activity; return `<span class="pill ${c}">${l}</span>`; };
 const logRows = list => list.map(x => `<tr><td data-l="Time" class="mono small" title="${fmt(x.t)}">${Date.now() - x.t < 864e5 ? ago(x.t) : fmt(x.t)}</td><td data-l="Event">${eventPill(x)}</td><td data-l="User">${esc(x.user)}</td><td data-l="Details">${esc(x.msg)}</td><td data-l="Address" class="mono small">${esc(x.ip || '')}</td></tr>`).join('');
 const logTable = (list, empty) => (list.length ? `<div class="tablewrap"><table class="rtable"><thead><tr><th>Time</th><th>Event</th><th>User</th><th>Details</th><th>Address</th></tr></thead><tbody>${logRows(list)}</tbody></table></div>` : `<div class="empty">${empty}</div>`);
-const pager = (r, k, what) => `<div class="row pager"><span class="muted small">${r.total} ${what}</span><span class="sp"></span>${r.pages > 1 ? `<button class="btn sm" data-act="adm-page" data-k="${k}" data-p="${r.page - 1}" ${r.page <= 1 ? 'disabled' : ''}>${ic('prev', 'sm')} Previous</button><span class="small">Page ${r.page} of ${r.pages}</span><button class="btn sm" data-act="adm-page" data-k="${k}" data-p="${r.page + 1}" ${r.page >= r.pages ? 'disabled' : ''}>Next ${ic('next', 'sm')}</button>` : ''}</div>`;
 onAct('adm-page', t => { A[t.dataset.k].page = Number(t.dataset.p); refresh(); });
 // A link an administrator hands over when no email could go out (invitation, password reset).
 function linkModal(title, mail, username) {
@@ -136,7 +135,7 @@ async function users(el) {
         ${u.status === 'suspended' || u.locked ? `<button class="btn sm" data-act="user-reactivate" data-id="${u.id}">${u.status === 'suspended' ? 'Reactivate' : 'Unlock'}</button>` : `<button class="btn sm" data-act="user-suspend" data-id="${u.id}">Suspend</button>`}
         <button class="btn sm" data-act="user-reset" data-id="${u.id}">${ic('key', 'sm')} ${u.status === 'invited' ? 'Invite again' : 'Reset password'}</button>
         <button class="iconbtn sm" data-act="user-del" data-id="${u.id}" aria-label="Delete ${esc(u.username)}" title="Delete">${ic('trash', 'sm')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No users match these filters.</div>'}
-    ${pager(r, 'users', r.total === 1 ? 'user' : 'users')}</section>`;
+    ${pager(r, 'adm-page', r.total === 1 ? 'user' : 'users', 'users')}</section>`;
 }
 onChange('adm-users-f', () => { const f = $('#userfilter'); Object.assign(A.users, { q: f.querySelector('[name=q]').value.trim(), status: f.querySelector('[name=status]').value, role: f.querySelector('[name=role]').value, page: 1 }); refresh(); });
 
@@ -281,6 +280,6 @@ async function logs(el) {
   el.innerHTML = `<section class="card"><div class="toolbar" id="logfilter">
       <select name="type" data-chg="adm-logs-f" aria-label="Kind of event">${LOG_GROUPS.map(([v, l]) => `<option value="${v}" ${v === L.type ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <input type="search" name="q" value="${esc(L.q)}" placeholder="Search user, details or address" data-chg="adm-logs-f" aria-label="Search the log" style="flex:1;min-width:180px"></div>
-    ${logTable(r.items, 'No events match these filters.')}${pager(r, 'logs', r.total === 1 ? 'event' : 'events')}</section>`;
+    ${logTable(r.items, 'No events match these filters.')}${pager(r, 'adm-page', r.total === 1 ? 'event' : 'events', 'logs')}</section>`;
 }
 onChange('adm-logs-f', () => { const f = $('#logfilter'); Object.assign(A.logs, { type: f.querySelector('[name=type]').value, q: f.querySelector('[name=q]').value.trim(), page: 1 }); refresh(); });

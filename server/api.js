@@ -17,7 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, 
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { once, digest, sameHost } from './shared.js';
+import { once, digest, sameHost, paged } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -887,6 +887,7 @@ function plateVisits(req) {
   return vehicleLog.visits.filter(v => v.siteId === site && sc(req).rec(v) && (!camId || camId === 'all' || v.camId === camId) && v.lastSeen >= +from && v.firstSeen <= +to)
     .sort((a, b) => b.lastSeen - a.lastSeen); // newest first
 }
+// The plates the filters match, newest first, one page of them (shared.js paged), with the cameras reading now.
 api.get('/vehicles', (req, res) => {
   const q = normPlate(req.query.q), by = new Map();
   for (const s of plateVisits(req)) {
@@ -897,7 +898,7 @@ api.get('/vehicles', (req, res) => {
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
   const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.ai?.enabled && readsPlates(c)).map(c => c.id);
-  res.json({ total: items.length, items, reading }); // every plate the filters match: the page lists them all
+  res.json({ ...paged(items, req.query, 50, 500), reading }); // every plate the filters match, a page at a time (?page, ?limit)
 });
 // One plate's visits within the filters, all of them, newest first (t: the last sighting of the visit); total: how
 // many times it was seen.

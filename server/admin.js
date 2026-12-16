@@ -6,13 +6,12 @@ import { db, saveDb, uid, audit, mergeSection, AUTH_DEFAULTS } from './db.js';
 import { MODULES, ACTIONS, ACTION_LABELS, ADMIN_ROLE, cleanPermissions } from './permissions.js';
 import { sendMail, mailReady } from './mail.js';
 import { systemStatus } from './metrics.js';
-import { sameHost } from './shared.js';
+import { sameHost, clamp, paged } from './shared.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
 import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
 
 export const admin = express.Router();
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || lo));
 
 // ---------- no privilege escalation ----------
 // An administrator may do everything here. Anyone else with user or role permissions works below their own level:
@@ -40,10 +39,6 @@ const roleNames = ids => ids.map(id => findRole(id)?.name).filter(Boolean).join(
 const userView = u => ({ id: u.id, username: u.username, email: u.email, name: u.name, roleIds: u.roleIds, status: u.status, emailVerified: u.emailVerified, access: u.access,
   createdAt: u.createdAt, createdBy: u.createdBy, lastLogin: u.lastLogin, lastIp: u.lastIp, locked: lockedFor(u) > 0, admin: isAdmin(u), sessions: sessionsOf(u.id).length, suspendReason: u.suspendReason || '' });
 const roleView = r => ({ ...r, permissions: r.id === ADMIN_ROLE ? MODULES.flatMap(m => Object.keys(m.actions).map(k => `${m.id}.${k}`)) : r.permissions, users: db.users.filter(u => u.roleIds.includes(r.id)).length });
-const paged = (list, q, max = 200) => {
-  const limit = clamp(q.limit || 25, 1, max), pages = Math.max(1, Math.ceil(list.length / limit)), page = clamp(q.page || 1, 1, pages);
-  return { total: list.length, page, pages, limit, items: list.slice((page - 1) * limit, page * limit) };
-};
 const targetUser = (req, res) => {
   const u = findUser(req.params.id);
   if (!u) { bad(res, 'Not found', 404); return null; }
@@ -247,7 +242,7 @@ admin.get('/logs', need('security.view'), (req, res) => {
   const types = String(req.query.type || '').split(',').filter(Boolean);
   const list = db.audit.filter(x => (!types.length || types.includes(x.type || 'activity')) && (!who || String(x.user).toLowerCase() === who)
     && (!s || `${x.msg} ${x.user} ${x.ip || ''}`.toLowerCase().includes(s)) && (!+from || x.t >= +from) && (!+to || x.t <= +to));
-  res.json(paged(list, { ...req.query, limit: req.query.limit || 50 }, 500));
+  res.json(paged(list, req.query, 50, 500));
 });
 
 // ---------- sign-in settings (Settings → Security) ----------

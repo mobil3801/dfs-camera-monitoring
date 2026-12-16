@@ -1,17 +1,19 @@
 // Vehicles: every license plate the vision model has read (the server's plate log, /api/vehicles: one entry per visit
 // of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was seen,
 // search, camera and date filters (the last 7 days at first, at most S.plateDays back; every plate they match is
-// listed, the server sets no limit), and a link to the plate watchlist.
+// listed, PER_PAGE to a page, with the pager above and below the table: core.js pager, the server's shared.js
+// paged), and a link to the plate watchlist.
 // Plates are read only on the cameras ticked in an alert rule about vehicles, while the site's License plate reading
 // switch is on (platesOn, saved as analysis.plateReading: off reads plates on no camera of the site); the switch's
 // row names the cameras reading right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
 // the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager } from '../core.js';
 import { setTop } from '../app.js';
 
-const V = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), items: [] };
+const PER_PAGE = 50;
+const V = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), page: 1, items: [] }; // page: from 1; a new filter starts again at 1
 const oldest = () => dayOf(Date.now() - (S.plateDays - 1) * 864e5); // the first day the plate log still holds
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
@@ -33,7 +35,7 @@ export default {
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
       <label class="f">From<input type="date" name="from" value="${V.from}" min="${oldest()}" max="${dayOf()}"></label><label class="f">To<input type="date" name="to" value="${V.to}" min="${oldest()}" max="${dayOf()}"></label>
     </form></section>
-    <div class="toolbar"><span class="muted small" id="vcount"></span></div><div id="vlist"><div class="empty"><span class="spin"></span> Loading…</div></div>`;
+    <div class="toolbar" id="vpage"></div><div id="vlist"><div class="empty"><span class="spin"></span> Loading…</div></div>`;
     const form = $('form[data-form="veh"]');
     form.addEventListener('change', () => form.requestSubmit());
     $('#vq').addEventListener('input', debounce(() => form.requestSubmit(), 300));
@@ -48,10 +50,11 @@ export default {
 };
 
 async function load() {
-  const r = await api(`/vehicles?${range()}&q=${encodeURIComponent(V.q)}`);
-  V.items = r.items;
+  const r = await api(`/vehicles?${range()}&q=${encodeURIComponent(V.q)}&page=${V.page}&limit=${PER_PAGE}`);
+  V.items = r.items; V.page = r.page; // the server keeps the page within the pages there are (fewer plates since)
   if (!$('#vlist')) return;
-  $('#vcount').textContent = `${r.total} ${r.total === 1 ? 'plate' : 'plates'}`;
+  const pages = pager(r, 'veh-page', r.total === 1 ? 'plate' : 'plates');
+  $('#vpage').innerHTML = pages;
   const names = r.reading.map(id => camOf(id)?.name).filter(Boolean);
   $('#vreading').innerHTML = !platesOn() ? `Off for every camera of this site. Plates already read stay ${S.plateDays} days.`
     : names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles, with AI on for them.';
@@ -61,11 +64,13 @@ async function load() {
       <td>${vehicle(v)}</td>
       <td>${esc(camOf(v.camId)?.name || 'Deleted camera')}${v.cams.length > 1 ? `<br><small class="muted">+${v.cams.length - 1} more</small>` : ''}</td>
       <td>${fmt(v.lastSeen)}<br><small class="muted">${ago(v.lastSeen)}</small></td><td>${fmt(v.firstSeen)}</td>
-      <td class="mono">${v.count}×</td></tr>`).join('')}</tbody></table></div>`
+      <td class="mono">${v.count}×</td></tr>`).join('')}</tbody></table>${r.pages > 1 ? pages : ''}</div>`
     : `<div class="card empty">${V.q ? 'No plates match this search.' : 'No plates read in this period. Plates the AI can read on the cameras of an alert rule about vehicles appear here.'}</div>`;
 }
 
-onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')) }); await load(); });
+onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')), page: 1 }); await load(); });
+// The pager below the table brings its top back into view.
+onAct('veh-page', async t => { const below = !!t.closest('#vlist'); V.page = Number(t.dataset.p); await load(); if (below) $('#vpage')?.scrollIntoView({ block: 'start' }); }); // asked before load redraws the table
 
 onChange('veh-plates', async t => {
   try { await saveSettings({ analysis: { plateReading: t.checked } }); toast(t.checked ? 'License plate reading is on' : 'License plate reading is off'); }

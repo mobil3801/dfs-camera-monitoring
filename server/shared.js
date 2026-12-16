@@ -46,3 +46,12 @@ export function hostOf(address) {
 // can have the secret sent to a server of their own. Asked by every place that keeps one: camera URLs (brands.js
 // unmaskUrl), recorders and AI providers (api.js, providers.js) and the mail server (admin.js).
 export const sameHost = (oldAddress, newAddress) => hostOf(oldAddress) === hostOf(newAddress);
+
+// A whole number from a request or a setting, within lo-hi (lo when it is not a number).
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || lo));
+// One page of a list, the one way the server pages a list (the Admin Panel's users and logs, Vehicles; the page's
+// side is core.js pager): q.page (from 1, kept within the pages there are) and q.limit (default def, at most max).
+export const paged = (list, q, def = 25, max = 200) => {
+  const limit = clamp(q.limit || def, 1, max), pages = Math.max(1, Math.ceil(list.length / limit)), page = clamp(q.page || 1, 1, pages);
+  return { total: list.length, page, pages, limit, items: list.slice((page - 1) * limit, page * limit) };
+};

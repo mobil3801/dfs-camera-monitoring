@@ -328,6 +328,7 @@ a.kpi:hover{border-color:var(--accent)}
 .rtable td.acts{text-align:right;white-space:nowrap}
 .rtable td.acts>*{margin-left:4px;vertical-align:middle}
 .pager{margin-top:12px}
+.toolbar .pager{margin-top:0;flex:1} /* a pager above a list (Vehicles) */
 .permtable th[scope=row]{font:500 13.5px var(--body);color:var(--ink);position:sticky;left:0;background:var(--surface);z-index:1}
 .permtable thead th:not(:first-child),.permtable td{text-align:center;width:88px}
 .permtable td{padding:0}

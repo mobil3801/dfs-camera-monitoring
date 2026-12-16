@@ -259,6 +259,11 @@ export async function busy(btn, fn) {
   try { return await fn(); } catch (e) { toast(e.message, 'error'); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
 }
 
+// A paged list's pager, the one way a page shows one (the server's side: shared.js paged; r is its answer): how many
+// there are, and Previous / Page n of m / Next when there is more than one page. Its buttons carry the data-act act,
+// the page they go to (data-p) and key (data-k: which of the page's lists).
+export const pager = (r, act, what, key = '') => `<div class="row pager"><span class="muted small">${r.total} ${what}</span><span class="sp"></span>${r.pages > 1 ? `<button class="btn sm" data-act="${act}" data-k="${key}" data-p="${r.page - 1}" ${r.page <= 1 ? 'disabled' : ''}>${ic('prev', 'sm')} Previous</button><span class="small">Page ${r.page} of ${r.pages}</span><button class="btn sm" data-act="${act}" data-k="${key}" data-p="${r.page + 1}" ${r.page >= r.pages ? 'disabled' : ''}>Next ${ic('next', 'sm')}</button>` : ''}</div>`;
+
 // ---------- overlays ----------
 export function modal(title, body, { wide = false } = {}) {
   $('#modalroot').innerHTML = `<div class="modalbg"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><h3>${esc(title)}</h3><button class="iconbtn sm" data-act="modal-x" aria-label="Close">${ic('x', 'sm')}</button></div><div class="mbody">${body}</div></div></div>`;

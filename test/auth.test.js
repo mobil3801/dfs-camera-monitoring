@@ -441,8 +441,14 @@ test('Vehicles lists the plate log: one entry per visit, kept PLATE_DAYS with it
   logPlates(look(now - 2 * day + min, [car('DE8162K')])); cleanup();
   logPlates(look(now - 10e3, [car('DE8162K')]));
   assert.deepEqual((await admin.get(`/api/vehicles/DE8162K?siteId=${site}`)).data.items.map(x => x.count), [4, 1, 1, 1]);
-  // Every plate the filters match comes back, however many (once the list stopped at 500).
+  // Every plate the filters match can be paged to, however many (once the list stopped at 500): 50 to a page by
+  // default, the last page holds the oldest, and a page past the last is the last.
   for (let i = 0; i < 600; i++) logPlates(look(now - 5 * min - i, [car(`ZQ${String(i).padStart(4, '0')}`)]));
-  const many = (await admin.get(`/api/vehicles?siteId=${site}&q=ZQ`)).data;
-  assert.deepEqual([many.total, many.items.length], [600, 600]);
+  const page = async p => (await admin.get(`/api/vehicles?siteId=${site}&q=ZQ${p}`)).data, first = await page('');
+  assert.deepEqual([first.total, first.page, first.pages, first.items.length, first.items[0].plate], [600, 1, 12, 50, 'ZQ0000']);
+  const last = await page('&page=99');
+  assert.deepEqual([last.page, last.items.length, last.items.at(-1).plate], [12, 50, 'ZQ0599']);
+  assert.equal((await page('&page=2&limit=500')).items.length, 100, 'up to 500 to a page');
+  const seen = new Set(); for (let p = 1; p <= 12; p++) for (const v of (await page('&page=' + p)).items) seen.add(v.plate);
+  assert.equal(seen.size, 600, 'every plate is on one of the pages');
 });
