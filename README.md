@@ -481,9 +481,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   naming the providers that have a key: OpenRouter, OpenAI-compatible, Google Gemini and Anthropic Claude, the last
   three each with a **Test** button that lists its models.
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
-    filter and prices. Every call goes to the model asked for at its cheapest host (`provider: {sort: "price"}` in
-    `sendOpenRouter`): OpenRouter tries the hosts that run that one model from the lowest price up, the next when a
-    host is down. Left to spread the calls over the hosts itself, it charged 1.41 times the model's list price.
+    filter and prices. OpenRouter spreads the calls over the hosts that run the model asked for: `sendOpenRouter`
+    sets no host order. Sorted by price (`provider: {sort: "price"}`) the calls went to hosts that think although
+    thinking is off: 792 reasoning tokens a call instead of 37, 8.6 s instead of 1.8, and dearer per call than the
+    spread (which pays 1.41 times the model's list price).
     Reasoning ("thinking") models are set per site in **Settings → AI models → Reply
     options**: the **Let the model think** switch and the **Thinking limit (tokens)** field (128–4096, default 512;
     `settings.openrouter.thinking`, `thinkingTokens`). On sends `reasoning: {max_tokens: <limit>, exclude: true}`
