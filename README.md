@@ -380,24 +380,32 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   On such a camera the model is asked for every vehicle's license plate (`objects[].plate`), only when every character is
   certain and never as a guess; a reading of 4-10 letters and digits is kept, normalized (`normPlate`), on the
   observation's object, unless it is a stand-in for a plate (`plausiblePlate`: UNREADABLE, UNKNOWN, made-up runs
-  such as X123456C), which the Vehicles page also leaves out of older observations. In the analyzed frame (*Frame width sent to AI*) a plate is only a few dozen pixels, so with **Zoomed plate
+  such as X123456C), which the plate log also leaves out of older observations. In the analyzed frame (*Frame width sent to AI*) a plate is only a few dozen pixels, so with **Zoomed plate
   reading** on (**Settings → AI models → Monitoring**, `settings.analysis.plateZoom`, on by default) each vehicle
   the look found is cut out of the camera's full-size main picture (`grabOnce` with `region`, its box plus a
   margin, at least 1024 px wide) and the model reads the plate from that close-up alone (`zoomPlates` in
   `server/analyzer.js`); that reading replaces the first one, also when it is "cannot read". The model also says
   where the plate is in the close-up, and a close-up a plate was read on is kept beside the camera's frames
-  (`objects[].plateShot`: its file and the plate's box in it; deleted with the observations that point to it): the
+  (`objects[].plateShot`: its file and the plate's box in it; deleted with the last observation or plate log entry
+  that points to it): the
   Vehicles page shows the plate from it. At most 2 vehicles a
   look (the largest), one extra AI call each; a vehicle that stays in place keeps its reading for 10 minutes (3
   when it could not be read). The close-up is of the analyzed frame's own moment where the server already holds the
   camera's main video for its alert clips (`heldVideo` in `server/clips.js`: decoded from memory, no second
   connection to the camera); else it is fetched over a new connection, some seconds after the analyzed frame, so a
   vehicle driving through may have left it: then, and when the zoom fails, the first reading stays. The gain is the camera's own
-  resolution over the analyzed frame's (1.5x for a 1080p camera at 1280 px). Glare and darkness still limit what can be read. That is the one record of plates seen:
-  the **Vehicles** page (`/api/vehicles`, `/api/vehicles/:plate`) groups the observations' plates, so plates last
-  as long as the observations (AI retention). Each read plate (or, from older models, the object's attributes) is
-  also matched against the plate watchlist (`plateWatch`), on those cameras only. A plate read on a camera before
-  it left its vehicle rule stays on the Vehicles page until its observation goes.
+  resolution over the analyzed frame's (1.5x for a 1080p camera at 1280 px). Glare and darkness still limit what can be read.
+  Once a look's zoomed reads are in, its plates go into the **plate log** (`vehicles.json`, `logPlates` in
+  `server/analyzer.js`), the one record of plates seen, which the **Vehicles** page shows (`/api/vehicles`,
+  `/api/vehicles/:plate`). It holds one entry per visit: a plate seen again on the same camera within 10 minutes of
+  its visit adds to that visit (how many times, first and last sighting, the newest sighting's frame and the newest
+  close-up), so a parked vehicle read on every look is one entry. **An entry is kept 30 days** (`PLATE_DAYS` in
+  `server/config.js`) after its last sighting, with its frame and close-up, whatever the AI retention and the
+  observation cap (*Max observations*, which on a busy site holds only a day or two): the hourly clean-up deletes
+  older entries and their pictures (`cleanup`, a `[ai]` line in the log says how many). The first start with the
+  plate log copies the plates the observations still held into it (`seedPlateLog`, once). Each read plate (or, from
+  older models, the object's attributes) is also matched against the plate watchlist (`plateWatch`), on those
+  cameras only. A plate read on a camera before it left its vehicle rule stays on the Vehicles page until its entry goes.
 - **Tracked marks** (`server/track.js`, rules whose guide has `track` in `server/rules-catalog.js`; today
   *Suspicious cash movement*): the AI is asked to mark every visible piece of cash (US dollar bills, single or in a
   stack, roll or fan) as its own object labeled `cash`, tied to the rule, whatever the rule's verdict (unless the
@@ -599,7 +607,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   container logs.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
   atomic writes (`faces.json` holds the people and their signatures). Frames and observations older than the
-  retention period are deleted hourly; frames referenced by alerts are kept. **An alert is kept 31 days**
+  retention period are deleted hourly; frames referenced by alerts or by the plate log (kept 30 days, see *License
+  plates*) are kept. **An alert is kept 31 days**
   (`ALERT_DAYS` in `server/config.js`), counted from its time: at the start and every hour the server deletes the
   older ones, open or resolved (`cleanupAlerts` in `server/alerts.js`, a `[alerts]` line in the log says how many),
   and the same hour's sweeps delete their snapshots and videos, which no alert points to any more. A case made from
@@ -626,7 +635,7 @@ is kept per site, and every page shows and changes the selected site only:
 
 | Per site | Where it lives |
 |---|---|
-| DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Vehicles, Analytics) | each record's `siteId` |
+| DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Analytics), plate log (Vehicles) | each record's `siteId` |
 | Alert rules and watchlist plates | `siteId` on each rule and plate in `db.json`; a rule watches cameras of its own site only |
 | People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
 | Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications | `siteSettings[<siteId>]` in `db.json` |
@@ -656,7 +665,7 @@ is kept per site, and every page shows and changes the selected site only:
   webhook and Telegram notifications follow each site's own notification settings whatever site is on screen.
 - **A new site starts from the defaults** (`initSite` in `server/db.js`): default settings, no AI key, the 12
   built-in rules, empty watchlists. **Deleting a site** deletes its settings, rules and watchlists with the rest of
-  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, people and their
+  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, people and their
   sightings, and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
   alert twice until one is switched off. The emptied site keeps its settings and plates.
@@ -683,7 +692,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | The plate watchlist (add, remove; a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site; plates are looked for on the cameras ticked in an alert rule about vehicles) and its findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
-| Vehicles | Every plate the AI read, on the cameras ticked in an alert rule about vehicles (the page's note names the cameras reading right now, or says that none does): a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range; open a plate for its close-up, the whole frame with the vehicle marked, every sighting, and to add it to the plate watchlist; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
+| Vehicles | Every plate the AI read in the last 30 days (the plate log, see *License plates*), on the cameras ticked in an alert rule about vehicles (the page's note names the cameras reading right now, or says that none does): a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days); open a plate for its close-up, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras, zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import with AI on), camera list with status, AI toggle and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
@@ -759,7 +768,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 | Subfolder | Contents |
 |---|---|
-| `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `faces.json` (face recognition), each with a `.bak` of the previous save |
+| `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
 | `models/` | Face recognition models, downloaded on first use |
@@ -768,7 +777,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
   (`writeFileAtomic`), so a crash or power cut leaves the old file or the new one, never half of one. Images never
   replace an existing file (a name already taken gets `-1`, `-2`...). Database changes are saved within 0.4 s
-  (observations within 5 s, faces within 2 s) and on exit; a failed save (disk full, drive removed) keeps the data
+  (observations and the plate log within 15 s, faces within 2 s) and on exit; a failed save (disk full, drive removed) keeps the data
   in memory and retries every 10 s. Settings and camera saves are written before they are confirmed (see *One way
   to save*): a failed write there is reported and undone.
 - **Reading**: a damaged JSON file is renamed to `<file>.corrupt-<time>` (never overwritten) and its `.bak` is
@@ -953,7 +962,7 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   turns `ufw` on when it is off, so nothing else on the server can be reached from the internet. `FIREWALL=0` in
   `.env` leaves the firewall alone (a server that runs other things as well). The app's own port is never published.
 - **Backup before every update**: each run (the automatic update too) first packs `database/db.json`,
-  `faces.json`, `observations.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
+  `faces.json`, `observations.json`, `vehicles.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
   (readable by root only; the newest 14 are kept). Images and clips are not in it: an update does not touch them.
 - **Going back after an update**: `bash scripts/setup-server.sh --rollback` runs the build that ran before the
   last update (each update keeps it as the image `dfs-camera-app:previous`) and stops the automatic updates, which
@@ -1001,12 +1010,12 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, retry of a failed look within seconds, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, retry of a failed look within seconds, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
-  purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, people
+  purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for

@@ -403,24 +403,42 @@ test('Playback lists the decided alerts of a period; an alert is deleted after 3
   assert.equal((await admin.get('/api/bootstrap?siteId=' + site)).data.settings.clips.retentionDays, 31);
 });
 
-test('Vehicles gives each plate its close-up, which stays as long as an observation points to it', async () => {
-  const { observations, siteSettings } = await import('../server/db.js'), { FRAMES_DIR } = await import('../server/config.js');
-  const site = db.sites[0].id, cam = db.cameras.find(c => c.siteId === site), day = 864e5, keepDays = siteSettings(site).analysis.retentionDays;
+test('Vehicles lists the plate log: one entry per visit, kept PLATE_DAYS with its pictures, whatever the AI retention', async () => {
+  const { vehicleLog } = await import('../server/db.js'), { FRAMES_DIR, PLATE_DAYS } = await import('../server/config.js');
+  const { logPlates, cleanup } = await import('../server/analyzer.js');
+  const site = db.sites[0].id, cam = db.cameras.find(c => c.siteId === site), day = 864e5, min = 60e3, now = Date.now();
   const car = (plate, plateShot) => ({ label: 'car', attributes: 'white van', box: [0.3, 0.3, 0.2, 0.2], plate, rules: [], ...(plateShot && { plateShot }) });
-  const look = (id, ago, objects) => ({ id, t: Date.now() - ago, camId: cam.id, siteId: site, frame: `${cam.id}/${Date.now() - ago}.jpg`, people: 0, vehicles: 1, objects, rules: [], tags: [], description: '' });
-  // A close-up older than the retention, shared by a look that is still kept; and one nothing points to any more.
-  const old = Date.now() - (keepDays + 1) * day, shared = `${cam.id}/${old}-1.jpg`, orphan = `${cam.id}/${old}-2.jpg`;
+  const look = (t, objects) => ({ id: 'o_' + t, t, camId: cam.id, siteId: site, frame: `${cam.id}/${t}.jpg`, objects });
+  // A visit a day short of PLATE_DAYS (far past the AI retention), one a day past it, and a close-up nothing points to.
+  const kept = now - (PLATE_DAYS - 1) * day, gone = now - (PLATE_DAYS + 1) * day, orphan = `${cam.id}/${kept}-2.jpg`;
+  const shot = { frame: `${cam.id}/${kept}-1.jpg`, box: [0.4, 0.6, 0.15, 0.08] }, files = [`${cam.id}/${kept}.jpg`, shot.frame, `${cam.id}/${gone}.jpg`, orphan];
   fs.mkdirSync(path.join(FRAMES_DIR, cam.id), { recursive: true });
-  for (const f of [shared, orphan]) fs.writeFileSync(path.join(FRAMES_DIR, f), 'jpeg');
-  const shot = { frame: shared, box: [0.4, 0.6, 0.15, 0.08] };
-  observations.items.unshift(look('o_new', 1000, [car('DE8162K')]), look('o_shot', 2000, [car('DE8162K', shot)]), look('o_plain', 3000, [car('AEJ4558')]));
-  const list = (await admin.get(`/api/vehicles?siteId=${site}`)).data.items;
-  // The newest sighting has no close-up: the plate's row takes the newest one that has.
-  assert.deepEqual(list.find(v => v.plate === 'DE8162K').shot, shot);
-  assert.equal(list.find(v => v.plate === 'DE8162K').count, 2);
-  assert.equal(list.find(v => v.plate === 'AEJ4558').shot, undefined);
-  assert.deepEqual((await admin.get(`/api/vehicles/DE8162K?siteId=${site}`)).data.items.map(x => x.shot), [undefined, shot]);
-  (await import('../server/analyzer.js')).cleanup();
-  assert.ok(fs.existsSync(path.join(FRAMES_DIR, shared)), 'a close-up an observation points to stays');
-  assert.ok(!fs.existsSync(path.join(FRAMES_DIR, orphan)), 'one nothing points to goes with its retention');
+  for (const f of files) fs.writeFileSync(path.join(FRAMES_DIR, f), 'jpeg');
+  logPlates(look(gone, [car('GONE123')]));
+  logPlates(look(kept, [car('DE8162K', shot)]));
+  // Today's visit: seen 3 minutes, 1 minute and 30 s ago (the newer looks without a close-up), the same plate twice in
+  // one look counted once. A look of 2 days ago that comes in late is a visit of its own and leaves today's the latest.
+  logPlates(look(now - 3 * min, [car('DE8162K', shot)]));
+  logPlates(look(now - 2 * min, [car('AEJ4558')]));
+  logPlates(look(now - min, [car('DE8162K'), car('DE8162K')]));
+  logPlates(look(now - 2 * day, [car('DE8162K')]));
+  logPlates(look(now - min / 2, [car('DE8162K')]));
+  const list = async (from = 0) => (await admin.get(`/api/vehicles?siteId=${site}&from=${from}`)).data.items;
+  let all = await list(), de = all.find(v => v.plate === 'DE8162K');
+  assert.deepEqual([de.count, de.shot, de.lastSeen, de.firstSeen], [5, shot, now - min / 2, kept], 'every visit, the newest close-up the plate has');
+  assert.equal(all.find(v => v.plate === 'AEJ4558').shot, undefined);
+  assert.ok(all.some(v => v.plate === 'GONE123'));
+  assert.equal((await list(now - 7 * day)).find(v => v.plate === 'DE8162K').count, 4, 'the last 7 days: today\'s visit and the one of 2 days ago');
+  const one = (await admin.get(`/api/vehicles/DE8162K?siteId=${site}`)).data;
+  assert.deepEqual([one.total, one.items.map(x => [x.count, x.t, x.firstSeen])], [5, [[3, now - min / 2, now - 3 * min], [1, now - 2 * day, now - 2 * day], [1, kept, kept]]], 'one row per visit, newest first');
+  cleanup();
+  assert.ok(!vehicleLog.visits.some(v => v.plate === 'GONE123') && !(await list()).some(v => v.plate === 'GONE123'), `an entry goes ${PLATE_DAYS} days after its last sighting`);
+  assert.ok(vehicleLog.visits.some(v => v.plate === 'DE8162K' && v.lastSeen === kept), 'one a day younger stays');
+  for (const f of files.slice(0, 2)) assert.ok(fs.existsSync(path.join(FRAMES_DIR, f)), `${f}: the pictures of a kept entry stay past the AI retention`);
+  for (const f of files.slice(2)) assert.ok(!fs.existsSync(path.join(FRAMES_DIR, f)), `${f}: a picture nothing points to goes`);
+  // As after a restart (cleanup forgets the latest visit of each plate): a late look's entry at the top of the log
+  // does not take the next sighting, today's visit does. (Only the latest visit takes sightings.)
+  logPlates(look(now - 2 * day + min, [car('DE8162K')])); cleanup();
+  logPlates(look(now - 10e3, [car('DE8162K')]));
+  assert.deepEqual((await admin.get(`/api/vehicles/DE8162K?siteId=${site}`)).data.items.map(x => x.count), [4, 1, 1, 1]);
 });

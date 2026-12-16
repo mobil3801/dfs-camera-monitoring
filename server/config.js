@@ -30,7 +30,7 @@ export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 // The storage folder (Settings > Local storage, storage.js) holds everything the app records, one subfolder per
 // kind. key -> [folder, label, what is in it]. Only storage.js and the setter below build paths from it.
 export const STORAGE_LAYOUT = {
-  database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), face recognition (faces.json)'],
+  database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), plates seen (vehicles.json), face recognition (faces.json)'],
   images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts, plate close-ups (<camera>/<time>.jpg) and face crops (faces/)'],
   videos: ['videos', 'Alert videos', 'The video clips of each alert (<camera>/<time>.mp4, extended video <time>-full.mp4), see Alert video clips below'],
   models: ['models', 'AI models', 'Face recognition models, downloaded on first use'],
@@ -72,6 +72,9 @@ export const CLIP_DAYS_LOCK = Math.max(0, Math.round(Number(process.env.CLIP_DAY
 // Days an alert is kept, counted from its time: after them it is deleted with its snapshot and video, whatever its
 // status (alerts.js cleanupAlerts). A clip is never kept longer than its alert, and Playback's longest period is this.
 export const ALERT_DAYS = 31;
+// Days a plate's visit stays on the Vehicles page (vehicles.json, analyzer.js logPlates), counted from its last
+// sighting: after them it is deleted with its pictures (cleanup), whatever the AI's own retention (owner, 2026-12-15).
+export const PLATE_DAYS = 30;
 
 // Severity order shared by the analyzer, notifier and API filters.
 export const SEVERITIES = ['info', 'warning', 'critical'];

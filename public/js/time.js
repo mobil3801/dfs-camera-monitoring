@@ -52,7 +52,8 @@ export const fileStamp = (ms = Date.now()) => stamp(ms).slice(0, 19).replace(/:/
 
 // What people read. fmt 'Dec 14, 9:05 AM' · fmtT '9:05:33 AM' · fmtHM '9:05 AM' · fmtD 'Dec 14, 2026' ·
 // fmtFull 'Mon, Dec 14, 2026, 9:05:33 AM EST' (messages that leave the console and AI prompts: they name the zone) ·
-// fmtDay('2026-12-14') 'Dec 14' (a chart's day) · fmtWD 'Mon, Dec 14' and fmtHMZ '9:05 AM EST' (the sidebar's clock).
+// fmtDay('2026-12-14') 'Dec 14' (a chart's day) · fmtWD 'Mon, Dec 14' and fmtHMZ '9:05 AM EST' (the sidebar's clock) ·
+// fmtSpan(from, to) 'Dec 14, 9:05 AM – 9:40 AM' (within one day; else both in full, one moment alone as fmt).
 const text = options => { const f = new Intl.DateTimeFormat('en-US', { timeZone: ZONE, ...options }); return (ms = Date.now()) => f.format(ms); };
 export const fmt = text({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 export const fmtT = text({ hour: 'numeric', minute: '2-digit', second: '2-digit' });
@@ -63,3 +64,4 @@ export const fmtHMZ = text({ hour: 'numeric', minute: '2-digit', timeZoneName: '
 export const fmtFull = text({ weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
 const dayText = text({ month: 'short', day: 'numeric' });
 export const fmtDay = day => dayText(dayStart(day) + 12 * 3600e3);
+export const fmtSpan = (from, to) => from >= to ? fmt(to) : `${fmt(from)} – ${dayOf(from) === dayOf(to) ? fmtHM(to) : fmt(to)}`;

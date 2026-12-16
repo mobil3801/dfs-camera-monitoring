@@ -9,7 +9,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-time-test-'));
 process.env.DATA_DIR = DATA;
-const { ZONE, clock, offsetOf, dayOf, addDays, dayStart, dayEnd, stamp, fileStamp, fmt, fmtT, fmtHM, fmtD, fmtFull, fmtDay, fmtWD, fmtHMZ } = await import('../public/js/time.js');
+const { ZONE, clock, offsetOf, dayOf, addDays, dayStart, dayEnd, stamp, fileStamp, fmt, fmtT, fmtHM, fmtD, fmtFull, fmtDay, fmtWD, fmtHMZ, fmtSpan } = await import('../public/js/time.js');
 const { scheduleActive } = await import('../server/analyzer.js');
 const { mailDate } = await import('../server/mail.js');
 
@@ -68,6 +68,9 @@ test('what people read', () => {
   assert.equal(fmtWD(SUMMER), 'Fri, Jul 3');
   assert.equal(plain(fmtHMZ(WINTER)), '9:05 AM EST');
   assert.equal(fmtDay('2026-11-01'), 'Nov 1');
+  assert.equal(plain(fmtSpan(WINTER, WINTER + 35 * 60e3)), 'Dec 14, 9:05 AM – 9:40 AM');
+  assert.equal(plain(fmtSpan(WINTER - 864e5, WINTER)), 'Dec 13, 9:05 AM – Dec 14, 9:05 AM');
+  assert.equal(plain(fmtSpan(WINTER, WINTER)), 'Dec 14, 9:05 AM');
   assert.equal(stamp(WINTER), '2026-12-14T09:05:33-05:00');
   assert.equal(fileStamp(SUMMER), '2026-07-03T23-30-00');
 });

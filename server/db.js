@@ -1,5 +1,5 @@
-// Tiny JSON-file store. Three files: db.json (config, per-site settings, alerts, cases...), observations.json
-// (high-volume AI frame descriptions) and faces.json (face recognition), in the storage folder's database/
+// Tiny JSON-file store. Four files: db.json (config, per-site settings, alerts, cases...), observations.json
+// (high-volume AI frame descriptions), vehicles.json (plates seen) and faces.json (face recognition), in the storage folder's database/
 // subfolder (storage.js). Writes are batched (a change is on disk within the save delay), atomic and flushed to disk, and keep the previous version as .bak.
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
 // that check. This store writes db.json on load and on exit, so it must never load in a second copy.
@@ -162,6 +162,10 @@ const main = new Store('db.json', {
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {}
 });
 const obs = new Store('observations.json', { items: [] });
+// The plate log (analyzer.js logPlates, the Vehicles page): one entry per visit of a plate to a camera, kept
+// config.js PLATE_DAYS, apart from the observations (which go after the AI retention or the observation cap).
+// seeded: the plates the observations held when the log came in were copied into it once.
+const vstore = new Store('vehicles.json', { visits: [], seeded: false });
 // Face recognition: people with their face signatures and sightings (faces.js). Kept apart from db.json because
 // the signatures are bulky and change with every recognized face.
 const fstore = new Store('faces.json', { people: [], seq: 0 });
@@ -333,6 +337,8 @@ export function commitDb() {
   try { main.flush(true); } catch (e) { main.save(10000); throw e; }
 }
 export const saveObs = () => obs.save(15000);
+export const vehicleLog = vstore.data;
+export const saveVehicles = () => vstore.save(15000);
 export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
 export const DEFAULTS = SITE_DEFAULTS;
@@ -351,5 +357,5 @@ export function audit(msg, user, { type = 'activity', ip } = {}) {
   saveDb();
 }
 
-export function flushAll(strict = false) { for (const st of [main, obs, fstore]) st.flush(strict); }
+export function flushAll(strict = false) { for (const st of [main, obs, vstore, fstore]) st.flush(strict); }
 process.on('exit', () => flushAll());

@@ -40,8 +40,8 @@
 // AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, observations, saveObs, uid, siteSettings, camDetect } from './db.js';
-import { FRAMES_DIR, FACES_DIR, SEVERITIES } from './config.js';
+import { db, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect } from './db.js';
+import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
@@ -331,6 +331,46 @@ const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) 
 // A box as the model gave it ([x, y, w, h], fractions of the picture or 0-1000), as stored: fractions; null when it is not one.
 const normBox = b => Array.isArray(b) && b.length === 4 && b.every(n => typeof n === 'number') ? b.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null;
 
+// The plate log (vehicles.json, the Vehicles page, /api/vehicles): the plates read on a look, once its zoomed reads
+// are in. One entry per visit: a plate on one camera, seen there again within PLATE_VISIT_MS of the visit, is the same
+// visit (count, lastSeen, and the newest sighting's picture; shot: the newest plate close-up). A parked vehicle read
+// on every look is one entry, not hundreds. An entry stays PLATE_DAYS after its last sighting (cleanup), whatever
+// the AI's own retention and observation cap; its frame and close-up stay as long as it does. Newest first.
+const PLATE_VISIT_MS = 10 * 60e3, PLATE_MAX = 100000;
+const visitOf = new Map(); // `${camId}|${plate}` -> that camera's latest visit of the plate (filled as plates come in)
+export function logPlates(o) {
+  const done = new Set();
+  for (const x of o.objects || []) {
+    if (!x.plate || !plausiblePlate(x.plate) || done.has(x.plate)) continue; // readings stored before plausiblePlate are left out
+    done.add(x.plate);
+    const key = `${o.camId}|${x.plate}`;
+    let v = visitOf.get(key);
+    if (!v) { for (const y of vehicleLog.visits) if (y.camId === o.camId && y.plate === x.plate && !(v?.lastSeen >= y.lastSeen)) v = y; if (v) visitOf.set(key, v); }
+    const i = v ? vehicleLog.visits.indexOf(v) : -1; // -1: the visit was deleted meanwhile (cleanup, a deleted site)
+    const pic = { frame: o.frame, label: x.label, attributes: x.attributes, box: x.box };
+    if (i >= 0 && o.t >= v.firstSeen - PLATE_VISIT_MS && o.t <= v.lastSeen + PLATE_VISIT_MS) {
+      v.count++;
+      if (o.t >= v.lastSeen) {
+        Object.assign(v, pic, { lastSeen: o.t }); if (x.plateShot) v.shot = x.plateShot;
+        vehicleLog.visits.splice(i, 1); vehicleLog.visits.unshift(v);
+      } else { v.firstSeen = Math.min(v.firstSeen, o.t); v.shot ||= x.plateShot; } // an older look whose close-up came in late
+      continue;
+    }
+    const nv = { id: uid('v_'), siteId: o.siteId, camId: o.camId, plate: x.plate, firstSeen: o.t, lastSeen: o.t, count: 1, ...pic, ...(x.plateShot && { shot: x.plateShot }) };
+    vehicleLog.visits.unshift(nv);
+    if (i < 0 || v.lastSeen < o.t) visitOf.set(key, nv); // an older look that came in late never takes the latest visit's place
+  }
+  if (!done.size) return;
+  if (vehicleLog.visits.length > PLATE_MAX) vehicleLog.visits.length = PLATE_MAX;
+  saveVehicles();
+}
+// Once, when the plate log came in: the plates the observations still held are copied into it, oldest first.
+function seedPlateLog() {
+  if (vehicleLog.seeded) return;
+  for (let i = observations.items.length - 1; i >= 0; i--) logPlates(observations.items[i]);
+  vehicleLog.seeded = true; saveVehicles();
+}
+
 // Zoomed plate read (settings.analysis.plateZoom), on a camera that reads plates (readsPlates; analyze asks no
 // other camera's vehicles for a close-up). In the frame the AI analyzes, a plate is a few dozen pixels and
 // similar characters run together. So each vehicle the look found is cut out of the camera's full-size main
@@ -341,7 +381,7 @@ const normBox = b => Array.isArray(b) && b.length === 4 && b.every(n => typeof n
 // when it could not be read): until then it keeps that reading. A failed zoom leaves the first look's reading.
 // The close-up a plate was read on is kept beside the camera's frames, with where the model saw the plate in it
 // (objects[].plateShot: { frame, box }): the Vehicles page shows that part of it, the plate alone. It goes with the
-// observations that point to it (cleanup).
+// last observation or plate log entry that points to it (cleanup).
 const VEHICLE = /\b(car|truck|suv|van|bus|pickup|motorcycle|motorbike|vehicle|sedan|jeep|taxi)\b/;
 const ZOOM_MAX = 2, ZOOM_MIN_W = 0.06, ZOOM_PAD = 0.15, ZOOM_WIDTH = 1024, ZOOM_TIMEOUT = 25000, ZOOM_HIT_MS = 10 * 60e3, ZOOM_MISS_MS = 3 * 60e3;
 const zoomed = new Map(); // camId -> [{ box, plate, shot, t, pending }]: the vehicles read lately, by where they stand
@@ -431,8 +471,9 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => {
     const obj = {
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
-      // The plate the model read on a vehicle: kept on the observation, the one record of plates seen (Vehicles page,
-      // /api/vehicles). Only on a camera that reads plates: one a model gives unasked on another camera is not kept.
+      // The plate the model read on a vehicle: kept on the observation, and in the plate log once the zoomed reads are
+      // in (logPlates: the Vehicles page). Only on a camera that reads plates: one a model gives unasked on another
+      // camera is not kept.
       ...(plates && readPlate(o) && { plate: readPlate(o) }),
       box: normBox(o.box),
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
@@ -491,11 +532,12 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, review ? null : act?.notify);
   }));
-  // License plate watchlist, on the zoomed readings, of a camera that reads plates. A camera's own looks do not wait
-  // for the close-ups (they take seconds and the camera is due again): its watchlist is checked when they are in.
-  // Analyze now waits for them.
+  // The plate log and the license plate watchlist, on the zoomed readings, of a camera that reads plates. A camera's
+  // own looks do not wait for the close-ups (they take seconds and the camera is due again): its plates are logged
+  // and its watchlist is checked when they are in. Analyze now waits for them.
   const watch = async () => {
    if (await zoom) saveObs();
+   logPlates(obs);
    if (db.plates.some(p => p.siteId === cam.siteId)) for (const o of objects) {
     const hit = plateWatch(o.plate || o.attributes, cam.siteId); // older models put the plate in the attributes
     if (!hit) continue;
@@ -795,7 +837,8 @@ export function aiStatus(siteId) {
 }
 
 // Delete old frames/observations after their site's retention, keeping frames that alerts point to and the plate
-// close-ups of the observations that stay. A folder whose
+// close-ups of the observations that stay. The plate log's entries go PLATE_DAYS after their last sighting; until
+// then their frames and close-ups stay, also past the AI retention. A folder whose
 // camera is gone is kept as long as the longest retention of any site.
 export function cleanup() {
   const cut = siteId => Date.now() - (siteSettings(siteId).analysis.retentionDays || 7) * 864e5;
@@ -805,6 +848,10 @@ export function cleanup() {
   // A plate close-up stays as long as an observation points to it (a parked vehicle's looks share one for some minutes).
   for (const o of observations.items) for (const x of o.objects || []) if (x.plateShot) keep.add(x.plateShot.frame);
   saveObs();
+  const plateCut = Date.now() - PLATE_DAYS * 864e5, visits = vehicleLog.visits.length;
+  vehicleLog.visits = vehicleLog.visits.filter(v => v.lastSeen >= plateCut); visitOf.clear();
+  if (vehicleLog.visits.length !== visits) { saveVehicles(); console.log(`[ai] Deleted ${visits - vehicleLog.visits.length} plate log entries older than ${PLATE_DAYS} days.`); }
+  for (const v of vehicleLog.visits) { keep.add(v.frame); if (v.shot) keep.add(v.shot.frame); }
   if (!fs.existsSync(FRAMES_DIR)) return;
   // Camera folders only: a file put next to them (Thumbs.db) is left alone. This runs from a timer, where an error
   // would stop the server, so a folder that cannot be listed is skipped and a file that cannot be removed stays for
@@ -833,6 +880,7 @@ onMovement((camId, m) => {
 });
 
 export function startAnalyzer() {
+  seedPlateLog();
   reconcile();
   setInterval(reconcile, 5000);
   setInterval(cleanup, 3600e3);

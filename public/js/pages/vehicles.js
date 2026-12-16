@@ -1,14 +1,16 @@
-// Vehicles: every license plate the vision model has read (objects[].plate on the observations, /api/vehicles),
-// with how often and where each was seen, search, camera and date filters, and a link to the plate watchlist.
+// Vehicles: every license plate the vision model has read (the server's plate log, /api/vehicles: one entry per visit
+// of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was seen,
+// search, camera and date filters (the last 7 days at first, at most S.plateDays back), and a link to the plate watchlist.
 // Plates are read only on the cameras ticked in an alert rule about vehicles: the note names the ones reading
 // right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
 // the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
-// plate close-up and the whole frame with the vehicle marked.
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, ago, dayOf, dayStart, dayEnd, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
+// plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, dayStart, dayEnd, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
 import { setTop } from '../app.js';
 
 const V = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), items: [] };
+const oldest = () => dayOf(Date.now() - (S.plateDays - 1) * 864e5); // the first day the plate log still holds
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
 // The picture of a sighting, width px wide: its plate close-up zoomed in on the plate (half the plate's size as
@@ -19,11 +21,11 @@ export default {
   title: 'Vehicles',
   async render(view) {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
-    view.innerHTML = `<div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept as long as the AI's observations (${S.settings.analysis?.retentionDays || 7} days). Plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. <span id="vreading"></span> Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
+    view.innerHTML = `<div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. Plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. <span id="vreading"></span> Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
-      <label class="f">From<input type="date" name="from" value="${V.from}"></label><label class="f">To<input type="date" name="to" value="${V.to}"></label>
+      <label class="f">From<input type="date" name="from" value="${V.from}" min="${oldest()}" max="${dayOf()}"></label><label class="f">To<input type="date" name="to" value="${V.to}" min="${oldest()}" max="${dayOf()}"></label>
     </form></section>
     <div class="toolbar"><span class="muted small" id="vcount"></span></div><div id="vlist"><div class="empty"><span class="spin"></span> Loading…</div></div>`;
     const form = $('form[data-form="veh"]');
@@ -65,7 +67,7 @@ onAct('veh-open', async t => {
   modal(`Plate ${v.plate}`, `${shot ? `<div style="margin-bottom:10px">${plateImg(shot, 320)}</div>` : ''}<div class="vid"><img src="${frameUrl(s.frame)}" alt="" id="vmimg"><canvas class="ov" id="vmov"></canvas></div>
     <dl class="kv"><dt>Vehicle</dt><dd>${vehicle(s)}</dd><dt>Seen</dt><dd>${r.total} time${r.total === 1 ? '' : 's'} on ${v.cams.map(id => esc(camOf(id)?.name || 'Deleted camera')).join(', ')}</dd>
       <dt>Watchlist</dt><dd>${r.watch ? `Yes${r.watch.note ? ' · ' + esc(r.watch.note) : ''}` : `No <button class="btn sm" data-act="veh-watch" data-plate="${esc(v.plate)}">${ic('plus', 'sm')} Add to watchlist</button>`}</dd></dl>
-    <div class="tablewrap"><table><thead><tr><th>Time</th><th>Camera</th><th>Vehicle</th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmt(x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td></tr>`).join('')}</tbody></table></div>`, { wide: true });
+    <div class="tablewrap"><table><thead><tr><th>Seen</th><th>Camera</th><th>Vehicle</th><th>Times</th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmtSpan(x.firstSeen, x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td><td class="mono">${x.count}×</td></tr>`).join('')}</tbody></table></div>`, { wide: true });
   const img = $('#vmimg'); img.onload = () => drawBoxes($('#vmov'), s.box ? [{ label: v.plate, box: s.box }] : [], img.naturalWidth, img.naturalHeight);
 });
 onAct('veh-watch', async t => {

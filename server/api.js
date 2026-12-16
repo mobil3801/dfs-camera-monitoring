@@ -3,9 +3,9 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, faceDb, saveDb, commitDb, saveObs, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, saveDb, commitDb, saveObs, saveVehicles, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, VERSION, BUILD } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, PLATE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey } from './openrouter.js';
 import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate, plausiblePlate } from './analyzer.js';
+import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
@@ -171,7 +171,7 @@ api.get('/bootstrap', (req, res) => {
   const a = req.auth, s = a.scope, sites = db.sites.filter(x => s.sees(x.id));
   const id = (sites.find(x => x.id === siteId(req)) || sites[0])?.id || '';
   res.json({
-    version: VERSION, alertDays: ALERT_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
+    version: VERSION, alertDays: ALERT_DAYS, plateDays: PLATE_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
     // Without ai.view: only what the video pages need to draw the AI's marks (core.js ruleMarks).
     rules: db.rules.filter(r => r.siteId === id).map(r => (a.can('ai.view') ? r : pick(r, ['id', 'siteId', 'name', 'enabled', 'cameraIds', 'severity']))),
     ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: PROVIDERS,
@@ -198,7 +198,7 @@ api.put('/sites/:id', (req, res) => {
   if ('name' in f && !f.name) return bad(res, 'Name is required');
   Object.assign(s, f); audit(`Site updated: ${s.name}`); res.json(s);
 });
-// Moves one site into another: its recorders, cameras, alerts, cases, AI observations, people and their face
+// Moves one site into another: its recorders, cameras, alerts, cases, AI observations, plate log, people and their face
 // sightings, and its alert rules, each limited to the moved cameras (a rule for "every camera" gets the moved
 // cameras ticked), so they keep watching what they watched and never the other site's cameras. The other site's own
 // rules, settings and watchlist plates apply to the moved cameras too from then on. The emptied site keeps its
@@ -211,12 +211,12 @@ api.post('/sites/:id/move', (req, res) => {
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
   if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { if (!r.cameraIds?.length) r.cameraIds = [...camIds]; r.siteId = to.id; n++; }
   unlinkCameras(camIds, false); // the old site's agents and face recognition forget them; the moved rules keep them
-  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
   reconcile();
-  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveFaces(); res.json({ ok: true, moved: n });
+  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveVehicles(); saveFaces(); res.json({ ok: true, moved: n });
 });
 // Deletes the site with everything of it: its recorders and cameras, and (purge.js) its settings, rules, watchlist
-// plates, alerts, cases, AI observations, people and face sightings, files included. ?everything=1 confirms it for a site that still
+// plates, alerts, cases, AI observations, plate log, people and face sightings, files included. ?everything=1 confirms it for a site that still
 // has recorders or cameras.
 api.delete('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
@@ -876,36 +876,33 @@ api.delete('/plates/:id', (req, res) => {
 });
 
 // ---------- vehicles (plates the AI read) ----------
-// Every plate read on a vehicle is kept on its observation (objects[].plate, analyzer.js), so the plates seen are
-// the observations' plates: kept as long as the observations (AI retention), never a second store. shot: the
-// close-up the plate was read on and where the plate is in it (objects[].plateShot), when the zoomed read kept one.
+// The plates seen are the plate log's (vehicles.json, analyzer.js logPlates): one entry per visit of a plate to a
+// camera (count, first and last sighting, the newest picture; shot: the newest close-up the plate was read on and
+// where the plate is in it), kept PLATE_DAYS (config.js) after its last sighting, apart from the AI's observations.
 // Plates are read only on the cameras ticked in an active alert rule about vehicles (analyzer.js readsPlates):
 // the list says which of the user's cameras those are right now (reading), so the page can name them. A plate
-// read on a camera before it left such a rule stays listed until its observation goes.
-function plateSightings(req) {
-  const { siteId: site, camId, from = 0, to = Date.now() + 1 } = req.query, out = [];
-  for (const o of observations.items) {
-    if (o.siteId !== site || !sc(req).rec(o) || (camId && camId !== 'all' && o.camId !== camId) || o.t < +from || o.t > +to) continue;
-    for (const x of o.objects) if (x.plate && plausiblePlate(x.plate)) out.push( // readings stored before plausiblePlate are left out
-     { id: o.id, t: o.t, camId: o.camId, frame: o.frame, plate: x.plate, label: x.label, attributes: x.attributes, box: x.box, shot: x.plateShot });
-  }
-  return out; // newest first, as observations are
+// read on a camera before it left such a rule stays listed until its entry goes.
+function plateVisits(req) {
+  const { siteId: site, camId, from = 0, to = Date.now() + 1 } = req.query;
+  return vehicleLog.visits.filter(v => v.siteId === site && sc(req).rec(v) && (!camId || camId === 'all' || v.camId === camId) && v.lastSeen >= +from && v.firstSeen <= +to)
+    .sort((a, b) => b.lastSeen - a.lastSeen); // newest first
 }
 api.get('/vehicles', (req, res) => {
   const q = normPlate(req.query.q), by = new Map();
-  for (const s of plateSightings(req)) {
+  for (const s of plateVisits(req)) {
     if (q && !s.plate.includes(q)) continue;
     const v = by.get(s.plate);
-    if (v) { v.count++; v.firstSeen = s.t; v.cams.add(s.camId); v.shot ||= s.shot; continue; } // shot: the newest sighting's that has one
-    by.set(s.plate, { plate: s.plate, count: 1, lastSeen: s.t, firstSeen: s.t, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, shot: s.shot, cams: new Set([s.camId]) });
+    if (v) { v.count += s.count; v.firstSeen = Math.min(v.firstSeen, s.firstSeen); v.cams.add(s.camId); v.shot ||= s.shot; continue; } // shot: the newest visit's that has one
+    by.set(s.plate, { plate: s.plate, count: s.count, lastSeen: s.lastSeen, firstSeen: s.firstSeen, camId: s.camId, frame: s.frame, label: s.label, attributes: s.attributes, box: s.box, shot: s.shot, cams: new Set([s.camId]) });
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
   const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.ai?.enabled && readsPlates(c)).map(c => c.id);
   res.json({ total: items.length, items: items.slice(0, lim(req.query.limit, 500, 2000)), reading });
 });
+// One plate's visits, newest first (t: the last sighting of the visit); total: how many times it was seen.
 api.get('/vehicles/:plate', (req, res) => {
-  const items = plateSightings(req).filter(s => s.plate === req.params.plate);
-  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate, siteId(req)) || null, total: items.length, items: items.slice(0, 300) });
+  const items = plateVisits(req).filter(s => s.plate === req.params.plate).map(({ lastSeen, siteId: _, ...v }) => ({ ...v, t: lastSeen }));
+  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate, siteId(req)) || null, total: items.reduce((n, v) => n + v.count, 0), items: items.slice(0, 300) });
 });
 
 // ---------- analytics ----------

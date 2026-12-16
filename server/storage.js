@@ -24,7 +24,7 @@ import { dayOf, stamp, fileStamp } from '../public/js/time.js';
 const WIN = process.platform === 'win32';
 const LOG_DAYS = 30;
 const OWNER = '.owner.json';                 // { pid } of the server using a storage folder
-const DB_FILES = ['db.json', 'observations.json', 'faces.json'];
+const DB_FILES = ['db.json', 'observations.json', 'vehicles.json', 'faces.json'];
 const folderOf = k => STORAGE_LAYOUT[k][0];
 const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB';
 
