@@ -29,7 +29,7 @@ export default {
   async render(view) {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
     view.innerHTML = `<section class="card" style="margin-bottom:14px"><div class="row" id="vplates">${plateSwitch()}</div></section>
-    <div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. While License plate reading is on, plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
+    <div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. While License plate reading is on, plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, open it and choose <b>Add to watchlist</b>.</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>

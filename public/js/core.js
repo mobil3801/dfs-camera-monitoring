@@ -107,7 +107,7 @@ const CONTROL_PERMS = {
     'cam-new': ['cameras.create'], 'cam-demo': ['cameras.create'], 'cam-edit': ['cameras.edit'], 'cam-test': CAM_SETUP, 'cam-del': ['cameras.delete'],
     'onvif-scan': ['cameras.create'], 'onvif-add': ['cameras.create'],
     'face-add': ['watchlist.create'], 'face-del': ['watchlist.delete'], 'face-sight-del': ['watchlist.delete'], 'face-merge': ['watchlist.edit'], 'face-settings': ['watchlist.configure'],
-    'veh-watch': ['watchlist.create'], 'plate-del': ['watchlist.delete'],
+    'veh-watch': ['watchlist.create'],
     'rule-new': ['ai.create'], 'rule-del': ['ai.delete'], 'cam-analyze': ['ai.edit'], 'ask-open': ['ai.view'], 'ask-cam': ['ai.view'],
     'or-test': ['ai.configure'], 'pv-test': ['ai.configure'], 'models-load': ['ai.configure'], 'notif-test': ['notifications.configure'],
     'site-move': ['settings.configure'], 'site-del': ['settings.delete'], 'storage-browse': ['settings.configure'], 'storage-use': ['settings.configure'], 'storage-replace': ['settings.configure'],
@@ -117,7 +117,7 @@ const CONTROL_PERMS = {
   },
   form: {
     'al-comment': ['alerts.edit'], case: ['cases.create', 'cases.edit'], rec: CAM_SETUP, 'rec-import': ['cameras.create'], cam: CAM_SETUP,
-    face: ['watchlist.edit'], 'face-enroll': ['watchlist.create'], 'face-settings': ['watchlist.configure'], plate: ['watchlist.create'], rule: ['ai.create', 'ai.edit'],
+    face: ['watchlist.edit'], 'face-enroll': ['watchlist.create'], 'face-settings': ['watchlist.configure'], rule: ['ai.create', 'ai.edit'],
     'set-ai': ['ai.configure'], 'set-notif': ['notifications.configure'], 'set-clips': ['recordings.configure'], site: ['settings.create', 'settings.edit'], 'site-move': ['settings.configure'],
     'storage-move': ['settings.configure'], 'set-auth': ['security.configure'], user: ['users.create', 'users.edit'], 'user-reset': ['users.manage'], role: ['roles.create', 'roles.edit'],
     'role-perms': ['roles.edit'], 'role-del': ['roles.delete']
