@@ -441,4 +441,8 @@ test('Vehicles lists the plate log: one entry per visit, kept PLATE_DAYS with it
   logPlates(look(now - 2 * day + min, [car('DE8162K')])); cleanup();
   logPlates(look(now - 10e3, [car('DE8162K')]));
   assert.deepEqual((await admin.get(`/api/vehicles/DE8162K?siteId=${site}`)).data.items.map(x => x.count), [4, 1, 1, 1]);
+  // Every plate the filters match comes back, however many (once the list stopped at 500).
+  for (let i = 0; i < 600; i++) logPlates(look(now - 5 * min - i, [car(`ZQ${String(i).padStart(4, '0')}`)]));
+  const many = (await admin.get(`/api/vehicles?siteId=${site}&q=ZQ`)).data;
+  assert.deepEqual([many.total, many.items.length], [600, 600]);
 });

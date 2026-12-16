@@ -424,6 +424,8 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   assert.deepEqual([v.total, v.items[0]?.plate, v.items[0]?.cams, v.reading], [1, PLATE, [lot.id], [lot.id]], 'Vehicles lists the plate from the ticked camera alone, and names that camera as the one reading');
   const seen = await objectsOf(shop);
   assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), 'the other camera still lists the car, without the plate the model gave unasked');
+  const told = admin.events.filter(e => e.type === 'plate' && e.at >= ticked).map(e => e.data);
+  assert.ok(told.length && told.every(d => d.camId === lot.id && d.plates.includes(PLATE)), 'the browsers are told when a plate is logged (an open Vehicles page reloads), for the reading camera only');
   // The site's License plate reading switch (Vehicles page) off: no camera reads plates, the ticked one neither; on again: it does.
   assert.equal((await admin.put('/api/settings' + q(), { analysis: { plateReading: false } })).status, 200);
   assert.deepEqual((await vehicles()).reading, [], 'switched off, no camera reads plates');

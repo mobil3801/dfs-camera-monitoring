@@ -107,6 +107,7 @@ function startEvents() {
   on('alert-update', d => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: d })));
   on('alert-test', d => alertToast({ ...d, camId: '' }));
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
+  on('plate', d => window.dispatchEvent(new CustomEvent('dfs:plate', { detail: d })));
   on('track', noteTrack);
   on('motion', noteMotion);
   // hello opens every stream; after it the server names the cameras that are in a motion event or being looked at

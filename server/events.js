@@ -13,7 +13,7 @@ const clients = new Set();
 // it may see.
 const EVENT_PERMS = {
   config: null, alert: ['alerts.view'], 'alert-update': ['alerts.view', 'recordings.view'], 'alert-test': ['notifications.configure'], rule: ['ai.view'],
-  face: ['watchlist.view'], track: ['live.view'], observation: ['events.view', 'live.view'], motion: ['events.view', 'live.view']
+  face: ['watchlist.view'], track: ['live.view'], observation: ['events.view', 'live.view'], motion: ['events.view', 'live.view'], plate: ['events.view']
 };
 
 export function sseHandler(req, res) {

@@ -1,6 +1,7 @@
 // Vehicles: every license plate the vision model has read (the server's plate log, /api/vehicles: one entry per visit
 // of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was seen,
-// search, camera and date filters (the last 7 days at first, at most S.plateDays back), and a link to the plate watchlist.
+// search, camera and date filters (the last 7 days at first, at most S.plateDays back; every plate they match is
+// listed, the server sets no limit), and a link to the plate watchlist.
 // Plates are read only on the cameras ticked in an alert rule about vehicles, while the site's License plate reading
 // switch is on (platesOn, saved as analysis.plateReading: off reads plates on no camera of the site); the switch's
 // row names the cameras reading right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
@@ -37,12 +38,12 @@ export default {
     form.addEventListener('change', () => form.requestSubmit());
     $('#vq').addEventListener('input', debounce(() => form.requestSubmit(), 300));
     await load();
-    // New plates arrive with the AI's observations, and the cameras that read plates change when the AI has read a
-    // saved rule's text (dfs:rule: the note names them); reload at most every few seconds.
+    // New plates arrive when the server has put them in the plate log (dfs:plate, after the look's zoomed reads), and
+    // the cameras that read plates change when the AI has read a saved rule's text (dfs:rule: the switch's row names
+    // them); reload at most every few seconds.
     const again = debounce(() => { if ($('#vlist')) load(); }, 3000);
-    const seen = e => { if (e.detail.objects?.some(o => o.plate)) again(); };
-    window.addEventListener('dfs:obs', seen); window.addEventListener('dfs:rule', again);
-    return () => { window.removeEventListener('dfs:obs', seen); window.removeEventListener('dfs:rule', again); };
+    window.addEventListener('dfs:plate', again); window.addEventListener('dfs:rule', again);
+    return () => { window.removeEventListener('dfs:plate', again); window.removeEventListener('dfs:rule', again); };
   }
 };
 

@@ -897,12 +897,13 @@ api.get('/vehicles', (req, res) => {
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
   const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.ai?.enabled && readsPlates(c)).map(c => c.id);
-  res.json({ total: items.length, items: items.slice(0, lim(req.query.limit, 500, 2000)), reading });
+  res.json({ total: items.length, items, reading }); // every plate the filters match: the page lists them all
 });
-// One plate's visits, newest first (t: the last sighting of the visit); total: how many times it was seen.
+// One plate's visits within the filters, all of them, newest first (t: the last sighting of the visit); total: how
+// many times it was seen.
 api.get('/vehicles/:plate', (req, res) => {
   const items = plateVisits(req).filter(s => s.plate === req.params.plate).map(({ lastSeen, siteId: _, ...v }) => ({ ...v, t: lastSeen }));
-  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate, siteId(req)) || null, total: items.reduce((n, v) => n + v.count, 0), items: items.slice(0, 300) });
+  res.json({ plate: req.params.plate, watch: plateWatch(req.params.plate, siteId(req)) || null, total: items.reduce((n, v) => n + v.count, 0), items });
 });
 
 // ---------- analytics ----------

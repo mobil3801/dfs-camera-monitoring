@@ -365,6 +365,9 @@ export function logPlates(o) {
   if (!done.size) return;
   if (vehicleLog.visits.length > PLATE_MAX) vehicleLog.visits.length = PLATE_MAX;
   saveVehicles();
+  // Told to the browsers once the plates are in the log (the look's own observation event comes before its zoomed
+  // reads): an open Vehicles page lists them then.
+  broadcast('plate', { camId: o.camId, siteId: o.siteId, plates: [...done] });
 }
 // Once, when the plate log came in: the plates the observations still held are copied into it, oldest first.
 function seedPlateLog() {
