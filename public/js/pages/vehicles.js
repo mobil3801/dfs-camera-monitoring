@@ -1,12 +1,13 @@
 // Vehicles: every license plate the vision model has read (the server's plate log, /api/vehicles: one entry per visit
 // of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was seen,
 // search, camera and date filters (the last 7 days at first, at most S.plateDays back), and a link to the plate watchlist.
-// Plates are read only on the cameras ticked in an alert rule about vehicles: the note names the ones reading
-// right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
+// Plates are read only on the cameras ticked in an alert rule about vehicles, while the site's License plate reading
+// switch is on (platesOn, saved as analysis.plateReading: off reads plates on no camera of the site); the switch's
+// row names the cameras reading right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
 // the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, dayStart, dayEnd, onAct, onForm, modal, toast, debounce, drawBoxes, camOptions } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings } from '../core.js';
 import { setTop } from '../app.js';
 
 const V = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), items: [] };
@@ -16,12 +17,16 @@ const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
 // The picture of a sighting, width px wide: its plate close-up zoomed in on the plate (half the plate's size as
 // margin, the AI places it roughly; the whole close-up when it gave no place), else the frame zoomed in on the vehicle.
 const plateImg = (v, width) => v.shot ? zoomImg(v.shot.frame, v.shot.box, width, 0.5) : zoomImg(v.frame, v.box, width);
+// The switch's row: on or off, and (filled by load) which cameras read plates now.
+const plateSwitch = () => `<label class="sw"><input type="checkbox" data-chg="veh-plates" ${platesOn() ? 'checked' : ''} aria-label="License plate reading"><span></span></label>
+  <b>License plate reading</b><span class="pill ${platesOn() ? 'ok' : ''}">${platesOn() ? 'On' : 'Off'}</span><span class="sp"></span><span class="muted small" id="vreading"></span>`;
 
 export default {
   title: 'Vehicles',
   async render(view) {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
-    view.innerHTML = `<div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. Plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. <span id="vreading"></span> Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
+    view.innerHTML = `<section class="card" style="margin-bottom:14px"><div class="row" id="vplates">${plateSwitch()}</div></section>
+    <div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. While License plate reading is on, plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, add it to the <a href="#watchlist">Watchlist</a>.</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
@@ -47,7 +52,8 @@ async function load() {
   if (!$('#vlist')) return;
   $('#vcount').textContent = `${r.total} ${r.total === 1 ? 'plate' : 'plates'}`;
   const names = r.reading.map(id => camOf(id)?.name).filter(Boolean);
-  $('#vreading').innerHTML = names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>.` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles, with AI on for them.';
+  $('#vreading').innerHTML = !platesOn() ? `Off for every camera of this site. Plates already read stay ${S.plateDays} days.`
+    : names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles, with AI on for them.';
   $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
       <td style="width:168px">${plateImg(v, 160)}</td>
       <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>
@@ -59,6 +65,12 @@ async function load() {
 }
 
 onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')) }); await load(); });
+
+onChange('veh-plates', async t => {
+  try { await saveSettings({ analysis: { plateReading: t.checked } }); toast(t.checked ? 'License plate reading is on' : 'License plate reading is off'); }
+  catch (e) { t.checked = !t.checked; return toast(e.message, 'error'); }
+  if ($('#vplates')) { $('#vplates').innerHTML = plateSwitch(); load(); }
+});
 
 onAct('veh-open', async t => {
   const v = V.items[+t.dataset.i]; if (!v) return;

@@ -81,6 +81,8 @@ export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { t
 // server/permissions.js). The server checks each request itself; here the same permissions only decide what is
 // shown. can(): any one of the listed permissions.
 export const can = (...perms) => perms.some(p => S.me?.perms.includes(p));
+// The site's license plate reading switch (the Vehicles page; server: analysis.plateReading, analyzer.js readsPlates).
+export const platesOn = () => S.settings?.analysis?.plateReading !== false;
 const CAM_SETUP = ['cameras.create', 'cameras.edit'];
 // The permission each page needs (any one; null = every signed-in user). The sidebar, the dashboard's shortcuts
 // and the router read it.
@@ -116,7 +118,7 @@ const CONTROL_PERMS = {
     'storage-move': ['settings.configure'], 'set-auth': ['security.configure'], user: ['users.create', 'users.edit'], 'user-reset': ['users.manage'], role: ['roles.create', 'roles.edit'],
     'role-perms': ['roles.edit'], 'role-del': ['roles.delete']
   },
-  chg: { 'cam-ai': ['cameras.edit'], 'rule-toggle': ['ai.edit'], 'face-photo': ['watchlist.create'], 'faces-on': ['watchlist.configure'] }
+  chg: { 'cam-ai': ['cameras.edit'], 'rule-toggle': ['ai.edit'], 'face-photo': ['watchlist.create'], 'faces-on': ['watchlist.configure'], 'veh-plates': ['ai.configure'] }
 };
 const allowed = (kind, name) => !CONTROL_PERMS[kind][name] || can(...CONTROL_PERMS[kind][name]);
 // Applied to everything a page draws, as it is drawn.

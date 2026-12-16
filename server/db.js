@@ -51,6 +51,7 @@ const SITE_DEFAULTS = {
     noRuleIntervalSec: 30,    // a camera no alert rule is watching right now is looked at this often at most (its looks only feed AI Search); at or below the interval = like the others
     verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
     fastFirstLook: true,      // the first look at a frame does not think when a second look checks its matches: half the time and fewer tokens per frame
+    plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     frameWidth: 768,
     retentionDays: 7,

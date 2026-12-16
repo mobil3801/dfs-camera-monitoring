@@ -250,12 +250,14 @@ export function scheduleActive(rule, now = Date.now()) {
 export function rulesFor(cam) {
   return db.rules.filter(r => r.siteId === cam.siteId && r.enabled && (r.cameraIds?.length ? r.cameraIds.includes(cam.id) : true) && scheduleActive(r));
 }
-// Whether license plates are read on this camera: only when a rule about vehicles (its text's reading says so:
-// readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked. A vehicle rule with no camera
-// ticked still watches every AI camera for its situation, but reads plates on none: plates are never read on a
-// camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the zoomed
-// read and its close-up (zoomPlates), the plate watchlist, and the Vehicles page's list of reading cameras (api.js).
-export const readsPlates = (cam, rules = rulesFor(cam)) => rules.some(r => r.cameraIds?.includes(cam.id) && ruleActions(r)?.plates === true);
+// Whether license plates are read on this camera: only while its site's plate reading is on (analysis.plateReading,
+// the Vehicles page's switch: off reads plates on no camera of the site) and a rule about vehicles (its text's
+// reading says so: readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked. A vehicle rule
+// with no camera ticked still watches every AI camera for its situation, but reads plates on none: plates are never
+// read on a camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the
+// zoomed read and its close-up (zoomPlates), the plate log, the plate watchlist, and the Vehicles page's list of
+// reading cameras (api.js).
+export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.siteId).analysis.plateReading !== false && rules.some(r => r.cameraIds?.includes(cam.id) && ruleActions(r)?.plates === true);
 
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
 // moved: where the picture changed since the last look ('' when all over, or unknown).
