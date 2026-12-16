@@ -84,11 +84,23 @@ onAct('veh-open', async t => {
   const s = r.items[0] || v, shot = r.items.find(x => x.shot); // the newest sighting, and the newest that has a plate close-up
   modal(`Plate ${v.plate}`, `${shot ? `<div style="margin-bottom:10px">${plateImg(shot, 320)}</div>` : ''}<div class="vid"><img src="${frameUrl(s.frame)}" alt="" id="vmimg"><canvas class="ov" id="vmov"></canvas></div>
     <dl class="kv"><dt>Vehicle</dt><dd>${vehicle(s)}</dd><dt>Seen</dt><dd>${r.total} time${r.total === 1 ? '' : 's'} on ${v.cams.map(id => esc(camOf(id)?.name || 'Deleted camera')).join(', ')}</dd>
-      <dt>Watchlist</dt><dd>${r.watch ? `Yes${r.watch.note ? ' · ' + esc(r.watch.note) : ''}` : `No <button class="btn sm" data-act="veh-watch" data-plate="${esc(v.plate)}">${ic('plus', 'sm')} Add to watchlist</button>`}</dd></dl>
+      <dt>Watchlist</dt><dd id="vwatch">${watchCell(v.plate, r.watch)}</dd></dl>
     <div class="tablewrap"><table><thead><tr><th>Seen</th><th>Camera</th><th>Vehicle</th><th>Times</th></tr></thead><tbody>${r.items.map(x => `<tr><td>${fmtSpan(x.firstSeen, x.t)}</td><td>${esc(camOf(x.camId)?.name || 'Deleted camera')}</td><td>${vehicle(x)}</td><td class="mono">${x.count}×</td></tr>`).join('')}</tbody></table></div>`, { wide: true });
   const img = $('#vmimg'); img.onload = () => drawBoxes($('#vmov'), s.box ? [{ label: v.plate, box: s.box }] : [], img.naturalWidth, img.naturalHeight);
 });
+// A plate's watchlist line in its details: the watchlist entry it matches (server analyzer.js plateWatch: that
+// entry's plate may be part of the one read) with a button to remove it, or a button to add the plate. The plate
+// watchlist is added to and removed from here only.
+function watchCell(plate, w) {
+  return w ? `Yes${w.plate !== plate ? ` (as ${esc(w.plate)})` : ''}${w.note ? ' · ' + esc(w.note) : ''} <button class="btn sm" data-act="veh-unwatch" data-id="${esc(w.id)}" data-plate="${esc(plate)}" data-watch="${esc(w.plate)}">${ic('trash', 'sm')} Remove from watchlist</button>`
+    : `No <button class="btn sm" data-act="veh-watch" data-plate="${esc(plate)}">${ic('plus', 'sm')} Add to watchlist</button>`;
+}
 onAct('veh-watch', async t => {
-  try { await api('/plates', { body: { plate: t.dataset.plate, note: 'Added from Vehicles' } }); } catch (e) { return toast(e.message, 'error'); }
-  t.parentElement.textContent = 'Yes'; toast(`${t.dataset.plate} added to the watchlist`); load();
+  let w; try { w = await api('/plates', { body: { plate: t.dataset.plate, note: 'Added from Vehicles' } }); } catch (e) { return toast(e.message, 'error'); }
+  $('#vwatch').innerHTML = watchCell(t.dataset.plate, w); toast(`${t.dataset.plate} added to the watchlist`); load();
+});
+onAct('veh-unwatch', async t => {
+  if (!confirm(`Remove ${t.dataset.watch} from the watchlist? It no longer raises an alert when it is read.`)) return;
+  try { await api('/plates/' + t.dataset.id, { method: 'DELETE' }); } catch (e) { return toast(e.message, 'error'); }
+  $('#vwatch').innerHTML = watchCell(t.dataset.plate, null); toast(`${t.dataset.watch} removed from the watchlist`); load();
 });
