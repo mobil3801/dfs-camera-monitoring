@@ -44,7 +44,7 @@ const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a
 const MAX_RECORDING = 4;             // cameras recording at the same time (CPU and memory guard)
 const MAX_TOTAL_MS = 60000;          // a recording stretched by further alerts runs at least this long from its first frame
 const MAX_BYTES = 400e6;             // video kept in memory for one clip
-const LATENCY_MS = 120000;           // an alert can be raised this long after its frame (AI call, second look: 35-66 s seen, and the frame of a look can be 30 s old: analyzer.js PEAK_MAX_MS)
+const LATENCY_MS = 120000;           // an alert can be raised this long after its frame (the AI call, up to 90 s, and the frame of a look can be 30 s old: analyzer.js PEAK_MAX_MS)
 const MAX_BUFFER_BYTES = 450e6;      // pre-roll kept in memory per camera (compressed video: about 0.1-0.6 MB a second; a main stream as JPEG frames: ~3.6 MB a second, which is kept at fewer pictures a second when it does not fit: openBuffer)
 const MAX_BUFFERS_BYTES = 2e9;       // ... and for all cameras together: each buffer gets an equal share of it
 const CRF = 20;                      // H.264 quality (lower = sharper and bigger; clips are kept on local storage)

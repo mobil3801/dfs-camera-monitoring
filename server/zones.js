@@ -1,8 +1,13 @@
-// Alert rule zones: per rule and camera, the areas of the picture the rule looks at (rule.zones:
-// { camId: [[[x, y], ...], ...] }, polygons with corners as fractions 0-1 of the picture, top-left origin; drawn in
-// the rule form, public/js/pages/rules.js). A camera without zones is judged on its whole picture. The analyzer
-// outlines the zones on the copy of the frame it sends to the model (each distinct set of zones in its own color)
-// and names that color in the rule's text; stored frames and clips stay unmarked.
+// Alert rule zones: per rule and camera, marked areas of the picture (rule.zones: { camId: [[[x, y], ...], ...] },
+// polygons with corners as fractions 0-1 of the picture, top-left origin; drawn in the rule form,
+// public/js/pages/rules.js). The rule's words can say what its zones are ("I marked the register zone"); a rule
+// whose words say nothing about its zones is judged only by what is inside them. Numbering is optional, per camera
+// (rule.zoneNums: the cameras whose zones are numbered, the rule form's "Number the zones"): there the zones are
+// 1, 2, 3... in the order they were drawn, and the words can name them by number ("zone 1 is the register")
+// (owner, 2026-12-16). A camera without zones is judged on its whole picture. The analyzer outlines the zones (when
+// numbered, each with its number in a box at its top corner) on the copy of the frame it sends to the model (each
+// distinct set of zones in its own color) and names that color in the rule's text; stored frames and clips stay
+// unmarked.
 import { decode, encode, imageWork } from './motion.js';
 
 const MAX_ZONES = 8, MAX_POINTS = 40;
@@ -22,30 +27,54 @@ export function cleanZones(zones, camExists) {
   return out;
 }
 
-// The distinct zone sets of these rules on one camera: [{ name, rgb, zones, ruleIds }], each with its outline color.
+// The distinct zone sets of these rules on one camera: [{ name, rgb, zones, numbered, ruleIds }], each with its
+// outline color (the same zones numbered and not are two sets).
 export function zoneGroups(rules, camId) {
   const groups = [];
   for (const r of rules) {
     const zones = r.zones?.[camId]; if (!zones?.length) continue;
-    const key = JSON.stringify(zones);
+    const numbered = !!r.zoneNums?.includes(camId), key = JSON.stringify([zones, numbered]);
     let g = groups.find(x => x.key === key);
-    if (!g) { const [name, rgb] = COLORS[groups.length % COLORS.length]; groups.push(g = { key, name, rgb, zones, ruleIds: [] }); }
+    if (!g) { const [name, rgb] = COLORS[groups.length % COLORS.length]; groups.push(g = { key, name, rgb, zones, numbered, ruleIds: [] }); }
     g.ruleIds.push(r.id);
   }
   return groups;
 }
 
+// Where a zone's number is shown: at its top corner (the rule form's editor, rules.js, shows it there too).
+const labelAt = z => z.reduce((a, p) => p[1] < a[1] ? p : a);
+
+// Digits 0-9 as 3x5 pixel glyphs (rows top to bottom), for the zone numbers on the model's frame.
+const GLYPHS = {
+  0: ['111', '101', '101', '101', '111'], 1: ['010', '110', '010', '010', '111'], 2: ['111', '001', '111', '100', '111'],
+  3: ['111', '001', '111', '001', '111'], 4: ['101', '101', '111', '001', '001'], 5: ['111', '100', '111', '001', '111'],
+  6: ['111', '100', '111', '101', '111'], 7: ['111', '001', '010', '010', '010'], 8: ['111', '101', '111', '101', '111'],
+  9: ['111', '101', '111', '001', '111']
+};
+function fill(img, x0, y0, w, h, rgb) {
+  for (let y = Math.max(0, y0); y < Math.min(img.height, y0 + h); y++) for (let x = Math.max(0, x0); x < Math.min(img.width, x0 + w); x++) {
+    const o = (y * img.width + x) * 4; img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
+  }
+}
+// A zone's number: black digits in a box of the zone's color with a black edge, at the zone's top corner, kept
+// inside the picture.
+function label(img, z, n, rgb) {
+  const s = Math.max(3, Math.round(img.width / 200)), digits = String(n).split(''), pad = s;
+  const w = digits.length * 4 * s - s + 2 * pad, h = 5 * s + 2 * pad, [px, py] = labelAt(z);
+  const x0 = Math.round(Math.min(img.width - w - 1, Math.max(1, px * img.width - w / 2))), y0 = Math.round(Math.min(img.height - h - 1, Math.max(1, py * img.height - h / 2)));
+  fill(img, x0 - 1, y0 - 1, w + 2, h + 2, [0, 0, 0]); fill(img, x0, y0, w, h, rgb);
+  digits.forEach((d, i) => GLYPHS[d].forEach((row, r) => [...row].forEach((bit, c) => { if (bit === '1') fill(img, x0 + pad + (i * 4 + c) * s, y0 + pad + r * s, s, s, [0, 0, 0]); })));
+}
+
 function line(img, [x0, y0], [x1, y1], t, rgb) {
   const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
   for (let i = 0; i <= n; i++) {
-    const cx = Math.round(x0 + (x1 - x0) * i / n - t / 2), cy = Math.round(y0 + (y1 - y0) * i / n - t / 2);
-    for (let y = Math.max(0, cy); y < Math.min(img.height, cy + t); y++) for (let x = Math.max(0, cx); x < Math.min(img.width, cx + t); x++) {
-      const o = (y * img.width + x) * 4; img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2];
-    }
+    fill(img, Math.round(x0 + (x1 - x0) * i / n - t / 2), Math.round(y0 + (y1 - y0) * i / n - t / 2), t, t, rgb);
   }
 }
 
-// The frame with every group's zones outlined in its color (on a black edge, so it shows on any background).
+// The frame with every group's zones outlined in its color (on a black edge, so it shows on any background), each
+// with its number when the group's zones are numbered.
 // Without zones, or when the frame cannot be decoded, the frame itself. Runs in image-worker.js (drawZones).
 export function outlineZones(jpeg, groups) {
   if (!groups.length) return jpeg;
@@ -53,6 +82,7 @@ export function outlineZones(jpeg, groups) {
     const img = decode(jpeg), t = Math.max(2, Math.round(img.width / 320));
     const edges = (rgb, w) => { for (const g of groups) for (const z of g.zones) z.forEach((p, i) => { const q = z[(i + 1) % z.length]; line(img, [p[0] * img.width, p[1] * img.height], [q[0] * img.width, q[1] * img.height], w, rgb || g.rgb); }); };
     edges([0, 0, 0], t + 2); edges(null, t);
+    for (const g of groups) if (g.numbered) g.zones.forEach((z, i) => label(img, z, i + 1, g.rgb));
     return encode(img.data, img.width, img.height, 88);
   } catch { return jpeg; }
 }
@@ -62,14 +92,19 @@ export function outlineZones(jpeg, groups) {
 // waiting. Should the worker fail, the outline is drawn here.
 export async function drawZones(jpeg, groups) {
   if (!groups.length) return jpeg;
-  const plain = groups.map(g => ({ zones: g.zones, rgb: g.rgb }));
+  const plain = groups.map(g => ({ zones: g.zones, rgb: g.rgb, numbered: g.numbered }));
   const out = await imageWork({ jpeg, groups: plain });
   return out?.jpeg ? Buffer.from(out.jpeg) : outlineZones(jpeg, plain);
 }
 
-// What a rule's zones mean, as the model reads it ('' for a rule without zones on this camera).
+// What a rule's zones mean, as the model reads it ('' for a rule without zones on this camera): numbered zones each
+// by its number, and the rule's own words decide what the zones are for.
 export function zoneText(g) {
   if (!g) return '';
-  const many = g.zones.length > 1;
-  return `\n    Zone: judge this rule only by what is inside the area${many ? 's' : ''} the system outlined in ${g.name} on the picture (corners as x, y fractions of the picture: ${g.zones.map(z => z.map(p => `(${p[0]}, ${p[1]})`).join(' ')).join('; ')}). What happens outside ${many ? 'them' : 'it'} does not count for this rule, and no object outside is tied to it; a person or object partly inside counts.`;
+  const n = g.zones.length, many = n > 1, num = g.numbered, corners = z => z.map(p => `(${p[0]}, ${p[1]})`).join(' ');
+  const marked = num
+    ? `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} on the picture, numbered ${g.zones.map((z, i) => i + 1).join(', ')} in ${g.name} boxes at ${many ? 'their' : 'its'} top corner${many ? 's' : ''} (corners as x, y fractions of the picture: ${g.zones.map((z, i) => `zone ${i + 1}: ${corners(z)}`).join('; ')})`
+    : `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} on the picture (corners as x, y fractions of the picture: ${g.zones.map(corners).join('; ')})`;
+  const named = num ? `by its number, such as "zone 1", or by what it is, such as "the register zone"` : `by what it is, such as "the register zone"`;
+  return `\n    Zones: the operator marked ${marked}. When the rule's words name or describe a zone (${named}${many ? '' : ': with one zone that is this zone'}), use the zone${many ? 's' : ''} exactly as the words say: that is where that thing or place is, and the rule's conditions about ${many ? 'them' : 'it'} hold there. When the words say nothing about zones, judge this rule only by what is inside ${many ? 'them' : 'it'}: what happens outside does not count, and no object outside is tied to it; a person or object partly inside counts.`;
 }

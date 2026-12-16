@@ -46,9 +46,10 @@ function understood(r) {
 // ---------- zones ----------
 // Per camera, the areas of the picture the rule looks at (rule.zones: { camId: [[[x, y], ...], ...] }, corners as
 // fractions of the picture; server: zones.js). No zone on a camera = its whole picture. Z is the open form's copy
-// (cam: the camera being marked, draft: the corners of the zone being drawn), saved with the form; snaps: each
-// camera's picture, fetched once per open form (all the rule's cameras at once) so switching cameras is instant.
-let Z = { zones: {}, cam: '', draft: [], snaps: {} };
+// (cam: the camera being marked, draft: the corners of the zone being drawn, nums: the cameras whose zones are
+// numbered 1, 2, 3, rule.zoneNums), saved with the form; snaps: each camera's picture, fetched once per open form
+// (all the rule's cameras at once) so switching cameras is instant.
+let Z = { zones: {}, cam: '', draft: [], nums: new Set(), snaps: {} };
 // The cameras the rule runs on, given the form's ticks: the ticked ones only.
 const zoneCams = ids => camsOfSite().filter(c => ids.includes(c.id));
 const zoneLabel = c => { const n = Z.zones[c.id]?.length || 0; return c.name + (n ? ` · ${n} zone${n === 1 ? '' : 's'}` : ''); };
@@ -66,7 +67,9 @@ function zoneField(ids) {
     <div class="row"><select data-chg="zone-cam" aria-label="Camera to mark zones on" style="flex:1;min-width:0">${cams.map(c => `<option value="${c.id}" ${c.id === Z.cam ? 'selected' : ''}>${esc(zoneLabel(c))}</option>`).join('')}</select>
       <button type="button" class="btn sm" data-act="zone-close">Close zone</button><button type="button" class="btn sm" data-act="zone-undo">Undo</button><button type="button" class="btn sm" data-act="zone-clear">Clear</button></div>
     <div class="zoneed"><img data-cam="${Z.cam}" alt="Current picture of the camera"><canvas data-act="zone-pt"></canvas></div>
-    <small class="muted">Pick a camera, then click its picture to place the corners of a zone; click the first corner (or Close zone) to finish it. A camera can have several zones. On that camera the AI judges this rule only by what is inside them.</small></div>`
+    <label class="ck" id="zonenum" hidden><input type="checkbox" data-chg="zone-num"> Number the zones on this camera 1, 2, 3 (in the order they were drawn)</label>
+    <div class="chips" id="zonelist"></div>
+    <small class="muted">Pick a camera, then click its picture to place the corners of a zone; click the first corner (or Close zone) to finish it. A camera can have several zones. Say in the rule's words what a zone is, e.g. "I marked the register zone", or with numbering on, "Zone 1 is the register, zone 2 is the cash drawer" (removing a zone renumbers the ones after it): the AI uses the zones as you describe them. When the words don't mention zones, the AI judges this rule on that camera only by what is inside them.</small></div>`
     : '<span class="muted">Tick a camera above to mark zones on it.</span>'}</fieldset>`;
 }
 function paintZones() {
@@ -75,7 +78,16 @@ function paintZones() {
   cv.width = Math.max(1, r.width * dpr); cv.height = Math.max(1, r.height * dpr); // also clears it
   const path = pts => { x.beginPath(); pts.forEach(([a, b], i) => x[i ? 'lineTo' : 'moveTo'](a * cv.width, b * cv.height)); };
   x.lineWidth = 2 * dpr; x.strokeStyle = '#ffe600'; x.fillStyle = '#ffe60033';
-  for (const z of Z.zones[Z.cam] || []) { path(z); x.closePath(); x.fill(); x.stroke(); }
+  const zones = Z.zones[Z.cam] || [];
+  for (const z of zones) { path(z); x.closePath(); x.fill(); x.stroke(); }
+  // Numbered: each zone's number in a box at its top corner, as the AI sees it (server: zones.js label).
+  x.font = `700 ${13 * dpr}px system-ui, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
+  if (Z.nums.has(Z.cam)) zones.forEach((z, i) => {
+    const [a, b] = z.reduce((m, p) => p[1] < m[1] ? p : m), s = 20 * dpr;
+    const bx = Math.min(cv.width - s - 1, Math.max(1, a * cv.width - s / 2)), by = Math.min(cv.height - s - 1, Math.max(1, b * cv.height - s / 2));
+    x.fillStyle = '#000'; x.fillRect(bx - dpr, by - dpr, s + 2 * dpr, s + 2 * dpr); x.fillStyle = '#ffe600'; x.fillRect(bx, by, s, s);
+    x.fillStyle = '#000'; x.fillText(String(i + 1), bx + s / 2, by + s / 2 + dpr);
+  });
   if (!Z.draft.length) return;
   path(Z.draft); x.setLineDash([6 * dpr, 4 * dpr]); x.stroke(); x.setLineDash([]); x.fillStyle = '#ffe600';
   for (const [a, b] of Z.draft) { x.beginPath(); x.arc(a * cv.width, b * cv.height, 4 * dpr, 0, 7); x.fill(); }
@@ -84,6 +96,9 @@ function paintZones() {
 function zoneShow() {
   const fs = $('#zonefs'); if (!fs) return;
   fs.querySelectorAll('option').forEach(o => { o.textContent = zoneLabel(camOf(o.value)); });
+  const n = Z.zones[Z.cam]?.length || 0, num = fs.querySelector('#zonenum'), list = fs.querySelector('#zonelist');
+  if (num) { num.hidden = !n; num.querySelector('input').checked = Z.nums.has(Z.cam); }
+  if (list) list.innerHTML = (n && Z.nums.has(Z.cam) ? Z.zones[Z.cam] : []).map((z, i) => `<button type="button" class="chip" data-act="zone-del" data-i="${i}" title="Remove zone ${i + 1}">Zone ${i + 1} ×</button>`).join('');
   const img = fs.querySelector('img'); if (img && !img.onload) img.onload = paintZones;
   paintZones();
 }
@@ -100,6 +115,8 @@ onAct('zone-pt', (t, e) => {
 });
 onAct('zone-close', () => { if (Z.draft.length && Z.draft.length < 3) return toast('A zone needs at least 3 corners.'); closeZone(); });
 onAct('zone-undo', () => { if (Z.draft.length) Z.draft.pop(); else { Z.zones[Z.cam]?.pop(); if (!Z.zones[Z.cam]?.length) delete Z.zones[Z.cam]; } zoneShow(); });
+onAct('zone-del', t => { Z.zones[Z.cam]?.splice(+t.dataset.i, 1); if (!Z.zones[Z.cam]?.length) delete Z.zones[Z.cam]; zoneShow(); });
+onChange('zone-num', t => { if (t.checked) Z.nums.add(Z.cam); else Z.nums.delete(Z.cam); zoneShow(); });
 onAct('zone-clear', () => { Z.draft = []; delete Z.zones[Z.cam]; zoneShow(); });
 onChange('zone-cam', t => { Z.cam = t.value; Z.draft = []; const img = $('#zonefs img'); img.dataset.cam = Z.cam; img.removeAttribute('src'); zonePic([]); zoneShow(); });
 // A camera ticked or unticked in the rule form: the zone picker lists the cameras the rule now runs on.
@@ -110,7 +127,7 @@ document.addEventListener('change', e => {
 });
 function openRule(title, r) {
   Object.values(Z.snaps).forEach(p => p.then(u => u && URL.revokeObjectURL(u)));
-  Z = { zones: structuredClone(r.zones || {}), cam: '', draft: [], snaps: {} }; modal(title, ruleForm(r));
+  Z = { zones: structuredClone(r.zones || {}), cam: '', draft: [], nums: new Set(r.zoneNums || []), snaps: {} }; modal(title, ruleForm(r));
   zonePic(zoneCams(r.cameraIds || []).map(c => c.id)); zoneShow();
 }
 
@@ -135,7 +152,7 @@ onAct('rule-open', t => { const r = S.rules.find(x => x.id === t.dataset.id); op
 onAct('rule-new', () => openRule('New rule', { group: 'Custom', severity: 'warning', enabled: true, cameraIds: [] }));
 onForm('rule', async (fd, f) => {
   closeZone(); // a zone still being drawn is finished (3+ corners) or dropped
-  const body = { zones: Z.zones, name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
+  const body = { zones: Z.zones, zoneNums: [...Z.nums].filter(id => Z.zones[id]?.length), name: fd.get('name'), group: fd.get('group') || 'Custom', prompt: fd.get('prompt'), description: fd.get('description'), severity: fd.get('severity'), minConfidence: +fd.get('minConfidence'), cooldownSec: +fd.get('cooldownSec'), schedule: { mode: fd.get('mode'), start: fd.get('start'), end: fd.get('end') }, cameraIds: fd.getAll('cam'), enabled: fd.get('enabled') === 'on' };
   const r = f.dataset.id ? await api('/rules/' + f.dataset.id, { method: 'PUT', body }) : await api('/rules', { body });
   const i = S.rules.findIndex(x => x.id === r.id); if (i >= 0) S.rules[i] = r; else S.rules.push(r);
   closeModal(); toast(r.enabled && !r.cameraIds?.length ? 'Rule saved. No camera is ticked, so it watches nothing yet.' : r.actions?.pending ? 'Rule saved. The AI is reading its instructions.' : 'Rule saved'); again();

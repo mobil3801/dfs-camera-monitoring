@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MotionGate, GW, GH, decode, encode, gridOf, fitFrame, fitFrameAsync } from '../server/motion.js';
-import { drawZones } from '../server/zones.js';
+import { drawZones, outlineZones, zoneText } from '../server/zones.js';
 
 const N = GW * GH, T0 = 1e9;
 const random = seed => () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
@@ -87,4 +87,29 @@ test('a snapshot for the AI: its frame and its motion grid from one decoding, in
   // The worker's other job still works beside it: a frame with a rule's zone outlined.
   const marked = await drawZones(here.jpeg, [{ zones: [[[0.1, 0.1], [0.6, 0.1], [0.6, 0.6]]], rgb: [255, 230, 0] }]);
   assert.ok(Buffer.isBuffer(marked) && !marked.equals(here.jpeg) && decode(marked).width === 768);
+});
+
+test('zones are numbered 1, 2, 3 only when numbering is on; the words of the rule say what they are', () => {
+  const W = 800, H = 600, frame = encode(new Uint8Array(W * H * 4).fill(128), W, H, 90);
+  const zones = [[[0.1, 0.2], [0.4, 0.2], [0.4, 0.5]], [[0.5, 0.6], [0.9, 0.6], [0.9, 0.9], [0.5, 0.9]]];
+  // Zone 2's number: a box of the zone's color at its top corner (0.5, 0.6), the digit black inside it. s = 4 px a
+  // glyph pixel, the box 20 x 28 px around the corner; "2": row 2 is "111", row 3 "100".
+  const s = 4, x0 = Math.round(0.5 * W - 10), y0 = Math.round(0.6 * H - 14);
+  const at = (img, c, r) => { const x = x0 + s + c * s + 2, y = y0 + s + r * s + 2; return [...img.data.slice((y * W + x) * 4, (y * W + x) * 4 + 3)]; };
+  const on = decode(outlineZones(frame, [{ zones, rgb: [255, 230, 0], numbered: true }]));
+  const box = at(on, 2, 3), digit = at(on, 1, 2);
+  assert.ok(box[0] > 180 && box[1] > 160 && box[2] < 110, `the box is yellow (${box})`);
+  assert.ok(digit.every(v => v < 90), `the digit is black (${digit})`);
+  // The box's top left, away from the zone's outline: yellow with numbering, the gray picture without.
+  const corner = img => [...img.data.slice(((y0 + 3) * W + x0 + 3) * 4, ((y0 + 3) * W + x0 + 3) * 4 + 3)];
+  assert.ok(corner(on)[2] < 110, `numbered: the box is there (${corner(on)})`);
+  const off = decode(outlineZones(frame, [{ zones, rgb: [255, 230, 0], numbered: false }]));
+  assert.ok(corner(off).every(v => Math.abs(v - 128) < 14), `without numbering there is no box (${corner(off)})`);
+  const text = zoneText({ name: 'yellow', zones, numbered: true });
+  assert.match(text, /2 zones/); assert.match(text, /numbered 1, 2/); assert.match(text, /zone 1: \(0\.1, 0\.2\)/); assert.match(text, /zone 2: \(0\.5, 0\.6\)/);
+  assert.match(text, /When the rule's words name or describe a zone \(by its number/);
+  assert.match(text, /When the words say nothing about zones, judge this rule only by what is inside them/);
+  const plain = zoneText({ name: 'cyan', zones: zones.slice(0, 1), numbered: false });
+  assert.doesNotMatch(plain, /numbered|zone 1/); assert.match(plain, /a zone .*by what it is, such as "the register zone": with one zone that is this zone/);
+  assert.equal(zoneText(null), '');
 });

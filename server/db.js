@@ -47,8 +47,6 @@ const SITE_DEFAULTS = {
     motionGateV: 2,           // which motion gate motionThreshold was set for (the upgrade below)
     heartbeatSec: 0,          // on motion: an idle camera is analyzed this often anyway; 0 = never (AI calls only in a motion event)
     motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
-    verifyMatches: true,      // second look, at the frames around the match, before it becomes an alert (analyzer.js verifyMatch)
-    fastFirstLook: true,      // the first look at a frame does not think when a second look checks its matches: half the time and fewer tokens per frame
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     frameWidth: 768,
@@ -179,6 +177,7 @@ function complete(s) {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
   delete s.recording; // around-the-clock recording was removed: only alert clips are saved
   delete s.analysis.noRuleIntervalSec; // a camera no alert rule watches makes no AI call (camRules), so it has no interval
+  delete s.analysis.verifyMatches; delete s.analysis.fastFirstLook; // a match is alerted at once, with no second look (analyzer.js)
   delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
   s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
@@ -194,7 +193,7 @@ function complete(s) {
 // site from here. An unknown site gets the defaults, never stored.
 export const siteSettings = siteId => data.siteSettings[siteId] || complete({});
 // A camera's own detection settings (camera.ai.detect; DVR / NVR & Cameras → edit camera → Detection), as stored:
-// only the ones that are set, within their limits. mode: 'motion' | 'continuous'; verify: 'on' | 'off';
+// only the ones that are set, within their limits. mode: 'motion' | 'continuous';
 // sensitivity: 'low' | 'normal' | 'high'; heartbeatSec: 0 = no heartbeat on this camera.
 export const SENSITIVITIES = ['low', 'normal', 'high'];
 // A heartbeat as stored: 0 (off) or 30 s and up.
@@ -210,7 +209,6 @@ export const SETTING_LIMITS = {
 export function cleanDetect(d) {
   const out = {};
   if (['motion', 'continuous'].includes(d?.mode)) out.mode = d.mode;
-  if (['on', 'off'].includes(d?.verify)) out.verify = d.verify;
   if (SENSITIVITIES.includes(d?.sensitivity)) out.sensitivity = d.sensitivity;
   for (const [k, [lo, hi]] of Object.entries(DETECT_LIMITS)) {
     const n = Number(d?.[k]);
@@ -230,7 +228,6 @@ export function camDetect(cam) {
     motionThreshold: d.motionThreshold ?? a.motionThreshold ?? SITE_DEFAULTS.analysis.motionThreshold,
     motionSensitivity: d.sensitivity || a.motionSensitivity || 'normal',
     heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 0,
-    verifyMatches: d.verify ? d.verify === 'on' : !!a.verifyMatches,
     minConfidence: d.minConfidence || 0,
     frameWidth: d.frameWidth || a.frameWidth || 768
   };
@@ -348,6 +345,8 @@ if (!data.aiByRules) {
   for (const s of Object.values(data.siteSettings)) delete s.analysis?.enabled;
   data.aiByRules = true;
 }
+// A camera's own "Double-check alerts" is gone with the second look (analyzer.js: a match is alerted at once).
+for (const c of data.cameras) if (c.ai?.detect) delete c.ai.detect.verify;
 main.save(0);
 
 export const db = main.data;

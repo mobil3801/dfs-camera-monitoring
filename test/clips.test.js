@@ -156,7 +156,7 @@ test('an RTSP camera: one connection for the AI and its clips, and a clip that s
   assert.equal((await post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await get('/api/bootstrap')).data.siteId;
   const url = name => `rtsp://127.0.0.1:${rtspPort}/${name}`;
-  const saved = await put('/api/settings' + q(), { analysis: { defaultIntervalSec: 5, motionGate: false, verifyMatches: false, plateZoom: false }, clips: { enabled: true, preSeconds: 5, clipSeconds: 15, extended: false, stream: 'sub' } });
+  const saved = await put('/api/settings' + q(), { analysis: { defaultIntervalSec: 5, motionGate: false, plateZoom: false }, clips: { enabled: true, preSeconds: 5, clipSeconds: 15, extended: false, stream: 'sub' } });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   // Door: the AI reads the stream the clips are cut from. Yard: the AI reads the main stream, the clips the sub
   // stream. Pattern: no RTSP, so its clips are made of JPEG frames.

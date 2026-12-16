@@ -140,7 +140,7 @@ test('setup: two cameras in an alert rule, one in none, continuous looks every 5
   assert.equal((await admin.post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await admin.get('/api/bootstrap')).data.siteId;
   // Continuous mode: every camera is looked at every interval, so the number of calls to expect is known.
-  const saved = await admin.put('/api/settings' + q(), { analysis: { defaultIntervalSec: INTERVAL, motionGate: false, verifyMatches: false, plateZoom: false } });
+  const saved = await admin.put('/api/settings' + q(), { analysis: { defaultIntervalSec: INTERVAL, motionGate: false, plateZoom: false } });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   cams = [];
   for (const name of ['Front', 'Back']) cams.push((await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data);

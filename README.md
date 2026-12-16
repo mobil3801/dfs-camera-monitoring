@@ -310,8 +310,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   busy, however sure the model said it was (models rate a clear "no" 0.9 on one empty frame and 0.3 on the next),
   and neither does a vehicle that is only in view (a parked car, traffic beyond the lot): one driving in moves
   strongly enough to keep the camera's own interval. When the movement was in one part of the picture the prompt says where, so small or distant
-  people are not overlooked. The first look does not think when a second look checks its matches or the camera has
-  no rules (*Fast first look*, `settings.analysis.fastFirstLook`: about half the time and fewer tokens per frame).
+  people are not overlooked. The look does not think (`think: false`): it is the call an alert waits for.
   The model returns a description, people/vehicle counts, objects with boxes (each tied to the
   rules it is evidence for), search tags
   and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once in
@@ -329,53 +328,45 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   observations (up to 10 minutes), for rules that show over time (loitering, abandoned item, concealment), but
   never their rule verdicts: a model that reads its own earlier guess takes it as evidence. The model writes
   evidence before each verdict, naming the decisive act or object, on a fixed confidence scale; a person's look,
-  clothing or posture is never evidence. With a match the model (and the second look) also writes a `summary`: one
+  clothing or posture is never evidence. With a match the model also writes a `summary`: one
   sentence of 20 words at most for the operator. That is the alert's text (AI finding, alert list, notifications);
   without one the evidence is cut to its first sentences, about 200 characters (`brief` in `server/analyzer.js`).
-  An older alert's long finding shows three lines until clicked. Matches above
-  the rule's confidence, outside its per-camera cooldown, get a second look when *Double-check alerts*
-  (`settings.analysis.verifyMatches`, on by default) is set: that one rule goes to the same model as a skeptical
-  reviewer with the flagged frame in a short sequence, the camera's frames from about 6 s and 3 s before it
-  (each worker keeps the frames from 9 s before the oldest frame a look can use, about 39 s) and, for rules that show over time (every rule but those whose guide
-  says `history: false`, such as weapon or fire, which never wait), about 3 s and 6 s after it: the review starts
-  the moment both are in, so an alert of those rules comes up to about 7 s after its frame. When one look matches
-  several rules they are reviewed at the same time, and each alert is raised and sent the moment its own review is
-  done, not after the others'. The second look thinks when the site's *Let the model think*
-  is on. Besides its verdict the reviewer answers `seen`: whether the decisive act or object is itself visible,
-  not concluded from a pose, from what is missing or from the first look's words; a match without it is turned
-  down. What the reviewer turns down is remembered per rule and camera (`rejections`): the next looks' prompts
-  quote it for 15 minutes, and further matches of that rule on that camera are not reviewed again for 45 s,
-  doubling with every rejection in a row up to 10 minutes, unless the first look is at least 90% sure (so a scene
-  that keeps looking like a match is not paid for again and again; `verifyHeld` in `/api/status`).
-  The reviewer must name the most likely harmless explanation
-  and rejects the match when that fits as well as the rule; only a confirmed match becomes an alert at the rule's
-  severity (*Analyze now* has no sequence and reviews the one frame). A second-look call that fails (network, rate
-  limit, unreadable reply) is tried once more; when that fails too, or when the reviewer agrees but is less sure
-  than the rule asks for, the alert is raised as **Needs review** (`alert.review` holds the reason): severity
-  `info`, marked in the alert list and on the alert page, notified only as the notification settings say for that
-  severity (the rule's own channels do not apply), and nothing goes into the rejection memory.
-  `/api/status` counts rejected matches (`verifyRejected`) and gives per camera the AI call's `error`, and apart
+  An older alert's long finding shows three lines until clicked. **Alerts go out at once** (owner, 2026-12-16:
+  "Send alerts immediately and instantly when rules meet"): every rule the look matched, at or above the rule's
+  confidence (and the camera's own minimum, if set) and outside its per-camera cooldown, becomes an alert and is
+  notified the moment the reply is in, a few seconds after the frame. There is no second look: the double-check
+  that reviewed a match with the frames before and after it (and held its alert back 10-35 s) was removed, with
+  its *Double-check alerts* and *Fast first look* switches (site and camera; the upgrade drops
+  `analysis.verifyMatches`, `analysis.fastFirstLook` and `camera.ai.detect.verify`). Older alerts it raised as
+  **Needs review** (`alert.review`) keep that mark in the alert list and on the alert page.
+  `/api/status` gives per camera the AI call's `error`, and apart
   from it the AI stream's `streamError` (cleared when the stream is live again), `via` (the HTTP source it reads
   because RTSP cannot be reached) and `lastFrameAt`; Devices shows "AI stream: no pictures for N s" when that is more
   than 15 s ago.
   **Fewer false alarms**: the reading of a rule's text keeps only the situation that should alert (things to do
   all the time, such as marking cars or storing plates, and behaviour the operator calls normal are never the
   condition; "alert only when X" makes X the condition). Readings carry a version (`READ_V`); enabled rules read
-  by an older version are read again once after the start. Each rule's text in the prompt, and in the second look,
-  also carries what earlier alerts of that rule on that camera taught (`alertMemory`): alerts the operator marked
+  by an older version are read again once after the start. Each rule's text in the prompt also carries what earlier alerts of that rule on that camera taught (`alertMemory`): alerts the operator marked
   *not suspicious* in the last 7 days (the newest 3) describe what does not count, and an alert sent in the last
   30 minutes is not raised again for the same unchanged situation. The model is told that something it cannot see
   is not proof of absence and that the recent frames are context, not evidence.
-  **Zones** (`server/zones.js`): a rule can carry, per camera, one or more areas of the picture to look at
+  **Zones** (`server/zones.js`): a rule can carry, per camera, one or more marked areas of the picture
   (`rule.zones`: `{ camId: [[[x, y], ...], ...] }`, polygons with corners as fractions of the picture, up to 8 per
   camera), drawn on the camera's current picture in the rule form (the picture the AI sees: its pipeline's last
   frame up to a minute old, else a quick grab from the AI's stream; every camera of the rule is fetched once when
-  the form opens, so switching cameras is instant). For a camera with zones the model gets a copy
-  of the frame with them outlined (each distinct set of zones in its own color, drawn in a worker thread,
-  `server/image-worker.js`, since decoding and encoding the frame takes about half a second; stored frames and clips stay
-  unmarked) and the rule's text says to judge it only by what is inside that outline; the second look gets the
-  same. A camera without zones is judged on its whole picture. The description, counts, objects, tags and plates
-  always cover the whole frame.
+  the form opens, so switching cameras is instant). The rule's words say what the zones are ("I marked the register
+  zone"), and the AI uses them that way; a rule whose words say nothing about zones is judged on that camera only by
+  what is inside them. **Numbering is optional** (owner, 2026-12-16), per camera: once a camera has zones the form
+  offers *Number the zones on this camera 1, 2, 3* (`rule.zoneNums`: the cameras whose zones are numbered; off by
+  default). Ticked, the zones are numbered in the order they were drawn, the form shows each number in a box at the
+  zone's top corner and lists them as chips (*Zone 2 ×* removes that zone; the ones after it move up a number), and
+  the words can name them by number ("Zone 1 is the register, zone 2 is the cash drawer"). For a camera with zones the model gets a copy of the frame with them outlined (each distinct
+  set of zones in its own color; numbered zones with their numbers in boxes of that color at their top corners; drawn in a worker thread,
+  `server/image-worker.js`, since decoding and encoding the frame takes about half a second; stored frames and
+  clips stay unmarked), and each rule's text lists its zones (by number, when numbered) with their corners and color
+  (`zoneText`). The reading of a rule's text keeps every mention of a zone. Each rule is judged on its own, with
+  its own words and its own zones, in the camera's one AI call per look. A camera without zones is judged on its
+  whole picture. The description, counts, objects, tags and plates always cover the whole frame.
   **License plate reading** is one switch per site, at the top of the Vehicles page (`settings.analysis.plateReading`,
   on by default; only someone who may configure the AI, `ai.configure`, can change it). Off, no camera of the site
   reads plates; the plates already read stay their 30 days, the Alert Rules page shows no *Plates* pill and the rule
@@ -384,7 +375,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   plates hangs on): the rule's
   reading says `plates` (its text is about vehicles or asks for their plates, such as *Recognize the vehicle
   number plate and store it to the Vehicles page*), the rule is active now (enabled, within its hours) and the
-  camera is ticked in it. On any other camera the first look is not asked for plates, a plate a model gives
+  camera is ticked in it. On any other camera the look is not asked for plates, a plate a model gives
   unasked is not kept, no close-up is made and the plate watchlist is not checked; its vehicles are still listed
   as objects of the scene (description, counts, AI Search). The rule form says how many cameras read plates for
   the rule, its card carries a *Plates* pill, and the Vehicles page names the cameras reading right now
@@ -437,7 +428,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   frame width from where the AI saw it, or disappears after moving 4 %, makes the camera's next frame a look at
   once (at most one per 8 s, past the interval and the motion gate), with the movement in the prompt ("the cash
   marked at the middle left ... moved to ...") as the reason for the look only, not as evidence: the AI judges the frame by the rules, and a match is an alert
-  with the usual second look, cooldown and notifications. The AI only sees the cash as well as the picture shows
+  with the usual cooldown and notifications. The AI only sees the cash as well as the picture shows
   it: in a small or distant picture a bill is a few pixels, so marks and tracking are rough there.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
@@ -725,7 +716,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with lists and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
 | Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does). Every plate the AI read in the last 30 days (the plate log, see *License plates*), on the cameras ticked in an alert rule about vehicles: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days), every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its close-up, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
-| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
+| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status, the alert rules each camera is in (the AI analyzes it only then; no AI switch here) and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
@@ -749,11 +740,10 @@ is kept per site, and every page shows and changes the selected site only:
   to count as moving; **Heartbeat** (`heartbeatSec`, 0 = off, else 30 s and up) has a still camera looked at
   that often anyway. On upgrade every existing site is put on motion with the heartbeat off, once, and its
   cameras' own *continuous* mode and heartbeat are cleared so that they follow the site
-  (`motionOnlyV`: 2); all of it can be set again afterwards. The card names the cameras that have detection settings of their own. **Fast first look**
-  (`fastFirstLook`) is described under AI worker above.
+  (`motionOnlyV`: 2); all of it can be set again afterwards. The card names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
-  camera below it; it raises a rule's own, never lowers it), double-check on or off, and the frame width sent to
+  camera below it; it raises a rule's own, never lowers it), and the frame width sent to
   the AI. Each one left empty follows the site's Monitoring setting. `camDetect` in `server/db.js` is the one place
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
   The camera form names the alert rules that have the camera ticked; after a save it says when the camera is in a
@@ -761,8 +751,7 @@ is kept per site, and every page shows and changes the selected site only:
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
   two looks it has in hand, see AI worker); on motion, the
   motion gate skips unchanged scenes, quiet cameras are looked at less often (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
-  which model answers, not how many calls are made. *Double-check alerts* adds one call per rule match that
-  would alert (never more than one per rule cooldown, and none while a rejected match is held back).
+  which model answers, not how many calls are made.
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
   2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
 - Counts in Analytics are per analyzed frame (a person in several frames counts several times), on the cameras
@@ -1041,7 +1030,7 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, retry of a failed look within seconds, fast first look, second look with rejection memory) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, retry of a failed look within seconds, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
@@ -1061,7 +1050,7 @@ server/
   mail.js           Small SMTP client for account emails (reset, verification, invitation)
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules and their visual criteria and tracked objects (RULE_GUIDES)
-  zones.js          Alert rule zones per camera: validation, outlines on the frame the AI gets, the rule's zone text
+  zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, the rule's zone text
   image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
   storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout

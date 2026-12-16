@@ -180,7 +180,6 @@ function detectForm(c) {
       <label class="f">Motion sensitivity${sel('d_sensitivity', d.sensitivity, [['', `Site setting (${a.motionSensitivity})`], ...SENSITIVITY_OPTS])}</label>
       <label class="f">Heartbeat (s)${num('d_heartbeatSec', d.heartbeatSec, a.heartbeatSec > 0 ? a.heartbeatSec : 'off', 'min="0"')}<small>0 = no AI call on this camera without motion.</small></label>
       <label class="f">Minimum confidence (%)${num('d_minConfidence', d.minConfidence ? Math.round(d.minConfidence * 100) : null, 'each rule\'s own', 'min="30" max="95" step="5"')}<small>No rule alerts on this camera below it. Raise it for a dark, blurry or far-away picture that gives false alarms.</small></label>
-      <label class="f">Double-check alerts${sel('d_verify', d.verify, [['', `Site setting (${a.verifyMatches ? 'on' : 'off'})`], ['on', 'On'], ['off', 'Off']])}</label>
       <label class="f">Frame width sent to AI (px)${num('d_frameWidth', d.frameWidth, a.frameWidth, 'min="320" max="1920" step="64"')}<small>Wider for a wide or distant view; narrower for a close-up saves tokens.</small></label>
     </div></details>`;
 }
@@ -192,7 +191,7 @@ function aiStreams(c, t) {
     list.push(['snapshot', 'Recorder snapshots (low bandwidth, remote links)']);
   return list;
 }
-const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, httpUrl: o.httpUrl, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', detect: { mode: o.d_mode, verify: o.d_verify, sensitivity: o.d_sensitivity, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, httpUrl: o.httpUrl, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', detect: { mode: o.d_mode, sensitivity: o.d_sensitivity, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
 onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
 onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
 onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); sync(); });

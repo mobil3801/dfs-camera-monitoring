@@ -93,7 +93,7 @@ function withListInfo(models, ref, vendor) {
 export const usageDay = () => dayOf();
 const newCount = () => ({ calls: 0, errors: 0, tokens: 0, cost: 0 });
 export const camUsageToday = (siteId, camId) => siteUsage(siteId).byDay[usageDay()]?.cams?.[camId] || newCount();
-// camId: the camera the call was made for (its looks, second looks and plate close-ups), counted per day under cams.
+// camId: the camera the call was made for (its looks and plate close-ups), counted per day under cams.
 // model: the model the provider's reply names, or the one asked for when the call failed. Every call is also counted
 // per day under by[camId or ''][model], with the token kinds the reply reports: the rows of usageRows.
 function track(siteId, usage, ok, camId, model) {

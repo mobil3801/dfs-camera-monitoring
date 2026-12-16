@@ -542,7 +542,7 @@ api.put('/cameras/:id', (req, res) => {
 // cameras. The caller saves.
 function unlinkCameras(camIds, rules = true) {
   const ids = new Set(camIds), keep = id => !ids.has(id);
-  if (rules) db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; });
+  if (rules) db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; if (r.zoneNums) r.zoneNums = r.zoneNums.filter(keep); });
   for (const s of Object.values(db.siteSettings)) {
     s.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(keep); });
     s.faces.cameraIds = (s.faces.cameraIds || []).filter(keep);
@@ -601,12 +601,14 @@ api.post('/cameras/:id/analyze', async (req, res) => {
 });
 
 // ---------- rules ----------
-const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule', 'zones'];
+const RULE_FIELDS = ['name', 'group', 'description', 'prompt', 'severity', 'enabled', 'cameraIds', 'cooldownSec', 'minConfidence', 'schedule', 'zones', 'zoneNums'];
 function applyRule(r, b) {
   Object.assign(r, pick(b, RULE_FIELDS));
   for (const k of ['name', 'prompt']) if (typeof r[k] !== 'string') r[k] = String(r[k] ?? '');
   const own = id => find(db.cameras, id)?.siteId === r.siteId; // a rule watches cameras of its own site only
   r.zones = cleanZones(r.zones, id => own(id) && find(db.cameras, id));
+  // The cameras whose zones are numbered 1, 2, 3 (the rule form's "Number the zones"): only cameras with zones.
+  r.zoneNums = [...new Set(Array.isArray(r.zoneNums) ? r.zoneNums : [])].filter(id => r.zones[id]);
   if (!SEVERITIES.includes(r.severity)) r.severity = 'warning';
   r.cooldownSec = Math.max(0, Number(r.cooldownSec) || 0); r.minConfidence = Math.min(1, Math.max(0, Number(r.minConfidence) || 0.6));
   r.cameraIds = (Array.isArray(r.cameraIds) ? r.cameraIds : []).filter(own);
