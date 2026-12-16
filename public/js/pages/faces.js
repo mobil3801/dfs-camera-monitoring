@@ -1,12 +1,17 @@
 // Faces: every person the face recognition has seen (server/faces.js), the face watchlist, uploaded reference
 // photos, and the face recognition settings. A watchlist person raises a critical alert when seen again.
 import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast } from '../core.js';
-import { setTop } from '../app.js';
+import { setTop, refresh } from '../app.js';
 
 const F = { filter: 'all', q: '' };
 const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown']];
 const STATUS = { off: 'Off', downloading: 'Downloading face models (about 40 MB, once)…', starting: 'Starting…', ready: 'Running', error: 'Error' };
 let lists = [], lastStatus = null;
+// A watchlist person's group (their "list", free text): these are offered first, then the groups the site already uses
+// (one of each, whatever its letter case).
+// The Watchlist page shows the watchlist people grouped by it (watchlist.js).
+const GROUPS = ['Employee', 'Blacklisted', 'Banned', 'Shoplifter'];
+const groupInput = (id, value = '') => `<input name="list" list="${id}" value="${esc(value)}" placeholder="e.g. Employee, Blacklisted" maxlength="40"><datalist id="${id}">${[...GROUPS, ...lists].filter((l, i, all) => all.findIndex(x => x.toLowerCase() === l.toLowerCase()) === i).map(l => `<option value="${esc(l)}">`).join('')}</datalist>`;
 
 export default {
   title: 'Faces',
@@ -15,7 +20,7 @@ export default {
     const r = await load();
     view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div>
     <div class="toolbar"><div class="seg">${FILTERS.map(([k, l]) => `<button class="${F.filter === k ? 'on' : ''}" data-act="face-filter" data-v="${k}">${l}</button>`).join('')}</div>
-      <input type="search" id="fq" placeholder="Search name, list or note" value="${esc(F.q)}" aria-label="Search faces" style="max-width:260px"><span class="sp"></span><span class="muted small" id="fcount"></span></div>
+      <input type="search" id="fq" placeholder="Search name, group or note" value="${esc(F.q)}" aria-label="Search faces" style="max-width:260px"><span class="sp"></span><span class="muted small" id="fcount"></span></div>
     <div id="fgrid"></div>`;
     grid(r);
     $('#fq').addEventListener('input', debounce(async e => { F.q = e.target.value; grid(await load()); }, 250));
@@ -49,11 +54,12 @@ function statusCard(st) {
 function grid(r) {
   const el = $('#fgrid'); if (!el) return;
   $('#fcount').textContent = `${r.total} ${r.total === 1 ? 'person' : 'people'}`;
-  el.innerHTML = r.items.length ? `<div class="facegrid">${r.items.map(card).join('')}</div>`
+  el.innerHTML = r.items.length ? `<div class="facegrid">${r.items.map(faceCard).join('')}</div>`
     : `<div class="card empty">${F.filter === 'watch' ? 'Nobody is on the watchlist yet. Open a face and turn on <b>Watchlist</b>, or add a photo.' : F.q ? 'No faces match this search.' : 'No faces yet. Turn on face recognition and faces seen on your cameras will appear here.'}</div>`;
 }
 
-function card(p) {
+// A person's card (also on the Watchlist page); a click opens the person.
+export function faceCard(p) {
   const cam = camOf(p.lastCamId);
   return `<button class="fcard ${p.watch ? 'watch' : ''}" data-act="face-open" data-id="${p.id}">
     ${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
@@ -62,16 +68,17 @@ function card(p) {
     <small class="muted">${fmt(p.lastSeen || p.createdAt)}</small></div></button>`;
 }
 
-async function openPerson(id) {
+export async function openPerson(id) {
   let p; try { p = await api('/faces/' + id); } catch (e) { return toast(e.message, 'error'); }
-  const all = (await api('/faces?limit=1000')).items.filter(x => x.id !== p.id);
+  const everyone = (await api('/faces?limit=1000')).items, all = everyone.filter(x => x.id !== p.id);
+  lists = [...new Set(everyone.map(x => x.list).filter(Boolean))]; // the groups offered, also when opened from the Watchlist page
   modal(p.label, `<div class="facemodal">
     <div class="stack">${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="">` : `<span class="fcover">${ic('user')}</span>`}
       <small class="muted">${p.photos} face signature${p.photos === 1 ? '' : 's'} · first seen ${p.firstSeen ? fmt(p.firstSeen) : 'never'}</small>
       <label class="btn" style="justify-content:center">${ic('plus', 'sm')} Add reference photo<input type="file" accept="image/*" data-chg="face-photo" data-id="${p.id}" hidden></label></div>
     <form data-form="face" data-id="${p.id}" class="stack">
       <div class="formgrid"><label class="f">Name<input name="name" value="${esc(p.name)}" placeholder="Person #${p.num}" maxlength="80"></label>
-        <label class="f">List<input name="list" list="flists" value="${esc(p.list)}" placeholder="e.g. Banned, Shoplifter, Staff" maxlength="40"><datalist id="flists">${[...new Set(['Banned', 'Shoplifter', ...lists])].map(l => `<option value="${esc(l)}">`).join('')}</datalist></label></div>
+        <label class="f">Group${groupInput('flists', p.list)}</label></div>
       <label class="f">Note<input name="note" value="${esc(p.note)}" placeholder="Why this person matters" maxlength="300"></label>
       <div class="row"><label class="ck"><span class="sw"><input type="checkbox" name="watch" ${p.watch ? 'checked' : ''}><span></span></span> Watchlist: alert me when this face is seen</label><span class="sp"></span>
         <label class="f" style="flex-direction:row;align-items:center">Alert severity <select name="severity">${['critical', 'warning', 'info'].map(s => `<option value="${s}" ${p.severity === s ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></label></div>
@@ -92,7 +99,8 @@ async function toJpeg(file, max = 1600) {
   return c.toDataURL('image/jpeg', 0.9);
 }
 
-const redraw = async () => { if ($('#fgrid')) { const r = await load(); grid(r); $('#fstatus').innerHTML = statusCard(r.status); } };
+// After a change to a person: the Faces grid, or the page the person was opened from (the Watchlist page).
+const redraw = async () => { if (!$('#fgrid')) return refresh(); const r = await load(); grid(r); $('#fstatus').innerHTML = statusCard(r.status); };
 // Face recognition settings go through the one settings save (core.js saveSettings).
 async function saveFaces(faces) {
   const r = await saveSettings({ faces });
@@ -123,7 +131,7 @@ onChange('face-photo', async t => {
 onAct('face-add', () => modal('Add a photo to the watchlist', `<form data-form="face-enroll" class="stack">
   <p class="muted small" style="margin:0">Use a clear, front-facing photo (from an alert snapshot, an ID or a store camera). The largest face in the photo is used. You get an alert as soon as a camera sees this face.</p>
   <label class="f">Photo<input type="file" name="photo" accept="image/*" required></label>
-  <div class="formgrid"><label class="f">Name<input name="name" required maxlength="80"></label><label class="f">List<input name="list" list="flists2" placeholder="e.g. Banned" maxlength="40"><datalist id="flists2">${[...new Set(['Banned', 'Shoplifter', ...lists])].map(l => `<option value="${esc(l)}">`).join('')}</datalist></label>
+  <div class="formgrid"><label class="f">Name<input name="name" required maxlength="80"></label><label class="f">Group${groupInput('flists2')}</label>
     <label class="f">Alert severity<select name="severity">${['critical', 'warning', 'info'].map(s => `<option value="${s}">${cap(s)}</option>`).join('')}</select></label></div>
   <label class="f">Note<input name="note" maxlength="300" placeholder="Why this person is on the watchlist"></label>
   ${S.settings.faces?.enabled ? '' : '<div class="note">Face recognition is off: turn it on so cameras can spot this person.</div>'}
