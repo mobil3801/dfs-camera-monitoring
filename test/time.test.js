@@ -9,7 +9,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-time-test-'));
 process.env.DATA_DIR = DATA;
-const { ZONE, clock, offsetOf, dayOf, addDays, dayStart, dayEnd, stamp, fileStamp, fmt, fmtT, fmtHM, fmtD, fmtFull, fmtDay, fmtWD, fmtHMZ, fmtSpan } = await import('../public/js/time.js');
+const { ZONE, clock, offsetOf, dayOf, addDays, dayStart, dayEnd, stamp, fileStamp, fmt, fmtT, fmtHM, fmtD, fmtFull, fmtDay, fmtWD, fmtHMZ, fmtSpan, utcStart } = await import('../public/js/time.js');
 const { scheduleActive } = await import('../server/analyzer.js');
 const { mailDate } = await import('../server/mail.js');
 
@@ -17,6 +17,7 @@ const { mailDate } = await import('../server/mail.js');
 after(() => setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 200));
 
 const utc = (...a) => Date.UTC(...a);
+const plain = s => s.replace(/\u202f/g, ' '); // newer ICU puts a narrow space before AM/PM
 const WINTER = utc(2026, 11, 14, 14, 5, 33); // Mon Dec 14 2026, 9:05:33 AM EST
 const SUMMER = utc(2026, 6, 4, 3, 30, 0);    // Fri Jul 3 2026, 11:30:00 PM EDT (already Jul 4 in UTC)
 
@@ -58,7 +59,6 @@ test('a day runs from New York midnight to midnight, also when it is 23 or 25 ho
 });
 
 test('what people read', () => {
-  const plain = s => s.replace(/ /g, ' '); // newer ICU puts a narrow space before AM/PM
   assert.equal(plain(fmt(WINTER)), 'Dec 14, 9:05 AM');
   assert.equal(plain(fmtT(WINTER)), '9:05:33 AM');
   assert.equal(plain(fmtHM(SUMMER)), '11:30 PM');
@@ -73,6 +73,17 @@ test('what people read', () => {
   assert.equal(plain(fmtSpan(WINTER, WINTER)), 'Dec 14, 9:05 AM');
   assert.equal(stamp(WINTER), '2026-12-14T09:05:33-05:00');
   assert.equal(fileStamp(SUMMER), '2026-07-03T23-30-00');
+});
+
+test("OpenRouter's UTC day, week and month, said in New York time", () => {
+  assert.equal(utcStart('day', WINTER), utc(2026, 11, 14));
+  assert.equal(`${fmtWD(utcStart('day', WINTER))}, ${plain(fmtHMZ(utcStart('day', WINTER)))}`, 'Sun, Dec 13, 7:00 PM EST');
+  assert.equal(utcStart('week', WINTER), utc(2026, 11, 14)); // a Monday
+  assert.equal(utcStart('month', WINTER), utc(2026, 11, 1));
+  assert.equal(utcStart('day', SUMMER), utc(2026, 6, 4)); // Jul 4 in UTC is still Jul 3, 8 PM in New York
+  assert.equal(plain(fmtHMZ(utcStart('day', SUMMER))), '8:00 PM EDT');
+  assert.equal(utcStart('week', SUMMER), utc(2026, 5, 29));
+  assert.equal(utcStart('month', SUMMER), utc(2026, 6, 1));
 });
 
 test("an alert rule's hours are New York hours", () => {

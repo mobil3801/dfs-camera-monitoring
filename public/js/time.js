@@ -42,6 +42,13 @@ export function dayStart(day) {
   return utc - offsetOf(utc - offsetOf(utc) * 60e3) * 60e3;
 }
 export const dayEnd = day => dayStart(addDays(day, 1)) - 1;
+// The UTC day, week (from Monday) or month a moment falls in, by its first millisecond: the periods an outside
+// service counts in (OpenRouter's spend of today, this week, this month), so a page can say in New York time where
+// they start and end ('since Sun, Dec 13, 7:00 PM EST').
+export function utcStart(unit, ms = Date.now()) {
+  const d = new Date(+ms), day = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return unit === 'month' ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) : unit === 'week' ? day - (d.getUTCDay() + 6) % 7 * 864e5 : day;
+}
 
 // '2026-12-14T09:05:33-05:00': log lines. fileStamp: the same moment for a file or folder name, '2026-12-14T09-05-33'.
 export function stamp(ms = Date.now()) {

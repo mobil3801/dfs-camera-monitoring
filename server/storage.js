@@ -19,7 +19,7 @@ import {
   STORAGE_DIR, DB_DIR, FRAMES_DIR, LOGS_DIR
 } from './config.js';
 import { processName } from './instance.js';
-import { dayOf, stamp, fileStamp } from '../public/js/time.js';
+import { dayOf, addDays, stamp, fileStamp } from '../public/js/time.js';
 
 const WIN = process.platform === 'win32';
 const LOG_DAYS = 30;
@@ -148,7 +148,7 @@ function logLine(level, args) {
   try { fs.appendFileSync(path.join(LOGS_DIR, `server-${dayOf(now)}.log`), `${stamp(now)} ${level} ${util.format(...args)}\n`); } catch { /* a log line is never worth a crash */ }
 }
 function pruneLogs() {
-  const cutoff = dayOf(Date.now() - LOG_DAYS * 864e5);
+  const cutoff = addDays(dayOf(), -LOG_DAYS);
   try { for (const f of fs.readdirSync(LOGS_DIR)) { const d = /^server-(\d{4}-\d\d-\d\d)\.log$/.exec(f)?.[1]; if (d && d < cutoff) fs.rmSync(path.join(LOGS_DIR, f), { force: true }); } } catch { /* none yet */ }
 }
 // Console output also goes to the storage folder's logs, kept LOG_DAYS days.

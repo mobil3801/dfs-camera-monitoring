@@ -9,12 +9,12 @@
 // the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager } from '../core.js';
 import { setTop } from '../app.js';
 
 const PER_PAGE = 50;
-const V = { q: '', camId: 'all', from: dayOf(Date.now() - 6 * 864e5), to: dayOf(), page: 1, items: [] }; // page: from 1; a new filter starts again at 1
-const oldest = () => dayOf(Date.now() - (S.plateDays - 1) * 864e5); // the first day the plate log still holds
+const V = { q: '', camId: 'all', from: addDays(dayOf(), -6), to: dayOf(), page: 1, items: [] }; // page: from 1; a new filter starts again at 1
+const oldest = () => addDays(dayOf(), 1 - S.plateDays); // the first day the plate log still holds
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
 // The picture of a sighting, width px wide: its plate close-up zoomed in on the plate (half the plate's size as

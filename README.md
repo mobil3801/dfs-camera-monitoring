@@ -682,7 +682,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   - **AI usage** (**Settings → AI models → AI usage**, `GET /api/ai/usage`; administrators only, like every AI usage figure) shows only
     what the providers report; nothing is estimated, and a number a provider did not send is shown as missing,
     never as zero. Its top part is OpenRouter's `GET /key` for the site's saved key (`keyInfo`), read live when
-    the page opens and on **Refresh**: spend of today, this week, this month and all time (UTC), the key's credit
+    the page opens and on **Refresh**: spend of today, this week, this month (OpenRouter's UTC days, weeks from Monday
+    and months; each tile says where its period starts in New York time) and all time, the key's credit
     limit and budgets, and today's free-model requests. That is the key's spend, by everything that uses the key.
     OpenRouter gives an API key neither the account's credit balance nor its activity per model (both need a
     management key), so models, tokens and calls are the site's own: `track` counts every call per day (a New York day),
@@ -810,8 +811,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   midnight, 23 or 25 hours when the clocks change). Stored times stay milliseconds since 1970. The server makes
   the zone its process's own (`process.env.TZ` in `server/config.js`), so ffmpeg and go2rtc run in it as well; on
   a rented server `scripts/setup-server.sh` reads the same `ZONE` line for the server's clock and the containers
-  (see *Run on a rented server*). To move the project to another zone, change that one line. Only OpenRouter's own
-  account figures (spend of today, this week, this month) stay UTC: they are OpenRouter's days.
+  (see *Run on a rented server*). To move the project to another zone, change that one line. OpenRouter counts its
+  own account figures (spend of today, this week, this month, free-model requests of today) in UTC days, which the
+  project cannot change: **AI usage** says in New York time where each of those periods starts and when they reset
+  (`utcStart` in `public/js/time.js`: 'since Sun, Dec 13, 7:00 PM EST'). The "last N days" date filters start on a
+  New York day too (`addDays`, not N × 24 hours back, which lands on the wrong day around a clock change). The only
+  UTC time left is the ONVIF sign-in's `Created` stamp sent to cameras, which the protocol requires.
 - **System health** (`server/metrics.js`, **Admin Panel → System**, permission `security.view`): every 10 s the
   server measures itself: CPU and load, memory (the host's and its own), free space on the storage disk, how long
   its one thread was held up (`monitorEventLoopDelay`: under 50 ms is smooth; at 250 ms pages and video feel it),

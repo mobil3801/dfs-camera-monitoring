@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
 // appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
@@ -370,14 +370,16 @@ function usageAccount({ key: k, keyError, at }) {
   if (keyError) return `<div class="note err"><b>OpenRouter did not report on this site's key:</b> ${esc(keyError)}</div>`;
   if (!k) return `<div class="note info">This site has no OpenRouter key, so there is no OpenRouter account to read. Google, Anthropic and OpenAI-compatible servers report no spend or limits for an API key; the calls and tokens they reported are in the table below.</div>`;
   const fr = k.free_model_daily_requests, b = k.effective_budget, when = t => fmt(Date.parse(t));
+  // OpenRouter counts UTC days, weeks from Monday and months: each is said here as where it starts in New York time.
+  const since = unit => `since ${fmtWD(utcStart(unit, at))}, ${fmtHMZ(utcStart(unit, at))}`, nextDay = fmtHMZ(utcStart('day', at) + 864e5);
   const tiles = [
-    isNum(k.usage_daily) && kpi('Spent today', money(k.usage_daily), 'current UTC day'),
-    isNum(k.usage_weekly) && kpi('Spent this week', money(k.usage_weekly), 'UTC week, from Monday'),
-    isNum(k.usage_monthly) && kpi('Spent this month', money(k.usage_monthly), 'UTC month'),
+    isNum(k.usage_daily) && kpi('Spent today', money(k.usage_daily), `OpenRouter's day, ${since('day')}`),
+    isNum(k.usage_weekly) && kpi('Spent this week', money(k.usage_weekly), since('week')),
+    isNum(k.usage_monthly) && kpi('Spent this month', money(k.usage_monthly), since('month')),
     isNum(k.usage) && kpi('Spent, all time', money(k.usage), 'by this key'),
-    isNum(k.limit) ? kpi('Credit limit of the key', money(k.limit), `${isNum(k.limit_remaining) ? money(k.limit_remaining) + ' left, ' : ''}${k.limit_reset ? `resets ${esc(k.limit_reset)}` : 'never resets'}`)
+    isNum(k.limit) ? kpi('Credit limit of the key', money(k.limit), `${isNum(k.limit_remaining) ? money(k.limit_remaining) + ' left, ' : ''}${k.limit_reset ? `resets ${esc(k.limit_reset)} at ${nextDay}` : 'never resets'}`)
       : k.limit === null && kpi('Credit limit of the key', 'None', 'the key has no limit of its own'),
-    fr && isNum(fr.used) && isNum(fr.limit) && kpi('Free-model requests today', `${count(fr.used)} / ${count(fr.limit)}`, isNum(fr.remaining) ? `${count(fr.remaining)} left until midnight UTC` : ''),
+    fr && isNum(fr.used) && isNum(fr.limit) && kpi('Free-model requests today', `${count(fr.used)} / ${count(fr.limit)}`, isNum(fr.remaining) ? `${count(fr.remaining)} left until ${nextDay}` : ''),
     isNum(k.byok_usage) && k.byok_usage > 0 && kpi('Through your own provider keys', money(k.byok_usage), 'all time (BYOK)')
   ].filter(Boolean).join('');
   const facts = [
@@ -407,7 +409,7 @@ function drawUsage() {
       ${select('prov', 'Provider', [[ANY, 'All providers'], ...uniq(rowProvider).filter(Boolean).map(p => [p, esc(p)])])}
       ${select('group', 'One row per', USAGE_GROUPS)}</div>
     <div id="usageres"></div>
-    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a New York day (OpenRouter's own figures above are for UTC days). Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}`;
+    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a New York day, midnight to midnight (OpenRouter's own figures above count its days from midnight UTC, which is ${fmtHMZ(utcStart('day', usage.at))} here). Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}`;
   // The filters as they were (a refresh keeps them); one that names something no longer in the list shows everything.
   for (const i of el.querySelectorAll('[data-uf]')) { i.value = uf[i.dataset.uf]; if (i.selectedIndex < 0) i.value = ANY; }
   drawUsageRows();
