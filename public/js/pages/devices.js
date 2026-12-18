@@ -128,7 +128,7 @@ function camerasTab(view) {
     <td class="lines">${ruleLine(c)}${a ? `<br><span class="muted small">${camAi(a)}</span>` : ''}</td>
     <td class="mono">${a?.intervalSec || aiInterval(c)}s</td>
     <td style="white-space:nowrap"><button class="btn sm" data-act="cam-edit" data-id="${c.id}">${ic('edit', 'sm')} Edit</button> <button class="iconbtn sm" data-act="cam-del" data-id="${c.id}" aria-label="Delete">${ic('trash', 'sm')}</button></td></tr>`; }).join('') || `<tr><td colspan="7"><div class="empty">No cameras at this site. <a href="#devices">Add a DVR/NVR</a>, <button class="btn sm" data-act="cam-new">add a camera</button> or <button class="btn sm" data-act="cam-demo">add a test pattern</button>.</div></td></tr>`}</tbody></table></div></section>
-  <p class="muted small">AI cost control: only a camera ticked in an enabled alert rule is analyzed by the AI (during the rule's hours, when it has some); any other camera makes no AI call. Each analyzed camera is watched for movement on the server and sends at most one frame every “Every” seconds, only during a motion event: a camera whose picture is still is idle and makes no AI call, a movement starts an event, the camera is then analyzed for as long as the movement goes on, and it is idle again when the movement ends (a heartbeat, when one is set, is the only call an idle camera makes). A camera that was idle keeps up to two unused looks in hand, so the start and the end of a movement are analyzed at once, not “Every” seconds later. Under AI analysis: what the camera is doing, its motion events since the server started, its person check (where its rules all need someone in view: the AI is asked about a movement in an empty view only when a detector on the server finds someone in it), and the AI calls made for it today. Change the settings in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
+  <p class="muted small">AI cost control: only a camera ticked in an enabled alert rule is analyzed by the AI (during the rule's hours, when it has some); any other camera makes no AI call. Each analyzed camera is watched for movement on the server and sends at most one frame every “Every” seconds, only during a motion event: a camera whose picture is still is idle and makes no AI call, a movement starts an event, the camera is then analyzed for as long as the movement goes on, and it is idle again when the movement ends (a heartbeat, when one is set, is the only call an idle camera makes). A camera that was idle keeps up to two unused looks in hand, so the start and the end of a movement are analyzed at once, not “Every” seconds later. Under AI analysis: what the camera is doing, its motion events since the server started, its person check (where its rules all need someone in view: the AI is asked about a movement in an empty view only when a detector on the server finds someone in it), the people the server's person tracker follows in it (how many are in view now, the longest stay, and the looks its cues asked for), and the AI calls made for it today. Change the settings in <a href="#settings/ai">Settings → AI models → Monitoring</a>, or give one camera its own under Edit → Detection settings.</p>`;
 }
 
 // The alert rules that have the camera ticked (core.js camRules): the AI analyzes it only while one of them is on.
@@ -142,12 +142,17 @@ const camAi = a => !a.usage ? '' : [
   `${a.motionEvents} motion event${a.motionEvents === 1 ? '' : 's'}${a.lastMotionAt ? ', last ' + ago(a.lastMotionAt) : ''}`,
   `${a.runs} looks${a.lastRun ? ', last ' + ago(a.lastRun) : ''}${a.onMotion && a.inHand !== undefined ? ` · ${a.inHand} in hand` : ''} · ${a.skipped} frames skipped`,
   a.check && checkText(a.check),
+  a.people && peopleLine(a.people),
   `Today: ${a.usage.calls} AI call${a.usage.calls === 1 ? '' : 's'}${a.usage.errors ? ` (${a.usage.errors} failed)` : ''} · ${a.usage.tokens.toLocaleString()} tokens${a.usage.cost ? ` · $${a.usage.cost.toFixed(3)}` : ''}`
 ].filter(Boolean).join('<br>');
 // The person check on one camera: deciding (on), learning, or waiting for its detector; its record (the share of the
 // looks that saw someone in which it found someone too, of how many), and the looks it skipped since the server started.
 const checkText = c => `Person check: ${c.state === 'on' ? 'on' : c.state === 'learning' ? 'learning' : 'waiting for the detector'}`
   + (c.samples ? ` · found ${c.found}% of ${c.samples} look${c.samples === 1 ? '' : 's'} with someone` : '') + (c.skipped ? ` · ${c.skipped} empty look${c.skipped === 1 ? '' : 's'} skipped` : '');
+
+// The person tracker on one camera: the people it follows in view now, the longest of them in view, and the looks
+// its cues (a long stay, a fall, a scuffle) asked for since the server started.
+const peopleLine = p => `People tracked: ${p.now ? `${p.now} in view${p.longestSec >= 60 ? ` · longest ${Math.round(p.longestSec / 60)} min` : ''}` : 'none in view'}${p.cues ? ` · ${p.cues} look${p.cues === 1 ? '' : 's'} asked for` : ''}`;
 
 function camForm(c = {}) {
   const t = c.sourceType || 'rtsp';

@@ -5,7 +5,9 @@ An AI security camera monitoring console for one or more sites. It connects to D
 vision model on [OpenRouter](https://openrouter.ai), or straight from an OpenAI-compatible server, Google Gemini
 or Anthropic Claude with their own keys, to describe scenes, raise alerts from plain-language
 rules, search past footage by description, and answer questions about the cameras. Face recognition runs
-locally on the server: it lists everyone the cameras see and alerts on a face watchlist.
+locally on the server: it lists everyone the cameras see and alerts on a face watchlist. A person detector on the
+server, also local, keeps the AI from paying for movements in an empty view and follows the people in view: how
+long they stay or stand still, whether they fall or scuffle.
 
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
 dashboard, live view, playback of decided alerts, alerts with snapshot and verdict, AI search, case
@@ -318,7 +320,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   seen while the camera's last look saw nobody goes to the AI only when a detector on the server finds a person (or
   a vehicle) in the frame the look would be given: YOLOX-S (OpenCV Zoo, Apache-2.0, 36 MB, downloaded once into
   `models/` and checked by SHA-256 like the face models, `server/models.js`) on one worker thread with two cores,
-  about a quarter of a second a picture, counting objects it is at least 25% sure of (`CHECK_SCORE`). Night noise,
+  about a quarter of a second a picture, counting objects it is at least 25% sure of (`CHECK_SCORE`). When the
+  whole picture shows nobody it looks once more at the part that moved, enlarged to the model's input (the zoomed
+  pass, `zoomRegion` in `server/detector-worker.js`: the movement grown by half its size on each side, at least 30%
+  of the picture each way, none when that is more than 36% of the picture): a person far down an aisle is a few
+  dozen pixels in the frame, too small for the model, and two to three times larger in the zoomed pass. Night noise,
   shadows and flicker in an empty aisle then cost no AI call. A camera with any other rule (fire, a spill, a bag left behind,
   an unattended counter, a rule of the operator's own that is not about vehicles) is looked at as without the
   check. A look is never held back while the last look saw someone (they may be half hidden), nor is a retry, a
@@ -326,9 +332,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   made: it is paced like one (the camera's interval, longer while nothing keeps the camera busy), but spends no
   look in hand. The check decides on a camera only once it has proven itself there: every look at the camera is
   checked too, and it must have found someone in 95% of the looks that saw someone (`CHECK_RECALL`), over at least
-  50 of them (`CHECK_MIN`); until then it only learns and every look is made as before. The record weighs about
+  50 of them (`CHECK_MIN`); until then it only learns and every look is made as before. Only a look at a movement
+  counts in the record (`learnsFrom`): one whose someone, as the AI marked them with a box, is where the picture
+  moved (or that marks no one with a box). A look whose someone is all elsewhere counts neither way (what the AI
+  sees there is not what moved: on the MOBIL aisle cameras it kept taking a fixed dark object at the edge and a red
+  object hanging near the lens for people), and neither does a look at a still picture. The record weighs about
   the last 200 such looks (`CHECK_WINDOW`), so it follows the camera's view, light and season, and is kept per
-  camera in `db.json` (`checks`) across restarts and updates. One in 10 movements the check finds nobody in is
+  camera in `db.json` (`checks`) across restarts and updates, until what the check finds changes (`CHECK_V`, 2 since
+  the zoomed pass: every camera then learns anew). One in 10 movements the check finds nobody in is
   looked at all the same (`AUDIT_EVERY`), and a person the AI then sees counts as 10 misses (it stands for the
   ones that were skipped), so a camera where the check starts missing people goes back to learning by itself.
   While the detector is not running (starting, downloading its model, failed: it is started again a minute later)
@@ -339,7 +350,36 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   built (2026-12-16, 20 000 looks in 37 hours): on the cameras it applies to, 17% of the looks saw nobody after a
   look that saw nobody, which are the looks it can skip.
   `test/engine.test.js` shows it end to end with a stand-in detector, `test/detector.test.js` the reading of the
-  model's output.
+  model's output and the zoomed pass.
+  **The person tracker** (*Person tracking* in **Settings → AI models → Monitoring**, `settings.analysis.personTrack`,
+  on by default; `server/people.js`, `trackPlan` and `trackPeople` in `server/analyzer.js`). The AI looks at one
+  frame with the descriptions of the camera's last few looks, so it cannot know that someone has stood at the door
+  for six minutes, or was upright a second ago and lies on the floor now. While a camera may have someone in view (a
+  motion event, people the tracker follows, or a look that saw someone in the last 2 minutes), the person check's
+  detector finds the people in one of its AI frames a second, at a low priority: such a picture is refused while two
+  others wait (`LOW_QUEUE` in `server/detector.js`), so the check never waits behind the tracker and the detector
+  never uses more than its two cores. The tracker follows each person from frame to frame (near where they were for
+  the time that passed, and about as large; one hidden for up to 8 s behind a shelf keeps their track) and measures
+  how long they have been in view and stood still, how fast they move (in their own body lengths a second), whether
+  their outline is upright or lying (not when the box is cut off by the edge of the picture), and how long their
+  feet stood in each zone of the camera's active rules. Its cues: someone in view for 2 minutes and then every 5
+  (*dwell*), an outline that went from upright to lying within 4 s with its middle dropping, or that has been lying
+  for 10 s (*fall*), and two people close together both moving fast (*scuffle*); falls and scuffles one a minute at
+  most per camera. A cue that one of the camera's active rules is about gets the camera a look at once, also when
+  its picture is still (a person standing in one place makes no movement, and the camera would otherwise not be
+  looked at again), with the cue as the reason for the look: the built-in rules say which cues they are about
+  (`cues` in `RULE_GUIDES`: *Intrusion and loitering* and *Unattended counter* a long stay, *Behavior detection*
+  falls and scuffles), and every rule's own words add theirs (`cuesIn`: loiter, linger, "more than 5 minutes"; fall,
+  collapsed; fight, assault...). Every look also carries what the tracker measured about the people who have been
+  in view 30 s or more, or lie, or run (`peopleText`: "person A: in view 4 min 10 s, standing still for 3 min, at
+  the middle left; in zone 1 (yellow) for 3 min 50 s"), for rules about how long someone stays or waits; the prompt
+  says the times are measured and are no evidence of what anyone does. The AI still decides every alert. A look that
+  saw nobody casts doubt on the people the tracker followed when its frame was taken (`doubtPeople`: a poster, a
+  mannequin or a coat the detector takes for a person): they ask for no more looks and are not named in the prompt.
+  The tracker does not run on a camera whose active rules are all about something with nobody in view (fire, a
+  spill: `people: false`). `/api/status` has each camera's `people` (in view now, the longest stay in seconds, and
+  the looks its cues asked for since the server started) and the detector's `tracked` and `busy` pictures; the
+  camera list and the Monitoring card show them. `test/people.test.js` shows the tracker on given boxes.
   When the movement was in one part of the picture the prompt says where, so small or distant
   people are not overlooked. The look does not think (`think: false`): it is the call an alert waits for.
   The model returns a description, people/vehicle counts, objects with boxes (each tied to the
@@ -356,7 +396,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   marking instruction and, for built-in
   rules, what counts and what does not (`RULE_GUIDES` in `server/rules-catalog.js`, looked up by the rule's key at
   run time, so older installs get them too); the prompt also carries the descriptions of the camera's last 3
-  observations (up to 10 minutes), for rules that show over time (loitering, abandoned item, concealment), but
+  observations (up to 10 minutes) and what the person tracker measured (see above), for rules that show over time (loitering, abandoned item, concealment), but
   never their rule verdicts: a model that reads its own earlier guess takes it as evidence. The model writes
   evidence before each verdict, naming the decisive act or object, on a fixed confidence scale; a person's look,
   clothing or posture is never evidence. With a match the model also writes a `summary`: one
@@ -808,7 +848,9 @@ is kept per site, and every page shows and changes the selected site only:
   that often anyway. On upgrade every existing site is put on motion with the heartbeat off, once, and its
   cameras' own *continuous* mode and heartbeat are cleared so that they follow the site
   (`motionOnlyV`: 2); all of it can be set again afterwards. **Person check** (`personCheck`, on by default) has a
-  detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). **Bank note
+  detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). **Person
+  tracking** (`personTrack`, on by default) has the same detector follow the people in view and measure how long
+  they stay, whether they fall or scuffle (see AI worker). **Bank note
   close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
   resolution (see *Bank note close-up*). The card names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
@@ -820,7 +862,7 @@ is kept per site, and every page shows and changes the selected site only:
   rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
   two looks it has in hand, see AI worker); on motion, the
-  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
+  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people, unless the person tracker asks for a look (someone staying 2 minutes and every 5 after, a fall, a scuffle, on a camera whose rules are about them). Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made.
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
   2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
@@ -843,8 +885,12 @@ is kept per site, and every page shows and changes the selected site only:
   for all cameras together). Every alert costs CPU for a few seconds (decoding its seconds and H.264 encoding) and takes about 3–10 MB per 30 s of HD video on the
   local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). With *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all: a clip then starts when its alert is raised.
 - The person check costs CPU, not money: about a quarter of a second of two cores per checked picture (the frames
-  the AI gets, at *Frame width sent to AI*, JPEG decoding included), memory for the model while it runs, and a 36 MB
-  model in `models/`.
+  the AI gets, at *Frame width sent to AI*, JPEG decoding included; measured live at about 90 ms on the rented
+  server), twice that when the zoomed pass runs, memory for the model while it runs, and a 36 MB model in
+  `models/`. The person tracker adds a picture a second per camera that may have someone in view, at a low priority:
+  however many cameras, the detector never uses more than its two cores, and the tracker's pictures are the ones
+  left out when it is busy (the Monitoring card says how many). Its looks at once (a long stay, a fall, a scuffle)
+  are AI calls, only on cameras whose rules are about them.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
@@ -1103,16 +1149,17 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, the person tracker's frames and the looks its cues ask for, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
+  people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying) and time in the rules' zones; its cues (a long stay, a fall, a scuffle) and the measured times for the look's prompt
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
-  detector.js       The person check's detector: its worker thread's start, stop and restarts, model download, queue and time limit
-  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node)
+  detector.js       The person check's detector (also the person tracker's): its worker thread's start, stop and restarts, model download, queue (the tracker's pictures at a low priority) and time limit
+  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node), and the zoomed pass on the part of the picture that moved
   models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check)
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
@@ -1126,8 +1173,8 @@ server/
   admin.js          Admin Panel API: users, roles, sign-in settings, security and audit log, system health, with the rules against privilege escalation
   mail.js           Small SMTP client for account emails (reset, verification, invitation)
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
-  rules-catalog.js  Default alert rules and their visual criteria, tracked objects and whether they need someone in view (RULE_GUIDES)
-  zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, the rule's zone text
+  rules-catalog.js  Default alert rules and their visual criteria, tracked objects, whether they need someone in view and which person tracker cues they are about (RULE_GUIDES)
+  zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, the rule's zone text; where a point is in words, whether it is in a zone
   image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
   storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
@@ -1145,7 +1192,8 @@ test/
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced (npm test)
-  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture) (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), and the zoomed pass (its region, the cut, its objects back in the whole picture) (npm test)
+  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, doubt after a look that saw nobody (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key

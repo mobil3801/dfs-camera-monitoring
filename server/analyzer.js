@@ -22,7 +22,15 @@
 //     whose rules can only be met with someone in view (checkPlan), a movement seen while the last look saw nobody
 //     goes to the AI only when a local detector finds a person (or a vehicle, for a rule about vehicles) in its
 //     frame, once the check has proven itself on that camera (trustOf). Night noise, shadows and flicker in an
-//     empty aisle then cost no AI call.
+//     empty aisle then cost no AI call. When the whole frame shows nobody, the detector looks once more at the part
+//     that moved, enlarged (detector-worker.js zoomRegion): a person far down an aisle is too small for it in the frame.
+//  1c. The person tracker, on the server, free (settings.analysis.personTrack; people.js): while a camera may have
+//     someone in view, the detector finds the people in one of its frames a second (low priority: never ahead of the
+//     check) and the tracker follows them: how long each has been in view and stood still, how fast they move,
+//     whether an outline went from upright to lying, how long each stood in the rules' zones. A cue one of the
+//     camera's rules is about (trackPlan: a long stay, a fall, a scuffle) gets the camera a look at once, also when
+//     its picture is still (a person standing in one place makes no movement), and every look carries the measured
+//     times of the people who have been in view a while (peopleText). The AI still decides every alert.
 //  2. The look, one AI call: the frame plus the camera's active rules go to a vision model, each rule with its own
 //     instructions and its own numbered zones on this camera (zones.js). Its JSON reply becomes an "observation"
 //     (searchable scene description with objects) and a verdict per rule. It does not think: it is the call an
@@ -60,9 +68,11 @@ import { saveFrame, makeAlert } from './alerts.js';
 import { heldVideo } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
+import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement } from './track.js';
-import { zoneGroups, drawZones, zoneText } from './zones.js';
-import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY } from './closeup.js';
+import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople } from './people.js';
+import { zoneGroups, drawZones, zoneText, where } from './zones.js';
+import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY, padded } from './closeup.js';
 import { clock, fmtFull } from '../public/js/time.js';
 
 const workers = new Map();   // camId -> worker state
@@ -150,11 +160,21 @@ export const keepsBusy = o => o.people > 0 || o.rules.some(r => r.matched) || o.
 // look in hand. One in AUDIT_EVERY of them is looked at all the same, and a person the AI then sees counts as
 // AUDIT_EVERY misses (it stands for the others that were skipped). While the detector is not running (starting,
 // downloading its model, failed) and on any error, every look goes to the AI as without the check.
-const CHECK_V = 1;           // raise when what a check finds changes (the model, CHECK_SCORE): every camera learns anew
+// The record is about the movements the check decides, so only a look at a movement counts (learnsFrom): one whose
+// someone (a person or vehicle the AI marked with a box) is where the picture moved, or that marks none with a box.
+// A look whose someone is all elsewhere does not count, hit or miss: what the AI sees there is not what moved (a
+// shape it keeps taking for a person, a fixed dark object at the edge, seen live on aisle cameras), and a look at a
+// still picture (the still look, a heartbeat) has no movement at all.
+const CHECK_V = 2;           // raise when what a check finds changes (the model, CHECK_SCORE, the zoomed pass, what is learned from): every camera learns anew
 const CHECK_SCORE = 0.25;    // how sure the detector must be of an object to count it
 const CHECK_MIN = 50, CHECK_RECALL = 0.95, CHECK_WINDOW = 200, AUDIT_EVERY = 10;
 const CHECK_STALE_MS = 3000; // a check's answer is used for this long, then the movement is checked again
 const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'bus', 'truck']);
+// The labels the AI gives people (the prompt asks for "person"; models also write who they are).
+const PERSON = /\b(person|people|man|men|woman|women|boy|girl|child|children|kid|customer|employee|staff|cashier|clerk|worker|shopper|pedestrian|individual|figure)\b/;
+// The person tracker (stage 1c): a frame of a camera that may have someone in view goes to the detector this often at
+// most; a camera whose last look saw someone keeps being tracked this long after that look, while nothing moves.
+const TRACK_MS = 1000, INVIEW_TRACK_MS = 120e3;
 // A frame nothing points to any more is deleted (cleanup), but never in its first minutes: it is saved a moment
 // before its observation or alert points to it.
 const ORPHAN_GRACE_MS = 10 * 60e3;
@@ -277,13 +297,15 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // moved: where the picture changed since the last look ('' when all over, or unknown).
 // plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
 // closeUp: where the bank note close-up, the second picture, was cut from (cashCloseUp), or null when there is none.
-function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null) {
+// hint: why the camera is looked at now, when a tracker asked for the look (the cash tracker, the person tracker).
+// people: what the person tracker measured about the people in view (people.js peopleText), or ''.
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null, people = '') {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. That is only the reason for this look, not evidence: marked things move all the time in normal work. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -477,7 +499,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const groups = zoneGroups(rules, cam.id);
   const [image, close] = await Promise.all([drawZones(jpeg, groups), cashCloseUp(cam, rules, jpeg, t, manual || present)]);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region) }],
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region, peopleText(cam.id, groups)) }],
     images: close ? [image, close.jpeg] : [image], json: true, model: model || undefined,
     // No thinking: the alerts of this look are sent the moment its reply is in.
     think: false,
@@ -615,12 +637,61 @@ function checkPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
   }
   return { vehicles };
 }
+// Whether the person tracker runs on a camera now (stage 1c), and which of its cues get the camera a look at once:
+// null when it does not (the site has it off, or every active rule is about something with nobody in view: fire, a
+// spill; rules-catalog.js `people: false`), else { cues }: a Set of 'dwell' (a long stay: loitering, waiting),
+// 'fall' and 'scuffle', from the built-in rules' guides (`cues`) and from the words of every rule (cuesIn).
+const CUE_WORDS = {
+  dwell: /\b(loiter\w*|linger\w*|hang(s|ing)? (around|about|out)|dwell\w*|too long|(a )?long time|(more|longer|over) than \d+ ?(s|sec\w*|min\w*|h|hours?)|for \d+ ?(min\w*|h|hours?))\b/i,
+  fall: /\b(falls?|fell|fallen|falling|collaps\w*|lying (on|down)|passed out|faint\w*|unconscious)\b/i,
+  scuffle: /\b(fight\w*|violen\w*|assault\w*|punch\w*|shov\w*|attack\w*|scuffle\w*|brawl\w*|hit(s|ting)? (someone|somebody|a person|another|each other))\b/i
+};
+const cuesIn = text => Object.keys(CUE_WORDS).filter(k => CUE_WORDS[k].test(String(text || '')));
+function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
+  if (!d.personTrack) return null;
+  const cues = new Set(); let any = false;
+  for (const r of rules) {
+    const g = ruleGuide(r);
+    if (g?.people === false) continue;
+    any = true;
+    for (const c of [...(g?.cues || []), ...cuesIn(ruleActions(r)?.detect || r.prompt)]) cues.add(c);
+  }
+  return any ? { cues } : null;
+}
+// The person tracker's frame (stage 1c): at most one every TRACK_MS, while the camera may have someone in view (a
+// motion event, people the tracker follows, or a last look that saw someone not long ago), to the detector at a low
+// priority (refused while it is busy: the next frame tries again). A cue the plan has (a rule is about it) becomes
+// the reason for a look at once (w.urgent), unless one is owed already.
+function trackPeople(cam, w, jpeg, at, d) {
+  if (at - w.trackAt < TRACK_MS || !detectorReady()) return;
+  if (!w.eventAt && !hasPeople(cam.id, at) && !(w.inView && at - w.lastRun < INVIEW_TRACK_MS)) return;
+  const plan = trackPlan(cam, d); if (!plan) return;
+  w.trackAt = at;
+  detect(jpeg, CHECK_SCORE, { low: true }).then(objects => {
+    if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
+    const cues = followPeople(cam.id, objects.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rulesFor(cam), cam.id));
+    const cue = cues.find(c => plan.cues.has(c.kind));
+    if (cue && !w.urgent) { w.urgent = cue.text; w.cues++; }
+  }, () => {});
+}
+
 // What the check looks for, in a look's result (the AI's counts) and in the detector's objects.
 const seesSomeone = (o, plan) => o.people > 0 || (!!plan?.vehicles && o.vehicles > 0);
 const findsSomeone = (objects, plan) => objects.some(o => o.label === 'person' || (plan.vehicles && VEHICLES.has(o.label)));
-// The detector's objects in a frame: one run per frame, however many ask (the gate, then the look at that frame).
+// The detector's labels that count for the check (the zoomed pass is made when the frame shows none of them).
+const wanted = plan => plan?.vehicles ? ['person', ...VEHICLES] : ['person'];
+// Whether a look counts in the camera's record (learn): it was given a movement (box: where the picture moved, null
+// for a still picture), and the someone the AI marked with a box is where it moved (or it marked none with a box).
+function learnsFrom(o, plan, box) {
+  if (!box) return false;
+  const who = o.objects.filter(x => x.box && (PERSON.test(x.label) || (plan?.vehicles && VEHICLE.test(x.label))));
+  const near = padded(box, 0.25, 0.05);
+  return !who.length || who.some(x => meets(x.box, near));
+}
+// The detector's objects in a frame: one run per frame, however many ask (the gate, then the look at that frame, the
+// bank note close-up). region, plan: the zoomed pass on the part that moved (zoomRegion), for the first to ask.
 const checked = new WeakMap(); // jpeg -> promise of its objects
-const objectsIn = jpeg => checked.get(jpeg) || checked.set(jpeg, detect(jpeg, CHECK_SCORE)).get(jpeg);
+const objectsIn = (jpeg, region = null, plan = null) => checked.get(jpeg) || checked.set(jpeg, detect(jpeg, CHECK_SCORE, { region, want: wanted(plan) })).get(jpeg);
 // A camera's record (db.checks, kept across restarts): hit, miss = looks that saw someone, in which the check did or
 // did not find anyone; the oldest weigh less and less once there are CHECK_WINDOW of them.
 function trustOf(camId) {
@@ -640,10 +711,11 @@ function learn(camId, found, weight) {
 // Checks the frame a look would be given (w.check, read by onFrame at the next frames). found: the detector saw
 // someone; failed: it could not tell (the look then goes ahead, as without the check); audit: it saw nobody, and
 // this one of AUDIT_EVERY is looked at all the same.
-function runCheck(w, shot, plan) {
+// region: where the picture moved, for the zoomed pass (zoomRegion).
+function runCheck(w, shot, plan, region) {
   const c = w.check = { t: shot.t, jpeg: shot.jpeg, at: Date.now(), pending: true, found: false, failed: false, audit: false };
   w.checks.runs++;
-  objectsIn(shot.jpeg).then(objects => { c.found = findsSomeone(objects, plan); }, () => { c.failed = true; })
+  objectsIn(shot.jpeg, region, plan).then(objects => { c.found = findsSomeone(objects, plan); }, () => { c.failed = true; })
     .finally(() => { c.pending = false; if (!c.found && !c.failed && ++w.checks.empty % AUDIT_EVERY === 0) c.audit = true; });
 }
 
@@ -678,6 +750,8 @@ function onFrame(cam, w, jpeg, g) {
   // been still for EVENT_END_MS and no look is owed for its last movement.
   if (moving && (w.hits > 1 || strong || gap >= SETTLE_MS)) inEvent(cam, w, at);
   else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) endEvent(cam.id, w);
+  // The person tracker follows the people in view (stage 1c), also on a still picture (not on one with no picture).
+  if (!blank) trackPeople(cam, w, jpeg, at, d);
   // An idle camera's frame ends here: on motion, with nothing moved since the last look and no look owed (a failed
   // one, the still look after its event), asked for (the tracker) or set (a heartbeat), there is nothing to decide,
   // and nothing more is worked out.
@@ -729,7 +803,7 @@ function onFrame(cam, w, jpeg, g) {
       let c = w.check;
       if (c?.pending) return;
       if (c && !c.failed && now - c.at > CHECK_STALE_MS) c = null; // an answer about an older frame: check again
-      if (!c) { runCheck(w, peak || { t: now, jpeg }, plan); return; }
+      if (!c) { runCheck(w, peak || { t: now, jpeg }, plan, zoomRegion(w.box)); return; }
       w.check = null;
       if (!c.found && !c.failed && !c.audit) {
         // Nobody in view: a look not made. The movement is over for the camera as after a look that saw nobody
@@ -760,19 +834,24 @@ function onFrame(cam, w, jpeg, g) {
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
   // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
   const moved = again ? w.retry.moved : !settled && w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
+  // Where the picture moved for this look (null: a still picture, or a look not at a movement): the person check's
+  // zoomed pass and its record (learnsFrom).
+  const moveBox = again ? w.retry.box : !settled && !urgent ? w.box : null;
   w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.check = null; w.agent = slot.name; st.busy++;
   tell(cam.id, w);
   if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; }
   // On a camera with the person check, every look's frame is checked too (the frame the check let through already
   // was): what the check finds there against what the AI sees is the camera's record (learn). null: no answer.
-  const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg).then(objects => findsSomeone(objects, plan), () => null) : null;
+  const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg, zoomRegion(moveBox), plan).then(objects => findsSomeone(objects, plan), () => null) : null;
   const started = Date.now();
   // present: someone may be at the cash, for the bank note close-up (cashCloseUp).
   analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled, present: w.inView || w.occupied || urgent || !!checkedShot?.found })
     .then(({ observation: o }) => {
       // Someone the person check looks for is in view: the camera's next looks do not wait for a check.
       w.inView = seesSomeone(o, plan);
-      if (checking && w.inView) checking.then(found => { if (found !== null) learn(cam.id, found, audit && !found ? AUDIT_EVERY : 1); })
+      // The AI saw nobody: whom the person tracker followed when the frame was taken is no one (stage 1c, people.js doubtPeople).
+      if (!o.people) doubtPeople(cam.id, o.t);
+      if (checking && w.inView && learnsFrom(o, plan, moveBox)) checking.then(found => { if (found !== null) learn(cam.id, found, audit && !found ? AUDIT_EVERY : 1); })
         .catch(e => console.warn('[check]', cam.name, e.message));
       // Nothing in view that keeps the camera busy: one more quiet look in a row (a look at the still picture is not
       // one more look that found nothing in a moving one).
@@ -786,7 +865,7 @@ function onFrame(cam, w, jpeg, g) {
       w.error = e.message; w.errors++; st.errors++; st.lastError = e.message;
       // The movement is not lost with the failed call: it is looked at again within seconds (RETRY_GAP_MS), this
       // frame or, when the frame is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS).
-      if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved, still: settled };
+      if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved, box: moveBox, still: settled };
       else if (settled) w.owesStill = false; // the still look is given up with its last try: an idle camera does not keep calling a failing API
       stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
       // Rate limited: this agent rests and the camera is due again at once (the look that was refused is back in
@@ -850,11 +929,12 @@ export function reconcile() {
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
   // A camera's AI started or stopped: the automatic plan deals the cameras out again.
   if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
-  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); motionState(id, false, Date.now(), false); }
+  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); motionState(id, false, Date.now(), false); }
   for (const id of want) if (!workers.has(id)) {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
     // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
-    const w = { since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
+    // trackAt, cues: the person tracker (stage 1c): when it last took a frame, and the looks its cues asked for.
+    const w = { trackAt: 0, cues: 0, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
@@ -870,8 +950,9 @@ export function reconcile() {
       console.warn('[ai] watchdog: no frames, AI stream restarted,', db.cameras.find(c => c.id === id)?.name || id);
     }
   }
-  // The person check's detector runs while a camera has the check (also to learn, before it decides anything).
-  wantDetector([...workers.keys()].some(id => { const cam = db.cameras.find(c => c.id === id); return !!cam && !!checkPlan(cam); }));
+  // The person check's detector runs while a camera has the check (also to learn, before it decides anything) or the
+  // person tracker.
+  wantDetector([...workers.keys()].some(id => { const cam = db.cameras.find(c => c.id === id); return !!cam && (!!checkPlan(cam) || !!trackPlan(cam)); }));
 }
 
 // After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
@@ -899,6 +980,8 @@ export function applyReport(siteId) {
 // check: the person check on the camera (stage 1b), null where it does not apply: state (learning, on, or waiting
 // while the detector is not running), its record (looks that saw someone, the share of them it found someone in),
 // and since the server started its checks, the looks it skipped and its audits.
+// people: the person tracker on the camera (stage 1c), null where it does not run: the people it follows in view now,
+// the longest of them in view (seconds), and the looks its cues asked for since the server started.
 // closeUp: the bank note close-up on the camera (cashCloseUp), null until it was first tried: since the server started
 // the close-ups made and failed, and noGain: its main video is not sharper than its AI frames (none for a while).
 // engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now
@@ -920,7 +1003,7 @@ export function aiStatus(siteId) {
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: trackPlan(cam, d) ? { ...(peopleStatus(id) || { now: 0, longestSec: 0 }), cues: w.cues } : null, closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null }];
     }))
   };
 }
@@ -959,13 +1042,13 @@ export function cleanup() {
 }
 
 // The tracker saw a marked object (cash) move far or disappear after moving: the camera's next frame gets a look at
-// once (onFrame), with what moved in the prompt, so the AI decides whether it is suspicious and alerts.
-const where = ([x, y]) => `${y < 0.33 ? 'top' : y < 0.67 ? 'middle' : 'bottom'} ${x < 0.33 ? 'left' : x < 0.67 ? 'center' : 'right'} (${Math.round(x * 100)}%, ${Math.round(y * 100)}%)`;
+// once (onFrame), with what moved in the prompt (w.urgent: the reason for the look, as the prompt says it), so the AI
+// decides whether it is suspicious and alerts.
 onMovement((camId, m) => {
   const w = workers.get(camId); if (!w) return;
   const secs = Math.max(1, Math.round(m.ms / 1000));
-  w.urgent = m.to ? `the ${m.label} marked at the ${where(m.from)} of the picture move to the ${where(m.to)} within ${secs} s`
-    : `the ${m.label} marked at the ${where(m.from)} of the picture move and then disappear from view (hidden, put away or carried off) within ${secs} s`;
+  w.urgent = (m.to ? `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move to the ${where(m.to)} within ${secs} s`
+    : `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move and then disappear from view (hidden, put away or carried off) within ${secs} s`) + ' (marked things move all the time in normal work)';
 });
 
 export function startAnalyzer() {

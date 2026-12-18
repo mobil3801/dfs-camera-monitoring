@@ -97,6 +97,19 @@ export async function drawZones(jpeg, groups) {
   return out?.jpeg ? Buffer.from(out.jpeg) : outlineZones(jpeg, plain);
 }
 
+// Where a point ([x, y], fractions of the picture) is, in words for the model: "middle left (20%, 50%)" (the cash
+// tracker's and the person tracker's reasons for a look, analyzer.js and people.js).
+export const where = ([x, y]) => `${y < 0.33 ? 'top' : y < 0.67 ? 'middle' : 'bottom'} ${x < 0.33 ? 'left' : x < 0.67 ? 'center' : 'right'} (${Math.round(x * 100)}%, ${Math.round(y * 100)}%)`;
+// Whether a point ([x, y]) lies inside a zone (a polygon of [x, y] corners), by ray casting.
+export function inZone([x, y], z) {
+  let inside = false;
+  for (let i = 0, j = z.length - 1; i < z.length; j = i++) {
+    const [xi, yi] = z[i], [xj, yj] = z[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 // What a rule's zones mean, as the model reads it ('' for a rule without zones on this camera): numbered zones each
 // by its number, and the rule's own words decide what the zones are for.
 export function zoneText(g) {

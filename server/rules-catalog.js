@@ -49,7 +49,12 @@ export const DEFAULT_RULES = [
 //          camera such a rule watches gets the bank note close-up of its cash area (analyzer.js cashCloseUp),
 //          needs: 'person' when the rule can only be met with someone in view: the person check (analyzer.js stage
 //          1b) may then skip a look at a movement with nobody in it. Fire, a spill or a bag left behind need no one,
-//          and neither does an unattended counter (operators write it as "the counter is left with nobody at it") }
+//          and neither does an unattended counter (operators write it as "the counter is left with nobody at it"),
+//          cues: what the person tracker (people.js, analyzer.js stage 1c) measures that this rule is about, each
+//          a look at once when the tracker sees it: 'dwell' (someone in view a long time: loitering, a customer
+//          left waiting), 'fall', 'scuffle'. Rules of the operator's own get them from their words (analyzer.js cuesIn),
+//          people: false when the people in view say nothing about the rule (fire, a spill): the tracker does not
+//          run for it }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
@@ -71,16 +76,18 @@ export const RULE_GUIDES = {
     track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b(?![ -]*(register|drawer|box|tray|till|machine|terminal|counter|desk)\b)/ }
   },
   intrusion: {
-    yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames without shopping or working',
-    no: 'staff in uniform doing normal work; customers shopping or walking through during open hours; a person passing by in a single frame; people waiting in line',
+    yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames, or for minutes by the server\'s measured times, without shopping, working, fueling or waiting in line',
+    no: 'staff in uniform doing normal work; customers shopping or walking through during open hours; a person passing by in a single frame; people waiting in line; a driver at a fuel pump or by their own car',
     history: true,
-    needs: 'person'
+    needs: 'person',
+    cues: ['dwell']
   },
   behavior: {
     yes: 'a person lying or sitting on the floor in an unnatural posture, collapsed or just falling; people punching, kicking, shoving, grabbing or wrestling each other; a person attacking or threatening another',
     no: 'a person kneeling or crouching to reach a low shelf, tie a shoe or stock goods; children playing; people hugging, greeting or standing close; someone sitting on a chair or bench',
     history: false,
-    needs: 'person'
+    needs: 'person',
+    cues: ['fall', 'scuffle']
   },
   weapon: {
     yes: 'a clearly visible handgun, rifle or shotgun; a knife, machete or blade held in a hand or pointed at someone; a bat, crowbar or club raised in a threatening way',
@@ -91,7 +98,8 @@ export const RULE_GUIDES = {
   fire: {
     yes: 'open flames, a burning object, glowing embers, or grey/black smoke rising or filling part of the room or sky',
     no: 'sunlight, reflections, red or orange lights, signs or clothing; steam from food, coffee or a vent; cigarette smoke from one person; vehicle exhaust; fog, dust, haze or image noise; flames inside a gas stove or grill that is in normal use',
-    history: false
+    history: false,
+    people: false
   },
   abandoned: {
     yes: 'a bag, backpack, suitcase or package on the floor, a seat or a counter with no person within about 2 m and no one paying attention to it, still there in the recent frames while its owner is gone',
@@ -107,12 +115,14 @@ export const RULE_GUIDES = {
   unattended: {
     yes: 'one or more customers standing at the counter or register facing it and waiting, while no employee is behind the counter or at the register',
     no: 'an employee is behind or beside the counter, even if bent down or partly hidden; no customer is waiting; a customer is just walking past the counter',
-    history: false
+    history: false,
+    cues: ['dwell']
   },
   spill: {
     yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product loose on the floor of a walkway',
     no: 'normal floor gloss, light reflections or polished tiles; floor markings, mats, shadows; a mop bucket with a wet-floor sign already in place; boxes, crates, stock, pallets, carts, displays or other goods standing on the floor, and general clutter (unless the rule\'s own words ask for it)',
-    history: false
+    history: false,
+    people: false
   }
 };
 

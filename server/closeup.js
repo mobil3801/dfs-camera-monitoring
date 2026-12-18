@@ -32,6 +32,8 @@ const grow = (c, pad, min = 0) => {
 };
 const area = c => (c[2] - c[0]) * (c[3] - c[1]);
 const asBox = c => [c[0], c[1], c[2] - c[0], c[3] - c[1]].map(round);
+// A box ([x, y, w, h], fractions) grown by a share of its size on each side (at least min), kept inside the picture.
+export const padded = (b, pad, min = 0) => asBox(grow(corners(b), pad, min));
 // The part of the picture that holds the cash, [x, y, w, h] as fractions, or null. With the rule's zones on the
 // camera (the operator marked the registers: zones, a list of polygons with corners [x, y]): around them, joined with
 // the people the person check's detector found there (people: their boxes; one that reaches into the zones' area):

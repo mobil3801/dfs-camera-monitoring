@@ -51,6 +51,7 @@ const SITE_DEFAULTS = {
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     cashZoom: true,           // bank note close-up: a look at a camera in the cash rule also gets the cash area at full resolution (analyzer.js cashCloseUp)
     personCheck: true,        // on motion: a local detector checks a frame for people (and vehicles) before it goes to the AI, and a camera whose checks have proven themselves skips the looks with nobody in view (analyzer.js stage 1b)
+    personTrack: true,        // the person tracker: the same detector follows the people in view about once a second and measures how long they stay, stand still, fall or scuffle (people.js, analyzer.js stage 1c)
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000
@@ -225,12 +226,14 @@ export function cleanDetect(d) {
 // the camera's own where it has one. Read at every frame, so a change applies at once (frameWidth: api.js restarts
 // the camera's AI stream). minConfidence: 0 = each rule's own only, else no rule alerts on this camera below it.
 // personCheck: the site's person check (on motion only; whether it applies to the camera's rules: analyzer.js).
+// personTrack: the site's person tracker (whether it runs for the camera's rules: analyzer.js trackPlan).
 export function camDetect(cam) {
   const a = siteSettings(cam.siteId).analysis, d = cam.ai?.detect || {};
   return {
     intervalSec: (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20,
     motionGate: d.mode ? d.mode === 'motion' : !!a.motionGate,
     personCheck: a.personCheck !== false,
+    personTrack: a.personTrack !== false,
     motionThreshold: d.motionThreshold ?? a.motionThreshold ?? SITE_DEFAULTS.analysis.motionThreshold,
     motionSensitivity: d.sensitivity || a.motionSensitivity || 'normal',
     heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 0,

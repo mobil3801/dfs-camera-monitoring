@@ -1,0 +1,158 @@
+// The person tracker: what one picture cannot show about the people in view. The vision AI looks at one frame (with
+// the descriptions of the camera's last few looks), so it cannot know that the person at the door has stood there for
+// six minutes, or that someone was upright a second ago and lies on the floor now. While a camera may have someone in
+// view, the analyzer gives one of its frames a second to the person check's detector (detector.js, at a low priority:
+// analyzer.js trackPeople), and this module follows each person it finds from frame to frame and measures:
+//  - how long each person has been in view, and how long they have stood still,
+//  - how fast they move, in their own body lengths a second (so near and far people compare),
+//  - their outline: upright, or lying (wider than tall, and not cut off by the edge of the picture),
+//  - how long they have stood in each of the alert rules' zones on the camera (their feet: the box's bottom middle).
+// From these come cues (follow's result): a person in view for DWELL_FIRST_MS, and again every DWELL_EVERY_MS
+// (dwell); an outline that went from upright to lying with its middle dropping (fall), or that has been lying for
+// DOWN_MS (fall too); two people close together, both moving fast (scuffle). The analyzer looks at the camera at once
+// for a cue that one of its active rules is about (analyzer.js trackPlan), with the cue as the reason for the look:
+// the AI, never the tracker, decides whether anything is wrong. Every look at a camera where someone has been in view
+// for a while also carries the measured times (peopleText), for rules about how long someone stays or waits. A look
+// that saw nobody casts doubt on the people followed then (doubtPeople): a poster, a mannequin or a coat on a hook
+// the detector takes for a person asks for no more looks and is not named in the prompt.
+// Runs on the main thread: a few boxes a second per camera, no pictures.
+import { where, inZone } from './zones.js';
+
+const LOST_MS = 8000;          // a person not found again for this long has gone (left, or hidden for good); one hidden a moment behind a shelf keeps their track
+const MAX_TRACKS = 20;         // per camera
+const PATH_MS = 10e3;          // the recent places kept per person (speed)
+const SPEED_MS = 3000;         // speed: over about this long
+const STILL_MOVE = 0.5;        // moved more than this many of their own lengths from where they stood: no longer still
+const FAST = 1.5;              // body lengths a second: running (walking is about 0.5-1)
+const WALKING = 0.3;           // body lengths a second: moving at all
+const UPRIGHT = 1.5, LYING = 0.8; // outline height / width, in pixels: standing or walking, lying
+const EDGE = 0.01;             // a box this close to the edge of the picture is cut off: its outline says nothing
+const FALL_MS = 4000, FALL_DROP = 0.25; // upright, then lying within this long, its middle this many of its upright heights lower: a fall
+const DOWN_MS = 10e3;          // lying this long: down (a fall not seen as it happened)
+const DWELL_FIRST_MS = 120e3, DWELL_EVERY_MS = 300e3; // a dwell cue at 2 minutes in view, then every 5
+const SCUFFLE_SPEED = 1, SCUFFLE_NEAR = 0.75, SCUFFLE_GAP_MS = 60e3, FALL_GAP_MS = 60e3; // per camera
+const TEXT_MIN_MS = 30e3, TEXT_MAX = 6; // the prompt names people in view this long (or lying, or moving fast), at most this many
+
+const cams = new Map(); // camId -> { tracks, fallAt, scuffleAt }
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+// "45 s", "4 min 10 s", "1 h 5 min".
+export const dur = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${Math.floor(s / 3600)} h${Math.floor(s % 3600 / 60) ? ` ${Math.floor(s % 3600 / 60)} min` : ''}`; };
+const letter = used => { for (let i = 0; ; i++) { const n = i < 26 ? String.fromCharCode(65 + i) : `P${i}`; if (!used.has(n)) return n; } };
+
+// One person's place, from a detector box ([x, y, w, h], fractions): c, its middle, and s, its size (the longer side
+// of the box: the body's length, standing or lying), in frame widths (aspect: the picture's width / height), so
+// distances are alike across and down the picture; mid and feet as fractions of the picture; ratio: the outline's
+// height / width in pixels; cut: it touches the edge of the picture.
+function place(box, aspect) {
+  const [x, y, w, h] = box;
+  return { box, c: [x + w / 2, (y + h / 2) / aspect], s: Math.max(w, h / aspect), mid: [x + w / 2, y + h / 2], feet: [x + w / 2, y + h], ratio: h / Math.max(1e-6, w) / aspect, cut: x < EDGE || y < EDGE || x + w > 1 - EDGE || y + h > 1 - EDGE };
+}
+
+// A track's speed: body lengths a second, from its oldest place within SPEED_MS to its newest.
+function speedOf(tr) {
+  const last = tr.path.at(-1), first = tr.path.find(p => last.t - p.t <= SPEED_MS);
+  return !first || first === last ? 0 : dist(first.c, last.c) / Math.max(1e-6, last.s) / ((last.t - first.t) / 1000);
+}
+
+// The people the detector found in a camera's frame taken at t (detector objects labeled person; aspect: the frame's
+// width / height; zoneSets: the camera's rule zones, analyzer.js zoneGroups): each is matched to the person it
+// most likely is (near where that one was, for the time that passed, and about as large), or starts a new track.
+// Returns the cues [{ kind: 'dwell' | 'fall' | 'scuffle', text, at: [x, y] }].
+export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
+  const cam = cams.get(camId) || cams.set(camId, { tracks: [], fallAt: 0, scuffleAt: 0 }).get(camId);
+  cam.tracks = cam.tracks.filter(tr => t - tr.last <= LOST_MS);
+  const found = people.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0).map(o => place(o.box, aspect));
+  // Every pair that could be the same person, nearest first (in their own heights), each track and person once.
+  const pairs = [];
+  for (const tr of cam.tracks) for (const p of found) {
+    const now = tr.path.at(-1), s = Math.max(now.s, p.s), d = dist(now.c, p.c), secs = Math.min(3, (t - tr.last) / 1000);
+    if (p.s / now.s < 0.5 || p.s / now.s > 2 || d > s * (0.6 + 1.5 * secs)) continue;
+    pairs.push({ tr, p, cost: d / s });
+  }
+  const taken = new Set(), cues = [];
+  for (const { tr, p } of pairs.sort((a, b) => a.cost - b.cost)) {
+    if (taken.has(tr) || taken.has(p)) continue;
+    taken.add(tr); taken.add(p);
+    step(cam, tr, p, t, zoneSets, cues);
+  }
+  for (const p of found) {
+    if (taken.has(p) || cam.tracks.length >= MAX_TRACKS) continue;
+    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false };
+    cam.tracks.push(tr); step(cam, tr, p, t, zoneSets, cues);
+  }
+  // Two people close together (their middles within SCUFFLE_NEAR of the larger one's size), both moving fast.
+  const seen = cam.tracks.filter(tr => tr.last === t);
+  if (t - cam.scuffleAt >= SCUFFLE_GAP_MS) for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) {
+    const a = seen[i], b = seen[j], pa = a.path.at(-1), pb = b.path.at(-1);
+    if (t - cam.scuffleAt < SCUFFLE_GAP_MS || a.doubted || b.doubted || dist(pa.c, pb.c) > SCUFFLE_NEAR * Math.max(pa.s, pb.s) || speedOf(a) < SCUFFLE_SPEED || speedOf(b) < SCUFFLE_SPEED) continue;
+    cam.scuffleAt = t;
+    const at = [(pa.mid[0] + pb.mid[0]) / 2, (pa.mid[1] + pb.mid[1]) / 2];
+    cues.push({ kind: 'scuffle', at, text: `the server's person detector saw two people close together, both moving fast, at the ${where(at)} of the picture (a scuffle or a fight is possible, or people hurrying past each other)` });
+  }
+  return cues;
+}
+
+// One person (track tr) found again at place p at t: their path, time in the zones, stillness, outline and cues.
+function step(cam, tr, p, t, zoneSets, cues) {
+  const dt = Math.min(3000, t - tr.last);
+  tr.last = t;
+  tr.path.push({ t, c: p.c, s: p.s, mid: p.mid });
+  while (tr.path.length > 2 && t - tr.path[0].t > PATH_MS) tr.path.shift();
+  zoneSets.forEach((g, gi) => g.zones.forEach((z, zi) => { if (inZone(p.feet, z)) tr.zones[`${gi}:${zi}`] = (tr.zones[`${gi}:${zi}`] || 0) + dt; }));
+  if (dist(p.c, tr.anchor) > STILL_MOVE * p.s) { tr.anchor = p.c; tr.stillSince = t; }
+  // The outline: upright, or lying (neither when the box is cut off by the edge of the picture).
+  const lying = !p.cut && p.ratio <= LYING;
+  if (!p.cut && p.ratio >= UPRIGHT) tr.upright = { t, cy: p.c[1], h: p.s };
+  tr.lyingSince = lying ? tr.lyingSince || t : 0;
+  if (tr.doubted) return; // followed, but no cues
+  if (lying && !tr.fell && tr.upright && t - tr.upright.t <= FALL_MS && p.c[1] - tr.upright.cy >= FALL_DROP * tr.upright.h) {
+    tr.fell = true;
+    if (t - cam.fallAt >= FALL_GAP_MS) { cam.fallAt = t; cues.push({ kind: 'fall', at: p.mid, text: `the server's person detector saw a person's outline go from upright to lying within ${dur(t - tr.upright.t)}, at the ${where(p.mid)} of the picture (a fall is possible, or someone bending down or sitting)` }); }
+  } else if (lying && !tr.down && t - tr.lyingSince >= DOWN_MS) {
+    tr.down = true;
+    if (t - cam.fallAt >= FALL_GAP_MS) { cam.fallAt = t; cues.push({ kind: 'fall', at: p.mid, text: `the server's person detector has seen a person's outline lying for ${dur(t - tr.lyingSince)}, at the ${where(p.mid)} of the picture (someone may be lying on the floor, or sitting or bending low)` }); }
+  }
+  if (t - tr.first >= tr.nextDwell) {
+    tr.nextDwell += DWELL_EVERY_MS;
+    const still = t - tr.stillSince;
+    cues.push({ kind: 'dwell', at: p.mid, text: `the server's person detector has followed one person in view for ${dur(t - tr.first)} without a break, ${still >= 30e3 ? `standing still for the last ${dur(still)}` : 'moving about'}, now at the ${where(p.mid)} of the picture` });
+  }
+}
+
+// What the tracker knows about a camera's people now, for the look's prompt ('' when nobody has been in view long
+// enough to matter, nor is lying or moving fast): who (the tracker's own letters), for how long, still or moving,
+// where, and how long in each zone (zoneSets as given to follow: the same zone colors and numbers as the picture).
+export function peopleText(camId, zoneSets = [], now = Date.now()) {
+  const cam = cams.get(camId);
+  if (!cam) return '';
+  const shown = cam.tracks.filter(tr => now - tr.last <= LOST_MS && !tr.doubted)
+    .map(tr => ({ tr, speed: speedOf(tr), lying: !!tr.lyingSince }))
+    .filter(x => now - x.tr.first >= TEXT_MIN_MS || x.lying || x.speed >= FAST)
+    .sort((a, b) => a.tr.first - b.tr.first).slice(0, TEXT_MAX);
+  if (!shown.length) return '';
+  const zoneName = k => { const [gi, zi] = k.split(':').map(Number), g = zoneSets[gi]; return !g ? '' : g.numbered ? `zone ${zi + 1} (${g.name})` : `the ${g.name} zone`; };
+  const lines = shown.map(({ tr, speed, lying }) => {
+    const still = tr.last - tr.stillSince, last = tr.path.at(-1);
+    const doing = lying ? `outline lying for ${dur(tr.last - tr.lyingSince)}` : speed >= FAST ? 'moving fast' : still >= 10e3 ? `standing still for ${dur(still)}` : speed >= WALKING ? 'walking' : 'moving a little';
+    const zones = Object.entries(tr.zones).filter(([k, ms]) => ms >= 5000 && zoneName(k)).map(([k, ms]) => `in ${zoneName(k)} for ${dur(ms)}`);
+    return `person ${tr.id}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
+  });
+  return `People the server's own person detector follows on this camera (it finds people about once a second and keeps track of each; the times are measured, the letters are its own labels): ${lines.join('; ')}. Use these times for rules about how long someone stays, waits or stands somewhere. They say nothing about what anyone does or holds, and a person the detector missed (small, hidden, at the edge) is still there if you see them.`;
+}
+
+// Whether the tracker has someone in view on the camera now (found within LOST_MS).
+export const hasPeople = (camId, now = Date.now()) => !!cams.get(camId)?.tracks.some(tr => now - tr.last <= LOST_MS);
+// For /api/status: the people in view now and the longest of them in view (seconds), or null when the tracker has
+// not followed anyone on the camera since the server started.
+export function peopleStatus(camId, now = Date.now()) {
+  const cam = cams.get(camId);
+  if (!cam) return null;
+  const live = cam.tracks.filter(tr => now - tr.last <= LOST_MS);
+  return { now: live.length, longestSec: live.length ? Math.round(Math.max(...live.map(tr => tr.last - tr.first)) / 1000) : 0 };
+}
+// A look at the camera's frame taken at t saw nobody: the people the tracker followed then are doubted (no cues, not
+// in the prompt). Someone it began to follow after that frame, or finds later, is a new track, and trusted.
+export function doubtPeople(camId, t, now = Date.now()) { for (const tr of cams.get(camId)?.tracks || []) if (tr.first <= t && now - tr.last <= LOST_MS) tr.doubted = true; }
+// The camera's AI worker stopped: its people are forgotten.
+export const forgetPeople = camId => { cams.delete(camId); };

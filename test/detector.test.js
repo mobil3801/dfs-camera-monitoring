@@ -1,9 +1,10 @@
 // The person check's detector (server/detector-worker.js objectsOf): YOLOX-S's raw output read into objects, as the
 // worker thread does it after the model runs: the boxes of its three anchor grids, objectness times class score,
-// one box per object and class, as fractions of the picture. The model itself is not loaded here.
+// one box per object and class, as fractions of the picture; and the zoomed pass on the part of the picture that
+// moved (its region, the cut, and its objects back in the whole picture). The model itself is not loaded here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { objectsOf, LABELS } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -28,4 +29,24 @@ test('the model output is read into objects: the surest box of each object, as f
   near(found[0].box, [96 / 1280, 192 / 720, 128 / 1280, 256 / 720], 'the person');
   near(found[1].box, [864 / 1280, 96 / 720, 192 / 1280, 128 / 720], 'the car');
   assert.deepEqual(objectsOf(new Float32Array(ANCHORS * ROW), 0.5, 1280, 720, 0.25), [], 'an empty output: nothing');
+});
+
+test('the zoomed pass: the part that moved, enlarged, and what it finds put back in the whole picture', () => {
+  // A small movement far down an aisle: grown by half its size on each side, at least 30% of the picture each way.
+  assert.deepEqual(zoomRegion([0.5, 0.4, 0.04, 0.1]), [0.37, 0.3, 0.3, 0.3]);
+  // Near the edge it is kept inside the picture; a large movement, or none, gets no zoomed pass.
+  assert.deepEqual(zoomRegion([0.95, 0.9, 0.05, 0.1]), [0.7, 0.7, 0.3, 0.3]);
+  assert.equal(zoomRegion([0.2, 0.2, 0.4, 0.4]), null);
+  assert.equal(zoomRegion(null), null);
+  // The cut: whole pixels of a 10 x 4 picture whose pixel at (x, y) holds x + 10 y.
+  const img = { width: 10, height: 4, data: new Uint8Array(160).map((_, i) => i % 4 ? 0 : i / 4) };
+  const part = crop(img, [0.2, 0.25, 0.3, 0.5]);
+  assert.deepEqual([part.width, part.height, part.region], [3, 2, [0.2, 0.25, 0.3, 0.5]]);
+  assert.deepEqual([part.data[0], part.data[4], part.data[12]], [12, 13, 22], 'the pixels of the region, row by row');
+  // A person found in the region (its boxes are fractions of the region) is put back in the whole picture; one the
+  // whole picture already has is not added twice.
+  const whole = [{ label: 'car', score: 0.9, box: [0.1, 0.1, 0.2, 0.2] }];
+  const found = addZoomed(whole, [{ label: 'person', score: 0.6, box: [0.5, 0.25, 0.1, 0.5] }, { label: 'car', score: 0.5, box: [-0.75, -0.25, 0.5, 0.5] }], [0.4, 0.2, 0.4, 0.4]);
+  assert.equal(found.length, 2);
+  assert.deepEqual(found[1], { label: 'person', score: 0.6, box: [0.6, 0.3, 0.04, 0.2], zoomed: true });
 });
