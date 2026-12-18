@@ -5,7 +5,7 @@
 import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
-const PER_PAGE = 48;
+const PER_PAGE = 200;
 const F = { filter: 'all', q: '', page: 1 }; // page: from 1; a new filter or search starts again at 1
 const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown']];
 const STATUS = { off: 'Off', downloading: 'Downloading face models (about 40 MB, once)…', starting: 'Starting…', ready: 'Running', error: 'Error' };

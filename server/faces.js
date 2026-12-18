@@ -42,9 +42,11 @@ const MIN_FRONTAL = 0.4;    // ...and a face turned no further than this from th
 // track cannot change who they look like. On MOBIL's 2,331 entries (2026-12-18) 63% of the pairs of entries of one
 // person were made on one camera within 10 s of each other or at the same time.
 const TRACK_FRAMES = 2.5, TRACK_MIN_MS = 2500, TRACK_MIN_SIM = 0.2;
-// A face's sharpness (face-worker.js sharpness) counts in which picture of a person is kept (quality): this much and
-// more counts in full. It is no gate: it also depends on light and skin, so a dim face scores low however clear.
-const SHARP_FULL = 60;
+// How blurred a face picture is (face-worker.js blurOf, 0 sharp to 1). Measured on MOBIL's 2,331 face pictures
+// (2026-12-18): above BLUR_MAX (the blurriest quarter) faces are smeared by motion or zoomed up from a few pixels, and
+// 3 in 4 of them were people never seen again: such a face never starts a new person or becomes a signature (good).
+// In picture choice (quality) a face counts in full up to BLUR_CLEAR and a fifth at BLUR_MAX and over.
+const BLUR_CLEAR = 0.6, BLUR_MAX = 0.72;
 
 const state = { status: 'off', error: '', errorAt: 0, frames: 0, skipped: 0, detections: 0, lastFaceAt: 0, startedAt: 0 };
 // Worker threads. One frame costs about 100-250 ms of one core (JPEG decode and image work in JavaScript; the models
@@ -180,8 +182,9 @@ function onMessage(slot, m) {
 }
 
 // ---------- recognition ----------
-// The best picture of a face: confident, big, facing the camera (a profile counts half) and sharp (a blurred one half).
-const quality = f => f.score * Math.min(f.box[2], f.box[3]) * (0.5 + 0.5 * (f.frontal ?? 1)) * (0.5 + 0.5 * Math.min(1, (f.sharp ?? SHARP_FULL) / SHARP_FULL));
+// The best picture of a face: confident, big, facing the camera (a profile counts half) and sharp (a blurred one a fifth).
+const clarity = f => Math.min(1, Math.max(0, (BLUR_MAX - (f.blur ?? BLUR_CLEAR)) / (BLUR_MAX - BLUR_CLEAR)));
+const quality = f => f.score * Math.min(f.box[2], f.box[3]) * (0.5 + 0.5 * (f.frontal ?? 1)) * (0.2 + 0.8 * clarity(f));
 const personDir = id => path.join(FACES_DIR, id);
 const rel = file => path.relative(FRAMES_DIR, file).split(path.sep).join('/');
 // unique: an existing crop is never overwritten (/frames is cached as immutable); a taken name gets -1, -2...
@@ -230,7 +233,7 @@ export function recognize(job, r) { // exported for test/faces.test.js; frames c
   state.detections += r.faces.length; state.lastFaceAt = t;
   for (const face of [...r.faces].sort((a, b) => b.score - a.score)) {
     const emb = face.emb instanceof Float32Array ? face.emb : new Float32Array(face.emb);
-    const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN) && (face.frontal ?? 1) >= MIN_FRONTAL;
+    const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN) && (face.frontal ?? 1) >= MIN_FRONTAL && (face.blur ?? 0) <= BLUR_MAX;
     let { person: p, sim } = bestMatch(emb, used, f.matchThreshold, cam.siteId);
     const matched = !!p && sim >= f.matchThreshold;
     if (!matched) {
@@ -409,11 +412,12 @@ function restoreBeforeMerges() {
 export function startFaces() {
   splitBySite();
   restoreBeforeMerges();
-  // Picture quality counts sharpness since 2026-12-18 (quality: 0.5 to 1 times what it was): the stored ones are
-  // scaled by the middle of that, so a sharper picture can still take over a cover chosen before.
-  if (faceDb.qualityV !== 2) {
-    for (const p of faceDb.people) { if (p.coverQ != null) p.coverQ *= 0.75; for (const s of p.sightings) if (s.q != null) s.q *= 0.75; }
-    faceDb.qualityV = 2; saveFaces();
+  // Picture quality counts blur since 1.0.57 (quality: a fifth to all of what it was without it): the stored ones,
+  // chosen without it, are scaled by 0.6, so a sharp picture takes over a blurred cover and a blurred one does not.
+  if (faceDb.qualityV !== 3) {
+    const k = faceDb.qualityV === 2 ? 0.6 / 0.75 : 0.6;
+    for (const p of faceDb.people) { if (p.coverQ != null) p.coverQ *= k; for (const s of p.sightings) if (s.q != null) s.q *= k; }
+    faceDb.qualityV = 3; saveFaces();
   }
   reconcile();
   setInterval(reconcile, 5000);

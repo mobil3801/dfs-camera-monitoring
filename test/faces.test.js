@@ -18,7 +18,7 @@ db.sites.push({ id: 's_t', name: 'Test' });
 db.cameras.push({ id: 'cA', siteId: 's_t', enabled: true }, { id: 'cB', siteId: 's_t', enabled: true });
 // A unit signature: cos of the angle to axis i, the rest on axis j.
 const sig = (i, c = 1, j = i + 1) => { const e = new Float32Array(128); e[i] = c; e[j] = Math.sqrt(1 - c * c); return e; };
-const face = (emb, box = [400, 200, 90, 90]) => ({ box, score: 0.95, frontal: 1, sharp: 80, emb, thumb: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) });
+const face = (emb, box = [400, 200, 90, 90]) => ({ box, score: 0.95, frontal: 1, blur: 0.5, emb, thumb: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) });
 const frame = (camId, t, ...faces) => recognize({ camId, t, jpeg: Buffer.alloc(0) }, { width: 1280, height: 720, faces });
 const reset = () => { faceDb.people.length = 0; };
 
@@ -46,6 +46,20 @@ test('one face that matches two entries is a sighting of the closer one; nothing
   assert.deepEqual(faceDb.people, [a, b], 'still two entries');
   assert.equal(a.sightings.length, 2);
   assert.equal(similarPeople(a)[0].person, b, "a person's page lists the look-alike to merge by hand");
+});
+
+test('a blurred face never starts a new person or becomes a signature; a sharp one does, and keeps the picture', () => {
+  reset();
+  const x = sig(40), blurred = { ...face(x), blur: 0.8 };
+  frame('cA', T0, blurred);
+  assert.equal(faceDb.people.length, 0, 'nobody new from a smeared face');
+  frame('cA', T0 + 60e3, face(x));
+  const [p] = faceDb.people, cover = p.cover;
+  assert.equal(p.templates.length, 1);
+  frame('cA', T0 + 61e3, { ...face(sig(40, 0.7)), blur: 0.8 }); // matches, but blurred
+  assert.equal(p.templates.length, 1, 'not learned');
+  assert.equal(p.cover, cover, 'the sharp picture stays the cover');
+  assert.equal(p.sightings[0].n, 2, 'still counted as seen');
 });
 
 test(`sightings go after ${FACE_DAYS} days, and an unknown person goes with the last one`, () => {

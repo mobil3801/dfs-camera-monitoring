@@ -7,7 +7,7 @@
 //               {type:'image', id, jpeg, opts}         an uploaded photo (always processed)
 //               {type:'close'}                         finish the current job, free the models and end the thread
 // Messages out: {type:'ready'} | {type:'error', error} | {type:'result', id, camId, skipped, width, height, faces:[
-//               {box:[x,y,w,h] in pixels, score, frontal 0-1, sharp, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
+//               {box:[x,y,w,h] in pixels, score, frontal 0-1, blur 0-1, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
 import { parentPort, workerData } from 'node:worker_threads';
 import ort from 'onnxruntime-node';
 import { decode, encode, gridOf, motionScore, letterbox, nms } from './motion.js';
@@ -109,21 +109,31 @@ function similarity(src) {
   return { a, b, tx: md[0] - (a * ms[0] - b * ms[1]), ty: md[1] - (b * ms[0] + a * ms[1]) };
 }
 
-// How sharp the aligned face is: the variance of the Laplacian of its brightness over the eyes, nose and mouth
-// (SHARP_BOX of the 112x112 face, so hair and background do not count). Motion blur, focus blur and a small face
-// zoomed up to 112 px all score low; such a face gives a signature that looks like many people's (faces.js MIN_SHARP).
-const SHARP_BOX = [24, 32, 88, 104]; // x0, y0, x1, y1
-function sharpness(t, S) {
-  const plane = S * S, g = i => 0.299 * t[i] + 0.587 * t[plane + i] + 0.114 * t[2 * plane + i];
-  let n = 0, m = 0, m2 = 0;
-  for (let y = SHARP_BOX[1]; y < SHARP_BOX[3]; y++) for (let x = SHARP_BOX[0]; x < SHARP_BOX[2]; x++) {
-    const i = y * S + x, l = 4 * g(i) - g(i - 1) - g(i + 1) - g(i - S) - g(i + S);
-    n++; m += l; m2 += l * l;
+// How blurred the saved face picture (the JPEG) is, 0 (sharp) to 1, over its middle (BLUR_BOX of the FACE_PX square: the face
+// without hair and background): Crete-Roffet's measure, how much of the picture's pixel-to-pixel change survives
+// blurring it once more with a BLUR_TAPS box. A sharp picture loses much of it, a blurred one (motion, focus, or a
+// small face zoomed up) little. It is a ratio of changes, so dim light and darker skin do not count as blur (on
+// MOBIL's faces, 2026-12-18: 4 % of the blurriest tenth were dark faces, 54 % of the sharpest). The worse direction counts.
+const BLUR_BOX = [40, 40, 184, 184], BLUR_TAPS = 9; // x0, y0, x1, y1
+function blurOf(rgba, S) {
+  const [X0, Y0, X1, Y1] = BLUR_BOX, R = BLUR_TAPS >> 1, w = X1 - X0 + 2 * R + 2, h = Y1 - Y0 + 2 * R + 2;
+  const g = new Float32Array(w * h); // the box and R + 1 more on each side, gray
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = ((Y0 - R - 1 + y) * S + X0 - R - 1 + x) * 4; g[y * w + x] = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]; }
+  let worst = 0;
+  for (const [dx, dy] of [[1, 0], [0, 1]]) {
+    const b = new Float32Array(w * h); // g blurred along this direction
+    for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) { let s = 0; for (let k = -R; k <= R; k++) s += g[(y + k * dy) * w + x + k * dx]; b[y * w + x] = s / BLUR_TAPS; }
+    let all = 0, kept = 0;
+    for (let y = R + 1; y < h - R; y++) for (let x = R + 1; x < w - R; x++) {
+      const i = y * w + x, j = (y - dy) * w + x - dx, d = Math.abs(g[i] - g[j]);
+      all += d; kept += Math.max(0, d - Math.abs(b[i] - b[j]));
+    }
+    worst = Math.max(worst, all ? 1 - kept / all : 1);
   }
-  return Math.round(m2 / n - (m / n) ** 2);
+  return Math.round(worst * 1000) / 1000;
 }
 
-// Aligned 112x112 face, RGB planes, 0-255 (SFace's input), then its unit-length signature and its sharpness.
+// Aligned 112x112 face, RGB planes, 0-255 (SFace's input), then its unit-length signature.
 async function embed(img, lm) {
   const { a, b, tx, ty } = similarity(lm), k = a * a + b * b, S = 112, plane = S * S;
   const t = new Float32Array(3 * plane);
@@ -135,11 +145,11 @@ async function embed(img, lm) {
   const e = Float32Array.from(out.fc1.data);
   let n = 0; for (const x of e) n += x * x; n = Math.sqrt(n) || 1;
   for (let i = 0; i < e.length; i++) e[i] /= n;
-  return { emb: e, sharp: sharpness(t, S) };
+  return e;
 }
 
-// The saved face picture: only the face (its box, FACE_MARGIN around it), zoomed to FACE_PX square. A face at the
-// edge of the frame keeps its place in the square; the part outside the frame is grey.
+// The saved face picture: only the face (its box, FACE_MARGIN around it), zoomed to FACE_PX square, and how blurred
+// it is (blurOf). A face at the edge of the frame keeps its place in the square; the part outside the frame is grey.
 function thumb(img, f) {
   const side = Math.max(f.w, f.h) * (1 + 2 * FACE_MARGIN), x0 = f.x + f.w / 2 - side / 2, y0 = f.y + f.h / 2 - side / 2, step = side / FACE_PX;
   const out = new Uint8Array(FACE_PX * FACE_PX * 4);
@@ -149,7 +159,8 @@ function thumb(img, f) {
     for (let c = 0; c < 3; c++) out[o + c] = inside ? sample(img, x, y, c) : 128;
     out[o + 3] = 255;
   }
-  return encode(out, FACE_PX, FACE_PX, 90);
+  const jpeg = encode(out, FACE_PX, FACE_PX, 90);
+  return { thumb: jpeg, blur: blurOf(decode(jpeg).data, FACE_PX) }; // the saved JPEG, as its blur was measured (faces.js BLUR_MAX)
 }
 
 async function handle(m) {
@@ -168,7 +179,7 @@ async function handle(m) {
     if (!(await verify(img, f, minScore))) continue; // the second look must be as sure as the first
     found.push(f);
   }
-  for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, ...await embed(img, f.lm), thumb: thumb(img, f) });
+  for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(img, f.lm), ...thumb(img, f) });
   return base;
 }
 
