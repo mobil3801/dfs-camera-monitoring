@@ -440,15 +440,18 @@ class Pipeline extends EventEmitter {
     const keyOnly = keyframesOnly(prof, src, cam);
     return { prof, src, copy, keyOnly, chainLen: chain.length, plan: JSON.stringify([src.type, src.url, src.transport, prof.fps, prof.width, copy, keyOnly, chain.length]) };
   }
-  start() {
+  // paced: its turn to connect to the device has come (connectDelay).
+  start(paced = false) {
     if (this.stopped) return;
     const cam = this.cam;
     if (!cam) return this.setStatus('error', 'Camera deleted');
     let prof, src, copy, keyOnly;
     try { ({ prof, src, copy, keyOnly, chainLen: this.chainLen, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
+    if (!failed.has(this.key)) this.setStatus('starting'); // one that failed stays 'error' while it tries again
+    const wait = paced ? 0 : connectDelay(src.url);
+    if (wait > 0) { clearTimeout(this.restartTimer); this.restartTimer = setTimeout(() => this.start(true), wait); return; }
     this.srcVia = src.via || VIA[src.type]; this.streamName = prof.stream; this.gotFrame = false;
     clearInterval(this.probeTimer); this.probeTimer = this.via > 0 ? setInterval(() => this.probe(), PROBE_MS) : null;
-    if (!failed.has(this.key)) this.setStatus('starting'); // one that failed stays 'error' while it tries again
     this.everyFrame = !!prof.keyframes && src.type === 'rtsp' && !keyOnly; // what easeLoad can take back
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     if (prof.copy && !copy) return this.setStatus('error', 'This camera has no compressed video to keep for alert clips.');
@@ -618,6 +621,18 @@ const failed = new Map();
 // that gave no picture, by pipeline key; kept, like failed, when the AI's watchdog connects the stream anew.
 const roundErrors = new Map();
 const STALL_MS = 30000;
+// New connections to one device (by host name: a recorder's RTSP and web ports alike) are CONNECT_GAP_MS apart. When
+// the server starts, every camera's stream used to connect in the same second: on MOBIL (2026-12-18, one recorder
+// over the store's internet line) 9 of its 20 streams timed out within 40 s of a restart and one took 25 minutes to
+// come back, while the same streams run all day once up. Paced, its 24 streams start over about 10 s.
+const CONNECT_GAP_MS = 400;
+const connectAt = new Map(); // host -> when the next connection to it may start
+function connectDelay(url) {
+  let host; try { host = new URL(url).hostname; } catch { return 0; }
+  const now = Date.now(), at = Math.max(now, connectAt.get(host) || 0);
+  connectAt.set(host, at + CONNECT_GAP_MS);
+  return at - now;
+}
 const PROBE_MS = 60000; // how often an AI stream on HTTP checks whether its RTSP stream answers again (probe)
 // Since the server started: how often a stream had to be connected again, and how many of those were stalls (metrics.js).
 export const streamCounts = { restarts: 0, stalls: 0 };
