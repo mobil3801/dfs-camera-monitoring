@@ -35,16 +35,16 @@ const MAX_SIGHTINGS = 300;
 const QUALITY_MARGIN = 0.1; // a new person or a new signature needs this much more detector confidence
 const MIN_FRONTAL = 0.4;    // ...and a face turned no further than this from the camera (face-worker.js faceShape)
 // The same face from one frame to the next (tracks): a face about where one was on the same camera's last frames
-// (within TRACK_FRAMES frame intervals; frames the worker skipped because nothing moved keep the faces where they
-// were) is that person at a similarity of TRACK_MIN_SIM, below what a match needs: the face turned or blurred, the
+// (within TRACK_FRAMES frame intervals, at least TRACK_MIN_MS, as the workers do not always keep up with the frame
+// rate; frames the worker skipped because nothing moved keep the faces where they were) is that person at a similarity of TRACK_MIN_SIM, below what a match needs: the face turned or blurred, the
 // person did not change. On MOBIL's 2,331 entries (2026-12-18) 63% of the pairs of entries of one person were made
 // that way, on one camera within 10 s of each other or at the same time.
-const TRACK_FRAMES = 2.5, TRACK_MIN_SIM = 0.2, TRACK_MERGE_SIM = 0.3;
-// Two unknown entries are one person (merged automatically: autoMerge) when they are this much more alike than Match
-// strictness: one face that matches both, or the dedupe sweep's closest signatures of two entries seen within
-// DEDUPE_HOURS of each other. Measured on MOBIL's faces (2026-12-18): 0.15 above the default 0.40 grouped pictures of
-// one person each and cut the entries of a day by about half; 0.10 above chained hooded, blurry faces of different people.
-const MERGE_MARGIN = 0.15, DEDUPE_HOURS = 2, DEDUPE_EVERY_MS = 10 * 60e3;
+const TRACK_FRAMES = 2.5, TRACK_MIN_MS = 2500, TRACK_MIN_SIM = 0.2, TRACK_MERGE_SIM = 0.3;
+// Two unknown entries are one person (merged automatically: autoMerge) when they are at least MERGE_MIN alike, and at
+// least as alike as Match strictness asks: one face that matches both, or the dedupe sweep's closest signatures of two
+// entries seen within DEDUPE_HOURS of each other. Measured on MOBIL's faces (2026-12-18): 0.55 grouped pictures of one
+// person each and cut the entries of a day by about half; 0.50 chained hooded, blurry faces of different people.
+const MERGE_MIN = 0.55, DEDUPE_HOURS = 2, DEDUPE_EVERY_MS = 10 * 60e3;
 // A face's sharpness (face-worker.js sharpness) counts in which picture of a person is kept (quality): this much and
 // more counts in full. It is no gate: it also depends on light and skin, so a dim face scores low however clear.
 const SHARP_FULL = 60;
@@ -215,7 +215,7 @@ export const displayName = p => p.name || `Person #${p.num}`;
 // Nobody has said who this is: no name, group or note, not on the watchlist, not added from a photo. Only such entries
 // are merged automatically and deleted with their last sighting (cleanup).
 const unknown = p => !p.name && !p.list && !p.note && !p.watch && p.source !== 'photo';
-const mergeSimOf = f => Math.min(0.95, f.matchThreshold + MERGE_MARGIN);
+const mergeSimOf = f => Math.max(MERGE_MIN, f.matchThreshold);
 // Two unknown entries of one person: the newer goes into the older, which keeps its number. Returns the one kept.
 function autoMerge(a, b) {
   const [src, dst] = a.num > b.num ? [a, b] : [b, a];
@@ -225,7 +225,7 @@ function autoMerge(a, b) {
 }
 
 // The person whose face was about here on this camera's last frames (tracks), not yet given a face of this frame.
-const trackGap = cam => TRACK_FRAMES * 1000 / Math.max(0.2, facesOf(cam).fps || 1);
+const trackGap = cam => Math.max(TRACK_MIN_MS, TRACK_FRAMES * 1000 / Math.max(0.2, facesOf(cam).fps || 1));
 function trackOf(cam, box, t, used) {
   const [x, y, w, h] = box, size = Math.max(w, h);
   let best = null, dist = Infinity;
@@ -340,7 +340,7 @@ export function cleanup() {
 }
 
 // The dedupe sweep, every DEDUPE_EVERY_MS: two unknown entries seen within DEDUPE_HOURS of each other whose closest
-// signatures are as alike as an automatic merge needs (MERGE_MARGIN above Match strictness) are one person, and the
+// signatures are as alike as an automatic merge needs (mergeSimOf) are one person, and the
 // newer goes into the older. The first sweep after a start looks at everyone, later ones at the people with a new
 // signature since. It pauses every few people, so a sweep over thousands of entries never holds up video or the API.
 let swept = false, sweeping = false;

@@ -665,7 +665,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   patterns the detector sometimes takes for faces in small or overhead pictures. A signature whose cosine similarity to a known person reaches *Match strictness* (0.40) is a sighting
   of that person (the same camera within 60 s is the same visit; a watchlist person who reaches it wins over a closer
   entry that is not on the watchlist, so an unmerged duplicate never hides a match). A face about where one was on
-  the same camera's last frames (within 2.5 frame intervals, its centre within 0.6 of a face size, about the same size;
+  the same camera's last frames (within 2.5 frame intervals and at least 2.5 s, its centre within 0.6 of a face size, about the same size;
   frames skipped because nothing moved keep the faces where they were) is that person when it is at least 0.20 alike:
   the face turned or blurred, the person did not change (tracks; such a sighting raises no watchlist alert). Otherwise
   a clear face (detector confidence 0.1 above the setting, turned no further than 60 % of the way to a profile) starts
@@ -676,12 +676,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   pairs of entries of one person had been made on one camera within 10 s of each other or at the same time: one face
   that stopped matching itself. Tracks prevent those. Two entries nobody has named, grouped, noted, put on the
   watchlist or added from a photo are also merged automatically (the newer into the older, which keeps its number):
-  at once when one face is 0.15 more alike than *Match strictness* (0.55 at the default) to both, or matches one
+  at once when one face is at least 0.55 alike, and at least *Match strictness*, to both, or matches one
   while the other was in the same place a moment ago; and by the dedupe sweep (`dedupe`, two minutes after a start
   over everyone, then every 10 minutes over the people with a new signature) when the closest signatures of two such
   entries seen within 2 hours of each other are that alike. On those entries 0.55 grouped pictures of one person each
   and about halved the entries of a day; 0.50 chained hooded, blurry faces of different people. The Faces page's
-  status line counts the merges since the server started.
+  status line counts the merges since the server started. A strict *Match strictness* (MOBIL's is 0.60) both makes
+  more duplicates and merges fewer: two entries are merged only when as alike as a match.
   Each person keeps up to 12 signatures (new angles and light) plus any uploaded reference photos, a cover crop and
   up to 300 sightings. A person on the watchlist raises an alert with the frame (severity set per person, one per
   person per *alert cooldown*, 300 s) through the usual channels. **Add photo to watchlist** enrolls the largest
