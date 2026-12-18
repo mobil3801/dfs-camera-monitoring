@@ -299,10 +299,10 @@ export async function grabFirst(sources, opts) {
   throw new Error(errs.join(' · ') || 'No source');
 }
 // Ending an ffmpeg that reads a camera: asked to stop (SIGTERM), it closes its input as on a normal end, and for an
-// RTSP camera that sends the recorder TEARDOWN, which frees the recorder's session at once. Killed (SIGKILL) it sends
-// nothing, and a recorder keeps the dead session until its own timeout: on MOBIL's recorder (2026-12-18) every
-// restart of the server left 6-8 of its 20 streams refused for minutes, one for 25, while the old sessions ran out.
-// One that has not ended after END_GRACE_MS is killed. ending: those not ended yet (stopAll waits for them).
+// RTSP camera that sends the recorder TEARDOWN, which frees the recorder's session at once (checked against an RTSP
+// server: a kill sends nothing, and a recorder then keeps the dead session until its own timeout). One that has not
+// ended after END_GRACE_MS is killed. (The streams MOBIL lost for minutes after each restart, 2026-12-18, were not
+// this: the store's side stopped answering new connections from the server while it answered another address.) ending: those not ended yet (stopAll waits for them).
 const END_GRACE_MS = 2000;
 const ending = new Set();
 function endProcess(p) {

@@ -97,9 +97,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is stopped and restarts the same way. ffmpeg is always asked to stop
   (SIGTERM; killed only if still running 2 s later, `endProcess`), so it sends an RTSP camera TEARDOWN and the recorder
-  frees the session at once; at shutdown the server waits for that. Killed outright it sends nothing, and on MOBIL's
-  recorder (2026-12-18) the dead sessions of each server restart kept 6-8 of its 20 streams refused for minutes, one
-  for 25. A stream's status is
+  frees the session at once; at shutdown the server waits for that (killed outright, ffmpeg sends nothing).
+  **After a restart on MOBIL** (2026-12-18) 8-12 of its 20 streams timed out for 2-25 minutes, then all ran all day.
+  It is the store's side: while the server's new connections to the recorder's RTSP port went unanswered, the same port
+  answered another address at once, and neither starting the connections 0.4 s apart nor this clean stop changed it.
+  The store's router (or the recorder) blocks an address that opens many connections at once; its flood or DoS
+  protection, or an exception for the server's address, is where to fix it. Its web port 80 does not answer from the
+  internet, so the AI's HTTP fallbacks cannot work there. A stream's status is
   `starting` only until its first frame or its first failure: one that failed stays `error`, with what it failed
   with, through every retry and when the AI's watchdog connects it anew, until a frame comes (`failed` in
   `server/stream.js`). So a camera that cannot be reached counts as not delivering the whole time, in the server's
