@@ -209,7 +209,7 @@ function withPeople(marks, camId) {
   const taken = new Set(), people = pp.people.map(p => {
     const ai = marks.find(m => m.box && !taken.has(m) && PERSON_LABEL.test(m.label) && inBox(m, p.box));
     if (ai) taken.add(ai);
-    return { box: p.box, dash: true, label: `${ai ? ai.label + ' · ' : ''}${p.id} ${mmss(p.inSec)}${peopleNote(p)}` };
+    return { box: p.box, dash: true, person: true, label: `${ai ? ai.label + ' · ' : ''}${p.id} ${mmss(p.inSec)}${peopleNote(p)}` };
   });
   return [...marks.filter(m => !taken.has(m)), ...people];
 }
