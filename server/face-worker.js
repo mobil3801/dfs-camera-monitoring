@@ -7,7 +7,7 @@
 //               {type:'image', id, jpeg, opts}         an uploaded photo (always processed)
 //               {type:'close'}                         finish the current job, free the models and end the thread
 // Messages out: {type:'ready'} | {type:'error', error} | {type:'result', id, camId, skipped, width, height, faces:[
-//               {box:[x,y,w,h] in pixels, score, frontal 0-1, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
+//               {box:[x,y,w,h] in pixels, score, frontal 0-1, sharp, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
 import { parentPort, workerData } from 'node:worker_threads';
 import ort from 'onnxruntime-node';
 import { decode, encode, gridOf, motionScore, letterbox, nms } from './motion.js';
@@ -15,7 +15,10 @@ import { decode, encode, gridOf, motionScore, letterbox, nms } from './motion.js
 const DET = 640;                         // YuNet's fixed input size
 const STRIDES = [8, 16, 32];
 const NMS_IOU = 0.3;
-const STILL_PCT = 1.5, STILL_RECHECK_MS = 10000; // a still scene is re-checked every 10 s
+// A frame in which under STILL_PCT % of the picture changed is skipped, and a still scene is re-checked every
+// STILL_RECHECK_MS. A face that turns or nods changes only a few of the grid's cells, and a customer standing still at
+// the counter gives the clearest faces: at 1.5 % and 10 s (until 2026-12-18) four of five frames were skipped.
+const STILL_PCT = 0.4, STILL_RECHECK_MS = 3000;
 // Where the 5 landmarks of a 112x112 aligned face belong (the ArcFace template SFace was trained with).
 const TEMPLATE = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
 // Saved face pictures: the face alone, zoomed to FACE_PX square. The square is the detected face box's longer side
@@ -106,7 +109,21 @@ function similarity(src) {
   return { a, b, tx: md[0] - (a * ms[0] - b * ms[1]), ty: md[1] - (b * ms[0] + a * ms[1]) };
 }
 
-// Aligned 112x112 face, RGB planes, 0-255 (SFace's input), then its unit-length signature.
+// How sharp the aligned face is: the variance of the Laplacian of its brightness over the eyes, nose and mouth
+// (SHARP_BOX of the 112x112 face, so hair and background do not count). Motion blur, focus blur and a small face
+// zoomed up to 112 px all score low; such a face gives a signature that looks like many people's (faces.js MIN_SHARP).
+const SHARP_BOX = [24, 32, 88, 104]; // x0, y0, x1, y1
+function sharpness(t, S) {
+  const plane = S * S, g = i => 0.299 * t[i] + 0.587 * t[plane + i] + 0.114 * t[2 * plane + i];
+  let n = 0, m = 0, m2 = 0;
+  for (let y = SHARP_BOX[1]; y < SHARP_BOX[3]; y++) for (let x = SHARP_BOX[0]; x < SHARP_BOX[2]; x++) {
+    const i = y * S + x, l = 4 * g(i) - g(i - 1) - g(i + 1) - g(i - S) - g(i + S);
+    n++; m += l; m2 += l * l;
+  }
+  return Math.round(m2 / n - (m / n) ** 2);
+}
+
+// Aligned 112x112 face, RGB planes, 0-255 (SFace's input), then its unit-length signature and its sharpness.
 async function embed(img, lm) {
   const { a, b, tx, ty } = similarity(lm), k = a * a + b * b, S = 112, plane = S * S;
   const t = new Float32Array(3 * plane);
@@ -118,7 +135,7 @@ async function embed(img, lm) {
   const e = Float32Array.from(out.fc1.data);
   let n = 0; for (const x of e) n += x * x; n = Math.sqrt(n) || 1;
   for (let i = 0; i < e.length; i++) e[i] /= n;
-  return e;
+  return { emb: e, sharp: sharpness(t, S) };
 }
 
 // The saved face picture: only the face (its box, FACE_MARGIN around it), zoomed to FACE_PX square. A face at the
@@ -151,7 +168,7 @@ async function handle(m) {
     if (!(await verify(img, f, minScore))) continue; // the second look must be as sure as the first
     found.push(f);
   }
-  for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(img, f.lm), thumb: thumb(img, f) });
+  for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, ...await embed(img, f.lm), thumb: thumb(img, f) });
   return base;
 }
 

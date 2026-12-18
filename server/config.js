@@ -75,6 +75,9 @@ export const ALERT_DAYS = 31;
 // Days a plate's visit stays on the Vehicles page (vehicles.json, analyzer.js logPlates), counted from its last
 // sighting: after them it is deleted with its pictures (cleanup), whatever the AI's own retention (owner, 2026-12-15).
 export const PLATE_DAYS = 30;
+// Days a face sighting is kept (faces.json, faces.js cleanup), counted from its end: after them it is deleted with its
+// picture, whoever it is of, and an unknown person goes with their last sighting (owner, 2026-12-18).
+export const FACE_DAYS = 30;
 
 // Severity order shared by the analyzer, notifier and API filters.
 export const SEVERITIES = ['info', 'warning', 'critical'];

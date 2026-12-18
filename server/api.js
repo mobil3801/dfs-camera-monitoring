@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, vehicleLog, faceDb, saveDb, commitDb, saveObs, saveVehicles, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, PLATE_DAYS, VERSION, BUILD } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -26,7 +26,7 @@ import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
 import { clock, dayOf, addDays, dayStart, fmtFull, fmtT } from '../public/js/time.js';
-import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll } from './faces.js';
+import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople } from './faces.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
@@ -110,7 +110,7 @@ const ROUTES = [
   ['GET', '/alerts', ['alerts.view', 'recordings.view']], ['PUT', '/alerts/:id', ['alerts.edit']], ['POST', '/alerts/:id/comments', ['alerts.edit']], ['POST', '/alerts/resolve-all', ['alerts.edit']],
   ['DELETE', '/alerts/:id', ['alerts.delete']], ['POST', '/alerts/:id/report', ['cases.create']],
   ['GET', '/observations', ['events.view']], ['POST', '/search', ['events.view']], ['POST', '/ask', ['ai.view']],
-  ['GET', '/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
+  ['GET', '/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['GET', '/faces/:id/similar', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
   ['DELETE', '/faces/:id', ['watchlist.delete']], ['DELETE', '/faces/:id/sightings/:t', ['watchlist.delete']], ['POST', '/faces/:id/merge', ['watchlist.edit']],
   ['GET', '/cases', ['cases.view']], ['POST', '/cases', ['cases.create']], ['PUT', '/cases/:id', ['cases.edit']], ['DELETE', '/cases/:id', ['cases.delete']],
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
@@ -171,7 +171,7 @@ api.get('/bootstrap', (req, res) => {
   const a = req.auth, s = a.scope, sites = db.sites.filter(x => s.sees(x.id));
   const id = (sites.find(x => x.id === siteId(req)) || sites[0])?.id || '';
   res.json({
-    version: VERSION, alertDays: ALERT_DAYS, plateDays: PLATE_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
+    version: VERSION, alertDays: ALERT_DAYS, plateDays: PLATE_DAYS, faceDays: FACE_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
     // Without ai.view: only what the video pages need to draw the AI's marks (core.js ruleMarks).
     rules: db.rules.filter(r => r.siteId === id).map(r => (a.can('ai.view') ? r : pick(r, ['id', 'siteId', 'name', 'enabled', 'cameraIds', 'severity']))),
     ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: PROVIDERS,
@@ -787,14 +787,23 @@ api.post('/ask', async (req, res) => {
 const seesPerson = (req, p) => sc(req).site(p.siteId) || p.sightings.some(x => sc(req).rec(x));
 const personOut = (req, p, full = false) => { const v = personView(p, full); if (full && !sc(req).site(p.siteId)) v.sightings = v.sightings.filter(x => sc(req).rec(x)); return v; };
 const sitePerson = (req, write = false) => { const p = findPerson(req.params.id); return p?.siteId === siteId(req) && (write ? sc(req).site(p.siteId) : seesPerson(req, p)) ? p : null; };
+// Every person the filters match, most recently seen first, a page at a time (?page, ?limit: 300 to a page unless
+// asked; the Faces page asks for 48), and the groups the site's people are in (lists: offered on a person's page).
 api.get('/faces', (req, res) => {
   const { filter = 'all', q = '' } = req.query, s = String(q).trim().toLowerCase(), site = siteId(req);
-  const list = faceDb.people.filter(p => p.siteId === site && seesPerson(req, p) && (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
+  const mine = faceDb.people.filter(p => p.siteId === site && seesPerson(req, p));
+  const list = mine.filter(p => (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
     && (!s || [displayName(p), p.list, p.note].some(x => String(x || '').toLowerCase().includes(s))))
     .sort((a, b) => (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt));
-  res.json({ status: facesStatus(site), total: list.length, items: list.slice(0, lim(req.query.limit, 300)).map(p => personOut(req, p)) });
+  const page = paged(list, req.query, 300, 5000);
+  res.json({ status: facesStatus(site), lists: [...new Set(mine.map(p => p.list).filter(Boolean))], ...page, items: page.items.map(p => personOut(req, p)) });
 });
 api.get('/faces/:id', (req, res) => { const p = sitePerson(req); p ? res.json(personOut(req, p, true)) : bad(res, 'Not found', 404); });
+// The people who look most like this one (possible duplicates, to merge), with how alike (sim, 0-1).
+api.get('/faces/:id/similar', (req, res) => {
+  const p = sitePerson(req); if (!p) return bad(res, 'Not found', 404);
+  res.json({ items: similarPeople(p, 12).filter(x => seesPerson(req, x.person)).slice(0, 8).map(x => ({ ...personOut(req, x.person), sim: Math.round(x.sim * 100) / 100 })) });
+});
 api.put('/faces/:id', (req, res) => {
   const p = sitePerson(req, true); if (!p) return bad(res, 'Not found', 404);
   const was = p.watch; updatePerson(p, req.body);
@@ -809,8 +818,9 @@ api.delete('/faces/:id/sightings/:t', (req, res) => {
   const p = sitePerson(req, true); if (!p) return bad(res, 'Not found', 404);
   removeSighting(p, Number(req.params.t)) ? res.json(personView(p, true)) : bad(res, 'Not found', 404);
 });
+// Body: { into: person id } or { intoNum: their number (Person #N) }.
 api.post('/faces/:id/merge', (req, res) => {
-  const src = sitePerson(req, true), dst = findPerson(req.body.into);
+  const src = sitePerson(req, true), dst = findPerson(req.body.into) || (src && faceDb.people.find(p => p.siteId === src.siteId && p.num === Number(req.body.intoNum)));
   if (!src || !dst || src === dst || dst.siteId !== src.siteId) return bad(res, 'Pick another person to merge with');
   const label = displayName(src); mergePeople(src, dst); audit(`Face ${label} merged into ${displayName(dst)}`); res.json(personView(dst, true));
 });
@@ -1022,7 +1032,7 @@ api.put('/settings', (req, res) => {
       mergeSection(s.faces, DEFAULTS.faces, b.faces, SETTING_LIMITS.faces);
       if (!['main', 'sub'].includes(s.faces.stream)) s.faces.stream = old.faces.stream;
       s.faces.cameraIds = s.faces.cameraIds.filter(ownCam);
-      for (const k of ['frameWidth', 'workers', 'minFacePx', 'alertCooldownSec', 'sightingGapSec', 'retentionDays']) s.faces[k] = Math.round(s.faces[k]);
+      for (const k of ['frameWidth', 'workers', 'minFacePx', 'alertCooldownSec', 'sightingGapSec']) s.faces[k] = Math.round(s.faces[k]);
       after.push(() => {
         if ('enabled' in b.faces) audit(`${site.name}: face recognition ${s.faces.enabled ? 'on' : 'off'}`);
         if (stream() !== before) restartProfile('face', cams.map(c => c.id));

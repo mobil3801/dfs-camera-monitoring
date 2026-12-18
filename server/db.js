@@ -67,8 +67,7 @@ const SITE_DEFAULTS = {
     detectScore: 0.75,        // face detector confidence (0-1)
     matchThreshold: 0.4,      // cosine similarity that counts as the same person (SFace: 0.36 and up)
     alertCooldownSec: 300,    // one watchlist alert per person per this many seconds
-    sightingGapSec: 60,       // a person seen again on the same camera within this time is the same visit
-    retentionDays: 30         // sightings of people not on the watchlist are kept this long
+    sightingGapSec: 60        // a person seen again on the same camera within this time is the same visit
   },
   clips: {
     enabled: true,            // record a video clip for every alert (clips.js)
@@ -184,6 +183,7 @@ function complete(s) {
   delete s.analysis.noRuleIntervalSec; // a camera no alert rule watches makes no AI call (camRules), so it has no interval
   delete s.analysis.verifyMatches; delete s.analysis.fastFirstLook; // a match is alerted at once, with no second look (analyzer.js)
   delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
+  delete s.faces.retentionDays; // face sightings are kept config.js FACE_DAYS, the same for everyone
   s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
   const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
@@ -208,7 +208,7 @@ const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], m
 // A number without an entry is not one the settings pages can set (analysis.motionGateV, heartbeatSec: cleanHeartbeat).
 export const SETTING_LIMITS = {
   analysis: { defaultIntervalSec: [5, 86400], motionThreshold: DETECT_LIMITS.motionThreshold, frameWidth: DETECT_LIMITS.frameWidth, retentionDays: [1, 90], maxObservations: [1000, 200000] },
-  faces: { fps: [0.2, 5], frameWidth: [320, 1920], workers: [0, 8], minFacePx: [20, 200], detectScore: [0.3, 0.99], matchThreshold: [0.25, 0.9], alertCooldownSec: [10, 86400], sightingGapSec: [5, 3600], retentionDays: [1, 365] },
+  faces: { fps: [0.2, 5], frameWidth: [320, 1920], workers: [0, 8], minFacePx: [20, 200], detectScore: [0.3, 0.99], matchThreshold: [0.25, 0.9], alertCooldownSec: [10, 86400], sightingGapSec: [5, 3600] },
   clips: { preSeconds: [0, 25], clipSeconds: [15, 30], extendedSeconds: [45, 60], retentionDays: [1, ALERT_DAYS] }
 };
 export function cleanDetect(d) {

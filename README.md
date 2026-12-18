@@ -656,7 +656,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
   about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256 (`server/models.js`). Each watched camera
   (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
-  a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips scenes that did not change (re-checked every 10 s), finds faces, aligns each one on its
+  a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips frames in which under 0.4 % of the picture changed (a still scene is re-checked every 3 s; at 1.5 % and 10 s, until 2026-12-18, four of five frames were skipped, often the ones of a customer standing at the counter), finds faces, aligns each one on its
   eyes, nose and mouth, and turns it into a 128-number signature. Faces narrower than *Smallest face* (40 px) are
   ignored, and so is any detection not laid out like a face (`faceShape`: with the eyes level, head tilt under 45°,
   eye distance 0.2-0.8 of the box width, nose below and between the eyes, mouth below the nose, every landmark
@@ -664,16 +664,34 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   at the area around it zoomed to 320 px (`verify`). Together they drop the tops of heads, hands, lights and
   patterns the detector sometimes takes for faces in small or overhead pictures. A signature whose cosine similarity to a known person reaches *Match strictness* (0.40) is a sighting
   of that person (the same camera within 60 s is the same visit; a watchlist person who reaches it wins over a closer
-  entry that is not on the watchlist, so an unmerged duplicate never hides a match); otherwise a clear face (detector confidence 0.1 above the setting, turned no further
-  than 60 % of the way to a profile) starts a new *Person #N*. The saved picture of a visit and a person's cover
-  are the most confident, biggest and most front-facing face seen.
+  entry that is not on the watchlist, so an unmerged duplicate never hides a match). A face about where one was on
+  the same camera's last frames (within 2.5 frame intervals, its centre within 0.6 of a face size, about the same size;
+  frames skipped because nothing moved keep the faces where they were) is that person when it is at least 0.20 alike:
+  the face turned or blurred, the person did not change (tracks; such a sighting raises no watchlist alert). Otherwise
+  a clear face (detector confidence 0.1 above the setting, turned no further than 60 % of the way to a profile) starts
+  a new *Person #N*. The saved picture of a visit and a person's cover are the most confident, biggest, most
+  front-facing and sharpest face seen (sharpness: `face-worker.js sharpness`, the Laplacian of the aligned face; it
+  only picks pictures and is no gate, as dim light and darker skin also score low).
+  **Duplicates**: measured on MOBIL's 2,331 entries after five days (2026-12-18, 1,486 of them seen once), 63% of the
+  pairs of entries of one person had been made on one camera within 10 s of each other or at the same time: one face
+  that stopped matching itself. Tracks prevent those. Two entries nobody has named, grouped, noted, put on the
+  watchlist or added from a photo are also merged automatically (the newer into the older, which keeps its number):
+  at once when one face is 0.15 more alike than *Match strictness* (0.55 at the default) to both, or matches one
+  while the other was in the same place a moment ago; and by the dedupe sweep (`dedupe`, two minutes after a start
+  over everyone, then every 10 minutes over the people with a new signature) when the closest signatures of two such
+  entries seen within 2 hours of each other are that alike. On those entries 0.55 grouped pictures of one person each
+  and about halved the entries of a day; 0.50 chained hooded, blurry faces of different people. The Faces page's
+  status line counts the merges since the server started.
   Each person keeps up to 12 signatures (new angles and light) plus any uploaded reference photos, a cover crop and
   up to 300 sightings. A person on the watchlist raises an alert with the frame (severity set per person, one per
   person per *alert cooldown*, 300 s) through the usual channels. **Add photo to watchlist** enrolls the largest
   face of an uploaded photo. On a person's page you name them, set their group (free text, stored as `list`;
-  Employee, Blacklisted, Banned and Shoplifter are offered, then the site's own groups) and note, merge two entries
-  of the same person, or remove a sighting that is someone else (its signatures go too). The Watchlist page lists
-  the watchlist people by group.
+  Employee, Blacklisted, Banned and Shoplifter are offered, then the site's own groups) and note, merge them into
+  another person (one of *Looks like*: the 8 people of the site whose signatures are closest, 30 % alike or more,
+  `GET /api/faces/:id/similar`; or by typing that person's number), or remove a sighting that is someone else (its
+  signatures go too). The Watchlist page lists the watchlist people by group. The Faces page shows 48 people to a
+  page, most recently seen first, with the pager above and below the grid (`GET /api/faces?page=&limit=`, 300 to a
+  page when no limit is asked).
   After an error (a failed model download, a crashed worker) it tries again every minute.
   The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
   where faces are only about 15-30 px, set *Smallest face* to 20 (faces then
@@ -773,8 +791,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   such an alert stays. Face crops live in
   `images/faces/<person>/`: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
   zoomed to 224 px square (`face-worker.js thumb`); watchlist face alerts keep the whole camera frame as their
-  snapshot; sightings of people who are neither named nor
-  on the watchlist go after *Keep unknown faces* (30 days), and such a person goes with their last sighting.
+  snapshot. **A face sighting is kept 30 days** (`FACE_DAYS` in `server/config.js`, the same for every site and
+  person; no setting), counted from its end: every hour the older ones go with their pictures (`cleanup` in
+  `server/faces.js`). A person nobody has named, grouped, noted, put on the watchlist or added from a photo goes with
+  their last sighting; one who stays has their cover taken again from a sighting kept when it is older than that, and
+  their signatures learned before then go (the newest stays). Named, grouped and watchlist people, and those added
+  from a photo, stay with their cover and signatures until deleted, without their old sightings. Watchlist face
+  alerts go after 31 days like every alert.
 - **One copy per data folder** (`server/instance.js`): the server records its PID, port and a random id in
   `data/server.pid`, and a second copy started on the same `DATA_DIR` exits with the address of the running one,
   before it loads or writes any data (two copies would overwrite each other's `db.json` and stop each other's
@@ -849,7 +872,7 @@ is kept per site, and every page shows and changes the selected site only:
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | Every watchlist person of the site, grouped by their group (Employee, Blacklisted…, A to Z; the same group in other letter case is one; those with no group last), each as their Faces card (a click opens the person to change their group or take them off the watchlist; **Add photo** adds one), and the findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
-| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with groups (Employee, Blacklisted…) and severities, add a watchlist person from a photo, merge duplicates, all per site; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, retention) |
+| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with groups (Employee, Blacklisted…) and severities, add a watchlist person from a photo, 48 people to a page (pager above and below), duplicates merged automatically and the rest from a person's *Looks like* list, all per site; sightings kept 30 days; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, worker threads) |
 | Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does). Every plate the AI read in the last 30 days (the plate log, see *License plates*), on the cameras ticked in an alert rule about vehicles: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days), every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its close-up, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist or remove it (after a confirmation; it removes the watchlist entry the plate matches, named when that entry's plate is only part of the one read). This is the only place plates are added and removed: a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site; the Watchlist page does not list plates; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
 | Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
@@ -1185,9 +1208,9 @@ server/
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
   people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose); its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out), the measured times for the look's prompt and the people the live tiles draw
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words
-  faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
+  faces.js          Face recognition: model download, camera feeds, matching people, tracks, automatic merging of duplicates (dedupe), face watchlist alerts, 30-day retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
-  face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
+  face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, sharpness, face crops (onnxruntime-node)
   detector.js       The person check's detector (also the person tracker's, with the pose model): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority) and time limit
   detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node), the zoomed pass on the part of the picture that moved, and the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras
   models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check and its pose model)
@@ -1224,6 +1247,7 @@ test/
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced (npm test)
   detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), and the pose model's square cut and its points back on the picture (npm test)
   people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest) (npm test)
+  faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching, merges of unknown entries (at once and by the dedupe sweep, never named or watchlist people), sightings deleted after 30 days (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
