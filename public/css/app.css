@@ -144,6 +144,13 @@ td.lines{min-width:220px}
 .sw input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
 label.f,div.f{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted);font-weight:500}
 label.f input,label.f select,label.f textarea,div.f .mono{color:var(--ink);font-weight:400}
+/* A day field (core.js dateField): the date input stays in place for the value, focus and calendar; its own text
+   (in the device's order) is hidden and the day shows the site's way ('Fri, Dec 18, 2026') in the span over it. */
+.datef{position:relative;display:block}
+.datef>input{width:100%;color:transparent!important;cursor:pointer}
+.datef>input::-webkit-datetime-edit{color:transparent}
+.datef>input::-webkit-datetime-edit-month-field,.datef>input::-webkit-datetime-edit-day-field,.datef>input::-webkit-datetime-edit-year-field,.datef>input::-webkit-datetime-edit-text{background:none;color:transparent}
+.datef>span{position:absolute;inset:1px 34px 1px 11px;display:flex;align-items:center;pointer-events:none;color:var(--ink);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 label.f small{font-weight:400}
 label.ck{display:flex;align-items:center;gap:8px;cursor:pointer}
 .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}

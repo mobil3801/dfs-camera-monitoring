@@ -1,6 +1,6 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
 // appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage } from '../core.js';
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
@@ -400,10 +400,11 @@ function drawUsage() {
   const rows = usage.rows, uniq = fn => [...new Set(rows.map(fn))].sort(), days = uniq(r => r.day), a = usage.allTime;
   const opts = list => list.map(([v, t]) => `<option value="${esc(v)}">${t}</option>`).join('');
   const select = (k, label, list) => `<label class="f">${label}<select data-uf="${k}" data-chg="usage-filter">${opts(list)}</select></label>`;
-  const day = (k, label) => `<label class="f">${label}<input type="date" data-uf="${k}" data-chg="usage-filter" min="${days[0]}" max="${days.at(-1)}"></label>`;
+  // An empty day filter means every day kept: it shows the first or the last of them.
+  const day = (k, label, empty) => dateField(label, `data-uf="${k}" data-chg="usage-filter" min="${days[0]}" max="${days.at(-1)}"`, uf[k], fmtDayLong(empty));
   el.innerHTML = `${usageAccount(usage)}
     <div class="hd" style="margin-top:8px"><h3>This site's AI calls</h3><span class="sp"></span>${rows.length ? '<button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button>' : ''}</div>
-    ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From')}${day('to', 'To')}
+    ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From', days[0])}${day('to', 'To', days.at(-1))}
       ${select('model', 'Model', [[ANY, 'All models'], ...uniq(r => r.model ?? NONE).map(m => [m, m === NONE ? 'Not recorded (earlier version)' : esc(m)])])}
       ${select('cam', 'Camera', [[ANY, 'All cameras and other calls'], ...uniq(r => r.camId || NONE).map(c => [c, c === NONE ? 'No camera (search, reports, Ask AI)' : esc(camOf(c)?.name || 'Deleted camera')])])}
       ${select('prov', 'Provider', [[ANY, 'All providers'], ...uniq(rowProvider).filter(Boolean).map(p => [p, esc(p)])])}

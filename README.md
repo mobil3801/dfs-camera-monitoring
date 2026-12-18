@@ -808,7 +808,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   account emails' `Date`, the time the AI is told, and the server log's lines and daily files. Every day boundary
   is a New York day too: an alert rule's hours (*Only between*), Analytics' days, hours and weekdays, the AI usage
   days, and the date filters of AI Search, Vehicles and AI usage (a day there runs from New York midnight to
-  midnight, 23 or 25 hours when the clocks change). Stored times stay milliseconds since 1970. The server makes
+  midnight, 23 or 25 hours when the clocks change). Those date filters are one shared field (`dateField` in
+  `public/js/core.js`): the browser's date picker holds the day, but the field shows it the way the site writes days
+  ('Fri, Dec 18, 2026', `fmtDayLong`), not in the device's own order (mm/dd/yyyy or dd/mm/yyyy); a click opens the
+  calendar and typing still works. An empty AI usage day filter shows the first or last day kept. Stored times stay milliseconds since 1970. The server makes
   the zone its process's own (`process.env.TZ` in `server/config.js`), so ffmpeg and go2rtc run in it as well; on
   a rented server `scripts/setup-server.sh` reads the same `ZONE` line for the server's clock and the containers
   (see *Run on a rented server*). To move the project to another zone, change that one line. OpenRouter counts its

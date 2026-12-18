@@ -1,6 +1,6 @@
 // Shared helpers, app state, API client, actions registry, modal/toast/popover. Every page imports from here.
 // Dates and times: New York time, from the one module the server uses too (fmt, fmtT, fmtD, dayOf, dayStart, ...).
-import { fmt } from './time.js';
+import { fmt, fmtDayLong } from './time.js';
 export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -244,6 +244,17 @@ export const onChange = (name, fn) => { chgs[name] = fn; };
 export const onForm = (name, fn) => { forms[name] = fn; };
 document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act] && allowed('act', t.dataset.act)) { e.preventDefault(); acts[t.dataset.act](t, e); } });
 document.addEventListener('change', e => { const t = e.target.closest('[data-chg]'); if (t && chgs[t.dataset.chg]) chgs[t.dataset.chg](t, e); });
+
+// A day field, the one way a page asks for a day. <input type="date"> holds the day (YYYY-MM-DD, a New York day) and
+// submits it with its form, but the browser writes it in the device's own order (mm/dd/yyyy, dd/mm/yyyy...); the
+// field shows it the way the site writes days instead ('Fri, Dec 18, 2026', fmtDayLong) over the input, whose own
+// text is hidden (.datef in app.css). A click anywhere on it opens the calendar; typing into it still works.
+// attrs: the input's other attributes (name, min, max, data-...); empty: the text while no day is picked.
+export const dateField = (label, attrs, value = '', empty = 'Any day') =>
+  `<label class="f">${label}<span class="datef"><input type="date" ${attrs} value="${esc(value)}" data-empty="${esc(empty)}"><span aria-hidden="true">${esc(value ? fmtDayLong(value) : empty)}</span></span></label>`;
+const showDate = i => { i.nextElementSibling.textContent = i.value ? fmtDayLong(i.value) : i.dataset.empty; };
+for (const ev of ['input', 'change']) document.addEventListener(ev, e => { if (e.target.matches?.('.datef > input')) showDate(e.target); });
+document.addEventListener('click', e => { const i = e.target.closest?.('.datef > input'); if (i) try { i.showPicker(); } catch { /* open already, or the browser has no picker to show */ } });
 document.addEventListener('submit', async e => {
   const f = e.target.closest('form[data-form]'); if (!f || !forms[f.dataset.form]) return;
   e.preventDefault();

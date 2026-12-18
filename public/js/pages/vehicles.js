@@ -9,7 +9,7 @@
 // the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField } from '../core.js';
 import { setTop } from '../app.js';
 
 const PER_PAGE = 50;
@@ -33,7 +33,7 @@ export default {
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
-      <label class="f">From<input type="date" name="from" value="${V.from}" min="${oldest()}" max="${dayOf()}"></label><label class="f">To<input type="date" name="to" value="${V.to}" min="${oldest()}" max="${dayOf()}"></label>
+      ${dateField('From', `name="from" required min="${oldest()}" max="${dayOf()}"`, V.from)}${dateField('To', `name="to" required min="${oldest()}" max="${dayOf()}"`, V.to)}
     </form></section>
     <div class="toolbar" id="vpage"></div><div id="vlist"><div class="empty"><span class="spin"></span> Loading…</div></div>`;
     const form = $('form[data-form="veh"]');
