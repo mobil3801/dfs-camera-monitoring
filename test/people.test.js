@@ -98,6 +98,9 @@ test('time in the rules\' zones, by where the feet are; doubt after a look that 
 // ankles), each arm given as [elbow, wrist] (fractions of the picture): hanging loose, reaching out to the side, a
 // hand at the waist (elbow bent, wrist in front of the hips), a hand at the chest.
 const HANG = [[0.41, 0.45], [0.41, 0.53]], REACH = [[0.48, 0.39], [0.52, 0.39]], WAIST = [[0.455, 0.47], [0.437, 0.49]], CHEST = [[0.41, 0.45], [0.425, 0.42]];
+// A hand raised to the ear or the head (the elbow sharply bent), and an arm bent out over a counter: no reach.
+const EAR = [[0.47, 0.42], [0.45, 0.31]], BENT_OUT = [[0.49, 0.45], [0.48, 0.39]];
+const LWAIST = [[0.405, 0.47], [0.423, 0.49]];
 const v1 = ([x, y]) => [x, y, 1];
 function pose(left, right) {
   return [[0.43, 0.33], [0.415, 0.38], [0.445, 0.38], left[0], right[0], left[1], right[1], [0.42, 0.5], [0.44, 0.5], [0.42, 0.58], [0.44, 0.58], [0.42, 0.66], [0.44, 0.66]].map(v1);
@@ -109,6 +112,9 @@ test('the pose\'s arms: hanging loose, reaching out, a hand at the waist or the 
   assert.deepEqual(arms(pose(HANG, REACH), A), [null, 'reach']);
   assert.deepEqual(arms(pose(HANG, WAIST), A), [null, { tuck: 'waist' }]);
   assert.deepEqual(arms(pose(CHEST, HANG), A), [{ tuck: 'chest' }, null]);
+  assert.deepEqual(arms(pose(HANG, EAR), A), [null, null], 'a hand at the ear is raised, but the arm is not reaching');
+  assert.deepEqual(arms(pose(HANG, BENT_OUT), A), [null, null], 'an arm bent out over a counter is not reaching');
+  assert.deepEqual(arms(pose(LWAIST, REACH), A), [{ tuck: 'waist' }, 'reach'], 'the left hand at the waist while the right reaches');
   const noHips = pose(HANG, HANG); noHips[7][2] = 0.1;
   assert.deepEqual(arms(noHips, A), [], 'the hips not seen: no body to measure the arms by');
 });
@@ -128,6 +134,9 @@ test('a hand that reaches out and then comes to the waist: a conceal cue, at mos
   // A hand held at the chest (a phone) while the other reaches again and again: the hand did not come to the body.
   forgetPeople('c10');
   assert.deepEqual(run('c10', 0, 10, s => [posed(CHEST, s % 2 ? REACH : HANG)]), []);
+  // One hand reaches, the other comes to the waist: no gesture (the same hand has to do both).
+  forgetPeople('c12');
+  assert.deepEqual(run('c12', 0, 10, s => [s === 5 ? posed(HANG, REACH) : s === 6 ? posed(LWAIST, HANG) : posed(HANG, HANG)]), []);
   // No pose (a person too small for the pose model): no gesture.
   forgetPeople('c11');
   assert.deepEqual(run('c11', 0, 10, () => [standing()]), []);

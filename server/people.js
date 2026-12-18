@@ -11,7 +11,7 @@
 // (dwell); an outline that went from upright to lying with its middle dropping (fall), or that has been lying for
 // DOWN_MS (fall too); two people close together, both moving fast (scuffle); on a camera a theft rule watches, where
 // the detector also gives each person's pose (detector-worker.js), a hand that reached out (to a shelf, up, or to the
-// side) and within REACH_MS came to the body at the waist, a pocket or the chest (conceal: arms). The analyzer looks
+// side, the arm straight) and within REACH_MS came to the body at the waist, a pocket or the chest (conceal: arms). The analyzer looks
 // at the camera at once for a cue that one of its active rules is about (analyzer.js trackPlan), at the cue's own
 // frame (the moment the hand reached the body), with the cue as the reason for the look:
 // the AI, never the tracker, decides whether anything is wrong. Every look at a camera where someone has been in view
@@ -37,12 +37,18 @@ const SCUFFLE_SPEED = 1, SCUFFLE_NEAR = 0.75, SCUFFLE_GAP_MS = 60e3, FALL_GAP_MS
 const TEXT_MIN_MS = 30e3, TEXT_MAX = 6; // the prompt names people in view this long (or lying, or moving fast), at most this many
 // The concealment gesture (arms), in torso lengths (shoulders' middle to hips' middle) from the hips' middle, along
 // the body (up) and across it: a point counts when the model gives it this visibility (a wrist, hidden in a pocket or
-// under a jacket, from WRIST_VIS); the wrist is reaching out beyond the side of the torso by REACH_OUT with the elbow
-// opened past REACH_ANGLE degrees, or above the shoulders by REACH_UP; it is at the body within the torso's sides
-// (and TUCK_SIDE more), from TUCK_LOW (a front pocket, just below the hips) to TUCK_HIGH (the chest), with the elbow
-// bent below TUCK_ANGLE (an arm hanging loose is straight, its wrist lower).
-const POSE_VIS = 0.5, WRIST_VIS = 0.3, REACH_OUT = 0.45, REACH_ANGLE = 120, REACH_UP = 1.1, TUCK_SIDE = 0.1, TUCK_LOW = -0.2, TUCK_HIGH = 0.75, TUCK_ANGLE = 150, WAIST = 0.3;
-const REACH_MS = 4000;                                  // a hand at the body this soon after reaching out: the gesture
+// under a jacket, from WRIST_VIS); the arm is reaching out when it is nearly straight (the elbow opened past
+// REACH_ANGLE degrees) with the wrist beyond the side of the torso by REACH_OUT or more than REACH_UP over the hips
+// (the shoulders are at 1); the hand is at the body within the torso's sides (and TUCK_SIDE more), from TUCK_LOW (a front pocket,
+// just below the hips) to TUCK_HIGH (the chest), with the elbow bent below TUCK_ANGLE (an arm hanging loose is
+// straight, its wrist lower). The gesture: the same hand reaches out, then comes to the body within REACH_MS.
+// Tuned on 2026-12-18 on MOBIL's live poses (14 minutes, 22 people, 1,229 arms; no theft among them): with a reach
+// of more than 0.45 out at any bend, or any hand above 1.1, 30% of the arms "reached" (ceiling cameras see a
+// cashier's arms over the counter as stretched out, and a hand at the ear or the head as raised) and a gesture came
+// about once a minute, mostly from cashiers. A straight arm, these limits and the same hand: 9% reach, 2 gestures
+// in those 14 minutes, both a cashier's hand from the register to the body (what the cash rule asks about).
+const POSE_VIS = 0.5, WRIST_VIS = 0.3, REACH_OUT = 0.7, REACH_ANGLE = 140, REACH_UP = 1.2, TUCK_SIDE = 0.1, TUCK_LOW = -0.2, TUCK_HIGH = 0.75, TUCK_ANGLE = 150, WAIST = 0.3;
+const REACH_MS = 4000;                                  // the same hand at the body this soon after it reached out: the gesture
 const CONCEAL_GAP_MS = 20e3, CONCEAL_PERSON_MS = 60e3;  // between conceal cues: on the camera, and of one person
 const TUCK_TEXT_MS = 60e3, TUCK_MARK_MS = 10e3;         // the prompt names a gesture this recent, the live tiles this recent
 const TUCKED = { waist: 'the waist or a pocket', chest: 'the chest or the inside of a jacket' };
@@ -82,7 +88,7 @@ export function arms(kp, aspect = 16 / 9) {
     const sh = pt(si), el = pt(ei), wr = pt(wi, WRIST_VIS);
     if (!sh || !el || !wr) return null;
     const [across, along] = local(wr), bend = angleAt(sh, el, wr);
-    if ((Math.abs(across) - half > REACH_OUT && bend > REACH_ANGLE) || along > REACH_UP) return 'reach';
+    if (bend > REACH_ANGLE && (Math.abs(across) - half > REACH_OUT || along > REACH_UP)) return 'reach';
     if (Math.abs(across) <= half + TUCK_SIDE && along >= TUCK_LOW && along <= TUCK_HIGH && bend < TUCK_ANGLE) return { tuck: along < WAIST ? 'waist' : 'chest' };
     return null;
   });
@@ -117,7 +123,7 @@ export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
   }
   for (const p of found) {
     if (taken.has(p) || cam.tracks.length >= MAX_TRACKS) continue;
-    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false, kp: null, arms: [], reachAt: 0, tucked: null };
+    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false, kp: null, arms: [], reachAt: [0, 0], tucked: null };
     cam.tracks.push(tr); step(cam, tr, p, t, zoneSets, cues);
   }
   // Two people close together (their middles within SCUFFLE_NEAR of the larger one's size), both moving fast.
@@ -144,17 +150,17 @@ function step(cam, tr, p, t, zoneSets, cues) {
   const lying = !p.cut && p.ratio <= LYING;
   if (!p.cut && p.ratio >= UPRIGHT) tr.upright = { t, cy: p.c[1], h: p.s };
   tr.lyingSince = lying ? tr.lyingSince || t : 0;
-  // The hands (with a pose): when one last reached out, and a hand that came to the body (it was not there in the
-  // pose before) within REACH_MS after a reach seen earlier: the gesture. A hand that stays at the chest (a phone held
-  // there) while the other reaches makes none.
+  // The hands (with a pose): when each last reached out, and a hand that came to the body (it was not there in the
+  // pose before) within REACH_MS after that same hand reached out in an earlier pose: the gesture. A hand that stays
+  // at the chest (a phone held there), or comes there while the other one reaches, makes none.
   tr.kp = p.kp;
   let gesture = null;
   const seen = p.kp ? arms(p.kp, p.aspect) : [], was = tr.arms || [];
-  seen.forEach((a, i) => { if (a?.tuck && !was[i]?.tuck && tr.reachAt && tr.reachAt < t && t - tr.reachAt <= REACH_MS && !gesture) gesture = { t, at: a.tuck, after: t - tr.reachAt }; });
-  if (seen.includes('reach')) tr.reachAt = t;
+  seen.forEach((a, i) => { const r = tr.reachAt[i]; if (a?.tuck && !was[i]?.tuck && r && r < t && t - r <= REACH_MS && !gesture) gesture = { t, at: a.tuck, after: t - r }; });
+  seen.forEach((a, i) => { if (a === 'reach') tr.reachAt[i] = t; });
   if (seen.length) tr.arms = seen; // a picture without a pose (the person too small in it, the hips hidden) keeps the last one
   const isNew = gesture && (!tr.tucked || t - tr.tucked.t >= CONCEAL_PERSON_MS);
-  if (isNew) { tr.tucked = gesture; tr.reachAt = 0; }
+  if (isNew) { tr.tucked = gesture; tr.reachAt = [0, 0]; }
   if (tr.doubted) return; // followed, but no cues
   if (isNew && t - cam.concealAt >= CONCEAL_GAP_MS) {
     cam.concealAt = t;

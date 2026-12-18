@@ -368,7 +368,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   for 10 s (*fall*), and two people close together both moving fast (*scuffle*); falls and scuffles one a minute at
   most per camera. A cue that one of the camera's active rules is about gets the camera a look at once, also when
   its picture is still (a person standing in one place makes no movement, and the camera would otherwise not be
-  looked at again), at the cue's own frame (while it is at most 5 s old), with the cue as the reason for the look: the built-in rules say which cues they are about
+  looked at again), at the cue's own frame (while it is at most 5 s old; the observation keeps the cue as its `cue`,
+  so how often each cue led to a rule match can be counted), with the cue as the reason for the look: the built-in rules say which cues they are about
   (`cues` in `RULE_GUIDES`: *Intrusion and loitering* and *Unattended counter* a long stay, *Behavior detection*
   falls and scuffles, *Shoplifting detection* the concealment gesture, below), and every rule's own words add theirs
   (`cuesIn`: loiter, linger, "more than 5 minutes"; fall, collapsed; fight, assault; conceal, shoplift...). Every look also carries what the tracker measured about the people who have been
@@ -394,10 +395,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   same way; about 6-15 ms a person). It looks at each person at least 72 pixels tall (the four tallest), on a square
   cut around them, and gives 13 of its 33 body points (nose, shoulders, elbows, wrists, hips, knees, ankles). The
   tracker reads each arm by the torso (`arms` in `server/people.js`, in torso lengths from the hips): *reaching out*
-  (the wrist beyond the side of the body with the arm open, or above the shoulders) or *at the body* (the wrist in
-  front of the torso, from just below the hips to the chest, with the elbow bent; an arm hanging loose is neither).
-  A hand that comes to the body within 4 s after a reach (it was not there in the pose before) is the cue, at most
-  one a minute per person and one every 20 s per camera: the look is made at once, at the frame of that moment, with
+  (the arm nearly straight, the elbow open past 140°, with the wrist more than 0.7 torso lengths beyond the side of
+  the body, or 1.2 over the hips' middle, a fifth above the shoulders) or *at the body* (the wrist in front of the torso, from just below the hips
+  to the chest, with the elbow bent; an arm hanging loose is neither). The same hand coming to the body within 4 s
+  after it reached out (it was not there in the pose before) is the cue, at most one a minute per person and one
+  every 20 s per camera. These limits come from 14 minutes of MOBIL's live poses (2026-12-18, 22 people): looser
+  ones counted 30% of all arms as reaching (ceiling cameras see a cashier's arms over the counter as stretched out,
+  and a hand at the ear as raised) and made a gesture about once a minute; these make 9% and two in those 14
+  minutes, both a cashier's hand from the register to the body. The look is made at once, at the frame of that moment, with
   the reason "the server's pose model saw person A's hand go from reaching out to the waist or a pocket within 1 s
   ... (an item may have been hidden there, or they put away their own phone, wallet or keys...)". The prompt names
   the gesture for a minute (`peopleText`), and the live tiles draw each person's pose and *hand to body* for 10 s.

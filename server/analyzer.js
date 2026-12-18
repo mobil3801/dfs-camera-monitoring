@@ -494,7 +494,9 @@ async function cashCloseUp(cam, rules, jpeg, t, present) {
 // t: when the frame was taken (onFrame sends the frame of the strongest movement, which is not the newest one).
 // still: the frame is the camera's still picture, with nothing moving in it (onFrame: the still look).
 // present: someone may be at the cash (onFrame), for the bank note close-up (cashCloseUp); Analyze now always is.
-export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', moved = '', t = Date.now(), still = false, present = false } = {}) {
+// cue: the person tracker's cue that asked for the look ('dwell', 'fall', 'scuffle', 'conceal'), kept on the
+// observation (its `cue`), so how often each one led to a rule match can be counted afterwards.
+export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '' } = {}) {
   const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
   const plates = readsPlates(cam, rules); // a vehicle rule has this camera ticked: its vehicles' plates are read
   const started = Date.now();
@@ -552,7 +554,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   }
   const zoom = plates && zoomPlates(cam, objects, model, t); // runs while the rules below are handled
   const obs = {
-    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }), ...(close && { closeUp: close.region }),
+    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }), ...(cue && { cue }), ...(close && { closeUp: close.region }),
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
     objects, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20),
     tokens: usage?.total_tokens || 0,
@@ -684,7 +686,7 @@ function trackPeople(cam, w, jpeg, at, d) {
     if (marks.length || w.drawn) broadcast('people', { camId: cam.id, t: at, people: marks });
     w.drawn = marks.length > 0;
     const cue = cues.find(c => plan.cues.has(c.kind));
-    if (cue && !w.urgent) { w.urgent = cue.text; w.urgentShot = { t: at, jpeg }; w.cues++; }
+    if (cue && !w.urgent) { w.urgent = cue.text; w.urgentShot = { t: at, jpeg, cue: cue.kind }; w.cues++; }
   }, () => {});
 }
 
@@ -843,6 +845,7 @@ function onFrame(cam, w, jpeg, g) {
   // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
   // since are not.
   const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot && now - w.urgentShot.t <= CUE_SHOT_MS ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
+  const cue = !again && urgent ? w.urgentShot?.cue || '' : ''; // the person tracker's cue that asked for this look (the observation keeps it)
   // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
   // holds for as long as nothing moves, and the camera owes no still look after it.
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
@@ -859,7 +862,7 @@ function onFrame(cam, w, jpeg, g) {
   const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg, zoomRegion(moveBox), plan).then(objects => findsSomeone(objects, plan), () => null) : null;
   const started = Date.now();
   // present: someone may be at the cash, for the bank note close-up (cashCloseUp).
-  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled, present: w.inView || w.occupied || urgent || !!checkedShot?.found })
+  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled, present: w.inView || w.occupied || urgent || !!checkedShot?.found, cue })
     .then(({ observation: o }) => {
       // Someone the person check looks for is in view: the camera's next looks do not wait for a check.
       w.inView = seesSomeone(o, plan);
