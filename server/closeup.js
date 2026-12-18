@@ -1,41 +1,51 @@
 // The bank note close-up (settings.analysis.cashZoom, on by default; analyzer.js cashCloseUp and analyze): the
 // geometry and the prompt words of it, apart from the server so the tests can check them alone.
 // On a camera an alert rule with tracked objects watches (rules-catalog.js `track`: cash, for the Suspicious cash
-// movement rule), a look while someone may be at the counter carries a second picture: the cash area (cashArea)
-// cut from the camera's own full-size video at the frame's moment. The AI frame is the picture shrunk to the frame
-// width, where a bill in a hand is a few dozen pixels; in the close-up it is as sharp as the camera records it and
-// at least as wide as the AI frame. The model lists every bank note it sees there (closeUpText: "banknotes", with
-// boxes in the close-up), which the server puts back on the frame (toFrame) as the rule's cash marks.
+// movement rule), a look while someone may be at the counter carries a second picture: the cash area (cashArea: the
+// registers and the people at them) cut from the camera's own full-size video at the frame's moment. The AI frame is
+// the picture shrunk to the frame width, where a bill in a hand is a few dozen pixels; in the close-up it is as sharp
+// as the camera records it, and a small cash area is enlarged. The model lists every bank note it sees there
+// (closeUpText: "banknotes", with boxes in the close-up), which the server puts back on the frame (toFrame) as the
+// rule's cash marks.
 // Bank notes are found by the vision model, not by a model on the server: none of the open detectors knows them (the
 // person check's YOLOX-S has COCO's 80 classes, with no bank note among them), and on a store counter receipts,
 // lottery and scratch tickets, cigarette packs and cards look much like them. The vision model tells them apart.
 
 // A box ([x, y, w, h], fractions of the picture) as the corners [x0, y0, x1, y1].
 const corners = b => [b[0], b[1], b[0] + b[2], b[1] + b[3]];
-// Whether two boxes share any part of the picture.
-export const meets = (a, b) => { const [a0, a1, a2, a3] = corners(a), [b0, b1, b2, b3] = corners(b); return a0 < b2 && b0 < a2 && a1 < b3 && b1 < a3; };
+// Whether two boxes share any part of the picture (cornersMeet: the same for corner boxes).
+const cornersMeet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+export const meets = (a, b) => cornersMeet(corners(a), corners(b));
 // Whether a box's center lies in the region.
 export const centerIn = (b, r) => { const x = b[0] + b[2] / 2, y = b[1] + b[3] / 2; return x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
 
 const ZONE_PAD = 0.2, ZONE_PAD_MIN = 0.05; // around the zones: this share of their size on each side, at least this much of the picture
 const PEOPLE_PAD = 0.1;                    // around the people, the same
-const PEOPLE_MAX_AREA = 0.5;               // people around whom the cut is more than this share of the picture: no close-up (it would be the frame again, at twice the tokens)
+const MAX_AREA = 0.6;                      // an area with people in it that is more than this share of the picture is not cut (it would be the frame again, at twice the tokens)
 const round = v => Math.round(v * 1000) / 1000;
-// The part of the picture that holds the cash, [x, y, w, h] as fractions, or null: around the rule's zones on the
-// camera (the operator marked the registers: zones, a list of polygons with corners [x, y]), else around the people
-// the person check's detector found (people: their boxes), else none.
+// Corner boxes ([x0, y0, x1, y1]): the one around both, one grown by a share of its size on each side (at least min,
+// kept inside the picture), and the share of the picture one covers.
+const join = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+const grow = (c, pad, min = 0) => {
+  const px = Math.max(min, (c[2] - c[0]) * pad), py = Math.max(min, (c[3] - c[1]) * pad);
+  return [Math.max(0, c[0] - px), Math.max(0, c[1] - py), Math.min(1, c[2] + px), Math.min(1, c[3] + py)];
+};
+const area = c => (c[2] - c[0]) * (c[3] - c[1]);
+const asBox = c => [c[0], c[1], c[2] - c[0], c[3] - c[1]].map(round);
+// The part of the picture that holds the cash, [x, y, w, h] as fractions, or null. With the rule's zones on the
+// camera (the operator marked the registers: zones, a list of polygons with corners [x, y]): around them, joined with
+// the people the person check's detector found there (people: their boxes; one that reaches into the zones' area):
+// the cash changes hands in front of the register, so the hands holding it are often outside the zones. When the
+// people make it more than MAX_AREA, the zones' area alone. Without zones: around the people (none when that is more
+// than MAX_AREA). Else none.
 export function cashArea(zones = [], people = []) {
-  const pts = zones.flat().filter(p => Array.isArray(p) && p.length === 2);
-  let box;
-  if (pts.length) box = [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
-  else if (people.length) box = people.map(corners).reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
-  else return null;
-  const pad = pts.length ? ZONE_PAD : PEOPLE_PAD, min = pts.length ? ZONE_PAD_MIN : 0;
-  const px = Math.max(min, (box[2] - box[0]) * pad), py = Math.max(min, (box[3] - box[1]) * pad);
-  const x0 = Math.max(0, box[0] - px), y0 = Math.max(0, box[1] - py), x1 = Math.min(1, box[2] + px), y1 = Math.min(1, box[3] + py);
-  if (x1 - x0 < 0.01 || y1 - y0 < 0.01) return null;
-  if (!pts.length && (x1 - x0) * (y1 - y0) > PEOPLE_MAX_AREA) return null;
-  return [x0, y0, x1 - x0, y1 - y0].map(round);
+  const pts = zones.flat().filter(p => Array.isArray(p) && p.length === 2), ppl = people.map(corners);
+  const crowd = list => grow(list.reduce(join), PEOPLE_PAD);
+  if (!pts.length) { if (!ppl.length) return null; const c = crowd(ppl); return area(c) > MAX_AREA || area(c) < 1e-4 ? null : asBox(c); }
+  const z = grow([Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))], ZONE_PAD, ZONE_PAD_MIN);
+  const at = ppl.filter(p => cornersMeet(p, z));
+  if (at.length) { const c = join(z, crowd(at)); if (area(c) <= MAX_AREA) return asBox(c); }
+  return asBox(z);
 }
 
 // A box in the close-up (fractions of it) as a box in the frame the close-up was cut from.

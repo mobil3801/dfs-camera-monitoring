@@ -451,7 +451,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   *Suspicious cash movement*): the AI is asked to mark every visible piece of cash (US dollar bills, single or in a
   stack, roll or fan) as its own object labeled `cash`, tied to the rule, whatever the rule's verdict (unless the
   rule's text says to mark nothing or names other things to mark; other labels the model uses for it, such as
-  money or banknote, are renamed `cash`). After each look the server follows those marks on the camera's `sub` frames
+  money or banknote, are renamed `cash`; a cash register, drawer or box is not one). After each look the server
+  follows those marks on the camera's `sub` frames
   (5 a second, a 480×270 gray picture made by the `sub` pipeline's ffmpeg, normalized cross-correlation of the mark's template within 48 px of its last
   place; at most 4 marks per camera, dropped after 4 frames without a match or 90 s without the AI seeing them
   again) and broadcasts their positions (`track` event); the live view draws them in place of that label's last
@@ -469,27 +470,31 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   person check found someone, or Analyze now; else only when the person check's detector finds a person in the frame
   within the cash area) carries a second picture: the cash area cut from the camera's main video at the frame's
   moment. The cash area is around the rule's zones on the camera (the registers the operator marked, plus a fifth of
-  their size on each side, at least 5 % of the picture), else around the people the detector finds (a tenth more on
-  each side; none when that is more than half the picture). The cut comes from the main video the server already
-  holds for alert clips (`heldVideo` in `server/clips.js`): no new connection to the camera, and no close-up without
-  that video (clips off, or clips from the sub-stream) or for AI frames from recorder snapshots. It is as sharp as
-  the camera records it, at least three quarters of the frame width wide and at most one and a half times the frame
-  width (on the MOBIL counters: 1280×720 main video against 768 px AI frames, so a bill has about 1.7 times the
-  pixels, and a small cash area is enlarged on top). A camera whose main video is not 1.2 times as wide as its AI
-  frames gets none for 10 minutes. A cut that fails or takes longer than 3 s leaves the look without it, never
-  without the look. The prompt tells the model where the close-up was cut from and asks for every US dollar bill in
-  it (`banknotes`: a box in the close-up, where it is: hand, drawer, counter, pocket, bag, and whose hand), never
-  receipts, lottery or scratch tickets, coupons, cigarette packs, cards or phones, and to judge the rules with it.
-  The server puts each bank note back on the frame (`toFrame`) as a `cash` mark of the rule, followed by the tracker
-  like the others; when the close-up has any, they take the place of the cash the model marked on the frame inside
-  the close-up's part. The observation keeps where the close-up was cut (`closeUp`, in the stored observation and its
-  `observation` event; `/api/observations` leaves it out), and an alert of the cash rule keeps the close-up itself
-  (`alert.closeUp`: `{ frame, box }`; the alert page shows it under the video, and it is deleted with the alert). The
-  bank notes are found by the vision model, not by a model on the server: no open detector knows them (the person
-  check's YOLOX-S has COCO's 80 classes, none of them a bank note), and on a store counter receipts, lottery tickets
-  and cigarette packs look much like them. It costs no extra AI call, but those looks carry a second picture (more
-  input tokens). `/api/status` has each camera's `closeUp` (made and failed since the server started, and `noGain`).
-  `test/closeup.test.js` shows the cash area, the way back to the frame and the prompt's words.
+  their size on each side, at least 5 % of the picture), joined with the people the person check's detector finds
+  reaching into it (a tenth more on each side): the cash changes hands in front of the register, so the hands holding
+  it are often outside the zones (seen on the live COUNTER-GAS&REG, whose zones cover the register machines while the
+  cashier's hands are below them). When the people make it more than 60 % of the picture, the zones' area alone.
+  Without zones it is around the people the detector finds (none when that is more than 60 % of the picture). The cut
+  comes from the main video the server already holds for alert clips (`heldVideo` in `server/clips.js`): no new
+  connection to the camera, and no close-up without that video (clips off, or clips from the sub-stream) or for AI
+  frames from recorder snapshots. It is as sharp as the camera records it, at least three quarters of the frame width
+  wide and at most one and a half times the frame width (on the MOBIL counters: 1280×720 main video against 768 px AI
+  frames, so a bill has about 1.7 times the pixels, and a small cash area is enlarged on top). A camera whose main
+  video is not 1.2 times as wide as its AI frames gets none for 10 minutes. A cut that fails or takes longer than 3 s
+  leaves the look without it, never without the look. The prompt tells the model where the close-up was cut from and
+  asks for every US dollar bill in it (`banknotes`: a box in the close-up, where it is: hand, drawer, counter,
+  pocket, bag, and whose hand), never receipts, lottery or scratch tickets, coupons, cigarette packs, cards or
+  phones, and to judge the rules with it. The server puts each bank note back on the frame (`toFrame`) as a `cash`
+  mark of the rule, followed by the tracker like the others; when the close-up has any, they take the place of the
+  cash the model marked on the frame inside the close-up's part. The observation keeps where the close-up was cut
+  (`closeUp`, in the stored observation and its `observation` event; `/api/observations` leaves it out), and an alert
+  of the cash rule keeps the close-up itself (`alert.closeUp`: `{ frame, box }`; the alert page shows it under the
+  video, and it is deleted with the alert). The bank notes are found by the vision model, not by a model on the
+  server: no open detector knows them (the person check's YOLOX-S has COCO's 80 classes, none of them a bank note),
+  and on a store counter receipts, lottery tickets and cigarette packs look much like them. It costs no extra AI
+  call, but those looks carry a second picture (more input tokens). `/api/status` has each camera's `closeUp` (made
+  and failed since the server started, and `noGain`). `test/closeup.test.js` shows the cash area, the way back to the
+  frame and the prompt's words.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
@@ -1102,7 +1107,7 @@ server/
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
-  closeup.js        The bank note close-up's cash area (around the rule's zones, else the people in view), its way back to the frame, its prompt words
+  closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)

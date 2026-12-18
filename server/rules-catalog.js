@@ -44,7 +44,8 @@ export const DEFAULT_RULES = [
 
 // key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter,
 //          track: { label, what, match } objects the AI always marks (label, as "what" says) and the server then
-//          follows between AI looks (track.js); `match` catches the labels models use for them instead; a
+//          follows between AI looks (track.js); `match` catches the labels models use for them instead (and
+//          leaves out the things named after them: a cash register, drawer or box is no bank note); a
 //          camera such a rule watches gets the bank note close-up of its cash area (analyzer.js cashCloseUp),
 //          needs: 'person' when the rule can only be met with someone in view: the person check (analyzer.js stage
 //          1b) may then skip a look at a movement with nobody in it. Fire, a spill or a bag left behind need no one,
@@ -67,7 +68,7 @@ export const RULE_GUIDES = {
     no: 'a normal sale with a customer at the counter paying or receiving change; an employee holding, counting, sorting or straightening banknotes at the open drawer or on the counter, at any time of day, when the cash is not seen going anywhere but the drawer, the counter or a customer (counting the till, making change, preparing a cash drop); a closed drawer; an employee merely standing at the register, or with a hand near or in an open drawer, with no banknotes seen leaving it; an employee putting cash into the drawer; no customer in the picture, which by itself proves nothing: many counter cameras do not show the customer side',
     history: true,
     needs: 'person',
-    track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b/ }
+    track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b(?![ -]*(register|drawer|box|tray|till|machine|terminal|counter|desk)\b)/ }
   },
   intrusion: {
     yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames without shopping or working',

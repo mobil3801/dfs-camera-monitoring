@@ -435,10 +435,10 @@ async function zoomPlates(cam, objects, model, t) {
 // { jpeg, region } or null. Only on a camera that an active rule with tracked objects watches (the cash rule), and
 // only while someone may be at the cash: present (the camera's last look saw someone, the tracker asked for the
 // look, the person check found someone, Analyze now), or a person the person check's detector finds in the frame
-// within the cash area. The area is around the rule's zones on the camera (the registers), else around the people
-// the detector finds. It is cut from the camera's main video the server already holds for its alert clips, at the
-// frame's moment (clips.js heldVideo): no new connection to the camera, and none at all without that video (clips
-// off, or from the sub-stream). A camera whose main video is not sharper than its AI frames (CLOSE_GAIN) gets
+// within the cash area. The area is around the rule's zones on the camera (the registers) and the people the
+// detector finds at them, else around the people it finds (closeup.js cashArea). It is cut from the camera's main
+// video the server already holds for its alert clips, at the frame's moment (clips.js heldVideo): no new connection
+// to the camera, and none at all without that video (clips off, or from the sub-stream). A camera whose main video is not sharper than its AI frames (CLOSE_GAIN) gets
 // none for CLOSE_NO_GAIN_MS. Anything that fails or takes longer than CLOSE_TIMEOUT leaves the look without it,
 // never without the look.
 const CLOSE_TIMEOUT = 3000, CLOSE_GAIN = 1.2, CLOSE_NO_GAIN_MS = 10 * 60e3, CLOSE_WIDTH = 0.75, BANKNOTES_MAX = 8;
@@ -450,8 +450,9 @@ async function cashCloseUp(cam, rules, jpeg, t, present) {
   const stats = closeOf(cam.id), held = Date.now() > stats.noGainUntil && heldVideo(cam.id, t);
   if (!held) return null;
   const zones = cash.flatMap(r => r.zones?.[cam.id] || []);
-  // The people in the frame, from the person check's detector (one run per frame, shared with the check: objectsIn).
-  const people = detectorReady() && (!zones.length || !present) ? (await objectsIn(jpeg).catch(() => [])).filter(o => o.label === 'person').map(o => o.box) : [];
+  // The people in the frame, from the person check's detector (one run per frame, shared with the check: objectsIn):
+  // the cash area takes in those at the registers, whose hands hold the cash.
+  const people = detectorReady() ? (await objectsIn(jpeg).catch(() => [])).filter(o => o.label === 'person').map(o => o.box) : [];
   const region = cashArea(zones, people);
   if (!region || (!present && !people.some(b => meets(b, region)))) return null;
   try {

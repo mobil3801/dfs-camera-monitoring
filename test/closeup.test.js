@@ -1,9 +1,11 @@
-// The bank note close-up (server/closeup.js): where the cash area is cut (around the rule's zones on the camera,
-// else around the people in view), how a bank note found in the close-up is put back on the frame, and what the
+// The bank note close-up (server/closeup.js): where the cash area is cut (around the rule's zones on the camera and
+// the people at them, else around the people in view), how a bank note found in the close-up is put back on the frame, and what the
 // prompt tells the model about the second picture. The cut itself is a plate-zoom style crop (stream.js grabOnce).
+// Also which labels of the model's objects are cash marks (rules-catalog.js, the cash rule's track.match).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY } from '../server/closeup.js';
+import { RULE_GUIDES } from '../server/rules-catalog.js';
 
 const near = (a, b, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 0.002, `${what}: ${JSON.stringify(a)}, expected ${JSON.stringify(b)}`));
 
@@ -11,9 +13,20 @@ test('the cash area: around the zones (the registers), with a fifth of their siz
   // Two register zones, as on the live site's COUNTER-REG01: together x 0.026-0.474, y 0.423-0.803.
   const zones = [[[0.474, 0.768], [0.286, 0.803], [0.223, 0.423], [0.448, 0.439]], [[0.217, 0.721], [0.075, 0.768], [0.026, 0.495], [0.173, 0.449]]];
   const w = 0.448, h = 0.38; // their size: the area reaches past the left edge, so it starts at 0
-  near(cashArea(zones, [[0.6, 0.1, 0.3, 0.8]]), [0, 0.423 - h * 0.2, 0.474 + w * 0.2, h * 1.4], 'zones (the people do not count)');
+  near(cashArea(zones, [[0.6, 0.1, 0.3, 0.8]]), [0, 0.423 - h * 0.2, 0.474 + w * 0.2, h * 1.4], 'zones (a person away from them does not count)');
   // A small zone gets at least 5 % of the picture on each side; nothing reaches past the picture's edges.
   near(cashArea([[[0.9, 0.9], [0.95, 0.9], [0.95, 0.95]]]), [0.85, 0.85, 0.15, 0.15], 'a small zone in a corner');
+});
+
+test('the cash area takes in the people at the registers: their hands hold the cash, often outside the zones', () => {
+  // The live site's COUNTER-GAS&REG: the zones cover the register machines (x 0.647-0.867, y 0.096-0.548), the
+  // cashier stands in front of them and hands the change over below them.
+  const zones = [[[0.725, 0.358], [0.647, 0.189], [0.734, 0.096], [0.803, 0.255]], [[0.723, 0.394], [0.801, 0.296], [0.867, 0.466], [0.763, 0.548]]];
+  const alone = cashArea(zones), cashier = [0.62, 0.45, 0.2, 0.5];
+  near(alone, [0.597, 0.006, 0.32, 0.633], 'the zones alone');
+  near(cashArea(zones, [cashier]), [0.597, 0.006, 0.32, 0.994], 'with the cashier: down to the bottom of the picture');
+  near(cashArea(zones, [cashier, [0.05, 0.1, 0.1, 0.3]]), [0.597, 0.006, 0.32, 0.994], 'a customer far from the registers is left out');
+  near(cashArea(zones, [[0, 0, 0.9, 0.9]]), alone, 'someone filling most of the picture: the zones alone');
 });
 
 test('the cash area without zones: around the people in view, never most of the picture, none without anyone', () => {
@@ -38,4 +51,10 @@ test('the prompt says where the close-up comes from and asks for bank notes only
   assert.match(text, /receipts, lottery or scratch tickets/);
   assert.match(text, /leave those out of "objects"/);
   assert.match(BANKNOTES_KEY, /"banknotes": \[\{"box"/);
+});
+
+test('a cash mark is money: the labels models give bank notes are, a cash register, drawer or box is not', () => {
+  const { match } = RULE_GUIDES.cash.track;
+  for (const label of ['cash', 'money', 'bill', 'dollar bills', 'banknote', 'stack of cash', 'cash in hand', 'us currency']) assert.ok(match.test(label), label);
+  for (const label of ['cash register', 'cash drawer', 'cash-box', 'money tray', 'cash counter', 'register', 'receipt', 'lottery ticket']) assert.ok(!match.test(label), label);
 });
