@@ -682,7 +682,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   - **AI usage** (**Settings → AI models → AI usage**, `GET /api/ai/usage`; administrators only, like every AI usage figure) shows only
     what the providers report; nothing is estimated, and a number a provider did not send is shown as missing,
     never as zero. Its top part is OpenRouter's `GET /key` for the site's saved key (`keyInfo`), read live when
-    the page opens and on **Refresh**: spend of today, this week, this month (OpenRouter's UTC days, weeks from Monday
+    the page opens, on **Refresh**, and again every 15 s while the card is on screen (with the site's calls below; the
+    card says *Live · updated* and the time, or since when it could not be read; a filter in use is not redrawn
+    under the person using it, only the figures): spend of today, this week, this month (OpenRouter's UTC days, weeks from Monday
     and months; each tile says where its period starts in New York time) and all time, the key's credit
     limit and budgets, and today's free-model requests. That is the key's spend, by everything that uses the key.
     OpenRouter gives an API key neither the account's credit balance nor its activity per model (both need a

@@ -1,7 +1,8 @@
 // Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
 // appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong } from '../core.js';
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong } from '../core.js';
 import { setTop, drawShell } from '../app.js';
+import { onWake } from '../update.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
 const SECTIONS = [
@@ -106,7 +107,7 @@ async function ai(el) {
     <label class="ck"><span class="sw"><input type="checkbox" name="motionStrip" ${a.motionStrip !== false ? 'checked' : ''}><span></span></span> <span>Motion strip: on a camera in the <i>Shoplifting detection</i> rule (or a rule of your own about theft or concealment), each look while someone is in view also gets four moments of the second and a half up to its frame, cut around the people from the camera's full-resolution video. Hiding an item takes about a second and one picture rarely catches it; the strip shows the hand going there, sharper than the frame. No extra call, but more tokens on those looks. Needs alert video clips from the main stream.</span></label>
     <div id="agcost"></div><div id="aiengine" class="muted small" style="margin-top:8px"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>${S.me.admin ? `
-  <section class="card stack" id="aiusage" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="sp"></span><button type="button" class="btn sm" data-act="usage-refresh">${ic('refresh', 'sm')} Refresh</button></div>
+  <section class="card stack" id="aiusage" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="sp"></span><span id="usageat" class="muted small"></span><button type="button" class="btn sm" data-act="usage-refresh">${ic('refresh', 'sm')} Refresh</button></div>
     <div id="usagebody" class="stack"><span class="muted">Reading the usage…</span></div></section>` : ''}`;
   const f = $('form[data-form="set-ai"]');
   const draw = () => { if (f.isConnected) { slots.forEach(g => { $('#agst-' + g.id).innerHTML = agentStatus(f, g); }); drawAuto(f); drawCapacity(f); drawEngine(); } };
@@ -359,11 +360,28 @@ const USAGE_GROUPS = [['day', 'Day'], ['model', 'Model'], ['camId', 'Camera'], [
 const USAGE_SUMS = ['calls', 'errors', 'promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens', 'tokens', 'cost'];
 const USAGE_MAX_ROWS = 500;
 
-async function loadUsage() {
-  const site = S.site;
-  try { const u = await api('/ai/usage'); if (site !== S.site) return; usage = u; drawUsage(); }
-  catch (e) { const el = $('#usagebody'); if (el) el.innerHTML = `<div class="note err">The usage could not be read: ${esc(e.message)}</div>`; }
+// The card keeps itself current: while it is on screen it is read again every USAGE_LIVE_MS, and at once when the
+// page comes back on screen (a hidden tab asks for nothing). live: such a read. While someone is using a filter
+// (focus inside the card) it redraws the figures only, not the filter fields; when it fails, the last figures stay
+// and say so.
+const USAGE_LIVE_MS = 15000;
+let usageLoading = ''; // the site whose usage is being read
+async function loadUsage(live = false) {
+  const site = S.site; if (usageLoading === site) return; usageLoading = site;
+  try {
+    const u = await api('/ai/usage'); if (site !== S.site) return;
+    usage = u;
+    if (live && $('#usageacct') && $('#usagebody').contains(document.activeElement)) { $('#usageacct').innerHTML = usageAccount(usage); drawUsageRows(); }
+    else drawUsage();
+    const at = $('#usageat'); if (at) at.textContent = `Live · updated ${fmtT(u.at)}`;
+  } catch (e) {
+    const at = $('#usageat');
+    if (live && usage) { if (at) at.textContent = `Not updated since ${fmtT(usage.at)}: ${e.message}`; return; }
+    const el = $('#usagebody'); if (el) el.innerHTML = `<div class="note err">The usage could not be read: ${esc(e.message)}</div>`;
+  } finally { if (usageLoading === site) usageLoading = ''; }
 }
+const liveUsage = () => { if (!document.hidden && $('#usagebody')) loadUsage(true); };
+setInterval(liveUsage, USAGE_LIVE_MS); onWake(liveUsage);
 
 // The OpenRouter account as GET /key reports it for the site's key. A field OpenRouter did not send is left out.
 function usageAccount({ key: k, keyError, at }) {
@@ -402,7 +420,7 @@ function drawUsage() {
   const select = (k, label, list) => `<label class="f">${label}<select data-uf="${k}" data-chg="usage-filter">${opts(list)}</select></label>`;
   // An empty day filter means every day kept: it shows the first or the last of them.
   const day = (k, label, empty) => dateField(label, `data-uf="${k}" data-chg="usage-filter" min="${days[0]}" max="${days.at(-1)}"`, uf[k], fmtDayLong(empty));
-  el.innerHTML = `${usageAccount(usage)}
+  el.innerHTML = `<div id="usageacct" class="stack">${usageAccount(usage)}</div>
     <div class="hd" style="margin-top:8px"><h3>This site's AI calls</h3><span class="sp"></span>${rows.length ? '<button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button>' : ''}</div>
     ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From', days[0])}${day('to', 'To', days.at(-1))}
       ${select('model', 'Model', [[ANY, 'All models'], ...uniq(r => r.model ?? NONE).map(m => [m, m === NONE ? 'Not recorded (earlier version)' : esc(m)])])}
