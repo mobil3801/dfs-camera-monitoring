@@ -4,7 +4,7 @@
 import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
-import { sync, noteObservation, noteTrack, noteMotion } from './video.js';
+import { sync, noteObservation, noteTrack, notePeople, noteMotion } from './video.js';
 import dashboard from './pages/dashboard.js';
 import live from './pages/live.js';
 import playback from './pages/playback.js';
@@ -109,6 +109,7 @@ function startEvents() {
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('plate', d => window.dispatchEvent(new CustomEvent('dfs:plate', { detail: d })));
   on('track', noteTrack);
+  on('people', notePeople);
   on('motion', noteMotion);
   // hello opens every stream; after it the server names the cameras that are in a motion event or being looked at
   // (the others are idle).

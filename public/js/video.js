@@ -6,7 +6,7 @@
 //  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
-import { $$, esc, S, camOf, drawBoxes, ruleMarks, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, PERSON_LABEL, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -193,12 +193,31 @@ export function retryRelay(root) { for (const el of root.querySelectorAll('.vid[
 // While fresh they replace the last look's marks of the same label, so the mark moves with the object.
 const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
+// The people the server's person tracker follows (server/people.js peopleMarks: about once a second while a camera
+// may have someone in view): camId -> { at (received), people }. While fresh each is drawn where the tracker last
+// found them, dashed, with its letter and how long it has been in view (and stood still, or lies, or runs). A person
+// mark of the last look whose middle is inside one of them is drawn as that one (its words lead the label, and it
+// moves with the person); the look's others stay (someone too small or hidden for the detector).
+const lastPeople = new Map();
+const PEOPLE_FRESH_MS = 4000;
+const mmss = s => s < 60 ? `${s}s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const peopleNote = p => p.lying ? ' · lying' : p.fast ? ' · fast' : p.stillSec >= 30 ? ` · still ${mmss(p.stillSec)}` : '';
+const inBox = (m, [x, y, w, h]) => { const cx = m.box[0] + m.box[2] / 2, cy = m.box[1] + m.box[3] / 2; return cx >= x && cx <= x + w && cy >= y && cy <= y + h; };
+function withPeople(marks, camId) {
+  const pp = lastPeople.get(camId);
+  if (!pp?.people.length || Date.now() - pp.at >= PEOPLE_FRESH_MS) return marks;
+  const taken = new Set(), people = pp.people.map(p => {
+    const ai = marks.find(m => m.box && !taken.has(m) && PERSON_LABEL.test(m.label) && inBox(m, p.box));
+    if (ai) taken.add(ai);
+    return { box: p.box, dash: true, label: `${ai ? ai.label + ' · ' : ''}${p.id} ${mmss(p.inSec)}${peopleNote(p)}` };
+  });
+  return [...marks.filter(m => !taken.has(m)), ...people];
+}
 function marksOf(el, o, show) {
   const tr = lastTrack.get(el.dataset.cam), live = S.overlay && tr && Date.now() - tr.at < TRACK_FRESH_MS;
-  const base = show ? ruleMarks(o.objects, o.camId) : [];
-  if (!live) return base;
-  const labels = new Set(tr.objects.map(x => x.label));
-  return [...base.filter(x => !labels.has(x.label)), ...ruleMarks(tr.objects, el.dataset.cam)];
+  let marks = show ? ruleMarks(o.objects, o.camId) : [];
+  if (live) { const labels = new Set(tr.objects.map(x => x.label)); marks = [...marks.filter(x => !labels.has(x.label)), ...ruleMarks(tr.objects, el.dataset.cam)]; }
+  return S.overlay ? withPeople(marks, el.dataset.cam) : marks;
 }
 
 // Each camera's state as its AI worker has it (the server's 'motion' event, events.js motionState):
@@ -260,6 +279,11 @@ export function noteMotion(m) {
   if (!m) return motion.clear();
   motion.set(m.camId, m);
   for (const el of $$(`${OV_TILES}[data-cam="${CSS.escape(m.camId)}"]`)) paintTag(el);
+}
+
+export function notePeople(m) {
+  lastPeople.set(m.camId, { at: Date.now(), people: m.people || [] });
+  paintOverlays(m.camId);
 }
 
 export function noteTrack(m) {

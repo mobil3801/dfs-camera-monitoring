@@ -32,6 +32,7 @@ const DOWN_MS = 10e3;          // lying this long: down (a fall not seen as it h
 const DWELL_FIRST_MS = 120e3, DWELL_EVERY_MS = 300e3; // a dwell cue at 2 minutes in view, then every 5
 const SCUFFLE_SPEED = 1, SCUFFLE_NEAR = 0.75, SCUFFLE_GAP_MS = 60e3, FALL_GAP_MS = 60e3; // per camera
 const TEXT_MIN_MS = 30e3, TEXT_MAX = 6; // the prompt names people in view this long (or lying, or moving fast), at most this many
+const MARK_MS = 3000;          // the live tiles draw a person found within this long (at their last place): a missed picture or two does not make them blink
 
 const cams = new Map(); // camId -> { tracks, fallAt, scuffleAt }
 
@@ -96,7 +97,7 @@ export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
 // One person (track tr) found again at place p at t: their path, time in the zones, stillness, outline and cues.
 function step(cam, tr, p, t, zoneSets, cues) {
   const dt = Math.min(3000, t - tr.last);
-  tr.last = t;
+  tr.last = t; tr.box = p.box;
   tr.path.push({ t, c: p.c, s: p.s, mid: p.mid });
   while (tr.path.length > 2 && t - tr.path[0].t > PATH_MS) tr.path.shift();
   zoneSets.forEach((g, gi) => g.zones.forEach((z, zi) => { if (inZone(p.feet, z)) tr.zones[`${gi}:${zi}`] = (tr.zones[`${gi}:${zi}`] || 0) + dt; }));
@@ -139,6 +140,16 @@ export function peopleText(camId, zoneSets = [], now = Date.now()) {
     return `person ${tr.id}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
   });
   return `People the server's own person detector follows on this camera (it finds people about once a second and keeps track of each; the times are measured, the letters are its own labels): ${lines.join('; ')}. Use these times for rules about how long someone stays, waits or stands somewhere. They say nothing about what anyone does or holds, and a person the detector missed (small, hidden, at the edge) is still there if you see them.`;
+}
+
+// The people to draw on the camera's live tiles (analyzer.js sends them to the browsers after each tracker picture,
+// public/js/video.js draws them): everyone found within MARK_MS, at their last place, except the doubted (the AI saw
+// nobody there). inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast.
+export function peopleMarks(camId, now = Date.now()) {
+  return (cams.get(camId)?.tracks || []).filter(tr => now - tr.last <= MARK_MS && !tr.doubted).map(tr => ({
+    id: tr.id, box: tr.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round((tr.last - tr.first) / 1000),
+    stillSec: Math.round((tr.last - tr.stillSince) / 1000), lying: !!tr.lyingSince, fast: speedOf(tr) >= FAST
+  }));
 }
 
 // Whether the tracker has someone in view on the camera now (found within LOST_MS).

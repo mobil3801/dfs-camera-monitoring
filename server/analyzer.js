@@ -70,7 +70,7 @@ import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement } from './track.js';
-import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople } from './people.js';
+import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks } from './people.js';
 import { zoneGroups, drawZones, zoneText, where } from './zones.js';
 import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY, padded } from './closeup.js';
 import { clock, fmtFull } from '../public/js/time.js';
@@ -661,7 +661,8 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
 // The person tracker's frame (stage 1c): at most one every TRACK_MS, while the camera may have someone in view (a
 // motion event, people the tracker follows, or a last look that saw someone not long ago), to the detector at a low
 // priority (refused while it is busy: the next frame tries again). A cue the plan has (a rule is about it) becomes
-// the reason for a look at once (w.urgent), unless one is owed already.
+// the reason for a look at once (w.urgent), unless one is owed already. The people found go to the live tiles too
+// (the 'people' event: public/js/video.js draws them).
 function trackPeople(cam, w, jpeg, at, d) {
   if (at - w.trackAt < TRACK_MS || !detectorReady()) return;
   if (!w.eventAt && !hasPeople(cam.id, at) && !(w.inView && at - w.lastRun < INVIEW_TRACK_MS)) return;
@@ -670,6 +671,10 @@ function trackPeople(cam, w, jpeg, at, d) {
   detect(jpeg, CHECK_SCORE, { low: true }).then(objects => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     const cues = followPeople(cam.id, objects.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rulesFor(cam), cam.id));
+    // The people, to the live tiles; once more with none when the last of them is gone, so the tiles clear at once.
+    const marks = peopleMarks(cam.id, at);
+    if (marks.length || w.drawn) broadcast('people', { camId: cam.id, t: at, people: marks });
+    w.drawn = marks.length > 0;
     const cue = cues.find(c => plan.cues.has(c.kind));
     if (cue && !w.urgent) { w.urgent = cue.text; w.cues++; }
   }, () => {});
@@ -934,7 +939,7 @@ export function reconcile() {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
     // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
     // trackAt, cues: the person tracker (stage 1c): when it last took a frame, and the looks its cues asked for.
-    const w = { trackAt: 0, cues: 0, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
+    const w = { trackAt: 0, cues: 0, drawn: false, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }

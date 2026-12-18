@@ -3,7 +3,7 @@
 // the measured times in the look's prompt; and doubt after a look that saw nobody. No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur } from '../server/people.js';
+import { follow, peopleText, peopleMarks, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
@@ -25,6 +25,9 @@ test('one person followed frame after frame: in view and standing still, measure
   const text = peopleText('c1', [], T0 + 90e3);
   assert.match(text, /person A: in view 1 min 30 s, standing still for 1 min 30 s/);
   assert.match(text, /say nothing about what anyone does/, 'the prompt says the times are no evidence of acts');
+  // What the live tiles draw: the person at their last place, for a few seconds after the detector last found them.
+  assert.deepEqual(peopleMarks('c1', T0 + 92e3), [{ id: 'A', box: [0.4, 0.3, 0.06, 0.3], inSec: 90, stillSec: 90, lying: false, fast: false }]);
+  assert.deepEqual(peopleMarks('c1', T0 + 94e3), [], 'not found for 4 s: no longer drawn');
   // Gone for longer than the tracker waits: no one in view, and the next person found is a new one.
   assert.equal(hasPeople('c1', T0 + 100e3), false);
   run('c1', 100, 101, () => [standing()]);
@@ -74,7 +77,7 @@ test('two people close together, both moving fast: a scuffle cue, at most one a 
   assert.match(cues[0].text, /two people close together, both moving fast/);
 });
 
-test('time in the rules\' zones, by where the feet are; doubt after a look that saw nobody', () => {
+test('time in the rules\' zones, by where the feet are; doubt after a look that saw nobody (not drawn either)', () => {
   const zone = [[0.3, 0.5], [0.6, 0.5], [0.6, 0.7], [0.3, 0.7]];
   assert.equal(inZone([0.43, 0.6], zone), true); assert.equal(inZone([0.1, 0.6], zone), false);
   assert.equal(where([0.1, 0.9]), 'bottom left (10%, 90%)');
@@ -87,5 +90,6 @@ test('time in the rules\' zones, by where the feet are; doubt after a look that 
   assert.equal(peopleText('c8', sets, T0 + 61e3), '', 'not in the prompt');
   assert.deepEqual(run('c8', 61, 200, () => [standing()], sets), [], 'no dwell cue');
   assert.equal(hasPeople('c8', T0 + 200e3), true, 'still followed');
+  assert.deepEqual(peopleMarks('c8', T0 + 200e3), [], 'not drawn on the live tiles');
   assert.equal(dur(3725e3), '1 h 2 min');
 });

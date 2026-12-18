@@ -42,7 +42,7 @@ export function gridToolbar(id) {
   return `<select data-chg="grid-q" data-id="${id}" aria-label="Quality" title="SD: sub stream (faster, less bandwidth). HD: main stream.">${[['sub', 'SD'], ['main', 'HD']].map(([v, l]) => `<option value="${v}" ${st.q === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <button class="iconbtn sm" data-act="grid-refresh" data-id="${id}" title="Reconnect">${ic('refresh', 'sm')}</button>
     <div class="seg">${LAYOUTS.map(([n, icn]) => `<button class="${st.n === n ? 'on' : ''}" data-act="grid-n" data-id="${id}" data-v="${n}" title="${n} cameras" aria-label="${n} cameras">${ic(icn, 'sm')}</button>`).join('')}</div>
-    <button class="iconbtn sm ${S.overlay ? 'on' : ''}" data-act="overlay" title="AI boxes over the video (from the last AI analysis). The AI tag of a tile stays.">${ic('ai', 'sm')}</button>
+    <button class="iconbtn sm ${S.overlay ? 'on' : ''}" data-act="overlay" title="AI boxes over the video (from the last AI analysis), and the people the person tracker follows (dashed). The AI tag of a tile stays.">${ic('ai', 'sm')}</button>
     <span id="pager-${id}"></span>`;
 }
 
