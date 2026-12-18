@@ -298,6 +298,21 @@ export async function grabFirst(sources, opts) {
   }
   throw new Error(errs.join(' · ') || 'No source');
 }
+// Ending an ffmpeg that reads a camera: asked to stop (SIGTERM), it closes its input as on a normal end, and for an
+// RTSP camera that sends the recorder TEARDOWN, which frees the recorder's session at once. Killed (SIGKILL) it sends
+// nothing, and a recorder keeps the dead session until its own timeout: on MOBIL's recorder (2026-12-18) every
+// restart of the server left 6-8 of its 20 streams refused for minutes, one for 25, while the old sessions ran out.
+// One that has not ended after END_GRACE_MS is killed. ending: those not ended yet (stopAll waits for them).
+const END_GRACE_MS = 2000;
+const ending = new Set();
+function endProcess(p) {
+  if (!p || p.exitCode !== null || p.signalCode !== null) return;
+  for (const s of [p.stdout, p.stdio?.[3], p.stdio?.[4]]) if (s) { s.removeAllListeners('data'); s.resume(); } // drained, so it can finish writing
+  const done = new Promise(r => p.once('close', r));
+  const kill = setTimeout(() => p.kill('SIGKILL'), END_GRACE_MS);
+  ending.add(done); done.then(() => { clearTimeout(kill); ending.delete(done); });
+  p.kill('SIGTERM');
+}
 // input: what to feed on stdin (a fetched snapshot to cut a region from, or held video).
 function ffmpegOnce(src, width, timeoutMs, input = null, region = null) {
   return new Promise((resolve, reject) => {
@@ -306,7 +321,7 @@ function ffmpegOnce(src, width, timeoutMs, input = null, region = null) {
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const out = []; let err = '';
-    const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);
+    const timer = setTimeout(() => { endProcess(p); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);
     p.stdout.on('data', d => out.push(d));
     p.stderr.on('data', d => { err += d; if (err.length > 20000) err = err.slice(-10000); });
     p.on('error', e => { clearTimeout(timer); reject(e); });
@@ -440,18 +455,15 @@ class Pipeline extends EventEmitter {
     const keyOnly = keyframesOnly(prof, src, cam);
     return { prof, src, copy, keyOnly, chainLen: chain.length, plan: JSON.stringify([src.type, src.url, src.transport, prof.fps, prof.width, copy, keyOnly, chain.length]) };
   }
-  // paced: its turn to connect to the device has come (connectDelay).
-  start(paced = false) {
+  start() {
     if (this.stopped) return;
     const cam = this.cam;
     if (!cam) return this.setStatus('error', 'Camera deleted');
     let prof, src, copy, keyOnly;
     try { ({ prof, src, copy, keyOnly, chainLen: this.chainLen, plan: this.plan } = this.resolve(cam)); } catch (e) { return this.setStatus('error', e.message); }
-    if (!failed.has(this.key)) this.setStatus('starting'); // one that failed stays 'error' while it tries again
-    const wait = paced ? 0 : connectDelay(src.url);
-    if (wait > 0) { clearTimeout(this.restartTimer); this.restartTimer = setTimeout(() => this.start(true), wait); return; }
     this.srcVia = src.via || VIA[src.type]; this.streamName = prof.stream; this.gotFrame = false;
     clearInterval(this.probeTimer); this.probeTimer = this.via > 0 ? setInterval(() => this.probe(), PROBE_MS) : null;
+    if (!failed.has(this.key)) this.setStatus('starting'); // one that failed stays 'error' while it tries again
     this.everyFrame = !!prof.keyframes && src.type === 'rtsp' && !keyOnly; // what easeLoad can take back
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     if (prof.copy && !copy) return this.setStatus('error', 'This camera has no compressed video to keep for alert clips.');
@@ -554,7 +566,8 @@ class Pipeline extends EventEmitter {
   // Not while a window source reports why it has no picture (minimized, closed): ffmpeg is only waiting for it.
   checkStall() {
     if (!this.proc || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
-    this.stalled = true; streamCounts.stalls++; this.proc.kill('SIGKILL');
+    this.stalled = true; streamCounts.stalls++; this.proc.kill('SIGTERM'); // its 'close' restarts it; still there after END_GRACE_MS: killed
+    const p = this.proc; setTimeout(() => { if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL'); }, END_GRACE_MS);
   }
   // Failed snapshots wait with the same backoff as ffmpeg restarts: polling a wrong password several times a
   // second makes many DVRs/NVRs lock the account, which takes every channel of that recorder offline.
@@ -604,7 +617,7 @@ class Pipeline extends EventEmitter {
   stop(again = false) {
     this.stopped = true;
     clearTimeout(this.restartTimer); clearTimeout(this.snapTimer); clearTimeout(this.idleTimer); clearInterval(this.probeTimer);
-    if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGKILL'); }
+    if (this.proc) { const p = this.proc; this.proc = null; endProcess(p); }
     if (pipelines.get(this.key) === this) { pipelines.delete(this.key); if (!again) { failed.delete(this.key); roundErrors.delete(this.key); } }
   }
 }
@@ -621,18 +634,6 @@ const failed = new Map();
 // that gave no picture, by pipeline key; kept, like failed, when the AI's watchdog connects the stream anew.
 const roundErrors = new Map();
 const STALL_MS = 30000;
-// New connections to one device (by host name: a recorder's RTSP and web ports alike) are CONNECT_GAP_MS apart. When
-// the server starts, every camera's stream used to connect in the same second: on MOBIL (2026-12-18, one recorder
-// over the store's internet line) 9 of its 20 streams timed out within 40 s of a restart and one took 25 minutes to
-// come back, while the same streams run all day once up. Paced, its 24 streams start over about 10 s.
-const CONNECT_GAP_MS = 400;
-const connectAt = new Map(); // host -> when the next connection to it may start
-function connectDelay(url) {
-  let host; try { host = new URL(url).hostname; } catch { return 0; }
-  const now = Date.now(), at = Math.max(now, connectAt.get(host) || 0);
-  connectAt.set(host, at + CONNECT_GAP_MS);
-  return at - now;
-}
 const PROBE_MS = 60000; // how often an AI stream on HTTP checks whether its RTSP stream answers again (probe)
 // Since the server started: how often a stream had to be connected again, and how many of those were stalls (metrics.js).
 export const streamCounts = { restarts: 0, stalls: 0 };
@@ -724,4 +725,8 @@ export function aiVia(camId) {
   return p && p.via > 0 && p.status === 'live' ? p.srcVia : '';
 }
 
-export function stopAll() { for (const p of [...pipelines.values()]) p.stop(); }
+// Stops every pipeline; resolves when their ffmpegs have ended (endProcess: at most END_GRACE_MS and a little).
+export function stopAll() {
+  for (const p of [...pipelines.values()]) p.stop();
+  return Promise.race([Promise.all([...ending]), new Promise(r => setTimeout(r, END_GRACE_MS + 500))]);
+}

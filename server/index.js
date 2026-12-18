@@ -115,7 +115,7 @@ server.listen(PORT, HOST, () => {
   startFaces();
   startMetrics();
 });
-const stop = () => { stopRelay(); stopAll(); flushAll(); };
-const shutdown = () => { stop(); process.exit(0); };
+// The camera streams end first, so that the recorders hear that their sessions are over (stream.js endProcess).
+const shutdown = async () => { stopRelay(); await stopAll(); flushAll(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
