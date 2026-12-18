@@ -27,9 +27,11 @@
 //  1c. The person tracker, on the server, free (settings.analysis.personTrack; people.js): while a camera may have
 //     someone in view, the detector finds the people in one of its frames a second (low priority: never ahead of the
 //     check) and the tracker follows them: how long each has been in view and stood still, how fast they move,
-//     whether an outline went from upright to lying, how long each stood in the rules' zones. A cue one of the
-//     camera's rules is about (trackPlan: a long stay, a fall, a scuffle) gets the camera a look at once, also when
-//     its picture is still (a person standing in one place makes no movement), and every look carries the measured
+//     whether an outline went from upright to lying, how long each stood in the rules' zones; on a camera a theft
+//     rule watches, also each person's pose (the pose model, in the same thread), for a hand that reaches out and
+//     then comes to the waist, a pocket or the chest. A cue one of the camera's rules is about (trackPlan: a long
+//     stay, a fall, a scuffle, that gesture) gets the camera a look at once, at the cue's own frame, also when its
+//     picture is still (a person standing in one place makes no movement), and every look carries the measured
 //     times of the people who have been in view a while (peopleText). The AI still decides every alert.
 //  2. The look, one AI call: the frame plus the camera's active rules go to a vision model, each rule with its own
 //     instructions and its own numbered zones on this camera (zones.js). Its JSON reply becomes an "observation"
@@ -72,7 +74,8 @@ import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement } from './track.js';
 import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks } from './people.js';
 import { zoneGroups, drawZones, zoneText, where } from './zones.js';
-import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY, padded } from './closeup.js';
+import { cashArea, meets, toFrame, closeUpText, BANKNOTES_KEY, padded } from './closeup.js';
+import { centerIn } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
 
 const workers = new Map();   // camId -> worker state
@@ -175,6 +178,7 @@ const PERSON = /\b(person|people|man|men|woman|women|boy|girl|child|children|kid
 // The person tracker (stage 1c): a frame of a camera that may have someone in view goes to the detector this often at
 // most; a camera whose last look saw someone keeps being tracked this long after that look, while nothing moves.
 const TRACK_MS = 1000, INVIEW_TRACK_MS = 120e3;
+const CUE_SHOT_MS = 5000; // a look the person tracker asked for is made at the cue's frame while it is this recent, else at the newest
 // A frame nothing points to any more is deleted (cleanup), but never in its first minutes: it is saved a moment
 // before its observation or alert points to it.
 const ORPHAN_GRACE_MS = 10 * 60e3;
@@ -639,12 +643,15 @@ function checkPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
 }
 // Whether the person tracker runs on a camera now (stage 1c), and which of its cues get the camera a look at once:
 // null when it does not (the site has it off, or every active rule is about something with nobody in view: fire, a
-// spill; rules-catalog.js `people: false`), else { cues }: a Set of 'dwell' (a long stay: loitering, waiting),
-// 'fall' and 'scuffle', from the built-in rules' guides (`cues`) and from the words of every rule (cuesIn).
+// spill; rules-catalog.js `people: false`), else { cues, pose }: cues, a Set of 'dwell' (a long stay: loitering,
+// waiting), 'fall', 'scuffle' and 'conceal' (a hand from reaching out to the body: shoplifting), from the built-in
+// rules' guides (`cues`) and from the words of every rule (cuesIn); pose: the tracker's pictures ask the detector for
+// the people's poses (only for the conceal cue: the pose model's time is spent where a rule needs it).
 const CUE_WORDS = {
   dwell: /\b(loiter\w*|linger\w*|hang(s|ing)? (around|about|out)|dwell\w*|too long|(a )?long time|(more|longer|over) than \d+ ?(s|sec\w*|min\w*|h|hours?)|for \d+ ?(min\w*|h|hours?))\b/i,
   fall: /\b(falls?|fell|fallen|falling|collaps\w*|lying (on|down)|passed out|faint\w*|unconscious)\b/i,
-  scuffle: /\b(fight\w*|violen\w*|assault\w*|punch\w*|shov\w*|attack\w*|scuffle\w*|brawl\w*|hit(s|ting)? (someone|somebody|a person|another|each other))\b/i
+  scuffle: /\b(fight\w*|violen\w*|assault\w*|punch\w*|shov\w*|attack\w*|scuffle\w*|brawl\w*|hit(s|ting)? (someone|somebody|a person|another|each other))\b/i,
+  conceal: /\b(conceal\w*|shoplift\w*|steal\w*|stole\w*|theft|thie(f|ves)|pocket\w*|hid(e|es|ing|den) (an? |the )?(item|merchandise|product|goods)\w*)\b/i
 };
 const cuesIn = text => Object.keys(CUE_WORDS).filter(k => CUE_WORDS[k].test(String(text || '')));
 function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
@@ -656,19 +663,20 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
     any = true;
     for (const c of [...(g?.cues || []), ...cuesIn(ruleActions(r)?.detect || r.prompt)]) cues.add(c);
   }
-  return any ? { cues } : null;
+  return any ? { cues, pose: cues.has('conceal') } : null;
 }
 // The person tracker's frame (stage 1c): at most one every TRACK_MS, while the camera may have someone in view (a
 // motion event, people the tracker follows, or a last look that saw someone not long ago), to the detector at a low
 // priority (refused while it is busy: the next frame tries again). A cue the plan has (a rule is about it) becomes
-// the reason for a look at once (w.urgent), unless one is owed already. The people found go to the live tiles too
-// (the 'people' event: public/js/video.js draws them).
+// the reason for a look at once (w.urgent), unless one is owed already, made at the cue's own frame (w.urgentShot:
+// the moment the hand reached the body, the outline lay down). The people found go to the live tiles too (the
+// 'people' event: public/js/video.js draws them).
 function trackPeople(cam, w, jpeg, at, d) {
   if (at - w.trackAt < TRACK_MS || !detectorReady()) return;
   if (!w.eventAt && !hasPeople(cam.id, at) && !(w.inView && at - w.lastRun < INVIEW_TRACK_MS)) return;
   const plan = trackPlan(cam, d); if (!plan) return;
   w.trackAt = at;
-  detect(jpeg, CHECK_SCORE, { low: true }).then(objects => {
+  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose }).then(objects => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     const cues = followPeople(cam.id, objects.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rulesFor(cam), cam.id));
     // The people, to the live tiles; once more with none when the last of them is gone, so the tiles clear at once.
@@ -676,7 +684,7 @@ function trackPeople(cam, w, jpeg, at, d) {
     if (marks.length || w.drawn) broadcast('people', { camId: cam.id, t: at, people: marks });
     w.drawn = marks.length > 0;
     const cue = cues.find(c => plan.cues.has(c.kind));
-    if (cue && !w.urgent) { w.urgent = cue.text; w.cues++; }
+    if (cue && !w.urgent) { w.urgent = cue.text; w.urgentShot = { t: at, jpeg }; w.cues++; }
   }, () => {});
 }
 
@@ -828,12 +836,13 @@ function onFrame(cam, w, jpeg, g) {
   const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
   const hint = again ? '' : w.urgent || '';
   // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
-  // newest frame by the time the look is due). The newest frame when the tracker asked for the look, when nothing
+  // newest frame by the time the look is due). The person tracker's cue frame when it asked for the look (while
+  // fresh), the newest frame when the cash tracker did, when nothing
   // moved enough (the still look, heartbeat, continuous mode), or when that movement is too long ago. A look made
   // again with the frame of the look that failed (again) leaves what moved since then (and what the tracker asked
   // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
   // since are not.
-  const shot = checkedShot || (again ? w.retry : urgent ? { t: now, jpeg } : peak || { t: now, jpeg });
+  const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot && now - w.urgentShot.t <= CUE_SHOT_MS ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
   // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
   // holds for as long as nothing moves, and the camera owes no still look after it.
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
@@ -844,7 +853,7 @@ function onFrame(cam, w, jpeg, g) {
   const moveBox = again ? w.retry.box : !settled && !urgent ? w.box : null;
   w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.check = null; w.agent = slot.name; st.busy++;
   tell(cam.id, w);
-  if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; }
+  if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; w.urgentShot = null; }
   // On a camera with the person check, every look's frame is checked too (the frame the check let through already
   // was): what the check finds there against what the AI sees is the camera's record (learn). null: no answer.
   const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg, zoomRegion(moveBox), plan).then(objects => findsSomeone(objects, plan), () => null) : null;
@@ -939,7 +948,7 @@ export function reconcile() {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
     // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
     // trackAt, cues: the person tracker (stage 1c): when it last took a frame, and the looks its cues asked for.
-    const w = { trackAt: 0, cues: 0, drawn: false, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
+    const w = { trackAt: 0, cues: 0, drawn: false, urgentShot: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
@@ -1052,6 +1061,7 @@ export function cleanup() {
 onMovement((camId, m) => {
   const w = workers.get(camId); if (!w) return;
   const secs = Math.max(1, Math.round(m.ms / 1000));
+  w.urgentShot = null;
   w.urgent = (m.to ? `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move to the ${where(m.to)} within ${secs} s`
     : `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move and then disappear from view (hidden, put away or carried off) within ${secs} s`) + ' (marked things move all the time in normal work)';
 });

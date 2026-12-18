@@ -7,7 +7,8 @@ or Anthropic Claude with their own keys, to describe scenes, raise alerts from p
 rules, search past footage by description, and answer questions about the cameras. Face recognition runs
 locally on the server: it lists everyone the cameras see and alerts on a face watchlist. A person detector on the
 server, also local, keeps the AI from paying for movements in an empty view and follows the people in view: how
-long they stay or stand still, whether they fall or scuffle.
+long they stay or stand still, whether they fall or scuffle, and (with a pose model) whether a hand that reached out
+goes to a pocket or the waist.
 
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
 dashboard, live view, playback of decided alerts, alerts with snapshot and verdict, AI search, case
@@ -367,10 +368,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   for 10 s (*fall*), and two people close together both moving fast (*scuffle*); falls and scuffles one a minute at
   most per camera. A cue that one of the camera's active rules is about gets the camera a look at once, also when
   its picture is still (a person standing in one place makes no movement, and the camera would otherwise not be
-  looked at again), with the cue as the reason for the look: the built-in rules say which cues they are about
+  looked at again), at the cue's own frame (while it is at most 5 s old), with the cue as the reason for the look: the built-in rules say which cues they are about
   (`cues` in `RULE_GUIDES`: *Intrusion and loitering* and *Unattended counter* a long stay, *Behavior detection*
-  falls and scuffles), and every rule's own words add theirs (`cuesIn`: loiter, linger, "more than 5 minutes"; fall,
-  collapsed; fight, assault...). Every look also carries what the tracker measured about the people who have been
+  falls and scuffles, *Shoplifting detection* the concealment gesture, below), and every rule's own words add theirs
+  (`cuesIn`: loiter, linger, "more than 5 minutes"; fall, collapsed; fight, assault; conceal, shoplift...). Every look also carries what the tracker measured about the people who have been
   in view 30 s or more, or lie, or run (`peopleText`: "person A: in view 4 min 10 s, standing still for 3 min, at
   the middle left; in zone 1 (yellow) for 3 min 50 s"), for rules about how long someone stays or waits; the prompt
   says the times are measured and are no evidence of what anyone does. The AI still decides every alert. A look that
@@ -383,9 +384,26 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   switch on): after each tracker picture the server sends the camera's `people` event (`peopleMarks`: everyone
   found in the last 3 seconds, at their last place, the doubted left out; one more with none when the last of them
   is gone), and each is drawn dashed with its letter and time in view, and how long it has stood still (from 30 s),
-  or *lying*, or *fast* (`withPeople` in `public/js/video.js`). A person mark of the last look whose middle is inside
+  or *lying*, or *fast*, or *hand to body* (the concealment gesture, below), with its pose where the pose model looks
+  (`withPeople` in `public/js/video.js`). A person mark of the last look whose middle is inside
   a tracked box is drawn as that one, its words first, so it moves with the person; the look's other marks stay.
-  `test/people.test.js` shows the tracker on given boxes.
+  **The concealment gesture** (the pose model): on a camera whose active rules include one about theft (the cue
+  *conceal*: *Shoplifting detection*, and a rule of the operator's own that says conceal, shoplift, steal, theft,
+  pocket...), the tracker's pictures also go to a pose model in the same worker thread: MediaPipe BlazePose (OpenCV
+  Zoo `pose_estimation_mediapipe_2023mar`, Apache-2.0, 5.6 MB, downloaded with the detector's model and checked the
+  same way; about 6-15 ms a person). It looks at each person at least 72 pixels tall (the four tallest), on a square
+  cut around them, and gives 13 of its 33 body points (nose, shoulders, elbows, wrists, hips, knees, ankles). The
+  tracker reads each arm by the torso (`arms` in `server/people.js`, in torso lengths from the hips): *reaching out*
+  (the wrist beyond the side of the body with the arm open, or above the shoulders) or *at the body* (the wrist in
+  front of the torso, from just below the hips to the chest, with the elbow bent; an arm hanging loose is neither).
+  A hand that comes to the body within 4 s after a reach (it was not there in the pose before) is the cue, at most
+  one a minute per person and one every 20 s per camera: the look is made at once, at the frame of that moment, with
+  the reason "the server's pose model saw person A's hand go from reaching out to the waist or a pocket within 1 s
+  ... (an item may have been hidden there, or they put away their own phone, wallet or keys...)". The prompt names
+  the gesture for a minute (`peopleText`), and the live tiles draw each person's pose and *hand to body* for 10 s.
+  The AI decides, by what it sees: the rule counts only a store item seen going there. When the pose model's
+  download fails the person check runs without it (the Monitoring card says why).
+  `test/people.test.js` shows the tracker on given boxes and poses.
   When the movement was in one part of the picture the prompt says where, so small or distant
   people are not overlooked. The look does not think (`think: false`): it is the call an alert waits for.
   The model returns a description, people/vehicle counts, objects with boxes (each tied to the
@@ -820,7 +838,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Page | What it does |
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
-| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object; the people the person tracker follows are drawn dashed with their letter and time in view), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
 | Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
@@ -868,7 +886,7 @@ is kept per site, and every page shows and changes the selected site only:
   rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
   two looks it has in hand, see AI worker); on motion, the
-  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people, unless the person tracker asks for a look (someone staying 2 minutes and every 5 after, a fall, a scuffle, on a camera whose rules are about them). Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
+  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people, unless the person tracker asks for a look (someone staying 2 minutes and every 5 after, a fall, a scuffle, a hand to the body after reaching out, on a camera whose rules are about them). Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. Agents change
   which model answers, not how many calls are made.
 - How many cameras one agent keeps on time: about `calls at once × interval ÷ seconds per call` (for example
   2 × 20 s ÷ 5 s = 8 cameras). Add agents or raise calls at once for more; free models have their own rate limits.
@@ -895,8 +913,9 @@ is kept per site, and every page shows and changes the selected site only:
   server), twice that when the zoomed pass runs, memory for the model while it runs, and a 36 MB model in
   `models/`. The person tracker adds a picture a second per camera that may have someone in view, at a low priority:
   however many cameras, the detector never uses more than its two cores, and the tracker's pictures are the ones
-  left out when it is busy (the Monitoring card says how many). Its looks at once (a long stay, a fall, a scuffle)
-  are AI calls, only on cameras whose rules are about them.
+  left out when it is busy (the Monitoring card says how many). On cameras a theft rule watches the pose model adds
+  about 6-15 ms per person in those pictures (and a 5.6 MB model). Its looks at once (a long stay, a fall, a
+  scuffle, a hand to the body after reaching out) are AI calls, only on cameras whose rules are about them.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
@@ -916,7 +935,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 | `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
-| `models/` | The local AI models (face recognition, the person check), downloaded on first use (`server/models.js`) |
+| `models/` | The local AI models (face recognition, the person check and its pose model), downloaded on first use (`server/models.js`) |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
 
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
@@ -1159,14 +1178,14 @@ server/
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
-  people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying) and time in the rules' zones; its cues (a long stay, a fall, a scuffle), the measured times for the look's prompt and the people the live tiles draw
+  people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose); its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out), the measured times for the look's prompt and the people the live tiles draw
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)
-  detector.js       The person check's detector (also the person tracker's): its worker thread's start, stop and restarts, model download, queue (the tracker's pictures at a low priority) and time limit
-  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node), and the zoomed pass on the part of the picture that moved
-  models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check)
+  detector.js       The person check's detector (also the person tracker's, with the pose model): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority) and time limit
+  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node), the zoomed pass on the part of the picture that moved, and the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras
+  models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check and its pose model)
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
@@ -1198,14 +1217,15 @@ test/
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced (npm test)
-  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), and the zoomed pass (its region, the cut, its objects back in the whole picture) (npm test)
-  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), and the pose model's square cut and its points back on the picture (npm test)
+  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest) (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
 public/
   index.html, css/app.css
   js/time.js        New York time, the project's one clock: the zone, days and their limits, every date and time format; imported by the pages and by the server
+  js/boxes.js       Geometry of boxes (fractions of a picture) shared by the pages and the server: whether a box's middle lies in a region (the live tiles' person marks, the bank note close-up's cash marks)
   js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing, zoomed pictures of one object (`zoomImg`)
   js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client, AI marks and the AI tag
   js/app.js         Shell, router, SSE (with a watchdog for a dead stream), Ask AI drawer, when an update has to wait (`working`)

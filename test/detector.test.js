@@ -4,7 +4,7 @@
 // moved (its region, the cut, and its objects back in the whole picture). The model itself is not loaded here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, POSE_POINTS } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -49,4 +49,19 @@ test('the zoomed pass: the part that moved, enlarged, and what it finds put back
   const found = addZoomed(whole, [{ label: 'person', score: 0.6, box: [0.5, 0.25, 0.1, 0.5] }, { label: 'car', score: 0.5, box: [-0.75, -0.25, 0.5, 0.5] }], [0.4, 0.2, 0.4, 0.4]);
   assert.equal(found.length, 2);
   assert.deepEqual(found[1], { label: 'person', score: 0.6, box: [0.6, 0.3, 0.04, 0.2], zoomed: true });
+});
+
+test('the pose model\'s cut and answer: a square around the person, its points put back on the whole picture', () => {
+  // A standing person 46 x 130 px in a 768 x 432 picture: a square of their height and a quarter, around their middle.
+  const sq = poseSquare([0.4, 0.3, 0.06, 0.3], 768, 432);
+  assert.deepEqual(sq, { x: 249, y: 113, side: 162 });
+  assert.equal(poseSquare([0, 0, 0.1, 0.5], 768, 432).x < 0, true, 'a person at the edge: the square reaches past it (black there)');
+  // The model's 39 points x [x, y, z, visibility, presence] in its 256 x 256 input; the left shoulder (11) at (128, 64).
+  const lm = new Float32Array(195); lm[11 * 5] = 128; lm[11 * 5 + 1] = 64; lm[11 * 5 + 3] = 2;
+  const pose = poseOf(lm, 0.9, sq, 768, 432);
+  assert.equal(pose.score, 0.9);
+  assert.equal(pose.kp.length, Object.keys(POSE_POINTS).length);
+  assert.deepEqual(pose.kp[1], [0.43, 0.355, 0.88], 'the left shoulder, as fractions of the picture, with its visibility');
+  assert.equal(pose.kp[0][2], 0.5, 'a point the model gives no visibility to: a half');
+  assert.equal(poseOf(lm, 0.4, sq, 768, 432), null, 'not sure it saw a person: no pose');
 });

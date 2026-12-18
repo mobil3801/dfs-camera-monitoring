@@ -3,7 +3,7 @@
 // the measured times in the look's prompt; and doubt after a look that saw nobody. No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, peopleText, peopleMarks, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur } from '../server/people.js';
+import { follow, arms, peopleText, peopleMarks, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
@@ -92,4 +92,43 @@ test('time in the rules\' zones, by where the feet are; doubt after a look that 
   assert.equal(hasPeople('c8', T0 + 200e3), true, 'still followed');
   assert.deepEqual(peopleMarks('c8', T0 + 200e3), [], 'not drawn on the live tiles');
   assert.equal(dur(3725e3), '1 h 2 min');
+});
+
+// A pose of the standing person (detector-worker.js POSE_POINTS order: nose, shoulders, elbows, wrists, hips, knees,
+// ankles), each arm given as [elbow, wrist] (fractions of the picture): hanging loose, reaching out to the side, a
+// hand at the waist (elbow bent, wrist in front of the hips), a hand at the chest.
+const HANG = [[0.41, 0.45], [0.41, 0.53]], REACH = [[0.48, 0.39], [0.52, 0.39]], WAIST = [[0.455, 0.47], [0.437, 0.49]], CHEST = [[0.41, 0.45], [0.425, 0.42]];
+const v1 = ([x, y]) => [x, y, 1];
+function pose(left, right) {
+  return [[0.43, 0.33], [0.415, 0.38], [0.445, 0.38], left[0], right[0], left[1], right[1], [0.42, 0.5], [0.44, 0.5], [0.42, 0.58], [0.44, 0.58], [0.42, 0.66], [0.44, 0.66]].map(v1);
+}
+const posed = (left, right) => ({ ...standing(), pose: { score: 0.9, kp: pose(left, right) } });
+
+test('the pose\'s arms: hanging loose, reaching out, a hand at the waist or the chest', () => {
+  assert.deepEqual(arms(pose(HANG, HANG), A), [null, null]);
+  assert.deepEqual(arms(pose(HANG, REACH), A), [null, 'reach']);
+  assert.deepEqual(arms(pose(HANG, WAIST), A), [null, { tuck: 'waist' }]);
+  assert.deepEqual(arms(pose(CHEST, HANG), A), [{ tuck: 'chest' }, null]);
+  const noHips = pose(HANG, HANG); noHips[7][2] = 0.1;
+  assert.deepEqual(arms(noHips, A), [], 'the hips not seen: no body to measure the arms by');
+});
+
+test('a hand that reaches out and then comes to the waist: a conceal cue, at most one a minute per person', () => {
+  forgetPeople('c9');
+  const at = s => s === 5 || s === 11 ? posed(HANG, REACH) : s === 6 || s === 12 ? posed(HANG, WAIST) : posed(HANG, HANG);
+  const cues = run('c9', 0, 13, s => [at(s)]);
+  assert.deepEqual(cues.map(c => c.kind), ['conceal'], 'the second gesture, 6 s later, asks for no other look');
+  assert.match(cues[0].text, /pose model saw person A's hand go from reaching out to the waist or a pocket within 1 s/);
+  assert.match(cues[0].text, /or they put away their own phone/, 'the cue names the everyday reasons too');
+  forgetPeople('c9');
+  run('c9', 0, 6, s => [at(s)]);
+  assert.match(peopleText('c9', [], T0 + 6e3), /0 s ago a hand went from reaching out to the waist or a pocket/, 'named in the prompt at once');
+  const [mark] = peopleMarks('c9', T0 + 6e3);
+  assert.equal(mark.tuck, 0); assert.equal(mark.kp.length, 13, 'the live tiles get the pose');
+  // A hand held at the chest (a phone) while the other reaches again and again: the hand did not come to the body.
+  forgetPeople('c10');
+  assert.deepEqual(run('c10', 0, 10, s => [posed(CHEST, s % 2 ? REACH : HANG)]), []);
+  // No pose (a person too small for the pose model): no gesture.
+  forgetPeople('c11');
+  assert.deepEqual(run('c11', 0, 10, () => [standing()]), []);
 });

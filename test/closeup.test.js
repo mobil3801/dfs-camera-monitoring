@@ -4,7 +4,8 @@
 // Also which labels of the model's objects are cash marks (rules-catalog.js, the cash rule's track.match).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY } from '../server/closeup.js';
+import { cashArea, meets, toFrame, closeUpText, BANKNOTES_KEY } from '../server/closeup.js';
+import { centerIn } from '../public/js/boxes.js';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
 
 const near = (a, b, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 0.002, `${what}: ${JSON.stringify(a)}, expected ${JSON.stringify(b)}`));

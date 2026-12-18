@@ -7,12 +7,18 @@
 //               vehicles). When the whole picture shows none of them, the model looks once more at the region alone,
 //               enlarged to its input (the zoomed pass): a person far down an aisle is a few dozen pixels in a 768-wide
 //               frame shrunk to 640, too small for the model, and two to three times larger in the zoomed pass.
-//               {type:'close'}        finish the current picture, free the model and end the thread
-// Messages out: {type:'ready'} | {id, objects:[{label, score, box:[x, y, w, h], zoomed?}], ms, width, height} | {id, error}
+//               pose: the people's poses too (the person tracker's pictures on a camera a theft rule watches): each
+//               person at least POSE_MIN_PX tall (the POSE_MAX tallest) gets the pose model's look, on a square cut
+//               around them (poseSquare). MediaPipe BlazePose (OpenCV Zoo pose_estimation_mediapipe_2023mar,
+//               Apache-2.0, 5.6 MB, about 6 ms a person): 256x256 input, red-green-blue values of 0-1, the person
+//               upright in the middle; 33 body points, of which the tracker uses 13 (POSE_POINTS).
+//               {type:'close'}        finish the current picture, free the models and end the thread
+// Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs} | {id, error}
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
-//               zoomed: found by the zoomed pass; width, height: the picture's, in pixels.
-// Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed and
-// LABELS: the model is loaded in a worker alone.
+//               zoomed: found by the zoomed pass; width, height: the picture's, in pixels; pose: { score, kp }
+//               (poseOf), on a person whose pose the model found; poses: the people it looked at, poseMs: their time.
+// Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
+// poseSquare, poseOf and LABELS: the models are loaded in a worker alone.
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
 import { decode, letterbox, nms, iou } from './motion.js';
 
@@ -62,14 +68,19 @@ export function zoomRegion(box) {
   return [x, y, w, h].map(v => Math.round(v * 1000) / 1000);
 }
 
+// w x h pixels of a decoded picture from pixel (x, y), as a picture of their own: black where they reach past it.
+function cut(img, x, y, w, h) {
+  const out = { width: w, height: h, data: new Uint8Array(w * h * 4) };
+  const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(img.width, x + w), y1 = Math.min(img.height, y + h);
+  for (let r = y0; r < y1 && x1 > x0; r++) out.data.set(img.data.subarray((r * img.width + x0) * 4, (r * img.width + x1) * 4), ((r - y) * w + x0 - x) * 4);
+  return out;
+}
 // The part of a decoded picture inside region ([x, y, w, h], fractions), as a picture of its own, with the region it
 // really covers (whole pixels).
 export function crop(img, region) {
   const x0 = Math.max(0, Math.floor(region[0] * img.width)), y0 = Math.max(0, Math.floor(region[1] * img.height));
   const x1 = Math.min(img.width, Math.max(x0 + 1, Math.ceil((region[0] + region[2]) * img.width))), y1 = Math.min(img.height, Math.max(y0 + 1, Math.ceil((region[1] + region[3]) * img.height)));
-  const w = x1 - x0, h = y1 - y0, data = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) data.set(img.data.subarray(((y0 + y) * img.width + x0) * 4, ((y0 + y) * img.width + x1) * 4), y * w * 4);
-  return { width: w, height: h, data, region: [x0 / img.width, y0 / img.height, w / img.width, h / img.height] };
+  return { ...cut(img, x0, y0, x1 - x0, y1 - y0), region: [x0 / img.width, y0 / img.height, (x1 - x0) / img.width, (y1 - y0) / img.height] };
 }
 // The objects of the zoomed pass (boxes as fractions of the region r), added to the whole picture's objects with
 // their boxes as fractions of the whole picture, each one that is not an object of the whole picture again (the same
@@ -83,6 +94,34 @@ export function addZoomed(objects, zoomed, r) {
   return out;
 }
 
+// The pose model's points the tracker uses (people.js arms), in this order: their index among the model's 33.
+export const POSE_POINTS = { nose: 0, lShoulder: 11, rShoulder: 12, lElbow: 13, rElbow: 14, lWrist: 15, rWrist: 16, lHip: 23, rHip: 24, lKnee: 25, rKnee: 26, lAnkle: 27, rAnkle: 28 };
+const POSE_IDX = Object.values(POSE_POINTS);
+const POSE_SIZE = 256, POSE_GROW = 1.25, POSE_MIN_PX = 72, POSE_MAX = 4, POSE_SCORE = 0.5;
+// The square the pose model looks at for a person's box ([x, y, w, h], fractions) in a picture of width x height
+// pixels: around the box's middle, its longer side (in pixels) and a quarter more, as whole pixels { x, y, side }
+// (it may reach past the edges of the picture: that part is black, as in MediaPipe's own cut).
+export function poseSquare(box, width, height) {
+  const side = Math.max(1, Math.round(Math.max(box[2] * width, box[3] * height) * POSE_GROW));
+  return { x: Math.round((box[0] + box[2] / 2) * width - side / 2), y: Math.round((box[1] + box[3] / 2) * height - side / 2), side };
+}
+// The pose in the model's answer (landmarks: 39 points of [x, y, z, visibility, presence] in the 256x256 input,
+// the last two before a sigmoid; conf: whether it holds a person, 0-1) for the square sq of a width x height
+// picture: { score, kp }, kp: POSE_POINTS' points as [x, y, visibility] (fractions of the picture, 0-1), or null
+// when the model is not sure it saw a person.
+export function poseOf(landmarks, conf, sq, width, height) {
+  if (!(conf >= POSE_SCORE)) return null;
+  const k = sq.side / POSE_SIZE, r = v => Math.round(v * 1000) / 1000, sig = v => 1 / (1 + Math.exp(-v));
+  const kp = POSE_IDX.map(i => [r((sq.x + landmarks[i * 5] * k) / width), r((sq.y + landmarks[i * 5 + 1] * k) / height), Math.round(sig(landmarks[i * 5 + 3]) * 100) / 100]);
+  return { score: Math.round(conf * 100) / 100, kp };
+}
+// letterbox's planes (blue, green, red, 0-255) as the pose model's input: pixel by pixel, red-green-blue, 0-1.
+function toPoseInput(planes) {
+  const n = POSE_SIZE * POSE_SIZE, t = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { t[i * 3] = planes[2 * n + i] / 255; t[i * 3 + 1] = planes[n + i] / 255; t[i * 3 + 2] = planes[i] / 255; }
+  return t;
+}
+
 if (!isMainThread) {
   const { default: ort } = await import('onnxruntime-node');
   const session = await ort.InferenceSession.create(workerData.model, { logSeverityLevel: 3, intraOpNumThreads: workerData.threads || 2, graphOptimizationLevel: 'all' });
@@ -92,6 +131,19 @@ if (!isMainThread) {
     const out = await session.run({ [input]: new ort.Tensor('float32', data, [1, 3, SIZE, SIZE]) });
     return objectsOf(out[output].data, scale, img.width, img.height, minScore);
   }
+  // The pose model, when detector.js has it (a failed download, or a model that does not load, leaves the person check
+  // running without poses).
+  const poseSession = workerData.pose ? await ort.InferenceSession.create(workerData.pose, { logSeverityLevel: 3, intraOpNumThreads: workerData.threads || 2, graphOptimizationLevel: 'all' }).catch(() => null) : null;
+  async function poses(img, objects) {
+    const people = objects.filter(o => o.label === 'person' && o.box[3] * img.height >= POSE_MIN_PX).sort((a, b) => b.box[3] - a.box[3]).slice(0, POSE_MAX);
+    for (const o of people) {
+      const sq = poseSquare(o.box, img.width, img.height);
+      const out = await poseSession.run({ [poseSession.inputNames[0]]: new ort.Tensor('float32', toPoseInput(letterbox(cut(img, sq.x, sq.y, sq.side, sq.side), POSE_SIZE).data), [1, POSE_SIZE, POSE_SIZE, 3]) });
+      const pose = poseOf(out[poseSession.outputNames[0]].data, out[poseSession.outputNames[1]].data[0], sq, img.width, img.height);
+      if (pose) o.pose = pose;
+    }
+    return people.length;
+  }
   async function handle(m) {
     const started = performance.now(), img = decode(Buffer.from(m.jpeg));
     let objects = await run(img, m.minScore);
@@ -99,14 +151,15 @@ if (!isMainThread) {
       const part = crop(img, m.region);
       objects = addZoomed(objects, await run(part, m.minScore), part.region);
     }
-    return { id: m.id, objects, ms: Math.round(performance.now() - started), width: img.width, height: img.height };
+    const posed = performance.now(), n = m.pose && poseSession ? await poses(img, objects) : 0;
+    return { id: m.id, objects, ms: Math.round(performance.now() - started), width: img.width, height: img.height, poses: n, poseMs: Math.round(performance.now() - posed) };
   }
   // One picture at a time. Stopping goes through 'close' (as in face-worker.js): killing the thread while the model
   // runs (worker.terminate()) crashes the whole process.
   let current = Promise.resolve();
   parentPort.on('message', m => {
-    if (m.type === 'close') { current.finally(async () => { await session.release(); parentPort.close(); }); return; }
+    if (m.type === 'close') { current.finally(async () => { await session.release(); await poseSession?.release(); parentPort.close(); }); return; }
     current = current.then(() => handle(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message }));
   });
-  parentPort.postMessage({ type: 'ready' });
+  parentPort.postMessage({ type: 'ready', pose: !!poseSession });
 }

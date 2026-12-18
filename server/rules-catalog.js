@@ -52,7 +52,8 @@ export const DEFAULT_RULES = [
 //          and neither does an unattended counter (operators write it as "the counter is left with nobody at it"),
 //          cues: what the person tracker (people.js, analyzer.js stage 1c) measures that this rule is about, each
 //          a look at once when the tracker sees it: 'dwell' (someone in view a long time: loitering, a customer
-//          left waiting), 'fall', 'scuffle'. Rules of the operator's own get them from their words (analyzer.js cuesIn),
+//          left waiting), 'fall', 'scuffle', 'conceal' (the pose model saw a hand go from reaching out to the
+//          waist, a pocket or the chest: people.js arms). Rules of the operator's own get them from their words (analyzer.js cuesIn),
 //          people: false when the people in view say nothing about the rule (fire, a spill): the tracker does not
 //          run for it }
 export const RULE_GUIDES = {
@@ -60,7 +61,8 @@ export const RULE_GUIDES = {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
     no: 'putting items into a store basket, cart or shopping bag at or after the register; staff stocking shelves; a customer simply holding, reading or comparing a product, or holding one at their side or behind their back; people with their own bags who are not handling merchandise; hands in or near the person\'s own pockets or waist with no store item seen going there; a hood, dark or bulky clothing; walking fast, running, or walking without a basket or cart; a cart or bags left standing in an aisle',
     history: true,
-    needs: 'person'
+    needs: 'person',
+    cues: ['conceal']
   },
   grazing: {
     yes: 'a product package opened, torn or unsealed in the aisle; a person eating food or drinking from a store bottle or can away from the register and seating area',

@@ -9,8 +9,11 @@
 //  - how long they have stood in each of the alert rules' zones on the camera (their feet: the box's bottom middle).
 // From these come cues (follow's result): a person in view for DWELL_FIRST_MS, and again every DWELL_EVERY_MS
 // (dwell); an outline that went from upright to lying with its middle dropping (fall), or that has been lying for
-// DOWN_MS (fall too); two people close together, both moving fast (scuffle). The analyzer looks at the camera at once
-// for a cue that one of its active rules is about (analyzer.js trackPlan), with the cue as the reason for the look:
+// DOWN_MS (fall too); two people close together, both moving fast (scuffle); on a camera a theft rule watches, where
+// the detector also gives each person's pose (detector-worker.js), a hand that reached out (to a shelf, up, or to the
+// side) and within REACH_MS came to the body at the waist, a pocket or the chest (conceal: arms). The analyzer looks
+// at the camera at once for a cue that one of its active rules is about (analyzer.js trackPlan), at the cue's own
+// frame (the moment the hand reached the body), with the cue as the reason for the look:
 // the AI, never the tracker, decides whether anything is wrong. Every look at a camera where someone has been in view
 // for a while also carries the measured times (peopleText), for rules about how long someone stays or waits. A look
 // that saw nobody casts doubt on the people followed then (doubtPeople): a poster, a mannequin or a coat on a hook
@@ -32,9 +35,20 @@ const DOWN_MS = 10e3;          // lying this long: down (a fall not seen as it h
 const DWELL_FIRST_MS = 120e3, DWELL_EVERY_MS = 300e3; // a dwell cue at 2 minutes in view, then every 5
 const SCUFFLE_SPEED = 1, SCUFFLE_NEAR = 0.75, SCUFFLE_GAP_MS = 60e3, FALL_GAP_MS = 60e3; // per camera
 const TEXT_MIN_MS = 30e3, TEXT_MAX = 6; // the prompt names people in view this long (or lying, or moving fast), at most this many
+// The concealment gesture (arms), in torso lengths (shoulders' middle to hips' middle) from the hips' middle, along
+// the body (up) and across it: a point counts when the model gives it this visibility (a wrist, hidden in a pocket or
+// under a jacket, from WRIST_VIS); the wrist is reaching out beyond the side of the torso by REACH_OUT with the elbow
+// opened past REACH_ANGLE degrees, or above the shoulders by REACH_UP; it is at the body within the torso's sides
+// (and TUCK_SIDE more), from TUCK_LOW (a front pocket, just below the hips) to TUCK_HIGH (the chest), with the elbow
+// bent below TUCK_ANGLE (an arm hanging loose is straight, its wrist lower).
+const POSE_VIS = 0.5, WRIST_VIS = 0.3, REACH_OUT = 0.45, REACH_ANGLE = 120, REACH_UP = 1.1, TUCK_SIDE = 0.1, TUCK_LOW = -0.2, TUCK_HIGH = 0.75, TUCK_ANGLE = 150, WAIST = 0.3;
+const REACH_MS = 4000;                                  // a hand at the body this soon after reaching out: the gesture
+const CONCEAL_GAP_MS = 20e3, CONCEAL_PERSON_MS = 60e3;  // between conceal cues: on the camera, and of one person
+const TUCK_TEXT_MS = 60e3, TUCK_MARK_MS = 10e3;         // the prompt names a gesture this recent, the live tiles this recent
+const TUCKED = { waist: 'the waist or a pocket', chest: 'the chest or the inside of a jacket' };
 const MARK_MS = 3000;          // the live tiles draw a person found within this long (at their last place): a missed picture or two does not make them blink
 
-const cams = new Map(); // camId -> { tracks, fallAt, scuffleAt }
+const cams = new Map(); // camId -> { tracks, fallAt, scuffleAt, concealAt }
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // "45 s", "4 min 10 s", "1 h 5 min".
@@ -50,6 +64,30 @@ function place(box, aspect) {
   return { box, c: [x + w / 2, (y + h / 2) / aspect], s: Math.max(w, h / aspect), mid: [x + w / 2, y + h / 2], feet: [x + w / 2, y + h], ratio: h / Math.max(1e-6, w) / aspect, cut: x < EDGE || y < EDGE || x + w > 1 - EDGE || y + h > 1 - EDGE };
 }
 
+// What a pose (kp: detector-worker.js POSE_POINTS' points as [x, y, visibility], fractions of a picture of width /
+// height aspect) says each arm does: [left, right], each 'reach', { tuck: 'waist' | 'chest' } (the hand at the body,
+// below or above WAIST torso lengths over the hips) or null; [] when the shoulders and hips are not all seen.
+const angleAt = (a, b, c) => { const u = [a[0] - b[0], a[1] - b[1]], v = [c[0] - b[0], c[1] - b[1]]; return Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(...u) * Math.hypot(...v) || 1)))) * 180 / Math.PI; };
+export function arms(kp, aspect = 16 / 9) {
+  const pt = (i, vis = POSE_VIS) => kp?.[i] && kp[i][2] >= vis ? [kp[i][0], kp[i][1] / aspect] : null;
+  const ls = pt(1), rs = pt(2), lh = pt(7), rh = pt(8);
+  if (!ls || !rs || !lh || !rh) return [];
+  const S = [(ls[0] + rs[0]) / 2, (ls[1] + rs[1]) / 2], H = [(lh[0] + rh[0]) / 2, (lh[1] + rh[1]) / 2], T = dist(S, H);
+  if (T < 1e-3) return [];
+  const up = [(S[0] - H[0]) / T, (S[1] - H[1]) / T];
+  // A point as [across, along] the body, in torso lengths from the hips' middle.
+  const local = q => { const d = [q[0] - H[0], q[1] - H[1]]; return [(d[0] * -up[1] + d[1] * up[0]) / T, (d[0] * up[0] + d[1] * up[1]) / T]; };
+  const half = Math.max(0.15, Math.abs(local(ls)[0]), Math.abs(local(rs)[0]));
+  return [[1, 3, 5], [2, 4, 6]].map(([si, ei, wi]) => {
+    const sh = pt(si), el = pt(ei), wr = pt(wi, WRIST_VIS);
+    if (!sh || !el || !wr) return null;
+    const [across, along] = local(wr), bend = angleAt(sh, el, wr);
+    if ((Math.abs(across) - half > REACH_OUT && bend > REACH_ANGLE) || along > REACH_UP) return 'reach';
+    if (Math.abs(across) <= half + TUCK_SIDE && along >= TUCK_LOW && along <= TUCK_HIGH && bend < TUCK_ANGLE) return { tuck: along < WAIST ? 'waist' : 'chest' };
+    return null;
+  });
+}
+
 // A track's speed: body lengths a second, from its oldest place within SPEED_MS to its newest.
 function speedOf(tr) {
   const last = tr.path.at(-1), first = tr.path.find(p => last.t - p.t <= SPEED_MS);
@@ -59,11 +97,11 @@ function speedOf(tr) {
 // The people the detector found in a camera's frame taken at t (detector objects labeled person; aspect: the frame's
 // width / height; zoneSets: the camera's rule zones, analyzer.js zoneGroups): each is matched to the person it
 // most likely is (near where that one was, for the time that passed, and about as large), or starts a new track.
-// Returns the cues [{ kind: 'dwell' | 'fall' | 'scuffle', text, at: [x, y] }].
+// Returns the cues [{ kind: 'dwell' | 'fall' | 'scuffle' | 'conceal', text, at: [x, y] }].
 export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
-  const cam = cams.get(camId) || cams.set(camId, { tracks: [], fallAt: 0, scuffleAt: 0 }).get(camId);
+  const cam = cams.get(camId) || cams.set(camId, { tracks: [], fallAt: 0, scuffleAt: 0, concealAt: 0 }).get(camId);
   cam.tracks = cam.tracks.filter(tr => t - tr.last <= LOST_MS);
-  const found = people.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0).map(o => place(o.box, aspect));
+  const found = people.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0).map(o => ({ ...place(o.box, aspect), kp: o.pose?.kp || null, aspect }));
   // Every pair that could be the same person, nearest first (in their own heights), each track and person once.
   const pairs = [];
   for (const tr of cam.tracks) for (const p of found) {
@@ -79,7 +117,7 @@ export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
   }
   for (const p of found) {
     if (taken.has(p) || cam.tracks.length >= MAX_TRACKS) continue;
-    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false };
+    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false, kp: null, arms: [], reachAt: 0, tucked: null };
     cam.tracks.push(tr); step(cam, tr, p, t, zoneSets, cues);
   }
   // Two people close together (their middles within SCUFFLE_NEAR of the larger one's size), both moving fast.
@@ -106,7 +144,22 @@ function step(cam, tr, p, t, zoneSets, cues) {
   const lying = !p.cut && p.ratio <= LYING;
   if (!p.cut && p.ratio >= UPRIGHT) tr.upright = { t, cy: p.c[1], h: p.s };
   tr.lyingSince = lying ? tr.lyingSince || t : 0;
+  // The hands (with a pose): when one last reached out, and a hand that came to the body (it was not there in the
+  // pose before) within REACH_MS after a reach seen earlier: the gesture. A hand that stays at the chest (a phone held
+  // there) while the other reaches makes none.
+  tr.kp = p.kp;
+  let gesture = null;
+  const seen = p.kp ? arms(p.kp, p.aspect) : [], was = tr.arms || [];
+  seen.forEach((a, i) => { if (a?.tuck && !was[i]?.tuck && tr.reachAt && tr.reachAt < t && t - tr.reachAt <= REACH_MS && !gesture) gesture = { t, at: a.tuck, after: t - tr.reachAt }; });
+  if (seen.includes('reach')) tr.reachAt = t;
+  if (seen.length) tr.arms = seen; // a picture without a pose (the person too small in it, the hips hidden) keeps the last one
+  const isNew = gesture && (!tr.tucked || t - tr.tucked.t >= CONCEAL_PERSON_MS);
+  if (isNew) { tr.tucked = gesture; tr.reachAt = 0; }
   if (tr.doubted) return; // followed, but no cues
+  if (isNew && t - cam.concealAt >= CONCEAL_GAP_MS) {
+    cam.concealAt = t;
+    cues.push({ kind: 'conceal', at: p.mid, text: `the server's pose model saw person ${tr.id}'s hand go from reaching out to ${TUCKED[gesture.at]} within ${dur(gesture.after)}, at the ${where(p.mid)} of the picture (an item may have been hidden there, or they put away their own phone, wallet or keys, or hold the item in front of them)` });
+  }
   if (lying && !tr.fell && tr.upright && t - tr.upright.t <= FALL_MS && p.c[1] - tr.upright.cy >= FALL_DROP * tr.upright.h) {
     tr.fell = true;
     if (t - cam.fallAt >= FALL_GAP_MS) { cam.fallAt = t; cues.push({ kind: 'fall', at: p.mid, text: `the server's person detector saw a person's outline go from upright to lying within ${dur(t - tr.upright.t)}, at the ${where(p.mid)} of the picture (a fall is possible, or someone bending down or sitting)` }); }
@@ -129,7 +182,7 @@ export function peopleText(camId, zoneSets = [], now = Date.now()) {
   if (!cam) return '';
   const shown = cam.tracks.filter(tr => now - tr.last <= LOST_MS && !tr.doubted)
     .map(tr => ({ tr, speed: speedOf(tr), lying: !!tr.lyingSince }))
-    .filter(x => now - x.tr.first >= TEXT_MIN_MS || x.lying || x.speed >= FAST)
+    .filter(x => now - x.tr.first >= TEXT_MIN_MS || x.lying || x.speed >= FAST || (x.tr.tucked && now - x.tr.tucked.t <= TUCK_TEXT_MS))
     .sort((a, b) => a.tr.first - b.tr.first).slice(0, TEXT_MAX);
   if (!shown.length) return '';
   const zoneName = k => { const [gi, zi] = k.split(':').map(Number), g = zoneSets[gi]; return !g ? '' : g.numbered ? `zone ${zi + 1} (${g.name})` : `the ${g.name} zone`; };
@@ -137,18 +190,22 @@ export function peopleText(camId, zoneSets = [], now = Date.now()) {
     const still = tr.last - tr.stillSince, last = tr.path.at(-1);
     const doing = lying ? `outline lying for ${dur(tr.last - tr.lyingSince)}` : speed >= FAST ? 'moving fast' : still >= 10e3 ? `standing still for ${dur(still)}` : speed >= WALKING ? 'walking' : 'moving a little';
     const zones = Object.entries(tr.zones).filter(([k, ms]) => ms >= 5000 && zoneName(k)).map(([k, ms]) => `in ${zoneName(k)} for ${dur(ms)}`);
-    return `person ${tr.id}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
+    const hand = tr.tucked && now - tr.tucked.t <= TUCK_TEXT_MS ? `; ${dur(now - tr.tucked.t)} ago a hand went from reaching out to ${TUCKED[tr.tucked.at]}` : '';
+    return `person ${tr.id}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${hand}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
   });
   return `People the server's own person detector follows on this camera (it finds people about once a second and keeps track of each; the times are measured, the letters are its own labels): ${lines.join('; ')}. Use these times for rules about how long someone stays, waits or stands somewhere. They say nothing about what anyone does or holds, and a person the detector missed (small, hidden, at the edge) is still there if you see them.`;
 }
 
 // The people to draw on the camera's live tiles (analyzer.js sends them to the browsers after each tracker picture,
 // public/js/video.js draws them): everyone found within MARK_MS, at their last place, except the doubted (the AI saw
-// nobody there). inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast.
+// nobody there). inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast; kp: their pose
+// when the detector gave one (detector-worker.js POSE_POINTS); tuck: a hand to the body after reaching out (the
+// gesture), seconds ago, while recent.
 export function peopleMarks(camId, now = Date.now()) {
   return (cams.get(camId)?.tracks || []).filter(tr => now - tr.last <= MARK_MS && !tr.doubted).map(tr => ({
     id: tr.id, box: tr.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round((tr.last - tr.first) / 1000),
-    stillSec: Math.round((tr.last - tr.stillSince) / 1000), lying: !!tr.lyingSince, fast: speedOf(tr) >= FAST
+    stillSec: Math.round((tr.last - tr.stillSince) / 1000), lying: !!tr.lyingSince, fast: speedOf(tr) >= FAST,
+    ...(tr.kp && { kp: tr.kp }), ...(tr.tucked && now - tr.tucked.t <= TUCK_MARK_MS && { tuck: Math.round((now - tr.tucked.t) / 1000) })
   }));
 }
 

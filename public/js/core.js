@@ -355,8 +355,12 @@ export const alertMarks = a => { const own = a.kind === 'rule' || !a.kind ? (a.o
 
 // A mark's label names a person (the AI's own words, such as "man at the counter"): drawn in the people color.
 export const PERSON_LABEL = /person|man|woman/;
+// The lines of a pose (server/people.js peopleMarks kp: nose, shoulders, elbows, wrists, hips, knees, ankles, left
+// then right, as detector-worker.js POSE_POINTS): arms, shoulders, torso, hips, legs.
+const BONES = [[1, 2], [1, 3], [3, 5], [2, 4], [4, 6], [1, 7], [2, 8], [7, 8], [7, 9], [9, 11], [8, 10], [10, 12]];
 // Draw AI boxes from an observation on a canvas laid over a video/image element. A mark with dash (a person the
-// server's tracker follows) is drawn with a dashed line; one with person, in the people color whatever its label.
+// server's tracker follows) is drawn with a dashed line; one with person, in the people color whatever its label;
+// one with kp, with its pose (the points the pose model sees well: visibility of at least a half).
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
   canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
@@ -372,6 +376,11 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
     const [bx, by, bw, bh] = o.box; const col = o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
     x.strokeStyle = col; x.setLineDash(o.dash ? [4 * dpr, 3 * dpr] : []); x.strokeRect(X, Y, bw * w, bh * h); x.setLineDash([]);
+    if (o.kp) {
+      x.beginPath();
+      for (const [a, b] of BONES) { const p = o.kp[a], q = o.kp[b]; if (p?.[2] >= 0.5 && q?.[2] >= 0.5) { x.moveTo(ox + p[0] * w, oy + p[1] * h); x.lineTo(ox + q[0] * w, oy + q[1] * h); } }
+      x.stroke();
+    }
     const lab = o.label, tw = x.measureText(lab).width + pad * 2, th = fs + pad, ty = Math.max(0, Y - th);
     x.globalAlpha = 0.85; x.fillStyle = col; x.fillRect(X, ty, tw, th); x.globalAlpha = 1;
     x.fillStyle = '#0b0d14'; x.fillText(lab, X + pad, ty + fs - Math.round(dpr));

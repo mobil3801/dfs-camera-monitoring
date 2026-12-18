@@ -13,11 +13,10 @@
 
 // A box ([x, y, w, h], fractions of the picture) as the corners [x0, y0, x1, y1].
 const corners = b => [b[0], b[1], b[0] + b[2], b[1] + b[3]];
-// Whether two boxes share any part of the picture (cornersMeet: the same for corner boxes).
+// Whether two boxes share any part of the picture (cornersMeet: the same for corner boxes). (Whether a box's center
+// lies in a region: public/js/boxes.js centerIn.)
 const cornersMeet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 export const meets = (a, b) => cornersMeet(corners(a), corners(b));
-// Whether a box's center lies in the region.
-export const centerIn = (b, r) => { const x = b[0] + b[2] / 2, y = b[1] + b[3] / 2; return x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
 
 const ZONE_PAD = 0.2, ZONE_PAD_MIN = 0.05; // around the zones: this share of their size on each side, at least this much of the picture
 const PEOPLE_PAD = 0.1;                    // around the people, the same
