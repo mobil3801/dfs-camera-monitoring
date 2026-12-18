@@ -465,11 +465,12 @@ test('license plates are read only on the cameras ticked in an alert rule about 
 });
 
 test('the person check: it learns on every look, then a movement in an empty view goes to the AI only when it finds someone', async () => {
-  // A camera on motion whose one rule needs someone in view (the built-in intrusion rule).
+  // A camera on motion whose one rule needs someone in view (the built-in intrusion rule), at every hour of the day
+  // (its own hours are 22:00 to 06:00 New York time: outside them it watches no camera, and the test saw no look).
   const aisle = (await admin.post('/api/cameras' + q(), { name: 'Aisle', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/aisle.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   assert.ok(aisle.id, JSON.stringify(aisle));
   const intrusion = (await admin.get('/api/rules' + q())).data.find(r => r.key === 'intrusion');
-  assert.equal((await admin.put(`/api/rules/${intrusion.id}` + q(), { enabled: true, cameraIds: [aisle.id] })).status, 200);
+  assert.equal((await admin.put(`/api/rules/${intrusion.id}` + q(), { enabled: true, cameraIds: [aisle.id], schedule: { mode: 'always', start: '22:00', end: '06:00' } })).status, 200);
   const check = async () => (await status()).ai.cameras[aisle.id]?.check;
   const callsSince = async (from, n, ms) => { for (const end = Date.now() + ms; callsOf('Aisle', from) < n && Date.now() < end;) await sleep(100); return callsOf('Aisle', from); };
   // Learning: someone walks about, the AI sees them and the check finds them in every look's frame.

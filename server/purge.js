@@ -17,7 +17,7 @@ export function purgeGoneSites() {
   const sites = new Set(db.sites.map(s => s.id)), gone = id => !!id && !sites.has(id), cams = new Set();
   const take = list => list.filter(x => { if (!gone(x.siteId)) return true; if (x.camId) cams.add(x.camId); return false; });
   const alerts = db.alerts.length, cases = db.cases.length, obs = observations.items.length, visits = vehicleLog.visits.length;
-  for (const a of db.alerts) if (gone(a.siteId)) { rm(FRAMES_DIR, a.frame); for (const f of clipFiles(a.clip)) rm(VIDEOS_DIR, f); }
+  for (const a of db.alerts) if (gone(a.siteId)) { rm(FRAMES_DIR, a.frame); rm(FRAMES_DIR, a.closeUp?.frame); for (const f of clipFiles(a.clip)) rm(VIDEOS_DIR, f); }
   for (const o of observations.items) if (gone(o.siteId)) rm(FRAMES_DIR, o.frame);
   for (const v of vehicleLog.visits) if (gone(v.siteId)) { rm(FRAMES_DIR, v.frame); rm(FRAMES_DIR, v.shot?.frame); }
   db.alerts = take(db.alerts); db.cases = take(db.cases); observations.items = take(observations.items); vehicleLog.visits = take(vehicleLog.visits);

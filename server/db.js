@@ -49,6 +49,7 @@ const SITE_DEFAULTS = {
     motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
+    cashZoom: true,           // bank note close-up: a look at a camera in the cash rule also gets the cash area at full resolution (analyzer.js cashCloseUp)
     personCheck: true,        // on motion: a local detector checks a frame for people (and vehicles) before it goes to the AI, and a camera whose checks have proven themselves skips the looks with nobody in view (analyzer.js stage 1b)
     frameWidth: 768,
     retentionDays: 7,

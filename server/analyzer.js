@@ -26,7 +26,9 @@
 //  2. The look, one AI call: the frame plus the camera's active rules go to a vision model, each rule with its own
 //     instructions and its own numbered zones on this camera (zones.js). Its JSON reply becomes an "observation"
 //     (searchable scene description with objects) and a verdict per rule. It does not think: it is the call an
-//     alert waits for.
+//     alert waits for. On a camera the cash rule watches, a look while someone may be at the counter also carries
+//     the bank note close-up (cashCloseUp, closeup.js): the cash area at the camera's full resolution, in which the
+//     model finds the bank notes.
 //  3. Alerts, at once: every rule the look matched (at the rule's confidence, out of its cooldown) becomes an alert
 //     and is sent the moment the reply is in (owner, 2026-12-16: "Send alerts immediately and instantly when rules
 //     meet"; the second look that double-checked a match before its alert, and held it back 10-35 s, is gone).
@@ -48,7 +50,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
-import { follow, latestFrame, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
+import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
@@ -60,6 +62,7 @@ import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { noteLook, onMovement } from './track.js';
 import { zoneGroups, drawZones, zoneText } from './zones.js';
+import { cashArea, meets, centerIn, toFrame, closeUpText, BANKNOTES_KEY } from './closeup.js';
 import { clock, fmtFull } from '../public/js/time.js';
 
 const workers = new Map();   // camId -> worker state
@@ -273,23 +276,24 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
 // moved: where the picture changed since the last look ('' when all over, or unknown).
 // plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
-function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false) {
+// closeUp: where the bank note close-up, the second picture, was cut from (cashCloseUp), or null when there is none.
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null) {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. That is only the reason for this look, not evidence: marked things move all the time in normal work. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${hint ? 'Why you are looking now: the motion tracker just saw ' + hint + '. That is only the reason for this look, not evidence: marked things move all the time in normal work. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
  "people": <integer count of people visible>,
  "vehicles": <integer count of vehicles visible>,
  "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action"${plates ? ', "plate": "vehicles only: the license plate text, only when every character is sharp and certain. Never guess, complete or invent characters: "" when there is no plate or any character is unclear (small, far, blurred, glare, dark, partly hidden)"' : ''}${rules.length ? ', "rules": ["R1"]' : ''}}],
- "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],
+ "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],${closeUp ? '\n' + BANKNOTES_KEY : ''}
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule", "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
-"box" is the object's bounding box as fractions of image width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
+"box" is the object's bounding box as fractions of ${closeUp ? 'the first picture\'s' : 'image'} width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
 ${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
 ` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)))}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
@@ -427,22 +431,57 @@ async function zoomPlates(cam, objects, model, t) {
   return changed;
 }
 
+// The bank note close-up (settings.analysis.cashZoom; closeup.js), for a look at the frame jpeg taken at t:
+// { jpeg, region } or null. Only on a camera that an active rule with tracked objects watches (the cash rule), and
+// only while someone may be at the cash: present (the camera's last look saw someone, the tracker asked for the
+// look, the person check found someone, Analyze now), or a person the person check's detector finds in the frame
+// within the cash area. The area is around the rule's zones on the camera (the registers), else around the people
+// the detector finds. It is cut from the camera's main video the server already holds for its alert clips, at the
+// frame's moment (clips.js heldVideo): no new connection to the camera, and none at all without that video (clips
+// off, or from the sub-stream). A camera whose main video is not sharper than its AI frames (CLOSE_GAIN) gets
+// none for CLOSE_NO_GAIN_MS. Anything that fails or takes longer than CLOSE_TIMEOUT leaves the look without it,
+// never without the look.
+const CLOSE_TIMEOUT = 3000, CLOSE_GAIN = 1.2, CLOSE_NO_GAIN_MS = 10 * 60e3, CLOSE_WIDTH = 0.75, BANKNOTES_MAX = 8;
+const closeStats = new Map(); // camId -> { made, failed, noGainUntil } since the server started (aiStatus)
+const closeOf = camId => closeStats.get(camId) || closeStats.set(camId, { made: 0, failed: 0, noGainUntil: 0 }).get(camId);
+async function cashCloseUp(cam, rules, jpeg, t, present) {
+  const cash = rules.filter(r => trackOf(r)), d = camDetect(cam);
+  if (!cash.length || siteSettings(cam.siteId).analysis.cashZoom === false || cam.ai?.stream === 'snapshot') return null;
+  const stats = closeOf(cam.id), held = Date.now() > stats.noGainUntil && heldVideo(cam.id, t);
+  if (!held) return null;
+  const zones = cash.flatMap(r => r.zones?.[cam.id] || []);
+  // The people in the frame, from the person check's detector (one run per frame, shared with the check: objectsIn).
+  const people = detectorReady() && (!zones.length || !present) ? (await objectsIn(jpeg).catch(() => [])).filter(o => o.label === 'person').map(o => o.box) : [];
+  const region = cashArea(zones, people);
+  if (!region || (!present && !people.some(b => meets(b, region)))) return null;
+  try {
+    // At least three quarters of the frame width wide (a small cash area is enlarged), at most twice that.
+    const { jpeg: shot, info } = await grabOnce(held, { width: Math.round(d.frameWidth * CLOSE_WIDTH), region, timeoutMs: CLOSE_TIMEOUT });
+    if (info?.width && info.width < d.frameWidth * CLOSE_GAIN) { stats.noGainUntil = Date.now() + CLOSE_NO_GAIN_MS; return null; }
+    stats.made++;
+    return { jpeg: shot, region };
+  } catch (e) { stats.failed++; console.warn('[ai] bank note close-up', cam.name, e.message); return null; }
+}
+
 // moved: where the picture changed since the last look (onFrame), for the prompt.
 // t: when the frame was taken (onFrame sends the frame of the strongest movement, which is not the newest one).
 // still: the frame is the camera's still picture, with nothing moving in it (onFrame: the still look).
-export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', moved = '', t = Date.now(), still = false } = {}) {
+// present: someone may be at the cash (onFrame), for the bank note close-up (cashCloseUp); Analyze now always is.
+export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', moved = '', t = Date.now(), still = false, present = false } = {}) {
   const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
   const plates = readsPlates(cam, rules); // a vehicle rule has this camera ticked: its vehicles' plates are read
   const started = Date.now();
   // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
+  // The bank note close-up (cashCloseUp) is cut meanwhile.
   const groups = zoneGroups(rules, cam.id);
+  const [image, close] = await Promise.all([drawZones(jpeg, groups), cashCloseUp(cam, rules, jpeg, t, manual || present)]);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates) }],
-    images: [await drawZones(jpeg, groups)], json: true, model: model || undefined,
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region) }],
+    images: close ? [image, close.jpeg] : [image], json: true, model: model || undefined,
     // No thinking: the alerts of this look are sent the moment its reply is in.
     think: false,
-    // Each rule's evidence needs room: never let the reply be cut off before the last rule.
-    maxTokens: Math.max(st.openrouter.maxTokens || 0, 500 + rules.length * 90)
+    // Each rule's evidence needs room: never let the reply be cut off before the last rule (nor the bank notes).
+    maxTokens: Math.max(st.openrouter.maxTokens || 0, 500 + rules.length * 90 + (close ? 250 : 0))
   });
   // A reply that cannot be read (cut off, not JSON) is a failed analysis (the worker's error), never a look that saw nobody.
   let r;
@@ -460,6 +499,8 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   // Tracked objects (cash for the cash rule) are marked whenever they are visible, whatever the verdict, under the
   // rule's label, and followed between looks (track.js).
   const trackRules = rules.filter(tracks), followed = new Set();
+  // The tracked label (cash) and its rule, for the bank notes of the close-up.
+  const cashRule = trackRules[0], cashTrack = trackOf(cashRule || rules.find(x => trackOf(x)));
   const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => {
     const obj = {
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
@@ -474,9 +515,17 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     if (tr) { obj.label = trackOf(tr).label; if (!obj.rules.includes(tr.id)) obj.rules.push(tr.id); followed.add(obj); }
     return obj;
   });
+  // The bank notes the model found in the close-up, back on the frame, as the cash rule's marks (followed like any
+  // other). They take the place of the cash the model marked on the first picture inside the close-up's part.
+  const notes = !close ? [] : (Array.isArray(r.banknotes) ? r.banknotes : []).slice(0, BANKNOTES_MAX).map(b => ({ b, box: normBox(b?.box) })).filter(n => n.box && n.box[2] > 0 && n.box[3] > 0)
+    .map(({ b, box }) => ({ label: cashTrack.label, attributes: [b.in, b.attributes].filter(x => x && typeof x === 'string').join(': ').slice(0, 200), box: toFrame(box, close.region), rules: cashRule ? [cashRule.id] : [] }));
+  if (notes.length) {
+    for (let i = objects.length - 1; i >= 0; i--) if (objects[i].box && cashTrack.match.test(objects[i].label) && centerIn(objects[i].box, close.region)) objects.splice(i, 1);
+    for (const n of notes) { objects.push(n); if (cashRule) followed.add(n); }
+  }
   const zoom = plates && zoomPlates(cam, objects, model, t); // runs while the rules below are handled
   const obs = {
-    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }),
+    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }), ...(close && { closeUp: close.region }),
     description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
     objects, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20),
     tokens: usage?.total_tokens || 0,
@@ -493,13 +542,15 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once.
   const alerts = [];
   const site = db.sites.find(s => s.id === cam.siteId);
+  let closeFrame = null; // the close-up, kept with an alert of the cash rule (the alert page shows it)
   for (const v of verdicts) {
     // The camera's own minimum confidence (camDetect) raises a rule's, never lowers it.
     const { rule } = v, min = Math.max(rule.minConfidence ?? 0.6, det.minConfidence), act = ruleActions(rule);
     if (!v.matched || v.confidence < min || act?.alert === false) continue; // alert: false = the rule only marks
     const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === cam.id);
     if (last && t - last.time < (rule.cooldownSec ?? 180) * 1000) continue;
-    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify });
+    if (close && trackOf(rule)) closeFrame ||= { frame: saveFrame(cam.id, t, close.jpeg), box: close.region };
+    const a = makeAlert({ cam, t, frame, severity: rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify: act?.notify, ...(close && trackOf(rule) && { closeUp: closeFrame }) });
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, act?.notify);
   }
@@ -715,7 +766,8 @@ function onFrame(cam, w, jpeg, g) {
   // was): what the check finds there against what the AI sees is the camera's record (learn). null: no answer.
   const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg).then(objects => findsSomeone(objects, plan), () => null) : null;
   const started = Date.now();
-  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled })
+  // present: someone may be at the cash, for the bank note close-up (cashCloseUp).
+  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled, present: w.inView || w.occupied || urgent || !!checkedShot?.found })
     .then(({ observation: o }) => {
       // Someone the person check looks for is in view: the camera's next looks do not wait for a check.
       w.inView = seesSomeone(o, plan);
@@ -846,6 +898,8 @@ export function applyReport(siteId) {
 // check: the person check on the camera (stage 1b), null where it does not apply: state (learning, on, or waiting
 // while the detector is not running), its record (looks that saw someone, the share of them it found someone in),
 // and since the server started its checks, the looks it skipped and its audits.
+// closeUp: the bank note close-up on the camera (cashCloseUp), null until it was first tried: since the server started
+// the close-ups made and failed, and noGain: its main video is not sharper than its AI frames (none for a while).
 // engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now
 // (they only receive), requests that were answered by another's call (joined) or by a kept result (reused:
 // shared.js), how long it has run, and the person check's detector (detector.js detectorStatus).
@@ -865,7 +919,7 @@ export function aiStatus(siteId) {
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w) }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null }];
     }))
   };
 }
@@ -877,7 +931,7 @@ export function aiStatus(siteId) {
 export function cleanup() {
   const cut = siteId => Date.now() - (siteSettings(siteId).analysis.retentionDays || 7) * 864e5;
   const cuts = new Map(db.sites.map(s => [s.id, cut(s.id)])), oldest = cuts.size ? Math.min(...cuts.values()) : cut();
-  const keep = new Set(db.alerts.map(a => a.frame));
+  const keep = new Set(db.alerts.flatMap(a => [a.frame, a.closeUp?.frame]));
   observations.items = observations.items.filter(o => o.t >= (cuts.get(o.siteId) ?? oldest) || keep.has(o.frame));
   // The frames of the observations that stay, and their plate close-ups (a parked vehicle's looks share one for some minutes).
   for (const o of observations.items) { keep.add(o.frame); for (const x of o.objects || []) if (x.plateShot) keep.add(x.plateShot.frame); }

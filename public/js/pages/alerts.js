@@ -81,6 +81,7 @@ function detail() {
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
     ${a.clip?.status === 'saved' ? clipView(a.clip, a.frame, `${cam?.name || ''} · ${fmtT(a.time)}`, fullId === a.id) // one player: the snapshot is its thumbnail
       : `<div class="vid">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="Alert snapshot" id="alimg">` : ''}<canvas class="ov" id="alov"></canvas><span class="cap">${esc(cam?.name || '')} · ${fmtT(a.time)}</span></div>${clipView(a.clip)}`}
+    ${a.closeUp ? `<figure style="margin:10px 0 0"><img src="${frameUrl(a.closeUp.frame)}" alt="Bank note close-up" style="display:block;max-width:100%;border-radius:8px"><figcaption class="muted small">Bank note close-up: the cash area at the camera's full resolution, at the alert's moment (what the AI judged the bank notes on)</figcaption></figure>` : ''}
     <p style="margin:12px 0 4px" ${(a.summary || '').length > 220 ? 'class="clamp" data-act="unclamp" title="Show all"' : ''}><b>AI finding:</b> ${esc(a.summary)}</p>
     <dl class="kv"><dt>Severity</dt><dd>${sevPill(a.severity)}${a.review ? ` <span class="pill">Needs review</span> ${esc(a.review)}` : ''}</dd><dt>Status</dt><dd>${esc(cap(a.status))}${a.verdict ? ` · marked ${a.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` : ''}</dd>
       <dt>Camera</dt><dd>${esc(cam?.name || 'Deleted camera')}</dd><dt>Site</dt><dd>${esc(siteOf(a.siteId)?.name || '')}</dd>

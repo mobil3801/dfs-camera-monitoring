@@ -460,7 +460,36 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   once (at most one per 8 s, past the interval and the motion gate), with the movement in the prompt ("the cash
   marked at the middle left ... moved to ...") as the reason for the look only, not as evidence: the AI judges the frame by the rules, and a match is an alert
   with the usual cooldown and notifications. The AI only sees the cash as well as the picture shows
-  it: in a small or distant picture a bill is a few pixels, so marks and tracking are rough there.
+  it: in a small or distant picture a bill is a few pixels, so marks and tracking are rough there; the bank note
+  close-up below gives it the cash area at the camera's full resolution.
+- **Bank note close-up** (*Bank note close-up* in **Settings → AI models → Monitoring**,
+  `settings.analysis.cashZoom`, on by default; `cashCloseUp` in `server/analyzer.js`, `server/closeup.js`). On a
+  camera that an active rule with tracked objects watches (*Suspicious cash movement*), a look while someone may be
+  at the cash (the camera's last look saw someone or something tied to a rule, the tracker asked for the look, the
+  person check found someone, or Analyze now; else only when the person check's detector finds a person in the frame
+  within the cash area) carries a second picture: the cash area cut from the camera's main video at the frame's
+  moment. The cash area is around the rule's zones on the camera (the registers the operator marked, plus a fifth of
+  their size on each side, at least 5 % of the picture), else around the people the detector finds (a tenth more on
+  each side; none when that is more than half the picture). The cut comes from the main video the server already
+  holds for alert clips (`heldVideo` in `server/clips.js`): no new connection to the camera, and no close-up without
+  that video (clips off, or clips from the sub-stream) or for AI frames from recorder snapshots. It is as sharp as
+  the camera records it, at least three quarters of the frame width wide and at most one and a half times the frame
+  width (on the MOBIL counters: 1280×720 main video against 768 px AI frames, so a bill has about 1.7 times the
+  pixels, and a small cash area is enlarged on top). A camera whose main video is not 1.2 times as wide as its AI
+  frames gets none for 10 minutes. A cut that fails or takes longer than 3 s leaves the look without it, never
+  without the look. The prompt tells the model where the close-up was cut from and asks for every US dollar bill in
+  it (`banknotes`: a box in the close-up, where it is: hand, drawer, counter, pocket, bag, and whose hand), never
+  receipts, lottery or scratch tickets, coupons, cigarette packs, cards or phones, and to judge the rules with it.
+  The server puts each bank note back on the frame (`toFrame`) as a `cash` mark of the rule, followed by the tracker
+  like the others; when the close-up has any, they take the place of the cash the model marked on the frame inside
+  the close-up's part. The observation keeps where the close-up was cut (`closeUp`, in the stored observation and its
+  `observation` event; `/api/observations` leaves it out), and an alert of the cash rule keeps the close-up itself
+  (`alert.closeUp`: `{ frame, box }`; the alert page shows it under the video, and it is deleted with the alert). The
+  bank notes are found by the vision model, not by a model on the server: no open detector knows them (the person
+  check's YOLOX-S has COCO's 80 classes, none of them a bank note), and on a store counter receipts, lottery tickets
+  and cigarette packs look much like them. It costs no extra AI call, but those looks carry a second picture (more
+  input tokens). `/api/status` has each camera's `closeUp` (made and failed since the server started, and `noGain`).
+  `test/closeup.test.js` shows the cash area, the way back to the frame and the prompt's words.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
@@ -742,7 +771,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
 | Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
-| Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
+| Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
 | Watchlist | Every watchlist person of the site, grouped by their group (Employee, Blacklisted…, A to Z; the same group in other letter case is one; those with no group last), each as their Faces card (a click opens the person to change their group or take them off the watchlist; **Add photo** adds one), and the findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
@@ -774,7 +803,9 @@ is kept per site, and every page shows and changes the selected site only:
   that often anyway. On upgrade every existing site is put on motion with the heartbeat off, once, and its
   cameras' own *continuous* mode and heartbeat are cleared so that they follow the site
   (`motionOnlyV`: 2); all of it can be set again afterwards. **Person check** (`personCheck`, on by default) has a
-  detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). The card names the cameras that have detection settings of their own.
+  detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). **Bank note
+  close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
+  resolution (see *Bank note close-up*). The card names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
   camera below it; it raises a rule's own, never lowers it), and the frame width sent to
@@ -1067,10 +1098,11 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, retry of a failed look within seconds, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
+  closeup.js        The bank note close-up's cash area (around the rule's zones, else the people in view), its way back to the frame, its prompt words
   faces.js          Face recognition: model download, camera feeds, matching people, face watchlist alerts, retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops (onnxruntime-node)

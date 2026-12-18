@@ -16,7 +16,8 @@ export function saveFrame(camId, t, jpeg) {
 
 // notify: channels the rule's text chose ({ browser, telegram, webhook }), else the notification settings decide.
 // kind: 'rule' (an alert rule matched), 'plate' (watchlist plate) or 'face' (watchlist face).
-export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify }) {
+// closeUp: { frame, box } the bank note close-up of the look (analyzer.js cashCloseUp) and where in the frame it was cut.
+export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp }) {
   const alert = {
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
@@ -24,6 +25,7 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
     log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
   };
   if (faceId) alert.faceId = faceId;
+  if (closeUp) alert.closeUp = closeUp;
   if (notify) alert.notify = notify; // the rule's own channels (events.js notifyAlert, browser pop-up in app.js)
   db.alerts.unshift(alert);
   if (db.alerts.length > 5000) db.alerts.length = 5000;

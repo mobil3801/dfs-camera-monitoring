@@ -44,7 +44,8 @@ export const DEFAULT_RULES = [
 
 // key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter,
 //          track: { label, what, match } objects the AI always marks (label, as "what" says) and the server then
-//          follows between AI looks (track.js); `match` catches the labels models use for them instead,
+//          follows between AI looks (track.js); `match` catches the labels models use for them instead; a
+//          camera such a rule watches gets the bank note close-up of its cash area (analyzer.js cashCloseUp),
 //          needs: 'person' when the rule can only be met with someone in view: the person check (analyzer.js stage
 //          1b) may then skip a look at a movement with nobody in it. Fire, a spill or a bag left behind need no one,
 //          and neither does an unattended counter (operators write it as "the counter is left with nobody at it") }
