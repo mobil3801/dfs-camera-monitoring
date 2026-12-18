@@ -3,7 +3,7 @@
 // the measured times in the look's prompt; and doubt after a look that saw nobody. No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, arms, peopleText, peopleMarks, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur } from '../server/people.js';
+import { follow, arms, peopleText, peopleMarks, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
@@ -140,4 +140,31 @@ test('a hand that reaches out and then comes to the waist: a conceal cue, at mos
   // No pose (a person too small for the pose model): no gesture.
   forgetPeople('c11');
   assert.deepEqual(run('c11', 0, 10, () => [standing()]), []);
+});
+
+test('a face recognized as someone the operator named names that person in the prompt, also later with their back turned', () => {
+  forgetPeople('c20');
+  knownFace('c20', T0, [0.41, 0.31, 0.03, 0.05], 'Sam (Employee)'); // no tracker on the camera yet: nothing to name
+  run('c20', 0, 3, () => [standing(0.4), standing(0.7)]);
+  // Sam's face, in the top half of the first person's box (x 0.40-0.46, y 0.30-0.60).
+  knownFace('c20', T0 + 3000, [0.41, 0.31, 0.03, 0.05], 'Sam (Employee)');
+  run('c20', 4, 8, () => [standing(0.4), standing(0.7)]);
+  const text = peopleText('c20', [], T0 + 8000);
+  assert.match(text, /person A \(recognized by face recognition as Sam \(Employee\)\): in view 8 s/, 'named, though in view less than 30 s');
+  assert.doesNotMatch(text, /person B/, 'the other person is not named, nor listed yet');
+  assert.match(text, /staff group .* works here/);
+  // A face at someone's feet, or one seen long before their picture, names nobody.
+  forgetPeople('c21');
+  run('c21', 0, 2, () => [standing(0.4)]);
+  knownFace('c21', T0 + 2000, [0.41, 0.55, 0.03, 0.04], 'Sam (Employee)');
+  knownFace('c21', T0 + 9000, [0.41, 0.31, 0.03, 0.05], 'Sam (Employee)');
+  assert.equal(peopleText('c21', [], T0 + 2000), '');
+});
+
+test('the incident began when the people in view came into view', () => {
+  forgetPeople('c22');
+  assert.equal(inViewSince('c22', T0), 0, 'no one followed: no estimate');
+  run('c22', 0, 20, s => s < 5 ? [standing(0.2)] : [standing(0.2), standing(0.7)]);
+  assert.equal(inViewSince('c22', T0 + 20e3), T0, 'the first of the two came in at the start');
+  assert.equal(inViewSince('c22', T0 + 40e3), 0, 'both gone for longer than the tracker waits');
 });

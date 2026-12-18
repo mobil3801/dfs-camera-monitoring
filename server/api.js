@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, vehicleLog, faceDb, saveDb, commitDb, saveObs, saveVehicles, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -1042,7 +1042,7 @@ api.put('/settings', (req, res) => {
     if (b.clips) {
       mergeSection(s.clips, DEFAULTS.clips, b.clips, SETTING_LIMITS.clips);
       for (const k of ['clipSeconds', 'extendedSeconds', 'preSeconds', 'retentionDays']) s.clips[k] = Math.round(s.clips[k]);
-      s.clips.preSeconds = Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5); // the clip must reach past the alert's frame
+      s.clips.preSeconds = Math.min(s.clips.preSeconds, s.clips.clipSeconds - CLIP_AFTER_SEC); // the clip must reach past the alert's frame
       if (!['sub', 'main'].includes(s.clips.stream)) s.clips.stream = old.clips.stream;
       if ('enabled' in b.clips) after.push(() => audit(`${site.name}: alert video clips ${s.clips.enabled ? 'on' : 'off'}`));
     }

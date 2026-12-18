@@ -416,11 +416,22 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the gesture for a minute (`peopleText`), and the live tiles draw each person's pose and *hand to body* for 10 s.
   The AI decides, by what it sees: the rule counts only a store item seen going there. When the pose model's
   download fails the person check runs without it (the Monitoring card says why).
+  **Staff it recognizes**: on a camera face recognition also watches, a face it recognizes as someone the operator
+  named (a name, a group such as *Employee*, the watchlist: `knownFace`, from `server/faces.js`) belongs to the person
+  the tracker follows whose box holds it in its top half, within 1.5 s; the prompt names that person for as long as
+  they are followed, also with their back to the camera ("person A (recognized by face recognition as Sam
+  (Employee)): ..."), and says that someone in a staff group handling goods, the counter or the register is at work.
+  One frame of one camera cannot tell the night clerk browsing a candy display from a customer (MOBIL, 2026-12-18:
+  a shoplifting alert on the clerk, whom the camera behind the register showed back there before and after). Enroll
+  the staff on the Faces page with a group such as Employee.
+  The tracker also dates an incident for its alert clip: when the people in view came into view (`inViewSince`).
   `test/people.test.js` shows the tracker on given boxes and poses.
   When the movement was in one part of the picture the prompt says where, so small or distant
   people are not overlooked. The look does not think (`think: false`): it is the call an alert waits for.
   The model returns a description, people/vehicle counts, objects with boxes (each tied to the
-  rules it is evidence for), search tags
+  rules it is evidence for; the server keeps a tie only for a rule the look matched, since a verdict's confidence is
+  how sure the model is of its answer and a sure "no" is no reason to mark anyone: tracked marks such as cash are
+  the exception), search tags
   and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once in
   the background, so saving never waits on the model (`readRuleText` in `server/analyzer.js`, the chat model; the
   result reaches the browser as a `rule` event, and until then the rule is pending and its whole text is the condition) into what to detect, what to mark on the video, which
@@ -572,6 +583,26 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   call, but those looks carry a second picture (more input tokens). `/api/status` has each camera's `closeUp` (made
   and failed since the server started, and `noGain`). `test/closeup.test.js` shows the cash area, the way back to the
   frame and the prompt's words.
+- **Motion strip** (*Motion strip* in **Settings → AI models → Monitoring**, `settings.analysis.motionStrip`, on by
+  default; `motionStrip` in `server/analyzer.js`, `grabOnce`'s `strip` in `server/stream.js`). Hiding an item takes
+  about a second, and a look is one picture at least 5 s from the last, given the frame of the strongest movement,
+  which is the most blurred: the hand going to the pocket is almost never in it. Seen on MOBIL (2026-12-18): 12,281
+  looks at the 12 shoplifting cameras in 72 h, 9,342 of them with people, made 2 matches, both guesses from an item no
+  longer seen in a hand, one of them on the night clerk. So on a camera an active rule about theft watches (the
+  *conceal* cue: *Shoplifting detection*, or a rule of the operator's own that says conceal, shoplift, steal...), a
+  look while someone is in view (or the person check's detector finds people in the frame) carries one more
+  picture: four moments half a second apart, the last at the frame's moment, cut around the people (the cash area's
+  way without zones; the whole picture when they fill most of it) from the camera's main video the server already
+  holds for alert clips (`heldVideo`), each half the frame width, tiled two by two by ffmpeg in one JPEG. The prompt
+  says what it is and where it was cut (`stripText` in `server/closeup.js`, the same words for the part as the
+  close-up's), and that boxes stay in the first picture; it is the second picture, or the third after a bank note
+  close-up. No extra AI call, but those looks carry one more picture (more input tokens); none without that video
+  (clips off or from the sub-stream, AI frames from snapshots), and a strip that fails or takes over 4 s leaves the
+  look without it. The observation says it had one (`strip: true`); `/api/status` has each camera's `strip` (made and
+  failed since the server started). The shoplifting guide counts only an item seen going into clothing or a bag, in
+  the frame or the strip: an item that is simply no longer seen in a hand (put down, put back, brought to the counter
+  to pay, out of view) and staff at work (behind the counter, or recognized by face as staff) do not count.
+  `test/clips.test.js` makes a strip from held video, `test/closeup.test.js` checks its words.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
@@ -725,7 +756,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   AI usage card.
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (ticked in an enabled alert rule, or watched by face recognition: `faceCameraIds` in
-  `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording starts before the alert (`clipPlan`), plus 120 s because an alert is raised
+  `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording reaches back before the alert (`clipPlan` `back`), plus 120 s because an alert is raised
   only after the AI looked at its frame, which can itself be 30 s old. What the buffer holds (`openBuffer`): for an
   **RTSP camera** its own compressed video (H.264/H.265 in MPEG-TS packets, from the pipeline `videoProfile` in
   `server/stream.js` names, see *Streams*): nothing is decoded while no alert is raised, the video keeps the
@@ -739,10 +770,20 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   encodes, at an even 15 pictures a second whatever the camera sends (some recorders send a main stream of one
   picture every few seconds: the clip then shows each until the next). Every alert (AI rule, watchlist plate,
   watchlist face; `makeAlert` in `server/alerts.js`) gets two videos cut from one recording: the **alert clip**,
-  *Alert clip length* (15–30 s, default 20) of the incident starting *Seconds before the alert* (default 10) before
-  the alert's frame, saved as soon as its seconds are recorded; and, with *Save the extended video* on (the
-  default), the **extended video**, *Extended video length* (45–60 s, default 60) of the full incident: the alert
-  clip with the same time added before and after it. Compressed video carries its own timing; JPEG frames are laid on an even timeline at the stream's rate first (`evenFrames`:
+  *Alert clip length* (15–30 s, default 20) of the incident, saved as soon as its seconds are recorded; and, with
+  *Save the extended video* on (the default), the **extended video**, *Extended video length* (45–60 s, default 60)
+  of the full incident: the alert clip with the same time added before and after it. **The alert clip starts where
+  the incident began** (`clipBefore` in `server/clips.js`): the AI's frame is often the end of what happened, not its
+  beginning (MOBIL, 2026-12-18: a man browsed a candy display for 15 s, the alert's frame showed him walking off, and a
+  clip that began 2 s before that frame showed an empty store). An AI alert carries when its incident began
+  (`alert.began`, `incidentStart` in `server/analyzer.js`: when the people the person tracker follows came into
+  view, else when the camera's motion event began), and its clip starts 2 s before that, at least *Seconds before
+  the alert* (default 10) and at most 5 s short of its end before the alert's frame (`CLIP_AFTER_SEC` in
+  `server/config.js`, which also caps the setting); an alert with no such time (a watchlist face) starts *Seconds
+  before the alert* before its frame. A recording reaches back as far as an alert clip can start plus the extended
+  video's lead (`clipPlan` `back`). The held video is timed by when its packets arrive and the AI's frame by when it
+  leaves the decoder, so the same picture is about 1 s earlier in the held video (measured on two LOTTO-FRONT alerts):
+  `heldVideo` moves its cuts (the plate and bank note close-ups, the motion strip) back by that. Compressed video carries its own timing; JPEG frames are laid on an even timeline at the stream's rate first (`evenFrames`:
   frames arrive in bursts or fewer than the rate from a busy DVR, so a gap repeats the frame before it and the
   video plays at the speed things happened). ffmpeg encodes each cut to H.264 MP4, at most 640 px wide from the sub-stream and 1280 px from the main stream (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
@@ -917,7 +958,9 @@ is kept per site, and every page shows and changes the selected site only:
   tracking** (`personTrack`, on by default) has the same detector follow the people in view and measure how long
   they stay, whether they fall or scuffle (see AI worker). **Bank note
   close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
-  resolution (see *Bank note close-up*). The card names the cameras that have detection settings of their own.
+  resolution (see *Bank note close-up*). **Motion strip** (`motionStrip`, on by default) gives the looks at a theft
+  rule's cameras four moments of the 1.5 s up to the frame, cut around the people (see *Motion strip*). The card
+  names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
   camera below it; it raises a rule's own, never lowers it), and the frame width sent to
@@ -948,7 +991,7 @@ is kept per site, and every page shows and changes the selected site only:
   copies, a few percent of a CPU core). A source that is not RTSP keeps its `sub` or `main` JPEG pipeline running
   for the pre-roll (one ffmpeg that decodes all day and up to 450 MB of memory per camera on the main stream, 2 GB
   for all cameras together). Every alert costs CPU for a few seconds (decoding its seconds and H.264 encoding) and takes about 3–10 MB per 30 s of HD video on the
-  local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). With *Seconds before the alert* 0 and the extended video off no pre-roll buffer is kept at all: a clip then starts when its alert is raised.
+  local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). Every camera that can raise an alert keeps a pre-roll buffer, whatever *Seconds before the alert* says: its alert clip starts where the incident began.
 - The person check costs CPU, not money: about a quarter of a second of two cores per checked picture (the frames
   the AI gets, at *Frame width sent to AI*, JPEG decoding included; measured live at about 90 ms on the rented
   server), twice that when the zoomed pass runs, memory for the model while it runs, and a 36 MB model in

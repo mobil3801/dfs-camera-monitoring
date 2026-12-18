@@ -1,7 +1,7 @@
 // Alert video clips, by the clip settings of the camera's site (db.js siteSettings: settings.clips, clipPlan below).
 // Every camera that can raise an alert (in an enabled alert rule, or watched by face recognition) keeps a pre-roll buffer: the last
-// seconds of its stream that a clip starts before the alert, plus LATENCY_MS because an alert is raised only after
-// the AI looked at its frame. What the buffer holds (openBuffer):
+// seconds of its stream that a recording reaches back before the alert (clipPlan back), plus LATENCY_MS because an
+// alert is raised only after the AI looked at its frame. What the buffer holds (openBuffer):
 // - an RTSP camera: its own compressed video (H.264/H.265 as MPEG-TS), as it came from the camera. Nothing is
 //   decoded while no alert is raised, and a camera whose AI reads the clips' stream sends it over the AI's own
 //   connection (stream.js videoProfile): one connection and one ffmpeg per camera for the AI and its clips. A cut
@@ -9,10 +9,11 @@
 // - any other source (MJPEG, a file, the test pattern, a stream whose video ffmpeg cannot pass
 //   on): the JPEG frames of the shared 'main' or 'sub' pipeline of stream.js.
 // When an alert is raised (makeAlert, for every kind of alert) two videos are cut from one recording:
-// - the alert clip: clipSeconds (15-30) of the incident, from preSeconds before the alert's frame; saved as soon as
-//   its seconds are recorded, so the alert gets its video quickly;
-// - the extended video (settings.clips.extended): extendedSeconds (45-60) around the same moment, the same time
-//   added before and after the alert clip; the alert page's Extended video button plays it.
+// - the alert clip: clipSeconds (15-30) of the incident, from where it began (clipBefore: the analyzer's estimate,
+//   alert.began, at least preSeconds and at most clipSeconds - CLIP_AFTER_SEC before the alert's frame); saved as
+//   soon as its seconds are recorded, so the alert gets its video quickly;
+// - the extended video (settings.clips.extended): extendedSeconds (45-60) around the alert clip, the same time
+//   added before and after it; the alert page's Extended video button plays it.
 // ffmpeg encodes each to H.264 MP4, which plays in every browser. Compressed video carries its own timing; JPEG
 // frames reach the server unevenly (a busy DVR sends them in bursts, or fewer than the stream's rate), so
 // they are laid on an even timeline first (evenFrames): either way a video plays at the speed things happened. Files: <storage>/videos/<camId>/<t>.mp4 and <t>-full.mp4, written through
@@ -31,7 +32,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings, aiWatched } from './db.js';
-import { VIDEOS_DIR, CLIP_DAYS_LOCK, ALERT_DAYS } from './config.js';
+import { VIDEOS_DIR, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
 import { tempPath, commitTemp, removeStored } from './storage.js';
 import { broadcast } from './events.js';
@@ -54,13 +55,25 @@ const recording = new Map();         // camId -> { from, until, plan, stream, ts
 const buffers = new Map();           // camId -> the camera's pre-roll (openBuffer)
 
 const clipsOf = cam => siteSettings(cam.siteId).clips;
-// A site's clip settings as times in ms. pre: the alert clip starts this long before the alert's frame; len: its
-// length; ext: the extended video's length (0 = none); lead: a recording starts this long before the alert's frame
-// (the extended video adds the same time before and after the alert clip).
+// A site's clip settings as times in ms. pre: the alert clip starts at least this long before the alert's frame;
+// most: at most this long before it (the clip runs config.js CLIP_AFTER_SEC past the frame); len: its length; ext:
+// the extended video's length (0 = none); pad: the time the extended video adds before and after the alert clip;
+// back: how far before the alert's frame a recording reaches (an alert clip that starts as early as it can, with its
+// pad).
 export function clipPlan(c) {
-  const len = c.clipSeconds * 1000, pre = Math.min(c.preSeconds * 1000, len), ext = c.extended ? Math.max(c.extendedSeconds * 1000, len) : 0;
-  return { pre, len, ext, lead: ext ? pre + (ext - len) / 2 : pre };
+  const len = c.clipSeconds * 1000, most = Math.max(0, len - CLIP_AFTER_SEC * 1000), pre = Math.min(c.preSeconds * 1000, most);
+  const ext = c.extended ? Math.max(c.extendedSeconds * 1000, len) : 0, pad = ext ? (ext - len) / 2 : 0;
+  return { pre, most, len, ext, pad, back: most + pad };
 }
+// How long before an alert's frame its clip starts: the incident in it. The AI's frame is often the end of what
+// happened, not its beginning (seen on MOBIL, 2026-12-18: a man browsed a candy display for 15 s, the frame the
+// alert was raised on showed him walking off, and a clip that began 2 s before that frame showed an empty store). So
+// the clip begins a moment (INCIDENT_LEAD_MS) before the incident began (alert.began: the analyzer's estimate, the
+// people in view, else the motion), at least `pre` and at most `most` before the frame; an alert with no estimate
+// (a watchlist face) starts `pre` before it.
+const INCIDENT_LEAD_MS = 2000;
+export const clipBefore = (a, plan) => !(a.began > 0) || a.began >= a.time ? plan.pre
+  : Math.min(plan.most, Math.max(plan.pre, a.time - a.began + INCIDENT_LEAD_MS));
 // ---------- compressed video (MPEG-TS) ----------
 // MPEG-TS is a row of 188-byte packets. A packet that starts a keyframe carries the "random access" mark, and two
 // small tables (PAT, PMT) say what the stream holds: a player needs them before the first picture.
@@ -138,13 +151,13 @@ export function tsCut(items, from, to) {
 const sourceOf = cam => `${clipStreamOf(cam)}|${videoProfile(cam) || ''}`;
 // A camera's pre-roll: { source, stream, ts (compressed video, else JPEG frames), frames: [{ t, data, key }], bytes,
 // taps (the recording that takes every new item), stop }. It reaches back as far as a clip can start before now:
-// the site's lead plus LATENCY_MS, within its share of memory.
+// the site's clipPlan back plus LATENCY_MS, within its share of memory.
 function openBuffer(cam) {
   const id = cam.id, stream = clipStreamOf(cam) || 'sub', via = videoProfile(cam);
   const b = { source: sourceOf(cam), stream, ts: !!via, frames: [], bytes: 0, thin: false, cut: false, taps: new Set() };
   const add = item => {
     for (const tap of b.taps) tap(item);
-    const x = db.cameras.find(c => c.id === id), now = item.t, keep = (x ? clipPlan(clipsOf(x)).lead : 0) + LATENCY_MS, keepFrom = now - keep;
+    const x = db.cameras.find(c => c.id === id), now = item.t, keep = (x ? clipPlan(clipsOf(x)).back : 0) + LATENCY_MS, keepFrom = now - keep;
     const cap = Math.min(MAX_BUFFER_BYTES, MAX_BUFFERS_BYTES / (buffers.size || 1));
     // JPEG frames of a big stream: the buffer must reach back to the alert's moment. When the stream is too big for
     // that, fewer pictures a second are kept, so that the whole time still fits: a clip's first seconds are then
@@ -166,15 +179,20 @@ function openBuffer(cam) {
 // The camera's picture of the moment t, from the compressed video its pre-roll holds of that stream: a source for
 // stream.js grabOnce ({ type: 'ts', chunks, ss }), which needs no connection to the camera for it; null when no
 // such video is held (no pre-roll, one of JPEG frames or of another stream, or the video does not reach t).
-export function heldVideo(camId, t, stream = 'main') {
-  const b = buffers.get(camId), cut = b?.ts && b.stream === stream ? tsCut(b.frames, t, t + 1500) : null;
+// t: an AI frame's time; to: the end of the video wanted (a moment after t by default). The held video's items are
+// timed when their packets arrive, the AI's frame when it comes out of the decoder: the same picture is HELD_LAG_MS
+// earlier in the held video (measured 2026-12-18 on two LOTTO-FRONT alerts, whose AI frame matched their video best 1 s
+// before the alert's moment), so both ends are moved back by that.
+const HELD_LAG_MS = 1000;
+export function heldVideo(camId, t, stream = 'main', to = t + 1500) {
+  const b = buffers.get(camId), cut = b?.ts && b.stream === stream ? tsCut(b.frames, t - HELD_LAG_MS, to - HELD_LAG_MS) : null;
   return cut && { type: 'ts', chunks: cut.chunks, ss: cut.ss };
 }
-// Keep a pre-roll buffer for every camera that can raise an alert, unless its site asks for no video from before
-// the alert (clipPlan lead 0); stop the others (one that is recording is kept until its recording ends). Runs every 5 s.
+// Keep a pre-roll buffer for every camera that can raise an alert; stop the others (one that is recording is kept
+// until its recording ends). Runs every 5 s.
 function reconcileBuffers() {
   const faces = new Set(faceCameraIds()), want = new Map(); // camId -> sourceOf
-  for (const x of db.cameras) if (clipStreamOf(x) && clipPlan(clipsOf(x)).lead > 0 && x.enabled !== false && (aiWatched(x) || faces.has(x.id))) want.set(x.id, sourceOf(x));
+  for (const x of db.cameras) if (clipStreamOf(x) && x.enabled !== false && (aiWatched(x) || faces.has(x.id))) want.set(x.id, sourceOf(x));
   for (const [id, b] of buffers) if (want.has(id) ? want.get(id) !== b.source : !recording.has(id)) { b.stop(); buffers.delete(id); }
   for (const id of want.keys()) if (!buffers.has(id)) buffers.set(id, openBuffer(db.cameras.find(x => x.id === id)));
 }
@@ -190,8 +208,8 @@ const update = (alert, clip, msg, detail = '') => {
   saveDb(); broadcast('alert-update', alert);
 };
 
-// An alert's own clip inside a recording: from pre before its frame (or where the recording begins), len long.
-const shortFrom = (rec, a) => Math.max(a.time - rec.plan.pre, rec.from);
+// An alert's own clip inside a recording: from clipBefore before its frame (or where the recording begins), len long.
+const shortFrom = (rec, a) => Math.max(a.time - clipBefore(a, rec.plan), rec.from);
 const shortTo = (rec, a) => shortFrom(rec, a) + rec.plan.len;
 
 // Start (or join) the recording for a new alert. Never throws: a clip is never worth losing the alert.
@@ -202,7 +220,7 @@ export function recordClip(alert) {
     const cur = recording.get(cam.id);
     if (cur) {
       cur.alerts.push(alert);
-      cur.until = Math.min(cur.from + Math.max(MAX_TOTAL_MS, cur.plan.ext + cur.plan.len), Math.max(cur.until, shortTo(cur, alert)));
+      cur.until = Math.min(cur.extFrom + Math.max(MAX_TOTAL_MS, cur.plan.ext + cur.plan.len), Math.max(cur.until, shortTo(cur, alert)));
       return update(alert, { status: 'recording' }, 'Recording video clip (joined the recording already running)');
     }
     if (recording.size >= MAX_RECORDING) return update(alert, { status: 'failed', error: 'Too many clips were recording at once.' }, 'No video clip: too many clips recording at once');
@@ -210,18 +228,20 @@ export function recordClip(alert) {
     // the length of this recording (reconcileBuffers stops it afterwards).
     const b = buffers.get(cam.id) || buffers.set(cam.id, openBuffer(cam)).get(cam.id);
     const plan = clipPlan(c), rec = { plan, alerts: [alert], frames: [], bytes: 0, stream: b.stream, ts: b.ts, cuts: [], shorts: new Map() };
-    // Pre-roll: what the buffer holds from `lead` before the alert's frame; of compressed video from the keyframe
+    // Pre-roll: what the buffer holds from `back` before the alert's frame; of compressed video from the keyframe
     // before that, where a cut can start. The buffer's new items follow (tap), so the video goes on without a break.
-    const wanted = alert.time - plan.lead;
+    const wanted = alert.time - plan.back;
     let i0 = b.frames.findIndex(f => f.t >= wanted);
     if (i0 < 0) i0 = b.frames.length;
     if (b.ts) { const k = b.frames.findLastIndex((f, i) => i < i0 && f.key >= 0); if (k >= 0) i0 = k; }
     rec.frames = b.frames.slice(i0); rec.bytes = rec.frames.reduce((n, f) => n + f.data.length, 0);
     rec.from = rec.frames.length ? Math.max(wanted, rec.frames[0].t) : Date.now();
-    rec.until = plan.ext ? rec.from + plan.ext : shortTo(rec, alert);
+    // The extended video: the alert clip in its middle (pad before and after it).
+    rec.extFrom = Math.max(rec.from, shortFrom(rec, alert) - plan.pad);
+    rec.until = plan.ext ? rec.extFrom + plan.ext : shortTo(rec, alert);
     recording.set(cam.id, rec);
     update(alert, { status: 'recording' }, `Recording a video clip (${plan.len / 1000} s${plan.ext ? `, extended video ${plan.ext / 1000} s` : ''})`,
-      `, from the ${b.stream} stream's ${b.ts ? 'own compressed video' : 'JPEG frames'}, with ${Math.max(0, Math.round((alert.time - rec.from) / 1000))} s from before the alert`);
+      `, from the ${b.stream} stream's ${b.ts ? 'own compressed video' : 'JPEG frames'}, the alert clip with ${Math.max(0, Math.round((alert.time - shortFrom(rec, alert)) / 1000))} s from before the alert`);
     const tap = f => { if (f.t <= rec.until && rec.bytes + f.data.length <= MAX_BYTES) { rec.frames.push(f); rec.bytes += f.data.length; } };
     b.taps.add(tap);
     const stop = () => b.taps.delete(tap);
@@ -289,9 +309,9 @@ async function finish(camId, rec) {
   } catch { /* nothing else was recorded: the clip stays failed, with saveShort's reason */ }
   const last = Math.min(rec.frames.at(-1)?.t ?? rec.from, rec.until);
   if (!rec.plan.ext || !saved.length) return;
-  if (last - rec.from < rec.plan.len + 2000) { for (const a of saved) update(a, {}, 'No extended video: the camera sent no more video than the alert clip'); return; }
+  if (last - rec.extFrom < rec.plan.len + 2000) { for (const a of saved) update(a, {}, 'No extended video: the camera sent no more video than the alert clip'); return; }
   try {
-    const { note, ...extended } = await saveCut(camId, rec, rec.from, rec.until, `${rec.alerts[0].time}-full.mp4`);
+    const { note, ...extended } = await saveCut(camId, rec, rec.extFrom, rec.until, `${rec.alerts[0].time}-full.mp4`);
     for (const a of saved) update(a, { extended }, `Extended video saved (${extended.seconds} s${note})`);
   } catch (e) {
     for (const a of saved) update(a, {}, `No extended video: ${e.message}`);

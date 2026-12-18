@@ -21,7 +21,7 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
-let FFMPEG, tsItems, tsCut, grabOnce;
+let FFMPEG, tsItems, tsCut, grabOnce, clipPlan, clipBefore;
 
 // ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
 let matching = false;
@@ -85,7 +85,7 @@ before(async () => {
   await new Promise(r => ai.listen(AI_PORT, '127.0.0.1', r));
   await import('../server/index.js');
   ({ FFMPEG } = await import('../server/config.js'));
-  ({ tsItems, tsCut } = await import('../server/clips.js'));
+  ({ tsItems, tsCut, clipPlan, clipBefore } = await import('../server/clips.js'));
   ({ grabOnce } = await import('../server/stream.js'));
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); break; } catch { await sleep(100); } }
   if (GO2RTC) await startRtsp();
@@ -133,6 +133,13 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   const shot = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 320, region: [0.25, 0.25, 0.5, 0.5] });
   assert.ok(shot.jpeg.length > 500 && shot.jpeg[0] === 0xff && shot.jpeg[1] === 0xd8, 'a JPEG of the moment asked for');
   assert.equal(shot.info?.width, 320, "read from the video's own 320 px");
+  // The motion strip: four moments of two seconds of it, the same part, each 160 px wide, tiled two by two in one JPEG.
+  const strip = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: { frames: 4, seconds: 2, cols: 2 } });
+  assert.ok(strip.jpeg[0] === 0xff && strip.jpeg[1] === 0xd8, 'the strip is a JPEG');
+  // Its size, from the JPEG's frame header (SOF0/SOF2: height, then width): two 160 px pictures and the gaps between.
+  let i = 2, w = 0, h = 0;
+  while (i < strip.jpeg.length - 9) { const m = strip.jpeg[i + 1]; if (m === 0xc0 || m === 0xc2) { h = strip.jpeg.readUInt16BE(i + 5); w = strip.jpeg.readUInt16BE(i + 7); break; } i += 2 + strip.jpeg.readUInt16BE(i + 2); }
+  assert.ok(w >= 320 && w <= 340 && h > 160, `two pictures side by side, two rows (${w}x${h})`);
 
   // The same seconds of the second run come from the second run; seconds between the runs have no video.
   const later = tsCut(items, from + 60000, to + 60000);
@@ -206,4 +213,16 @@ test('an RTSP camera: one connection for the AI and its clips, and a clip that s
   list = await pipes();
   assert.deepEqual(of(list, door), ['ai']);
   assert.deepEqual(of(list, yard), ['ai', 'rec']);
+});
+
+test('an alert clip starts where its incident began: at least "seconds before", at most 5 s before its end', () => {
+  const plan = clipPlan({ clipSeconds: 20, preSeconds: 2, extended: true, extendedSeconds: 60 });
+  assert.deepEqual(plan, { pre: 2000, most: 15000, len: 20000, ext: 60000, pad: 20000, back: 35000 });
+  const t = 1_800_000_000_000;
+  assert.equal(clipBefore({ time: t }, plan), 2000, 'no estimate (a watchlist face): the setting');
+  assert.equal(clipBefore({ time: t, began: t - 1000 }, plan), 3000, 'began a second before: 2 s more lead-in');
+  assert.equal(clipBefore({ time: t, began: t - 8000 }, plan), 10000, 'began 8 s before: the clip shows it from 2 s earlier');
+  assert.equal(clipBefore({ time: t, began: t - 120e3 }, plan), 15000, 'in view for minutes: as early as the clip can start');
+  assert.equal(clipBefore({ time: t, began: t + 5000 }, plan), 2000, 'an estimate after the frame is none');
+  assert.equal(clipPlan({ clipSeconds: 15, preSeconds: 30, extended: false, extendedSeconds: 45 }).pre, 10000, 'never more than the clip allows');
 });

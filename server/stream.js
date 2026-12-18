@@ -285,9 +285,12 @@ class JpegSplitter {
 // waits for a keyframe: the first frames of a stream joined mid-way decode to a gray picture.
 // A source of type 'ts' ({ chunks, ss }: compressed video the server already holds, clips.js heldVideo) is decoded
 // from memory: no connection to the camera.
-export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null } = {}) {
+// strip: { frames, seconds, cols }: instead of one picture, `frames` pictures evenly over `seconds` of the video (from
+// its start), each the region `width` wide, laid out left to right and top to bottom, `cols` to a row, in one JPEG
+// (the motion strip, analyzer.js motionStrip). Not for snapshots.
+export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null, strip = null } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
-  return ffmpegOnce(src, width, timeoutMs, src.type === 'ts' ? Buffer.concat(src.chunks) : null, region);
+  return ffmpegOnce(src, width, timeoutMs, src.type === 'ts' ? Buffer.concat(src.chunks) : null, region, strip);
 }
 // One picture from the first of these sources (liveSources) that gives one. When several were tried, the error
 // names what each failed with.
@@ -313,10 +316,14 @@ function endProcess(p) {
   ending.add(done); done.then(() => { clearTimeout(kill); ending.delete(done); });
   p.kill('SIGTERM');
 }
-// input: what to feed on stdin (a fetched snapshot to cut a region from, or held video).
-function ffmpegOnce(src, width, timeoutMs, input = null, region = null) {
+// input: what to feed on stdin (a fetched snapshot to cut a region from, or held video). strip: grabOnce's.
+function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null) {
   return new Promise((resolve, reject) => {
-    const size = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
+    const crop = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
+    // A strip's pictures: one every seconds/frames from the start, each exactly `width` wide, tiled (the last row is
+    // padded when the video ends sooner).
+    const size = strip ? `fps=${(strip.frames / strip.seconds).toFixed(4)},${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=4:color=white`
+      : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src, !!region).filter(a => a !== '-re'),
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });

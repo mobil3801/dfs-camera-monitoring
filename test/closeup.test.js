@@ -4,7 +4,7 @@
 // Also which labels of the model's objects are cash marks (rules-catalog.js, the cash rule's track.match).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cashArea, meets, toFrame, closeUpText, BANKNOTES_KEY } from '../server/closeup.js';
+import { cashArea, meets, toFrame, closeUpText, stripText, BANKNOTES_KEY } from '../server/closeup.js';
 import { centerIn } from '../public/js/boxes.js';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
 
@@ -58,4 +58,18 @@ test('a cash mark is money: the labels models give bank notes are, a cash regist
   const { match } = RULE_GUIDES.cash.track;
   for (const label of ['cash', 'money', 'bill', 'dollar bills', 'banknote', 'stack of cash', 'cash in hand', 'us currency']) assert.ok(match.test(label), label);
   for (const label of ['cash register', 'cash drawer', 'cash-box', 'money tray', 'cash counter', 'register', 'receipt', 'lottery ticket']) assert.ok(!match.test(label), label);
+});
+
+test('the prompt says what the motion strip is, where it was cut from, and that boxes stay in the first picture', () => {
+  const text = stripText([0.2, 0.4, 0.5, 0.4], 'third');
+  assert.match(text, /^The third picture is a motion strip: four moments half a second apart/);
+  assert.match(text, /from x 0\.2, y 0\.4 to x 0\.7, y 0\.8/, 'the same words for the part as the close-up');
+  assert.match(text, /pocket, a waistband/);
+  assert.match(text, /Every box you give is in the first picture/);
+  assert.match(stripText(null), /^The second picture .* the whole picture/);
+});
+
+test('shoplifting: an item no longer seen in a hand, or staff at work, does not count', () => {
+  assert.match(RULE_GUIDES.shoplift.no, /no longer seen in a hand/);
+  assert.match(RULE_GUIDES.shoplift.no, /behind the counter or register, or one the server recognized by face as staff/);
 });

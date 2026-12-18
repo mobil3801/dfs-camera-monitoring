@@ -15,7 +15,11 @@
 // at the camera at once for a cue that one of its active rules is about (analyzer.js trackPlan), at the cue's own
 // frame (the moment the hand reached the body), with the cue as the reason for the look:
 // the AI, never the tracker, decides whether anything is wrong. Every look at a camera where someone has been in view
-// for a while also carries the measured times (peopleText), for rules about how long someone stays or waits. A look
+// for a while also carries the measured times (peopleText), for rules about how long someone stays or waits. On a
+// camera face recognition also watches, a person whose face it recognized as someone the operator named (faces.js: a
+// name, a group such as Employee, the watchlist) is named so in the prompt for as long as the tracker follows them,
+// also with their back to the camera (knownFace): the night clerk who browses a candy display is staff, which one
+// frame of one camera cannot show. A look
 // that saw nobody casts doubt on the people followed then (doubtPeople): a poster, a mannequin or a coat on a hook
 // the detector takes for a person asks for no more looks and is not named in the prompt.
 // Runs on the main thread: a few boxes a second per camera, no pictures.
@@ -53,6 +57,7 @@ const CONCEAL_GAP_MS = 20e3, CONCEAL_PERSON_MS = 60e3;  // between conceal cues:
 const TUCK_TEXT_MS = 60e3, TUCK_MARK_MS = 10e3;         // the prompt names a gesture this recent, the live tiles this recent
 const TUCKED = { waist: 'the waist or a pocket', chest: 'the chest or the inside of a jacket' };
 const MARK_MS = 3000;          // the live tiles draw a person found within this long (at their last place): a missed picture or two does not make them blink
+const FACE_MS = 1500;          // a recognized face belongs to the person whose picture is this close in time, with the face in the top half of their box
 
 const cams = new Map(); // camId -> { tracks, fallAt, scuffleAt, concealAt }
 
@@ -105,7 +110,7 @@ function speedOf(tr) {
 // most likely is (near where that one was, for the time that passed, and about as large), or starts a new track.
 // Returns the cues [{ kind: 'dwell' | 'fall' | 'scuffle' | 'conceal', text, at: [x, y] }].
 export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
-  const cam = cams.get(camId) || cams.set(camId, { tracks: [], fallAt: 0, scuffleAt: 0, concealAt: 0 }).get(camId);
+  const cam = cams.get(camId) || cams.set(camId, { tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0 }).get(camId);
   cam.tracks = cam.tracks.filter(tr => t - tr.last <= LOST_MS);
   const found = people.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0).map(o => ({ ...place(o.box, aspect), kp: o.pose?.kp || null, aspect }));
   // Every pair that could be the same person, nearest first (in their own heights), each track and person once.
@@ -123,9 +128,10 @@ export function follow(camId, people, t, aspect = 16 / 9, zoneSets = []) {
   }
   for (const p of found) {
     if (taken.has(p) || cam.tracks.length >= MAX_TRACKS) continue;
-    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false, kp: null, arms: [], reachAt: [0, 0], tucked: null };
+    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, doubted: false, kp: null, arms: [], reachAt: [0, 0], tucked: null, known: '' };
     cam.tracks.push(tr); step(cam, tr, p, t, zoneSets, cues);
   }
+  nameTracks(cam);
   // Two people close together (their middles within SCUFFLE_NEAR of the larger one's size), both moving fast.
   const seen = cam.tracks.filter(tr => tr.last === t);
   if (t - cam.scuffleAt >= SCUFFLE_GAP_MS) for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) {
@@ -180,6 +186,36 @@ function step(cam, tr, p, t, zoneSets, cues) {
   }
 }
 
+// A face that face recognition (faces.js) recognized on the camera at t as someone the operator named (who: how the
+// prompt names them, e.g. 'Sam (Employee)'), box as fractions of the picture: the person the tracker follows there is
+// that person from now on (nameTracks). Nothing while the tracker does not run on the camera.
+export function knownFace(camId, t, box, who) {
+  const cam = cams.get(camId);
+  if (!cam || !who || !box) return;
+  cam.faces = [...cam.faces.filter(f => t - f.t <= FACE_MS), { t, c: [box[0] + box[2] / 2, box[1] + box[3] / 2], who }];
+  nameTracks(cam);
+}
+// Each recognized face of the last FACE_MS to the person whose box (found within FACE_MS of it) holds it in its top
+// half, the smallest such box when several do (the nearer person stands in front).
+function nameTracks(cam) {
+  for (const f of cam.faces) {
+    let best = null;
+    for (const tr of cam.tracks) {
+      const [x, y, w, h] = tr.box || [];
+      if (!tr.box || Math.abs(tr.last - f.t) > FACE_MS || f.c[0] < x || f.c[0] > x + w || f.c[1] < y || f.c[1] > y + h / 2) continue;
+      if (!best || w * h < best.box[2] * best.box[3]) best = tr;
+    }
+    if (best) best.known = f.who;
+  }
+}
+// When the people in view at t came into view: the earliest the tracker followed one of them from (seen within LOST_MS
+// of t, not doubted), or 0 when it follows nobody there. The start of an incident, for its alert clip (clips.js).
+export function inViewSince(camId, t) {
+  let since = 0;
+  for (const tr of cams.get(camId)?.tracks || []) if (!tr.doubted && tr.first <= t && t - tr.last <= LOST_MS && (!since || tr.first < since)) since = tr.first;
+  return since;
+}
+
 // What the tracker knows about a camera's people now, for the look's prompt ('' when nobody has been in view long
 // enough to matter, nor is lying or moving fast): who (the tracker's own letters), for how long, still or moving,
 // where, and how long in each zone (zoneSets as given to follow: the same zone colors and numbers as the picture).
@@ -188,7 +224,7 @@ export function peopleText(camId, zoneSets = [], now = Date.now()) {
   if (!cam) return '';
   const shown = cam.tracks.filter(tr => now - tr.last <= LOST_MS && !tr.doubted)
     .map(tr => ({ tr, speed: speedOf(tr), lying: !!tr.lyingSince }))
-    .filter(x => now - x.tr.first >= TEXT_MIN_MS || x.lying || x.speed >= FAST || (x.tr.tucked && now - x.tr.tucked.t <= TUCK_TEXT_MS))
+    .filter(x => now - x.tr.first >= TEXT_MIN_MS || x.lying || x.speed >= FAST || x.tr.known || (x.tr.tucked && now - x.tr.tucked.t <= TUCK_TEXT_MS))
     .sort((a, b) => a.tr.first - b.tr.first).slice(0, TEXT_MAX);
   if (!shown.length) return '';
   const zoneName = k => { const [gi, zi] = k.split(':').map(Number), g = zoneSets[gi]; return !g ? '' : g.numbered ? `zone ${zi + 1} (${g.name})` : `the ${g.name} zone`; };
@@ -197,9 +233,9 @@ export function peopleText(camId, zoneSets = [], now = Date.now()) {
     const doing = lying ? `outline lying for ${dur(tr.last - tr.lyingSince)}` : speed >= FAST ? 'moving fast' : still >= 10e3 ? `standing still for ${dur(still)}` : speed >= WALKING ? 'walking' : 'moving a little';
     const zones = Object.entries(tr.zones).filter(([k, ms]) => ms >= 5000 && zoneName(k)).map(([k, ms]) => `in ${zoneName(k)} for ${dur(ms)}`);
     const hand = tr.tucked && now - tr.tucked.t <= TUCK_TEXT_MS ? `; ${dur(now - tr.tucked.t)} ago a hand went from reaching out to ${TUCKED[tr.tucked.at]}` : '';
-    return `person ${tr.id}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${hand}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
+    return `person ${tr.id}${tr.known ? ` (recognized by face recognition as ${tr.known})` : ''}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${hand}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
   });
-  return `People the server's own person detector follows on this camera (it finds people about once a second and keeps track of each; the times are measured, the letters are its own labels): ${lines.join('; ')}. Use these times for rules about how long someone stays, waits or stands somewhere. They say nothing about what anyone does or holds, and a person the detector missed (small, hidden, at the edge) is still there if you see them.`;
+  return `People the server's own person detector follows on this camera (it finds people about once a second and keeps track of each; the times are measured, the letters are its own labels): ${lines.join('; ')}. Use these times for rules about how long someone stays, waits or stands somewhere. They say nothing about what anyone does or holds, and a person the detector missed (small, hidden, at the edge) is still there if you see them.${shown.some(x => x.tr.known) ? ' A person recognized by face is the one the operator named: one in a staff group (Employee, Staff, Cashier...) works here, and handling store goods, the counter or the register is their work.' : ''}`;
 }
 
 // The people to draw on the camera's live tiles (analyzer.js sends them to the browsers after each tracker picture,

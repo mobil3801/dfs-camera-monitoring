@@ -7,7 +7,7 @@ import './instance.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DB_DIR, ALERT_DAYS } from './config.js';
+import { DB_DIR, ALERT_DAYS, CLIP_AFTER_SEC } from './config.js';
 import { initStorage, loadJson, writeFileAtomic } from './storage.js';
 import { DEFAULT_RULES } from './rules-catalog.js';
 import { SEED_ROLES } from './permissions.js';
@@ -50,6 +50,7 @@ const SITE_DEFAULTS = {
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     cashZoom: true,           // bank note close-up: a look at a camera in the cash rule also gets the cash area at full resolution (analyzer.js cashCloseUp)
+    motionStrip: true,        // motion strip: a look with someone in view on a camera in a theft rule also gets four moments of the 1.5 s up to its frame, cut sharp around the people (analyzer.js motionStrip)
     personCheck: true,        // on motion: a local detector checks a frame for people (and vehicles) before it goes to the AI, and a camera whose checks have proven themselves skips the looks with nobody in view (analyzer.js stage 1b)
     personTrack: true,        // the person tracker: the same detector follows the people in view about once a second and measures how long they stay, stand still, fall or scuffle (people.js, analyzer.js stage 1c)
     frameWidth: 768,
@@ -71,7 +72,7 @@ const SITE_DEFAULTS = {
   },
   clips: {
     enabled: true,            // record a video clip for every alert (clips.js)
-    preSeconds: 10,           // the alert clip starts this long before the analyzed frame (0 to clipSeconds - 5)
+    preSeconds: 10,           // the alert clip starts at least this long before the analyzed frame, earlier when the incident began earlier (clips.js; 0 to clipSeconds - config.js CLIP_AFTER_SEC)
     clipSeconds: 20,          // length of the alert clip (15-30)
     extended: true,           // also save the extended video (the alert page's Extended video button)
     extendedSeconds: 60,      // length of the extended video (45-60), the alert clip in its middle
@@ -184,7 +185,7 @@ function complete(s) {
   delete s.analysis.verifyMatches; delete s.analysis.fastFirstLook; // a match is alerted at once, with no second look (analyzer.js)
   delete s.clips.seconds; // "seconds after" became the alert clip's length (clipSeconds)
   delete s.faces.retentionDays; // face sightings are kept config.js FACE_DAYS, the same for everyone
-  s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - 5)); // the old limit was 30: the clip must reach past the alert's frame
+  s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - CLIP_AFTER_SEC)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
   const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
   const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];

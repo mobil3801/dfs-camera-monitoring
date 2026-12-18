@@ -69,6 +69,9 @@ export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever
 // the setting says. 0 = not locked, Settings > Local storage > Keep clips decides.
 export const CLIP_DAYS_LOCK = Math.max(0, Math.round(Number(process.env.CLIP_DAYS)) || 0);
+// An alert clip runs at least this many seconds past the alert's frame (clips.js clipPlan), so the setting "Seconds
+// before the alert" is at most the clip's length less this (db.js, api.js).
+export const CLIP_AFTER_SEC = 5;
 // Days an alert is kept, counted from its time: after them it is deleted with its snapshot and video, whatever its
 // status (alerts.js cleanupAlerts). A clip is never kept longer than its alert, and Playback's longest period is this.
 export const ALERT_DAYS = 31;

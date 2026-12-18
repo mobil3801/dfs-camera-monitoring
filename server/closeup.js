@@ -10,6 +10,7 @@
 // Bank notes are found by the vision model, not by a model on the server: none of the open detectors knows them (the
 // person check's YOLOX-S has COCO's 80 classes, with no bank note among them), and on a store counter receipts,
 // lottery and scratch tickets, cigarette packs and cards look much like them. The vision model tells them apart.
+// The prompt words of the motion strip (analyzer.js motionStrip) are here too (stripText): it is cut the same way.
 
 // A box ([x, y, w, h], fractions of the picture) as the corners [x0, y0, x1, y1].
 const corners = b => [b[0], b[1], b[0] + b[2], b[1] + b[3]];
@@ -52,6 +53,11 @@ export function cashArea(zones = [], people = []) {
 // A box in the close-up (fractions of it) as a box in the frame the close-up was cut from.
 export const toFrame = (b, r) => [r[0] + b[0] * r[2], r[1] + b[1] * r[3], b[2] * r[2], b[3] * r[3]].map(round);
 
+// Where in the first picture a cut was taken from (r: [x, y, w, h] fractions), as the prompt says it.
+const partOf = r => `the part of the first picture from x ${r[0]}, y ${r[1]} to x ${round(r[0] + r[2])}, y ${round(r[1] + r[3])} (fractions of the first picture)`;
 // What the look's prompt says about the close-up (region: where it was cut from) and the key its reply gets.
-export const closeUpText = r => `The second picture is a close-up of this camera's cash area, cut from its full-resolution video at the same moment as the first: the part of the first picture from x ${r[0]}, y ${r[1]} to x ${round(r[0] + r[2])}, y ${round(r[1] + r[3])} (fractions of the first picture), with no zone outlines on it. Hands and what they hold are sharper there: use it to find bank notes and to judge the alert rules. List every US dollar bill you can see in it (green-grey paper bank notes: one bill, or a stack, fold, roll or fan of them) in "banknotes", with its box in the second picture, and leave those out of "objects". Never list receipts, lottery or scratch tickets, coupons, cigarette packs, cards, phones or other paper and objects as bank notes; when nothing in it is clearly a bank note, "banknotes" is [].`;
+export const closeUpText = r => `The second picture is a close-up of this camera's cash area, cut from its full-resolution video at the same moment as the first: ${partOf(r)}, with no zone outlines on it. Hands and what they hold are sharper there: use it to find bank notes and to judge the alert rules. List every US dollar bill you can see in it (green-grey paper bank notes: one bill, or a stack, fold, roll or fan of them) in "banknotes", with its box in the second picture, and leave those out of "objects". Never list receipts, lottery or scratch tickets, coupons, cigarette packs, cards, phones or other paper and objects as bank notes; when nothing in it is clearly a bank note, "banknotes" is [].`;
+// What the look's prompt says about the motion strip (region: where it was cut from, null for the whole picture;
+// which: 'second' or 'third', its place among the pictures).
+export const stripText = (r, which = 'second') => `The ${which} picture is a motion strip: four moments half a second apart, the last at about the first picture's moment, in reading order (top left, top right, bottom left, bottom right), cut from the camera's full-resolution video, ${r ? partOf(r) : 'the whole picture'}, with no zone outlines on it. Use it to see what hands did over that second and a half: an item going into a pocket, a waistband, a sleeve, a jacket or a bag, or being put back, put down or handed over. Its timing is approximate. Every box you give is in the first picture.`;
 export const BANKNOTES_KEY = ` "banknotes": [{"box": [x, y, w, h] (fractions of the second picture), "in": "hand|drawer|counter|pocket|bag|other", "attributes": "short: whose hand (employee or customer) and what is happening to the cash"}],`;

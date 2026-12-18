@@ -9,6 +9,8 @@
 //    1.0.54-1.0.55 automatic merges chained different people into one entry (restoreBeforeMerges).
 // 4. A person on the watchlist raises a critical alert (with the frame) the moment they are recognized again,
 //    sent like every other alert (browser, webhook, Telegram).
+// 5. Anyone the operator named (a name, a group such as Employee, the watchlist) is told to the person tracker
+//    (people.js knownFace), which names the person it follows there in the AI's prompt: staff at work is not theft.
 // Each site is independent: a person belongs to one site (person.siteId) and is matched only against faces seen or
 // enrolled in that site, by that site's face settings (db.js siteSettings). Only the worker threads are shared.
 // The face models (OpenCV Zoo, Apache-2.0) are downloaded once into the storage folder's models/ (models.js).
@@ -25,6 +27,7 @@ import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { writeFileAtomic, removeStored } from './storage.js';
 import { ZOO, ensureModel } from './models.js';
+import { knownFace } from './people.js';
 
 const MODELS = {
   det: { file: 'face_detection_yunet_2023mar.onnx', url: `${ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx`, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
@@ -213,6 +216,8 @@ export const displayName = p => p.name || `Person #${p.num}`;
 // Nobody has said who this is: no name, group or note, not on the watchlist, not added from a photo. Only such entries
 // are deleted with their last sighting (cleanup).
 const unknown = p => !p.name && !p.list && !p.note && !p.watch && p.source !== 'photo';
+// How the AI's prompt names a person the operator named (people.js knownFace): 'Sam (Employee)', 'Person #12 (Staff), on the watchlist'.
+const whoOf = p => `${displayName(p)}${p.list ? ` (${p.list})` : ''}${p.watch ? ', on the watchlist' : ''}`;
 
 // The person whose face was about here on this camera's last frames (tracks), not yet given a face of this frame.
 const trackGap = cam => Math.max(TRACK_MIN_MS, TRACK_FRAMES * 1000 / Math.max(0.2, facesOf(cam).fps || 1));
@@ -243,6 +248,8 @@ export function recognize(job, r) { // exported for test/faces.test.js; frames c
       else continue; // a blurry, partial or turned-away face may match someone known but never starts a new person
     }
     used.add(p.id); here.push({ id: p.id, box: face.box, t });
+    // Someone the operator named: the person tracker names the person this face belongs to in the AI's prompt.
+    if (!unknown(p)) knownFace(cam.id, t, [face.box[0] / r.width, face.box[1] / r.height, face.box[2] / r.width, face.box[3] / r.height], whoOf(p));
     const q = quality(face), thumb = Buffer.from(face.thumb);
     const last = p.sightings.find(s => s.camId === cam.id);
     if (last && t - last.last < f.sightingGapSec * 1000) {
