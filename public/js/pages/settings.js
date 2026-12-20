@@ -153,7 +153,8 @@ const modelPrice = m => m.priced === false ? 'your plan' : m.promptPrice < 0 || 
 // A model dropdown (an agent's, and the default vision model's without Default): Default, then the models of each
 // provider that has a key here, the same way for every provider: vision (free and paid apart where both are
 // listed), then text-only, then the ones no answer of the provider has placed yet (vision null: its list does not
-// say, and the picture check has not asked them). A saved model that is not in the lists stays selectable and says why it is not there.
+// say, and the picture check has not asked them, or its call failed: checkError). A saved model that is not in the
+// lists stays selectable and says why it is not there.
 function agentModelOptions(cur, withDefault = true) {
   const opt = (v, t) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
   const list = models || [], group = (label, ms) => ms.length ? `<optgroup label="${esc(label)}">${ms.map(m => opt(m.id, `${m.name} · ${modelPrice(m)}`)).join('')}</optgroup>` : '';
@@ -162,7 +163,8 @@ function agentModelOptions(cur, withDefault = true) {
     const ms = list.filter(m => (m.provider || 'openrouter') === p), eye = ms.filter(m => m.vision), name = ms.length ? providerName(ms[0]) : '';
     return (eye.some(free) ? group(`${name} · vision, free`, eye.filter(free)) + group(`${name} · vision, paid (input / output per 1M tokens)`, eye.filter(m => !free(m))) : group(`${name} · vision`, eye))
       + group(`${name} · text only: cannot see camera frames`, ms.filter(m => m.vision === false))
-      + group(`${name} · pictures not checked yet: check them under Browse models`, ms.filter(m => m.vision == null));
+      + group(`${name} · pictures not checked yet: check them under Browse models`, ms.filter(m => m.vision == null && !m.checkError))
+      + group(`${name} · could not be checked: the reason is under Browse models`, ms.filter(m => m.vision == null && m.checkError));
   }).join('');
   const why = id => (S.ai.keyed || []).includes(modelProvider(id)) ? 'not in the model lists' : `${providerName({ provider: modelProvider(id) })} has no API key here`;
   return (withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model || 'none picked'}`) : '')
@@ -172,8 +174,8 @@ function agentModelOptions(cur, withDefault = true) {
 }
 function fillAgentModels() {
   document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value, !sel.dataset.nodefault); });
-  const open = models.filter(m => m.vision == null).length;
-  $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision${open ? `, ${open} not checked yet` : ''})`;
+  const open = models.filter(m => m.vision == null), failed = open.filter(m => m.checkError).length, fresh = open.length - failed;
+  $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision${fresh ? `, ${fresh} not checked yet` : ''}${failed ? `, ${failed} could not be checked` : ''})`;
 }
 
 // The server's one AI engine (analyzer.js aiStatus engine): what runs, who listens, and what sharing saved.

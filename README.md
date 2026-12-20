@@ -742,7 +742,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   next check. The answers are kept per site and model for the key and address they were given with
   (`modelChecks[<siteId>]` in `db.json`): a changed key's models are not checked until it is checked again.
   **Vision only** shows only the models a provider said see pictures; the dropdowns list the vision models, then
-  the text-only ones, then a provider's models that are not checked yet. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
+  the text-only ones, then a provider's models that are not checked yet, then those whose check failed. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
   provider with its own key (`settings.providers`, `server/providers.js`); any other id is an OpenRouter model.
   Every key is entered in one section, **Settings → AI models → AI providers**, closed until it is clicked and
   naming the providers set up: Anthropic Claude, Google Gemini, OpenAI-compatible and OpenRouter, A to Z and alike
