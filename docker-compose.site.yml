@@ -27,6 +27,7 @@ services:
       TLS_KEY: /tls/key.pem
       TZ: ${TZ:-}
       LOCAL_AI_URL: http://127.0.0.1:11434   # the local vision model's server, on this server's own address
+      LOCAL_AI_THREADS: ${VLM_CPUS:-4}    # a local answer runs on the cores the model server may use (docker-compose.vlm.yml)
     volumes:
       - ${STORAGE_PATH:-/srv/dfs-site}:/data
       - ./tls:/tls:ro

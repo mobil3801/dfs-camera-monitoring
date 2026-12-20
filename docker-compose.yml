@@ -29,6 +29,7 @@ services:
       TZ: ${TZ:-}
       TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-}
       LOCAL_AI_URL: http://ollama:11434   # the local vision model's server (server/config.js)
+      LOCAL_AI_THREADS: ${VLM_CPUS:-4}    # a local answer runs on the cores the model server may use (docker-compose.vlm.yml)
     volumes:
       - ${STORAGE_PATH:-/srv/dfs-camera}:/data
     # No published port: only Caddy reaches the app, so every request from outside carries forwarding headers

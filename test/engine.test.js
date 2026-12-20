@@ -76,7 +76,8 @@ const ai = http.createServer((req, res) => {
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const sent = JSON.parse(body), user = sent.messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
-    const image = typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url || '';
+    // The first picture, as base64: in the message's parts (the OpenAI format) or beside its text (the model server's own).
+    const image = (typeof user === 'string' ? sent.messages.at(-1).images?.[0] : user.find(p => p.type === 'image_url')?.image_url.url.replace(/^data:image\/jpeg;base64,/, '')) || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', local = req.url.startsWith('/local/'), down = local ? null : failing[cam];
     calls.push({ t: Date.now(), cam, local, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text, model: sent.model });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
@@ -84,7 +85,8 @@ const ai = http.createServer((req, res) => {
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
       ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok', ...(text.includes('"local":') && { local: (n => ({ covers: n ? 'all' : 'no', number: n ? +n[1] : null, seconds: null }))(/Rule: "[^"]*?(\d+) or more people/.exec(text)) }) }
       : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: (local ? LOCAL.answer : ANSWERS[cam]) ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...(local ? LOCAL.answer : ANSWERS[cam]) }] : [] });
-    setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), local ? LOCAL.ms : 400);
+    setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(local ? { model: sent.model, message: { role: 'assistant', content }, done: true, done_reason: 'stop', prompt_eval_count: 10, eval_count: 10, prompt_eval_duration: 2e9, eval_duration: 1e9 }
+      : { model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), local ? LOCAL.ms : 400);
   });
 });
 const callsOf = (name, from = 0, to = Infinity) => calls.filter(c => c.cam === name && !c.local && c.t >= from && c.t < to).length;

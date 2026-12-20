@@ -14,7 +14,7 @@ import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels, checkPictures } from './openrouter.js';
-import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
+import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel, localLast } from './providers.js';
 import { analyzeNow, reconcile, aiStatus, shadowReport, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost, paged, clamp } from './shared.js';
@@ -1302,7 +1302,7 @@ api.post('/ai/providers/:p/test', async (req, res) => {
 });
 // This server's own vision model (models.js localModel: off, missing, downloading, ready) and the looks compared
 // with the site's compare model (analyzer.js shadowReport), for Settings → AI models.
-api.get('/ai/local', (req, res) => res.json(localModel()));
+api.get('/ai/local', (req, res) => res.json({ ...localModel(), last: localLast() }));
 api.get('/ai/shadow', (req, res) => { const site = needSite(req, res); if (site) res.json(shadowReport(site.id)); });
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(siteId(req), req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
 // The picture check of one provider's models whose list does not say whether they see pictures, a few a call

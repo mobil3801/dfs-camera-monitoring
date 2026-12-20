@@ -128,7 +128,9 @@ async function loadLocal() {
   if (!$('#localstate')) return;
   const m = await api('/ai/local').catch(e => ({ state: 'error', error: e.message })), out = $('#localstate'); if (!out) return;
   const name = `<span class="mono">${esc(m.model || '')}</span>`;
-  out.innerHTML = m.state === 'ready' ? `✓ ${name} is on this server and ready.`
+  const l = m.last, waits = l?.waiting ? ` ${plural(l.waiting, 'call')} in its line now.` : '';
+  const lastLine = !l ? '' : l.ok ? ` Its last answer (${ago(l.t)}) took ${l.totalSec} s: ${l.promptSec} s to read the prompt (${l.promptTokens} tokens, ${plural(l.pictures, 'picture')}) and ${l.answerSec} s to write ${l.answerTokens} tokens.${waits}` : ` <span class="err">Its last call (${ago(l.t)}) failed after ${l.totalSec} s: ${esc(l.error)}.</span>${waits}`;
+  out.innerHTML = m.state === 'ready' ? `✓ ${name} is on this server and ready.${lastLine}`
     : m.state === 'downloading' ? `${name} is being downloaded to this server: ${m.pct}%. It is listed once it is there.`
     : m.state === 'off' ? 'This site\'s server has no model server beside the app, so it has no local model.'
     : `${name} is not on this server yet${m.error ? `: ${esc(m.error)}` : ''}. The server tries again every few minutes.`;

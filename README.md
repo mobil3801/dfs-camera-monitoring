@@ -1086,8 +1086,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     quick and cheap and answers, where the same request again would think the limit away again. Both calls are
     counted; only when the second is empty too is it the error "returned an empty answer".
   - **This server** (`local`, only where the server has a model server beside the app: see *Local vision model*):
-    the same OpenAI-compatible call to it, with no key, one call at a time and a 5 minute limit instead of 90 s
-    (`sendLocal`); its models cost nothing a call, and what each can do comes from the model server (`/api/show`).
+    the model server's own chat call (`/api/chat`, `askLocal`), with no key, one call at a time (`sendLocal`) and
+    an 8 minute limit instead of 90 s. It answers on `LOCAL_AI_THREADS` threads (the cores the model server may
+    use: left to itself it starts one for every core it sees, more than its limit lets run) and writes at most
+    the tokens the call asked for (no reply floor: a model on a processor writes a few tokens a second). Each
+    call's times are logged and kept (`localLast`: seconds to read the prompt, seconds to write the answer, the
+    tokens of each, the calls waiting). Its models cost nothing a call, and what each can do comes from the model
+    server (`/api/show`).
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
     completions with `image_url` data URLs; the server's `/models` list, which does not say which models see
     pictures (the picture check asks them).
@@ -1615,7 +1620,8 @@ decides both from the comparison's numbers).
 - **A provider like the others** (`local` in `server/providers.js`, "This server"): model ids `local:gemma3:12b`,
   in every model list of **Settings → AI models**, pickable as the default vision model or for single agents. Its
   block under *AI providers* has no key field: it shows the model's state (ready, downloading with percent, not
-  there yet and why; `GET /api/ai/local`).
+  there yet and why) and how its last call went: the seconds it took, split into reading the prompt and writing
+  the answer, or why it failed, and how many calls wait in its line (`GET /api/ai/local`).
 - **Compare a model** (**Settings → AI models → Compare a model**, `settings.analysis.shadowModel`, off by
   default; `shadowLook` in `server/analyzer.js`): each look's request, the same prompt and the same pictures, also
   goes to the model picked there. Its answer raises no alert, no observation and no notification, and the AI

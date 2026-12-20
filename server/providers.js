@@ -9,7 +9,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { siteSettings } from './db.js';
 import { sameHost } from './shared.js';
-import { LOCAL_AI_URL } from './config.js';
+import { LOCAL_AI_URL, LOCAL_AI_THREADS } from './config.js';
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
@@ -26,7 +26,7 @@ export const providerLabel = p => ALL_PROVIDERS[p]?.label || p;
 const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const TIMEOUT = 90000;
 // The local model answers on this server's own processor: minutes, not seconds, and one call at a time (sendLocal).
-const LOCAL = { apiKey: '', baseUrl: `${LOCAL_AI_URL}/v1`, timeout: 5 * 60e3, tag: 'local' };
+const LOCAL = { apiKey: '', baseUrl: `${LOCAL_AI_URL}/v1`, timeout: 8 * 60e3, tag: 'local' };
 
 // "anthropic:claude-opus-5-5" -> { provider: 'anthropic', id: 'claude-opus-5-5' }; OpenRouter ids have no such prefix.
 export function splitModel(model) {
@@ -110,14 +110,37 @@ async function sendCompatible({ id, messages, images, maxTokens, temperature, js
   const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
   return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: `${c.tag || 'openai'}:${data.model || id}`, finish: choice.finish_reason };
 }
-// The local model: the same call, one at a time (a second one would only make both slower; each call's time limit
-// starts when its turn comes). localBusy: whether one is being answered or waits (analyzer.js shadow looks ask only
-// a free model).
-let localLine = Promise.resolve(), localCalls = 0;
+// ---------- the local model (Ollama's own chat call) ----------
+// Its own call and not the OpenAI-compatible one, for what only it takes and tells: the threads to answer on
+// (LOCAL_AI_THREADS), the reply's real limit (a model on a processor must never write on to a large floor: no
+// replyRoom), and how long the prompt and the answer each took (localLast, for Settings and the log).
+// One at a time (a second one would only make both slower; each call's time limit starts when its turn comes).
+// localBusy: whether one is being answered or waits (analyzer.js shadow looks ask only a free model).
+let localLine = Promise.resolve(), localCalls = 0, last = null;
 export const localBusy = () => localCalls > 0;
+export const localLast = () => last && { ...last, waiting: localCalls };
+async function askLocal({ id, messages, images, maxTokens, temperature, json }, c) {
+  const msgs = messages.map(m => ({ role: m.role, content: String(m.content) }));
+  if (images.length) msgs[msgs.length - 1].images = images.map(b64);
+  const body = { model: id, messages: msgs, stream: false, ...(json && { format: 'json' }), options: { temperature, num_predict: maxTokens || 1024, ...(LOCAL_AI_THREADS && { num_thread: LOCAL_AI_THREADS }) } };
+  const began = Date.now(), sec = ns => Math.round((ns || 0) / 1e8) / 10;
+  try {
+    const res = await fetch(`${LOCAL_AI_URL}/api/chat`, { method: 'POST', headers: openaiHeaders(c), body: JSON.stringify(body), signal: AbortSignal.timeout(c.timeout) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw fail(String(data.error || `HTTP ${res.status}`), res.ok ? 502 : res.status);
+    const usage = { prompt_tokens: data.prompt_eval_count || 0, completion_tokens: data.eval_count || 0 };
+    usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+    last = { t: Date.now(), ok: true, pictures: images.length, promptTokens: usage.prompt_tokens, promptSec: sec(data.prompt_eval_duration), answerTokens: usage.completion_tokens, answerSec: sec(data.eval_duration), loadSec: sec(data.load_duration), totalSec: sec((Date.now() - began) * 1e6) };
+    console.log(`[ai] local ${id}: ${last.totalSec} s (prompt ${last.promptTokens} tokens ${last.promptSec} s, answer ${last.answerTokens} tokens ${last.answerSec} s, ${last.pictures} pictures)`);
+    return { text: String(data.message?.content ?? ''), usage, model: `${c.tag}:${data.model || id}`, finish: data.done_reason === 'length' ? 'length' : 'stop' };
+  } catch (e) {
+    if (!e.status) last = { t: Date.now(), ok: false, pictures: images.length, totalSec: sec((Date.now() - began) * 1e6), error: e.name === 'TimeoutError' ? `no answer within ${c.timeout / 60e3} minutes` : e.message };
+    throw e.name === 'TimeoutError' ? fail(`This server's model gave no answer within ${c.timeout / 60e3} minutes`, 504) : e;
+  }
+}
 function sendLocal(req, c) {
   localCalls++;
-  const out = localLine.then(() => sendCompatible(req, c));
+  const out = localLine.then(() => askLocal(req, c));
   localLine = out.then(() => {}, () => {});
   return out.finally(() => { localCalls--; });
 }

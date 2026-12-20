@@ -76,6 +76,9 @@ export const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: p
 // compose files set it, docker-compose.vlm.yml), '' where there is none (a PC), and the model the app has it download
 // (models.js). It is one more provider, "This server" (providers.js `local`), and never a default.
 export const LOCAL_AI_URL = String(process.env.LOCAL_AI_URL || '').trim().replace(/\/+$/, '');
+// LOCAL_AI_THREADS: the processor threads a local answer runs on (the compose files give it the cores the model
+// server may use; 0 = the model server decides, which is every core it sees, more than it may use when it is capped).
+export const LOCAL_AI_THREADS = Math.max(0, Math.round(Number(process.env.LOCAL_AI_THREADS)) || 0);
 export const LOCAL_AI_MODEL = String(process.env.LOCAL_AI_MODEL || '').trim() || 'gemma3:12b';
 export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever

@@ -241,7 +241,8 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
   const ask = async req => {
     let out;
     try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
-    catch (e) { track(siteId, null, false, camId, asked); e.message = `${label}: ${e.message}`; throw e; }
+    // A new error: a timeout's own (a DOMException) has a message that cannot be set.
+    catch (e) { track(siteId, null, false, camId, asked); throw Object.assign(new Error(`${label}: ${e.message}`, { cause: e }), { status: e.status, code: e.code, name: e.name }); }
     track(siteId, out.usage, true, camId, out.model || asked);
     return out;
   };
