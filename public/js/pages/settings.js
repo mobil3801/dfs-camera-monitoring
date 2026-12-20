@@ -1,6 +1,6 @@
 // Settings hub: AI models (the providers a site has a key for), notifications, POS (cash registers), Reports shifts, sites, local storage,
 // security (how people sign in), appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, ago, plural, sevPill, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money } from '../core.js';
+import { $, esc, ic, S, api, ago, plural, sevPill, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { POS_TYPES } from '../pos.js';
 import { onWake } from '../update.js';
@@ -103,12 +103,18 @@ async function ai(el) {
     <label class="ck"><span class="sw"><input type="checkbox" name="cashWatch" ${a.cashWatch !== false ? 'checked' : ''}><span></span></span> <span>Cash watch: on a camera in the <i>Suspicious cash movement</i> rule, the server itself finds every hand and the bank notes in it a few times a second while someone is in view, and draws them on the live picture and the alert clips: each hand with its number and how much it looks like it holds cash (blue, red once it does), a green box around the cash, and the state of the cash (inside or outside the rule's zones, into the register, lost). The AI is told what it saw and gets the hands and the cash drawn as labeled boxes on its picture, a cash mark of the AI's that is no bank note is dropped, an alert of that rule is sent only when this server saw bank notes there too (else it is a quiet check), and cash taken from a register zone that goes out of sight outside it gets a look at once. Free (two small models on this server, no AI call); uses some of the server's processor while someone is at the counter.</span></label>
     <label class="ck"><span class="sw"><input type="checkbox" name="sharpPose" ${a.sharpPose !== false ? 'checked' : ''}><span></span></span> <span>Sharper poses: on a camera in a theft or cash rule, a person too small in the tracker's picture for the pose model (a shopper far down an aisle) is cut out of the camera's full-resolution video at the same moment, and their pose and the items in their hands are found there, so the concealment gesture is seen on aisle cameras too. Free (on this server), at most one cut per camera every 2 seconds. Needs alert video clips from the main stream; a camera whose clips come from the sub-stream is left as it is.</span></label>
     <div id="agcost"></div><div id="aiengine" class="muted small" style="margin-top:8px"></div></section>
+
+  <section class="card stack" id="shadowcard"><div class="hd"><h3>${ic('ai', 'sm')} Compare a model</h3><span class="sp"></span><button type="button" class="btn sm" data-act="shadow-refresh">${ic('refresh', 'sm')} Refresh</button></div>
+    <p class="muted" style="margin:0">Try a model on this site's real looks before any agent uses it. Each look's prompt and pictures also go to the model picked here, and its answers are kept beside the real ones below. Its answers raise no alert and send nothing. One look at a time: a look that comes while it is still answering is not compared, so a slow model never holds the cameras up. Its calls are in AI usage like any call.</p>
+    <label class="f">Model to compare<select name="shadowModel" class="agmodel" data-none="Off: no model is compared">${agentModelOptions(a.shadowModel || '', false, 'Off: no model is compared')}</select>${hint('Save to start or stop. The last 300 compared looks of the site are kept.')}</label>
+    <div id="shadowbody" class="stack"></div></section>
   <div class="row"><button class="btn primary">Save AI settings</button></div></form>${S.me.admin ? `
   <section class="card stack" id="aiusage" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="sp"></span><span id="usageat" class="muted small"></span><button type="button" class="btn sm" data-act="usage-refresh">${ic('refresh', 'sm')} Refresh</button></div>
     <div id="usagebody" class="stack"><span class="muted">Reading the usage…</span></div></section>` : ''}`;
   const f = $('form[data-form="set-ai"]');
   const draw = () => { if (f.isConnected) { drawAgents(); drawCost(f); drawEngine(); } };
   draw(); if (S.me.admin) loadUsage();
+  loadLocal(); loadShadow();
   if (models) fillModels();
   else loadModels().then(() => { if (f.isConnected) { fillModels(); fillAgentModels(); } })
     .catch(e => { if (f.isConnected) $('#agmodelcount').textContent = `(model list not loaded: ${e.message})`; });
@@ -116,6 +122,39 @@ async function ai(el) {
   document.addEventListener('input', onInput); window.addEventListener('dfs:status', draw);
   return () => { document.removeEventListener('input', onInput); window.removeEventListener('dfs:status', draw); };
 }
+
+// This server's own model, as its model server has it (server: models.js localModel).
+async function loadLocal() {
+  if (!$('#localstate')) return;
+  const m = await api('/ai/local').catch(e => ({ state: 'error', error: e.message })), out = $('#localstate'); if (!out) return;
+  const name = `<span class="mono">${esc(m.model || '')}</span>`;
+  out.innerHTML = m.state === 'ready' ? `✓ ${name} is on this server and ready.`
+    : m.state === 'downloading' ? `${name} is being downloaded to this server: ${m.pct}%. It is listed once it is there.`
+    : m.state === 'off' ? 'This site\'s server has no model server beside the app, so it has no local model.'
+    : `${name} is not on this server yet${m.error ? `: ${esc(m.error)}` : ''}. The server tries again every few minutes.`;
+}
+// The compared looks of the site (server: analyzer.js shadowReport): the numbers, then the looks the two models
+// disagreed on or the compared one failed, newest first.
+const secs = ms => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+async function loadShadow() {
+  const out = $('#shadowbody'); if (!out) return;
+  let r; try { r = await api('/ai/shadow'); } catch (e) { if ($('#shadowbody')) $('#shadowbody').innerHTML = `<div class="note err small">${esc(e.message)}</div>`; return; }
+  if (!$('#shadowbody')) return;
+  const ok = r.looks - r.failed, verdict = v => v ? `${v[0] ? '<b>match</b>' : 'no match'} ${Math.round(v[1] * 100)}%` : '—';
+  const odd = r.rows.filter(x => x.error || !x.agree).slice(0, 40);
+  $('#shadowbody').innerHTML = !r.rows.length ? `<div class="muted small">${r.model ? 'No look has been compared yet. The next looks of this site\'s cameras will be.' : 'Nothing is compared. Pick a model above and save.'}</div>` : `
+    <div class="kpis">${kpi('Looks compared', String(r.looks), r.failed ? `${r.failed} the compared model could not answer` : r.model ? `with ${esc(r.model)}` : 'comparing is off now')}
+      ${kpi('Same answer', ok ? `${Math.round(r.agreed / ok * 100)}%` : '—', `${r.agreed} of ${ok} looks: every rule matched for both or for neither`)}
+      ${kpi('Compared model answers in', ok ? secs(r.otherMs.avg) : '—', ok ? `slowest ${secs(r.otherMs.max)}` : '')}
+      ${kpi('Model in use answers in', ok ? secs(r.ms.avg) : '—', ok ? `slowest ${secs(r.ms.max)}` : '')}</div>
+    ${odd.length ? `<div class="tablewrap" style="max-height:420px;overflow:auto"><table class="rtable"><thead><tr><th>Look</th><th>Rule</th><th>Model in use</th><th>Compared model</th></tr></thead><tbody>${odd.map(x => {
+      const rows = x.error ? x.rules.slice(0, 1) : x.rules.filter(q => q.a[0] !== q.b[0]);
+      return rows.map((q, i) => `<tr>${i ? '' : `<td rowspan="${rows.length}" data-l="Look"><a href="${frameUrl(x.frame)}" target="_blank" rel="noopener">${esc(fmt(x.t))}</a><br><span class="muted small">${esc(camOf(x.camId)?.name || 'a camera that was removed')}</span></td>`}
+        <td data-l="Rule">${x.error ? '<span class="muted">all</span>' : esc(q.name)}</td><td data-l="Model in use" class="small">${x.error ? `<span class="mono">${esc(x.model)}</span>` : verdict(q.a)}<br><span class="muted">${secs(x.ms)}</span></td>
+        <td data-l="Compared model" class="small">${x.error ? `<span class="err">${esc(x.error)}</span>` : verdict(q.b)}<br><span class="muted">${secs(x.otherMs)}</span></td></tr>`).join('');
+    }).join('')}</tbody></table></div><div class="muted small">The looks the two models answered differently, or the compared one could not answer, newest first. A look's time opens its picture (kept as long as the site's frames are).</div>` : '<div class="muted small">The two models gave the same answer on every look compared so far.</div>'}`;
+}
+onAct('shadow-refresh', t => busy(t, loadShadow));
 
 // Cameras with detection settings of their own (camera.ai.detect): those come before the Monitoring card's.
 function ownDetectNote() {
@@ -128,7 +167,10 @@ function ownDetectNote() {
 // extra: more fields of its own before the key.
 const KEY_LOOKS = { openrouter: 'sk-or-v1-…', openai: 'sk-…', google: 'AIza…', anthropic: 'sk-ant-…' };
 const savedKey = p => p === 'openrouter' ? S.settings.openrouter.apiKey : S.settings.providers[p]?.apiKey || '';
-const providerBlock = (p, extra = '') => `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
+// This server's own model (server: providers.js `local`) has no key: its block says what state the model is in (loadLocal).
+const providerBlock = (p, extra = '') => S.aiProviders[p].keyless ? `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
+  <p class="muted small" style="margin:0">A vision model that runs on this site's own server: no key, no cost a call, and no picture leaves the server. It answers on the server's processor, so a look takes far longer than with a hosted model. It is in the model lists below like any other; nothing uses it until you pick it. To see how it does on your cameras first, use <b>Compare a model</b> further down.</p>
+  <div id="localstate" class="small muted">Reading its state…</div></div></fieldset>` : `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
   ${extra ? `<div class="formgrid">${extra}</div>` : ''}
   <div class="row"><label class="f" style="flex:1">API key<input type="password" name="pv_${p}_apiKey" value="${esc(savedKey(p))}" placeholder="${KEY_LOOKS[p] || ''}" autocomplete="off"></label><button type="button" class="btn sm" data-act="pv-test" data-p="${p}">${ic('check', 'sm')} Test</button><a class="btn sm ghost" href="${S.aiProviders[p].keyUrl}" target="_blank" rel="noopener">Get a key ↗</a></div>
   <div id="pvtest-${p}"></div></div></fieldset>`;
@@ -150,7 +192,8 @@ const modelPrice = m => m.priced === false ? 'your plan' : m.promptPrice < 0 || 
 // listed), then text-only, then the ones no answer of the provider has placed yet (vision null: its list does not
 // say, and the picture check has not asked them, or its call failed: checkError). A saved model that is not in the
 // lists stays selectable and says why it is not there.
-function agentModelOptions(cur, withDefault = true) {
+// none: what the empty choice is called where it does not mean Default ("Off": the compare model).
+function agentModelOptions(cur, withDefault = true, none = '') {
   const opt = (v, t) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
   const list = models || [], group = (label, ms) => ms.length ? `<optgroup label="${esc(label)}">${ms.map(m => opt(m.id, `${m.name} · ${modelPrice(m)}`)).join('')}</optgroup>` : '';
   const free = m => modelPrice(m) === 'free';
@@ -162,13 +205,13 @@ function agentModelOptions(cur, withDefault = true) {
       + group(`${name} · could not be checked: the reason is under Browse models`, ms.filter(m => m.vision == null && m.checkError));
   }).join('');
   const why = id => (S.ai.keyed || []).includes(modelProvider(id)) ? 'not in the model lists' : `${providerName({ provider: modelProvider(id) })} has no API key here`;
-  return (withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model || 'none picked'}`) : '')
-    + (!withDefault && !cur ? opt('', list.length ? 'Pick a vision model' : models ? 'Add a provider\'s API key above first' : 'Loading the models…') : '')
+  return (none ? opt('', none) : withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model || 'none picked'}`) : '')
+    + (!none && !withDefault && !cur ? opt('', list.length ? 'Pick a vision model' : models ? 'Add a provider\'s API key above first' : 'Loading the models…') : '')
     + (cur && !list.some(m => m.id === cur) ? opt(cur, cur + (models ? ` (${why(cur)})` : '')) : '')
     + groups;
 }
 function fillAgentModels() {
-  document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value, !sel.dataset.nodefault); });
+  document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value, !sel.dataset.nodefault, sel.dataset.none); });
   const open = models.filter(m => m.vision == null), failed = open.filter(m => m.checkError).length, fresh = open.length - failed;
   $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision${fresh ? `, ${fresh} not checked yet` : ''}${failed ? `, ${failed} could not be checked` : ''})`;
 }
@@ -333,7 +376,7 @@ onAct('model-use', t => {
 onAct('pv-test', async t => {
   const f = t.form, p = t.dataset.p, out = $('#pvtest-' + p);
   await busy(t, async () => {
-    const r = await api(`/ai/providers/${p}/test`, { body: { apiKey: f[`pv_${p}_apiKey`].value, baseUrl: f.pv_openai_baseUrl?.value } });
+    const r = await api(`/ai/providers/${p}/test`, { body: { apiKey: f[`pv_${p}_apiKey`]?.value, baseUrl: f.pv_openai_baseUrl?.value } });
     out.innerHTML = r.ok ? `<div class="note info small">✓ Works: ${r.models} models${r.vision == null ? ' (its list does not say which see pictures: once saved, <b>Browse models</b> can check them with the key)' : `, ${r.vision} can see images`}. Save to add them to the model lists.</div>` : `<div class="note err small">${esc(r.error)}</div>`;
   });
 });
@@ -347,9 +390,9 @@ onAct('or-test', async t => {
 onForm('set-ai', async (fd, f) => {
   const b = Object.fromEntries(fd);
   const r = await saveSettings({
-    providers: Object.fromEntries(Object.keys(S.aiProviders).filter(p => p !== 'openrouter').map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
+    providers: Object.fromEntries(Object.keys(S.aiProviders).filter(p => p !== 'openrouter' && !S.aiProviders[p].keyless).map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
     openrouter: { apiKey: b.pv_openrouter_apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, thinking: fd.get('thinking') === 'on', thinkingTokens: b.thinkingTokens, jsonMode: fd.get('jsonMode') === 'on' },
-    analysis: { motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, plateZoom: fd.get('plateZoom') === 'on', cashZoom: fd.get('cashZoom') === 'on', motionStrip: fd.get('motionStrip') === 'on', sharpPose: fd.get('sharpPose') === 'on', cashWatch: fd.get('cashWatch') === 'on', personCheck: fd.get('personCheck') === 'on', personTrack: fd.get('personTrack') === 'on', lookMode: b.lookMode, defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
+    analysis: { motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, plateZoom: fd.get('plateZoom') === 'on', cashZoom: fd.get('cashZoom') === 'on', motionStrip: fd.get('motionStrip') === 'on', sharpPose: fd.get('sharpPose') === 'on', cashWatch: fd.get('cashWatch') === 'on', personCheck: fd.get('personCheck') === 'on', personTrack: fd.get('personTrack') === 'on', lookMode: b.lookMode, shadowModel: b.shadowModel || '', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
     // Each agent's model, by its rule's id ('' = Default); a rule that is off keeps the one it had (server: api.js).
     agents: { models: Object.fromEntries(agentRules().filter(r => fd.has('models_' + r.id)).map(r => [r.id, fd.get('models_' + r.id) || ''])) }
   });

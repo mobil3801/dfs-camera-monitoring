@@ -57,6 +57,7 @@ const SITE_DEFAULTS = {
     personTrack: true,        // the person tracker: the same detector follows the people in view about once a second and measures how long they stay, stand still, fall or scuffle; on theft-rule cameras also their hands and the items in them (people.js, analyzer.js stage 1c)
     cashWatch: true,          // the cash watch: on a camera in the cash rule the server itself finds the hands and the bank notes in them a few times a second, draws them, tells the AI and checks the AI's cash marks (cash-watch.js)
     sharpPose: true,          // sharper poses: people too small in the tracker's picture for the pose model (far down an aisle) are cut from the camera's full-resolution held video and posed there (analyzer.js sharpPoses)
+    shadowModel: '',          // compare a model: every look's prompt and pictures also go to this model, whose answers raise nothing and are only kept beside the real ones (analyzer.js shadowLook); '' = off
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000
@@ -180,6 +181,8 @@ const main = new Store('db.json', {
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},
   // Per site, what each model whose provider's list does not say it answered the picture check (openrouter.js checkPictures).
   modelChecks: {},
+  // Per site, the last looks a second model answered beside the real one (analyzer.js shadowLook; Settings → Compare a model).
+  shadow: {},
   // The person check's record per camera (analyzer.js trustOf): how often it found what the AI's looks found.
   checks: {}
 });
@@ -288,6 +291,8 @@ const ofSite = (box, siteId, make) => data[box][siteId] || (data.sites.some(s =>
 export const siteUsage = siteId => ofSite('siteUsage', siteId, newUsage);
 // A site's picture check answers, by model id (openrouter.js checkPictures).
 export const siteModelChecks = siteId => ofSite('modelChecks', siteId, () => ({}));
+// A site's compared looks, newest first (analyzer.js shadowLook).
+export const siteShadow = siteId => { data.shadow ||= {}; return ofSite('shadow', siteId, () => []); };
 // A new site starts from the defaults: default settings and the built-in rules. The first site made after every
 // site was deleted before the upgrade to per-site data adopts what that database held (db.orphan, loose records).
 export function initSite(site) {

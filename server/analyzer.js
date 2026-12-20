@@ -90,10 +90,11 @@
 // AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
+import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, siteShadow, camDetect, camRules } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday, countLook } from './openrouter.js';
+import { splitModel, localBusy } from './providers.js';
 import { grid, gridChange, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
@@ -797,7 +798,7 @@ function callGroups(cam, rules) {
 // times (not when every rule is about something with nobody in view: fire, a spill), and the look's reason when it is
 // about one of them (hintFor: said with the rules it is about when the call carries others too). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
 // provider refuses it for a rate limit its agents rest (agentOf). Resolves the answer: { rules, r (the reply), usage,
-// model, plates, close, strip }.
+// model, plates, close, strip, sent (the request as it went, for a compared model: shadowLook), ms }.
 async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip, boxed }) {
   const groups = zoneGroups(rules, cam.id), plates = readsPlates(cam, rules);
   const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
@@ -808,21 +809,22 @@ async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, mov
   for (const s of mine) s.busy++;
   calling.set(cam.siteId, (calling.get(cam.siteId) || 0) + 1);
   try {
-    const { text, usage, model: used } = await chat({
+    const sent = {
       siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, why, groups, moved, plates, closeUp?.region, told, shown, posText(cam, rules, t)) }],
-      images: [image, closeUp?.jpeg, shown?.jpeg].filter(Boolean), json: true, model: model || undefined,
+      images: [image, closeUp?.jpeg, shown?.jpeg].filter(Boolean), json: true,
       // No thinking: the alerts of this look are sent the moment its reply is in.
       think: false,
       // Each rule's evidence needs room: never let the reply be cut off before the last rule (nor the bank notes).
       maxTokens: Math.max(siteSettings(cam.siteId).openrouter.maxTokens || 0, 500 + rules.length * 90 + (closeUp ? 250 : 0))
-    });
+    };
+    const { text, usage, model: used } = await chat({ ...sent, model: model || undefined });
     // A reply that cannot be read (cut off, not JSON) is a failed call, never a look that saw nobody.
     let r;
     try { r = parseJson(text); } catch { throw new Error('The AI reply could not be read (cut off or not JSON)'); }
     noteOutcome(cam.siteId, true);
     const ms = Date.now() - began;
     for (const s of mine) Object.assign(s, { runs: s.runs + 1, lastAt: Date.now(), lastError: '', avgMs: s.avgMs ? Math.round(s.avgMs * 0.8 + ms * 0.2) : ms });
-    return { rules, r, usage, model: used, asked: model, plates, close: closeUp, strip: shown };
+    return { rules, r, usage, model: used, asked: model, plates, close: closeUp, strip: shown, sent, ms };
   } catch (e) {
     noteOutcome(cam.siteId, false, e.message);
     for (const s of mine) Object.assign(s, { errors: s.errors + 1, lastAt: Date.now(), lastError: e.message });
@@ -849,7 +851,7 @@ const hintFor = (rule, hint, cue) => !!hint && (cue === 'pos' ? aboutRegister(ru
 // motion strip (inHandAfter): carried, not hidden, so it is no match and no alert (motionStrip); kept to count them.
 // outside: a match of a rule bound to its zones on the camera (boundZones) whose evidence the model marked is all
 // outside them: no match and no alert; kept to count them. An object outside them is not tied to the rule.
-function readAnswer({ rules, r, plates, close, strip }, camId) {
+function verdictsOf({ rules, r, strip }) {
   const verdicts = [];
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
@@ -857,6 +859,10 @@ function readAnswer({ rules, r, plates, close, strip }, camId) {
     const matched = truthy(m.matched), held = matched && !!strip && asksHeld(rule) && truthy(m.inHandAfter);
     verdicts.push({ rule, matched: matched && !held, ...(held && { held }), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || ''), summary: String(m.summary || '') });
   }
+  return verdicts;
+}
+function readAnswer({ rules, r, plates, close, strip }, camId) {
+  const verdicts = verdictsOf({ rules, r, strip });
   const likely = new Set(verdicts.filter(v => v.matched).map(v => v.rule.id));
   const trackRules = rules.filter(tracks), followed = new Set();
   // The tracked label (cash) and its rule, for the bank notes of the close-up.
@@ -930,6 +936,44 @@ function keepObs(obs) {
   saveObs();
   broadcast('observation', obs);
 }
+// ---------- compare a model (shadow looks) ----------
+// Settings → AI models → Compare a model (settings.analysis.shadowModel): a look's request, the same prompt and the
+// same pictures, also goes to that model, and its verdicts are kept beside the real ones (db.js siteShadow, the last
+// SHADOW_KEEP of the site). Nothing comes of its answer: no observation, no alert, no notification, and the AI
+// failure watch does not count it; its calls are in the AI usage like any call. One at a time per site, and only a
+// model that is free: a look that comes while the last one is still being answered is not compared, so a slow model
+// (the local one answers in minutes) never falls behind the cameras. A look of several calls (agents on different
+// models) is compared on its first call that asked another model than this one.
+// A row: { t, camId, frame, model, ms, other, otherMs, rules: [{ id, name, a: [matched, confidence], b: the other
+// model's }], agree (every rule matched for both or for neither) } or, when the other model failed, error.
+const SHADOW_KEEP = 300, shadowing = new Set();
+function shadowLook(cam, answers, obs) {
+  const set = siteSettings(cam.siteId), other = set.analysis.shadowModel;
+  const a = other && answers.find(x => x.rules.length && (x.asked || set.openrouter.model) !== other);
+  if (!a || shadowing.has(cam.siteId) || (splitModel(other).provider === 'local' && localBusy())) return;
+  shadowing.add(cam.siteId);
+  const began = Date.now(), mine = verdictsOf(a), pair = v => v ? [v.matched, v.confidence] : [false, 0];
+  const keep = (theirs, error = '') => {
+    const rules = a.rules.map(r => ({ id: r.id, name: r.name, a: pair(mine.find(v => v.rule === r)), ...(theirs && { b: pair(theirs.find(v => v.rule === r)) }) }));
+    const list = siteShadow(cam.siteId);
+    list.unshift({ t: obs.t, camId: cam.id, frame: obs.frame, model: a.model || a.asked || set.openrouter.model, ms: a.ms, other, otherMs: Date.now() - began, ...(error ? { error: error.slice(0, 300) } : { agree: rules.every(r => r.a[0] === r.b[0]) }), rules });
+    if (list.length > SHADOW_KEEP) list.length = SHADOW_KEEP;
+    saveDb(5000);
+  };
+  chat({ ...a.sent, model: other }).then(({ text }) => {
+    let r;
+    try { r = parseJson(text); } catch { return keep(null, 'The reply could not be read (cut off or not JSON)'); }
+    keep(verdictsOf({ ...a, r }));
+  }, e => keep(null, e.message)).catch(e => console.warn('[ai] compare', cam.name, e.message)).finally(() => shadowing.delete(cam.siteId));
+}
+// The site's compared looks, for Settings: the model compared now, the rows (newest first), and over the rows of
+// that model: how many were compared, failed and agreed, and each model's average and slowest answer in ms.
+export function shadowReport(siteId) {
+  const model = siteSettings(siteId).analysis.shadowModel, rows = siteShadow(siteId), mine = rows.filter(x => x.other === model), ok = mine.filter(x => !x.error);
+  const avg = k => ok.length ? Math.round(ok.reduce((n, x) => n + x[k], 0) / ok.length) : 0, max = k => ok.reduce((n, x) => Math.max(n, x[k]), 0);
+  return { model, rows, looks: mine.length, failed: mine.length - ok.length, agreed: ok.filter(x => x.agree).length, ms: { avg: avg('ms'), max: max('ms') }, otherMs: { avg: avg('otherMs'), max: max('otherMs') } };
+}
+
 export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam), hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
   const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
   // Each call's frame has its rules' zones outlined, and for a cash rule's call the hands and the cash the cash watch
@@ -985,6 +1029,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     rules: verdicts.filter(v => v.matched || v.held || v.outside || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence, ...(v.held && { held: true }), ...(v.outside && { outside: true }) }))
   };
   keepObs(obs);
+  shadowLook(cam, answers, obs);
   // The look's marks, for the tracker and the alert clips (track.js): the tracked ones (cash) are followed, and one of
   // a thing that stays where it is (rules-catalog.js still: flames, a spill, a bag left behind) is held in the clips.
   const stays = o => !PERSON.test(o.label) && o.rules.some(id => ruleGuide(rules.find(r => r.id === id))?.still);

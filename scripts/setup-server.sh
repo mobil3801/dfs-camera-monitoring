@@ -79,6 +79,7 @@ set_zone
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
 set_app_memory
+set_vlm
 
 # The firewall lets in SSH and the web ports only. FIREWALL=0 in .env leaves the firewall as it is (a server that
 # runs other things as well).

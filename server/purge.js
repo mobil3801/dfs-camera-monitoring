@@ -22,7 +22,7 @@ export function purgeGoneSites() {
   for (const o of observations.items) if (gone(o.siteId)) rm(FRAMES_DIR, o.frame);
   for (const v of vehicleLog.visits) if (gone(v.siteId)) { rm(FRAMES_DIR, v.frame); rm(FRAMES_DIR, v.shot?.frame); }
   db.alerts = take(db.alerts); db.cases = take(db.cases); observations.items = take(observations.items); vehicleLog.visits = take(vehicleLog.visits); posLog.items = take(posLog.items);
-  const boxes = [db.siteSettings, db.siteUsage, db.modelChecks], held = () => db.rules.length + db.plates.length + boxes.reduce((n, b) => n + Object.keys(b).length, 0);
+  const boxes = [db.siteSettings, db.siteUsage, db.modelChecks, db.shadow ||= {}], held = () => db.rules.length + db.plates.length + boxes.reduce((n, b) => n + Object.keys(b).length, 0);
   const owned = held();
   db.rules = db.rules.filter(r => !gone(r.siteId)); db.plates = db.plates.filter(p => !gone(p.siteId));
   for (const box of boxes) for (const id of Object.keys(box)) if (gone(id)) delete box[id];

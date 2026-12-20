@@ -22,6 +22,7 @@ import { startAlerts } from './alerts.js';
 import { startTelegram } from './telegram.js';
 import { startMetrics, gauge } from './metrics.js';
 import { startPos } from './pos.js';
+import { startLocalModel } from './models.js';
 import { startServers } from './servers.js';
 import { forward, remoteFrames, remoteLive, startForwarding } from './forward.js';
 
@@ -139,6 +140,7 @@ server.listen(PORT, HOST, () => {
   startTelegram(); // reads the presses of the alert buttons on Telegram
   startMetrics();
   startPos();
+  startLocalModel(); // the local vision model, where this server has a model server: downloaded when it is missing
   if (!SITE_SERVER) { startServers(); startForwarding(); } // the console's site servers: their health, and what they tell (README "Site servers")
 });
 // The camera streams end first, so that the recorders hear that their sessions are over (stream.js endProcess).

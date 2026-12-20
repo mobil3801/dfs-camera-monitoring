@@ -90,6 +90,10 @@ test("what a server offers: the check's lines, its verdict and the camera estima
   const warned = judge({ ...good, os: 'almalinux 9', cores: 2, avx2: 0, time: now / 1000 + 400, recorder: 0 }, now);
   assert.equal(warned.ok, true); assert.equal(warned.warnings.length, 5);
   assert.equal(judge(parseCheck('ssh: connect to host'), now).ok, false, 'no answer is no fit');
+  // The local vision model: a server too small for it still installs, with a warning.
+  const small = judge({ ...good, memMb: 7900 }, now), tight = judge({ ...good, diskGb: 24 }, now);
+  assert.deepEqual([small.ok, small.warnings.length, /local vision model needs a server with 16 GB/.test(small.warnings[0])], [true, 1, true]);
+  assert.deepEqual([tight.ok, tight.warnings.length, /local vision model takes 8 GB/.test(tight.warnings[0])], [true, 1, true]);
 });
 
 test("a server's address and ports as typed: nothing that ssh could read as an option or a command", () => {

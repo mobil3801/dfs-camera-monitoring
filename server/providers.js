@@ -2,16 +2,21 @@
 // any OpenAI-compatible server (OpenAI, Azure-style gateways, Groq, Ollama, LM Studio, vLLM…), Google Gemini and
 // Anthropic Claude. A model id "<provider>:<model>" (openai:gpt-4.1, google:gemini-2.5-flash,
 // anthropic:claude-opus-5-5) goes to that provider; any other id is an OpenRouter model (openrouter.js chat()).
+// Where the server has a model server of its own (config.js LOCAL_AI_URL: Ollama, README "Local vision model"), that
+// is one more provider, "This server" (local:gemma3:12b): the same OpenAI-compatible call, with no key and no cost.
 // Every sender takes the same request and returns { text, usage, model, finish } with OpenAI-style usage, so
 // openrouter.js tracks spend and reports errors the same way for all of them.
 import Anthropic from '@anthropic-ai/sdk';
 import { siteSettings } from './db.js';
 import { sameHost } from './shared.js';
+import { LOCAL_AI_URL } from './config.js';
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
   google: { label: 'Google Gemini', keyUrl: 'https://aistudio.google.com/apikey' },
-  anthropic: { label: 'Anthropic Claude', keyUrl: 'https://platform.claude.com/settings/keys' }
+  anthropic: { label: 'Anthropic Claude', keyUrl: 'https://platform.claude.com/settings/keys' },
+  // keyless: it has no key and no settings of a site's own (the pages show its state instead of a key field).
+  ...(LOCAL_AI_URL && { local: { label: 'This server', keyUrl: '', keyless: true } })
 };
 // Every provider a site can set up, OpenRouter with the direct ones, as Settings lists them (A to Z). None is the
 // default: a site starts with no key and no model, and uses only the providers it has a key for.
@@ -20,10 +25,12 @@ export const ALL_PROVIDERS = Object.fromEntries(Object.entries({ ...PROVIDERS, o
 export const providerLabel = p => ALL_PROVIDERS[p]?.label || p;
 const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const TIMEOUT = 90000;
+// The local model answers on this server's own processor: minutes, not seconds, and one call at a time (sendLocal).
+const LOCAL = { apiKey: '', baseUrl: `${LOCAL_AI_URL}/v1`, timeout: 5 * 60e3, tag: 'local' };
 
 // "anthropic:claude-opus-5-5" -> { provider: 'anthropic', id: 'claude-opus-5-5' }; OpenRouter ids have no such prefix.
 export function splitModel(model) {
-  const m = /^(openai|google|anthropic):(.+)$/.exec(String(model || ''));
+  const m = /^(openai|google|anthropic|local):(.+)$/.exec(String(model || ''));
   return m ? { provider: m[1], id: m[2] } : { provider: 'openrouter', id: String(model || '') };
 }
 
@@ -31,6 +38,7 @@ export function splitModel(model) {
 // Only the OpenAI-compatible provider has a base URL of its own. Its saved key goes only to the host it was saved
 // for (shared.js sameHost): a test of another base URL needs the key typed, or runs without one.
 export function providerConfig(siteId, p, over = {}) {
+  if (p === 'local') return LOCAL;
   const c = siteSettings(siteId).providers?.[p] || {}, own = p === 'openai';
   const typed = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : '';
   const baseUrl = String((own && over.baseUrl) || c.baseUrl || '').trim().replace(/\/$/, '');
@@ -40,6 +48,7 @@ export function providerConfig(siteId, p, over = {}) {
 // Configured = can be called: a key (an OpenAI-compatible server beside this one, such as Ollama, may need only an
 // address). OpenRouter's key is kept with the site's model settings (db.js openrouter.apiKey).
 export const providerReady = (siteId, p) => {
+  if (p === 'local') return !!PROVIDERS.local;
   if (p === 'openrouter') return !!siteSettings(siteId).openrouter.apiKey;
   const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey;
 };
@@ -65,9 +74,9 @@ export const replyRoom = maxTokens => Math.max(maxTokens || 0, MIN_REPLY_ROOM);
 // Chat Completions with the request adapted when a server refuses a field: response_format (no JSON mode),
 // max_tokens (newer OpenAI models want max_completion_tokens), temperature (reasoning models) and reasoning (a
 // model that cannot take the thinking budget or switch thinking off). Each is retried once.
-export async function sendOpenAI(url, headers, body) {
+export async function sendOpenAI(url, headers, body, timeout = TIMEOUT) {
   for (let tries = 0; ; tries++) {
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
     const data = await res.json().catch(() => ({}));
     if (res.ok && !data.error) return data;
     const msg = data.error?.message || (typeof data.error === 'string' ? data.error : '') || `HTTP ${res.status}`;
@@ -97,9 +106,20 @@ const openaiBase = c => c.baseUrl || 'https://api.openai.com/v1';
 async function sendCompatible({ id, messages, images, maxTokens, temperature, json }, c) {
   const body = { model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens), temperature };
   if (json) body.response_format = { type: 'json_object' };
-  const data = await sendOpenAI(`${openaiBase(c)}/chat/completions`, openaiHeaders(c), body);
+  const data = await sendOpenAI(`${openaiBase(c)}/chat/completions`, openaiHeaders(c), body, c.timeout);
   const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
-  return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: 'openai:' + (data.model || id), finish: choice.finish_reason };
+  return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: `${c.tag || 'openai'}:${data.model || id}`, finish: choice.finish_reason };
+}
+// The local model: the same call, one at a time (a second one would only make both slower; each call's time limit
+// starts when its turn comes). localBusy: whether one is being answered or waits (analyzer.js shadow looks ask only
+// a free model).
+let localLine = Promise.resolve(), localCalls = 0;
+export const localBusy = () => localCalls > 0;
+function sendLocal(req, c) {
+  localCalls++;
+  const out = localLine.then(() => sendCompatible(req, c));
+  localLine = out.then(() => {}, () => {});
+  return out.finally(() => { localCalls--; });
 }
 
 // ---------- Google Gemini (generateContent) ----------
@@ -167,16 +187,17 @@ async function sendAnthropic({ id, messages, images, maxTokens, json }, c) {
   };
 }
 
-const SENDERS = { openai: sendCompatible, google: sendGoogle, anthropic: sendAnthropic };
+const SENDERS = { openai: sendCompatible, google: sendGoogle, anthropic: sendAnthropic, local: sendLocal };
 // One call to a direct provider with the site's key. req: { id, messages, images, maxTokens, temperature, json }.
 export function sendDirect(siteId, provider, req) {
+  if (!PROVIDERS[provider]) throw fail('This server has no local AI model (no model server beside the app). Pick another model in Settings → AI models.', 400);
   if (!providerReady(siteId, provider)) throw fail(`${PROVIDERS[provider].label} is not set up. Add its API key in Settings → AI models → AI providers.`, 401);
   return SENDERS[provider](req, providerConfig(siteId, provider));
 }
 
 // The maker of a provider's models as OpenRouter's list names it ("google/…"), to look their list prices up there
 // (openrouter.js withListInfo). Empty for an OpenAI-compatible server that is not OpenAI: its models are its own.
-export const listVendor = (siteId, p) => p !== 'openai' ? p : /api\.openai\.com/.test(openaiBase(providerConfig(siteId, p))) ? 'openai' : '';
+export const listVendor = (siteId, p) => p === 'local' ? '' : p !== 'openai' ? p : /api\.openai\.com/.test(openaiBase(providerConfig(siteId, p))) ? 'openai' : '';
 
 // A provider's models as its own API lists them for the key, in the shape of openrouter.js listModels. No provider
 // lists prices; listModels adds them from OpenRouter's list where the model is there too.
@@ -186,13 +207,19 @@ export const listVendor = (siteId, p) => p !== 'openai' ? p : /api\.openai\.com/
 // over: an unsaved key or base URL from the settings form, to test it.
 export async function providerModels(siteId, p, over) {
   const c = providerConfig(siteId, p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
-  if (p === 'openai') {
+  if (p === 'openai' || p === 'local') {
     const res = await fetch(`${openaiBase(c)}/models`, { headers: openaiHeaders(c), signal: AbortSignal.timeout(20000) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
-    return (data.data || data.models || []).map(m => m.id || m.name).filter(Boolean)
-      .filter(id => !/embed|whisper|tts|dall-e|moderation|transcribe|audio|realtime|search|image-|davinci|babbage/i.test(id))
-      .map(id => tag({ id, name: id, vision: null }));
+    const ids = (data.data || data.models || []).map(m => m.id || m.name).filter(Boolean)
+      .filter(id => !/embed|whisper|tts|dall-e|moderation|transcribe|audio|realtime|search|image-|davinci|babbage/i.test(id));
+    if (p === 'openai') return ids.map(id => tag({ id, name: id, vision: null }));
+    // This server's own models cost nothing a call, and its model server says what each can do (Ollama: /api/show
+    // capabilities); one it says nothing for is left to the picture check.
+    return Promise.all(ids.map(async id => {
+      const caps = await fetch(`${LOCAL_AI_URL}/api/show`, { method: 'POST', headers: openaiHeaders(c), body: JSON.stringify({ model: id }), signal: AbortSignal.timeout(20000) }).then(r => r.json()).then(x => x.capabilities, () => null);
+      return tag({ id, name: id, priced: true, vision: Array.isArray(caps) ? caps.includes('vision') : null });
+    }));
   }
   if (p === 'google') {
     const data = await google(c, 'models?pageSize=1000');

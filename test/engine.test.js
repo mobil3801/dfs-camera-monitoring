@@ -27,7 +27,7 @@ import { encode, GW, GH } from '../server/motion.js';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-engine-test-'));
 const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
-Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}` });
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, LOCAL_AI_URL: `http://127.0.0.1:${AI_PORT}/local` });
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
 // The person check's detector (server/detector.js): a stand-in, so no model is downloaded. It finds a person in
@@ -53,7 +53,7 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 }, shelf: { moving: false, n: 0 }, hall: { moving: false, n: 0 } };
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 }, shelf: { moving: false, n: 0 }, hall: { moving: false, n: 0 }, nook: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, whether
@@ -64,26 +64,30 @@ const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, y
 // A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates,
 // one about concealing goods when its words are. ANSWERS: on these cameras the stand-in answers the first rule (R1)
 // with this verdict ({ matched, confidence }); everywhere else no rule matches. OBJECTS: the objects it gives on a camera.
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {};
+// The same stand-in is this server's own model server under /local (config.js LOCAL_AI_URL: Ollama): it has the model
+// gemma3:12b, which sees pictures; a call to it (local: true) is answered after LOCAL.ms with LOCAL.answer for R1.
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, LOCAL = { ms: 400, answer: null };
+const LOCAL_GETS = { '/local/api/tags': { models: [{ name: 'gemma3:12b', model: 'gemma3:12b' }] }, '/local/v1/models': { data: [{ id: 'gemma3:12b' }] }, '/local/api/show': { capabilities: ['completion', 'vision'] } };
 const ai = http.createServer((req, res) => {
-  if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
+  if (LOCAL_GETS[req.url]) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(LOCAL_GETS[req.url]));
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
   if (shown) return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(shown.moving ? walk[shown.n++ % walk.length] : still);
+  if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}'); // a model list (/models, /models/user): empty
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const sent = JSON.parse(body), user = sent.messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
     const image = typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url || '';
-    const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', down = failing[cam];
-    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text, model: sent.model });
+    const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', local = req.url.startsWith('/local/'), down = local ? null : failing[cam];
+    calls.push({ t: Date.now(), cam, local, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text, model: sent.model });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
       ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok', ...(text.includes('"local":') && { local: (n => ({ covers: n ? 'all' : 'no', number: n ? +n[1] : null, seconds: null }))(/Rule: "[^"]*?(\d+) or more people/.exec(text)) }) }
-      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: ANSWERS[cam] ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...ANSWERS[cam] }] : [] });
-    setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
+      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: (local ? LOCAL.answer : ANSWERS[cam]) ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...(local ? LOCAL.answer : ANSWERS[cam]) }] : [] });
+    setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), local ? LOCAL.ms : 400);
   });
 });
-const callsOf = (name, from = 0, to = Infinity) => calls.filter(c => c.cam === name && c.t >= from && c.t < to).length;
+const callsOf = (name, from = 0, to = Infinity) => calls.filter(c => c.cam === name && !c.local && c.t >= from && c.t < to).length;
 // A camera's calls in a time window follow its interval and nothing else: never more than the interval allows, and
 // no two closer together than the interval (frames come once a second, so a window holds a call or two less at times).
 function followsInterval(name, from, to, what) {
@@ -748,5 +752,50 @@ test('looks on cues: a movement alone is no AI call; the server decides a count 
     detector.objects = null; scenes.hall.moving = false;
     assert.equal((await admin.put(`/api/rules/${built.id}` + q(), { enabled: false })).status, 200);
     assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookMode: 'motion' } })).status, 200);
+  }
+});
+
+test('this server\'s own model is a provider without a key; compared with the model in use it gets the same request, raises nothing, and is never asked while it still answers', async () => {
+  // The provider and its model, as the model server has it.
+  assert.equal((await admin.get('/api/bootstrap' + q())).data.aiProviders.local?.keyless, true);
+  assert.equal((await admin.get('/api/ai/local' + q())).data.state, 'ready');
+  const listed = (await admin.get('/api/openrouter/models' + q() + '&refresh=1')).data.models.find(m => m.id === 'local:gemma3:12b');
+  assert.deepEqual([listed?.provider, listed?.vision], ['local', true], JSON.stringify(listed));
+  const nook = (await admin.post('/api/cameras' + q(), { name: 'Nook', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/nook.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Nook theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [nook.id] })).data;
+  assert.ok(rule.id, JSON.stringify(rule));
+  // The compare model is the site's: every camera's looks are compared, one at a time. So that this camera's look is
+  // the one compared, the site's other rules are off meanwhile (and the looks they had in flight are over).
+  const others = (await admin.get('/api/rules' + q())).data.filter(r => r.enabled && r.id !== rule.id);
+  for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: false })).status, 200);
+  await sleep(1500);
+  try {
+    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ' local:gemma3:12b ' } });
+    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, 'local:gemma3:12b', JSON.stringify(set.data).slice(0, 300));
+    // The model in use sees nothing; the compared one is sure of a match, and takes 14 s to say so: longer than the
+    // second look takes to come (5 s after the first, and the time its motion strip takes).
+    Object.assign(LOCAL, { ms: 14000, answer: { matched: true, confidence: 0.95 } });
+    const from = Date.now(), look = async () => { await sleep(5200); const r = await admin.post(`/api/cameras/${nook.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+    assert.deepEqual((await look()).alerts, [], 'the model in use matched nothing');
+    assert.deepEqual((await look()).alerts, [], 'a second look, while the compared model still answers the first');
+    const rows = async () => (await admin.get('/api/ai/shadow' + q())).data;
+    for (let i = 0; i < 100 && !(await rows()).rows.length; i++) await sleep(200);
+    const rep = await rows(), [row] = rep.rows;
+    assert.equal(rep.rows.length, 1, 'one look compared: the second came while the model was busy');
+    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, 'local:gemma3:12b', false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
+    assert.ok(row.otherMs >= 13500 && row.ms < 5000, JSON.stringify(row));
+    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], ['local:gemma3:12b', 1, 0, 0]);
+    // The same request: the model it names apart, the compared call's prompt and picture are the real call's.
+    const mine = calls.filter(c => c.cam === 'Nook' && c.t >= from), real = mine.find(c => !c.local), shadow = mine.filter(c => c.local);
+    assert.equal(shadow.length, 1);
+    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], ['gemma3:12b', real.text, real.image]);
+    // Its sure match raised nothing.
+    const listedAlerts = (await admin.get('/api/alerts' + q())).data;
+    assert.deepEqual((listedAlerts.items || listedAlerts).filter(a => a.ruleId === rule.id), []);
+  } finally {
+    Object.assign(LOCAL, { ms: 400, answer: null });
+    assert.equal((await admin.put('/api/settings' + q(), { analysis: { shadowModel: '' } })).status, 200);
+    assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
+    for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: true })).status, 200);
   }
 });

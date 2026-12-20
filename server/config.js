@@ -72,6 +72,11 @@ export const HOST = process.env.HOST || '0.0.0.0';
 export const HUB_KEY = process.env.HUB_KEY || '';
 export const SITE_SERVER = !!HUB_KEY;
 export const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY } : null;
+// The local vision model (README "Local vision model"): the address of the model server beside the app (Ollama; the
+// compose files set it, docker-compose.vlm.yml), '' where there is none (a PC), and the model the app has it download
+// (models.js). It is one more provider, "This server" (providers.js `local`), and never a default.
+export const LOCAL_AI_URL = String(process.env.LOCAL_AI_URL || '').trim().replace(/\/+$/, '');
+export const LOCAL_AI_MODEL = String(process.env.LOCAL_AI_MODEL || '').trim() || 'gemma3:12b';
 export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever
 // the setting says. 0 = not locked, Settings > Local storage > Keep clips decides.

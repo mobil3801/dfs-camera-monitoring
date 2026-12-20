@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels, checkPictures } from './openrouter.js';
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
+import { analyzeNow, reconcile, aiStatus, shadowReport, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost, paged, clamp } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
@@ -24,7 +24,7 @@ import { admin } from './admin.js';
 import { noteReport, systemStatus } from './metrics.js';
 import { findServer, adoptSite, pushSite, emptyServer } from './servers.js';
 import { withRemoteSites } from './forward.js';
-import { ensureModels } from './models.js';
+import { ensureModels, localModel } from './models.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
@@ -125,7 +125,7 @@ const ROUTES = [
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
   ['GET', '/vehicles', ['events.view']], ['GET', '/vehicles/:plate', ['events.view']], ['GET', '/analytics', ['analytics.view']], ['GET', '/reports', ['alerts.view']],
   ['GET', '/settings', ANY], ['PUT', '/settings', SITE_CONFIG, 'site'],
-  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/models/check', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'],
+  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/models/check', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'], ['GET', '/ai/local', ['ai.configure'], 'site'], ['GET', '/ai/shadow', ['ai.configure'], 'site'],
   ['POST', '/notifications/test', ['notifications.configure'], 'site'],
   ['GET', '/storage', ['settings.view']], ['GET', '/storage/browse', ['settings.configure']], ['POST', '/storage/check', ['settings.configure']], ['POST', '/storage/move', ['settings.configure']]
 ].map(([method, route, perms, site]) => ({ method, re: new RegExp('^' + route.replace(/:\w+/g, '[^/]+') + '$'), perms, site }));
@@ -1195,8 +1195,8 @@ api.put('/settings', (req, res) => {
     }
     // Direct providers: a masked key (********1234) means "keep the saved one".
     if (b.providers) for (const p of Object.keys(PROVIDERS)) {
-      const v = b.providers[p]; if (!v) continue;
-      const t = s.providers[p];
+      const v = b.providers[p], t = s.providers[p]; if (!v || !t) continue; // this server's own model has no settings
+
       const typed = typeof v.apiKey === 'string' && !v.apiKey.startsWith('********');
       if (typed) t.apiKey = v.apiKey.trim();
       if (p === 'openai') {
@@ -1217,6 +1217,7 @@ api.put('/settings', (req, res) => {
       if (heartbeatSec !== undefined && heartbeatSec !== '') s.analysis.heartbeatSec = cleanHeartbeat(heartbeatSec); // 0 = no heartbeat
       if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
       if (!LOOK_MODES.includes(s.analysis.lookMode)) s.analysis.lookMode = old.analysis.lookMode;
+      s.analysis.shadowModel = s.analysis.shadowModel.trim().slice(0, 200);
       after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));
     }
     // AI agents: one per enabled alert rule of the site, made from the rules (analyzer.js). Saved is only the model each
@@ -1295,10 +1296,14 @@ api.post('/ai/providers/:p/test', async (req, res) => {
   const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl }, has = !!providerConfig(siteId(req), req.params.p, over).apiKey;
   // A saved key (sent back masked) is used only for the address it was saved for (providers.js providerConfig).
   if (!has && String(req.body.apiKey ?? '').startsWith('********')) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });
-  if (!has && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
+  if (!has && req.params.p !== 'openai' && !PROVIDERS[req.params.p]?.keyless) return res.json({ ok: false, error: 'Enter the API key first.' });
   try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: seeing(list), sample: list.slice(0, 5).map(m => m.id) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
 });
+// This server's own vision model (models.js localModel: off, missing, downloading, ready) and the looks compared
+// with the site's compare model (analyzer.js shadowReport), for Settings → AI models.
+api.get('/ai/local', (req, res) => res.json(localModel()));
+api.get('/ai/shadow', (req, res) => { const site = needSite(req, res); if (site) res.json(shadowReport(site.id)); });
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(siteId(req), req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
 // The picture check of one provider's models whose list does not say whether they see pictures, a few a call
 // (openrouter.js checkPictures): since, from the run's first answer, keeps a failed model from being asked twice in a run.

@@ -39,6 +39,21 @@ set_app_memory() {
   fi
 }
 
+# The local vision model's share of the server (VLM_CPUS and VLM_MEMORY in .env, read by docker-compose.vlm.yml):
+# half of the cores, and 12g or half of the memory when that is less, set once. Call it after .env was read.
+set_vlm() {
+  if [ -z "${VLM_CPUS:-}" ]; then
+    VLM_CPUS=$(( $(nproc) / 2 )); [ "$VLM_CPUS" -ge 1 ] || VLM_CPUS=1
+    printf "VLM_CPUS=%s\n" "$VLM_CPUS" >> .env
+    export VLM_CPUS
+  fi
+  if [ -z "${VLM_MEMORY:-}" ]; then
+    VLM_MEMORY=$(awk '/MemTotal/ { m = $2 / 1024 / 2; printf "%dm", m < 12288 ? m : 12288 }' /proc/meminfo)
+    printf "VLM_MEMORY=%s\n" "$VLM_MEMORY" >> .env
+    export VLM_MEMORY
+  fi
+}
+
 # Waits up to 90 s for the app's container to say it is healthy; ends the script with its last log lines when it
 # does not. "$@": the compose command of the project (docker compose, or docker compose -f <file>).
 wait_healthy() {

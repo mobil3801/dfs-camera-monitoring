@@ -6,6 +6,9 @@
 #   APP_PORT      the port the app answers on, with https and the certificate in ./tls
 #   STORAGE_PATH  folder for this site's database, images, alert clips and models
 #   TZ, APP_MEMORY  as in docker-compose.yml (scripts/lib.sh sets both)
+#   VLM_CPUS, VLM_MEMORY  the local vision model's share of the server (docker-compose.vlm.yml)
+include:
+  - docker-compose.vlm.yml    # the local vision model's server (ollama), shared with docker-compose.yml
 services:
   app:
     build: .
@@ -23,6 +26,7 @@ services:
       TLS_CERT: /tls/cert.pem
       TLS_KEY: /tls/key.pem
       TZ: ${TZ:-}
+      LOCAL_AI_URL: http://127.0.0.1:11434   # the local vision model's server, on this server's own address
     volumes:
       - ${STORAGE_PATH:-/srv/dfs-site}:/data
       - ./tls:/tls:ro

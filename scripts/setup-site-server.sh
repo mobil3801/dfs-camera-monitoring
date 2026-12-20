@@ -20,6 +20,7 @@ set_zone
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
 set_app_memory
+set_vlm
 
 # The firewall lets in SSH and the app's port from the console's address only: nothing else on the internet can
 # reach this server. The app's container uses the server's own network (docker-compose.site.yml), so these rules

@@ -31,7 +31,7 @@ const SSH_DIR = path.join(DATA_DIR, 'ssh'), KEY_FILE = path.join(SSH_DIR, 'id_ed
 const APP_DIR = '/opt/dfs-site', STORAGE = '/srv/dfs-site', APP_PORT = 8443;
 // What a site server is built from: this console's own code, as it runs here (the Dockerfile copies the last three
 // into the console's image for this).
-const BUILD_FILES = ['server', 'public', 'scripts', 'package.json', 'package-lock.json', 'README.md', 'Dockerfile', 'docker-compose.site.yml', '.dockerignore'];
+const BUILD_FILES = ['server', 'public', 'scripts', 'package.json', 'package-lock.json', 'README.md', 'Dockerfile', 'docker-compose.site.yml', 'docker-compose.vlm.yml', '.dockerignore'];
 const POLL_MS = 10e3, DOWN_AFTER = 3; // a server counts as unreachable after this many checks in a row without an answer
 
 // ---------- what a user types ----------
@@ -115,6 +115,7 @@ export function parseCheck(text) {
 // The check's verdict: { ok, fails: what stops an install, warnings: what does not, cameras: about how many cameras
 // the server carries }. The camera number is an estimate from the one server measured so far (8 cores at about half
 // load and 4 GB in use with a busy store's 20 cameras): about 2.5 cameras a core, 200 MB a camera past the first GB.
+const LOCAL_AI_MIN_MB = 15000; // a "16 GB" server shows a little less
 export function judge(x, now = Date.now()) {
   const fails = [], warnings = [];
   if (!x.arch) return { ok: false, fails: ['The server did not answer the check.'], warnings, cameras: 0 };
@@ -129,6 +130,9 @@ export function judge(x, now = Date.now()) {
   if (!/^(ubuntu|debian)\b/.test(String(x.os))) warnings.push(`It runs ${x.os || 'an unknown system'}: the install is made for Ubuntu and Debian and may need help on others.`);
   if (x.cores < 4) warnings.push(`It has ${x.cores} CPU core${x.cores === 1 ? '' : 's'}: enough for a few cameras only.`);
   if (x.arch === 'x86_64' && !x.avx2) warnings.push('Its processor has no AVX2: the detectors run, but slower.');
+  // The local vision model (README "Local vision model"): about 10 GB of memory loaded and 8 GB on disk, beside the app.
+  if (x.memMb >= 3500 && x.memMb < LOCAL_AI_MIN_MB) warnings.push(`It has ${(x.memMb / 1024).toFixed(1)} GB of memory: the local vision model needs a server with 16 GB, so this site will need a hosted AI model.`);
+  else if (x.diskGb >= 20 && x.diskGb < 30) warnings.push(`It has ${x.diskGb} GB of free disk: the local vision model takes 8 GB of it.`);
   const skew = Math.abs(x.time * 1000 - now);
   if (skew > 90e3) warnings.push(`Its clock is ${Math.round(skew / 1000)} seconds off the console's: the install sets its time zone, but its time must be right too (timedatectl set-ntp true), or the console's requests are refused.`);
   if (x.recorder === 0) warnings.push("The recorder's address does not answer from this server: forward the recorder's ports on the store's router and allow this server's address there.");
@@ -220,7 +224,7 @@ function tell(s, now = true) {
 
 // ---------- install, update, remove ----------
 const STEPS = [['upload', "This console's build is copied to the server"], ['docker', 'Docker'], ['firewall', 'Firewall: SSH and the app, from this console only'], ['cert', 'Certificate'],
-  ['build', 'The app is built and started (a few minutes)'], ['connect', 'The console connects to it'], ['models', 'Detector models']];
+  ['build', 'The app is built and started (a few minutes)'], ['connect', 'The console connects to it'], ['models', 'Models: the detectors and the local vision model (an 8 GB download)']];
 // One job at a time: an install builds an image, and two of them would only slow each other down.
 let queue = Promise.resolve();
 const busy = new Set();
@@ -284,10 +288,11 @@ async function install(s, update = false) {
     if (!info) throw why;
     noteInfo(s, info);
     at('models');
-    const models = await ask(s, 'POST', '/api/hub/models', {}, { timeoutMs: 20 * 60e3 });
+    const models = await ask(s, 'POST', '/api/hub/models', {}, { timeoutMs: 60 * 60e3 });
     const failed = models.filter(m => !m.ok);
-    // A model that could not be downloaded now is downloaded when it is first needed (models.js): no reason to fail.
-    Object.assign(cur, failed.length ? { state: 'warning', msg: `Not downloaded yet, they are fetched on first use: ${failed.map(m => `${m.file} (${m.error})`).join('; ')}`.slice(0, 400) } : { state: 'done', msg: `${models.length} models in place` });
+    // A model that could not be downloaded now is downloaded later (models.js: a detector's when it is first needed,
+    // the local vision model's every few minutes until it is there): no reason to fail.
+    Object.assign(cur, failed.length ? { state: 'warning', msg: `Not downloaded yet, the server fetches them by itself later: ${failed.map(m => `${m.file} (${m.error})`).join('; ')}`.slice(0, 400) } : { state: 'done', msg: `${models.length} models in place` });
     cur = null;
     Object.assign(s, { state: 'installed', installedAt: Date.now() });
     audit(`Site server ${s.name} (${s.host}) ${update ? 'updated to' : 'installed with'} build ${s.build}`, 'system');
