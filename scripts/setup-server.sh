@@ -79,7 +79,6 @@ set_zone
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
 set_app_memory
-set_vlm
 
 # The firewall lets in SSH and the web ports only. FIREWALL=0 in .env leaves the firewall as it is (a server that
 # runs other things as well).
@@ -120,6 +119,7 @@ if [ -n "$(image replaced)" ]; then
   docker rmi dfs-camera-app:replaced >/dev/null 2>&1 || true   # takes the extra name away, not the image
 fi
 wait_healthy docker compose
+drop_local_vlm
 # Every build leaves the image it replaced as "previous"; the one before that has no name left and would stay on the
 # disk for good (each a few hundred MB). Images without a name go; latest, previous and undone stay.
 docker image prune -f >/dev/null 2>&1 || true

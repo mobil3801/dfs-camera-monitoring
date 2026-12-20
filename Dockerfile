@@ -5,8 +5,9 @@ FROM node:26-trixie-slim
 
 # tzdata: the container's clock is the project's time zone, New York (TZ in .env, public/js/time.js). ca-certificates: HTTPS to AI providers and GitHub. ffmpeg: the
 # ffmpeg-static package's Linux build crashes on a hostname lookup, so cameras addressed by name need the system one.
-# openssh-client: the console installs and updates its site servers over SSH (server/servers.js).
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata ffmpeg openssh-client \
+# openssh-client: the console installs and updates its site servers over SSH (server/servers.js). openssl: the
+# console's certificate for the vision model server (server/modelserver.js).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata ffmpeg openssh-client openssl \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

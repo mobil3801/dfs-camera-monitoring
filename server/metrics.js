@@ -18,6 +18,7 @@ import { aiStatus, aiTrouble } from './analyzer.js';
 import { usageDay } from './openrouter.js';
 import { fmtHM } from '../public/js/time.js';
 import { serverWarnings } from './servers.js';
+import { modelWarnings } from './modelserver.js';
 
 const SAMPLE_MS = 10e3, KEEP = 360, LOG_MS = 600e3, MAX_REPORTS = 100;
 const startedAt = Date.now();
@@ -87,6 +88,7 @@ function warnings(s = samples.at(-1)) {
   // AI engine below (not here, so the log names the trouble once, not at every new wording of the error).
   for (const site of db.sites) { const t = aiTrouble(site.id); if (t) out.push(`${site.name}: ${t.failed} of the last ${t.looks} AI looks failed: its alert rules are not being judged on those frames. Check the AI key and model (Settings → AI models); the last error is in AI engine below.`); }
   out.push(...serverWarnings()); // a site server that does not answer its console (servers.js)
+  out.push(...modelWarnings()); // a vision model server that cannot answer looks (modelserver.js)
   return out;
 }
 

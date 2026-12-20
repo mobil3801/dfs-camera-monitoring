@@ -123,17 +123,16 @@ async function ai(el) {
   return () => { document.removeEventListener('input', onInput); window.removeEventListener('dfs:status', draw); };
 }
 
-// This server's own model, as its model server has it (server: models.js localModel).
+// The vision model server's state (server: modelserver.js modelStatus) and how its last call from this site's server went.
 async function loadLocal() {
   if (!$('#localstate')) return;
   const m = await api('/ai/local').catch(e => ({ state: 'error', error: e.message })), out = $('#localstate'); if (!out) return;
   const name = `<span class="mono">${esc(m.model || '')}</span>`;
   const l = m.last, waits = l?.waiting ? ` ${plural(l.waiting, 'call')} in its line now.` : '';
   const lastLine = !l ? '' : l.ok ? ` Its last answer (${ago(l.t)}) took ${l.totalSec} s: ${l.promptSec} s to read the prompt (${l.promptTokens} tokens, ${plural(l.pictures, 'picture')}) and ${l.answerSec} s to write ${l.answerTokens} tokens.${waits}` : ` <span class="err">Its last call (${ago(l.t)}) failed after ${l.totalSec} s: ${esc(l.error)}.</span>${waits}`;
-  out.innerHTML = m.state === 'ready' ? `✓ ${name} is on this server and ready.${lastLine}`
-    : m.state === 'downloading' ? `${name} is being downloaded to this server: ${m.pct}%. It is listed once it is there.`
-    : m.state === 'off' ? 'This site\'s server has no model server beside the app, so it has no local model.'
-    : `${name} is not on this server yet${m.error ? `: ${esc(m.error)}` : ''}. The server tries again every few minutes.`;
+  out.innerHTML = m.state === 'ready' ? `✓ ${name} is ready on the vision model server${m.gpu != null && m.gpu < 99 ? ` (only ${m.gpu}% of it on the graphics card: looks are slow)` : ''}.${lastLine}`
+    : m.state === 'off' ? `No vision model server is set up${can('servers.view') ? ': see <a href="#admin/servers">Admin Panel → Site servers</a>' : ''}. Its models are listed once one is.`
+    : `<span class="err">The vision model server cannot answer: ${esc(m.error || m.state)}</span>${lastLine}`;
 }
 // The compared looks of the site (server: analyzer.js shadowReport): the numbers, then the looks the two models
 // disagreed on or the compared one failed, newest first.
@@ -169,9 +168,9 @@ function ownDetectNote() {
 // extra: more fields of its own before the key.
 const KEY_LOOKS = { openrouter: 'sk-or-v1-…', openai: 'sk-…', google: 'AIza…', anthropic: 'sk-ant-…' };
 const savedKey = p => p === 'openrouter' ? S.settings.openrouter.apiKey : S.settings.providers[p]?.apiKey || '';
-// This server's own model (server: providers.js `local`) has no key: its block says what state the model is in (loadLocal).
+// The vision model server (server: providers.js `local`) has no key of a site's own: its block says what state it is in (loadLocal).
 const providerBlock = (p, extra = '') => S.aiProviders[p].keyless ? `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
-  <p class="muted small" style="margin:0">A vision model that runs on this site's own server: no key, no cost a call, and no picture leaves the server. It answers on the server's processor, so a look takes far longer than with a hosted model. It is in the model lists below like any other; nothing uses it until you pick it. To see how it does on your cameras first, use <b>Compare a model</b> further down.</p>
+  <p class="muted small" style="margin:0">A vision model on a machine with a graphics card of your own, shared by every site: no key, no cost a call, and pictures go to that machine only. Its models are in the lists below like any other; nothing uses one until you pick it. To see how it does on your cameras first, use <b>Compare a model</b> further down.</p>
   <div id="localstate" class="small muted">Reading its state…</div></div></fieldset>` : `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
   ${extra ? `<div class="formgrid">${extra}</div>` : ''}
   <div class="row"><label class="f" style="flex:1">API key<input type="password" name="pv_${p}_apiKey" value="${esc(savedKey(p))}" placeholder="${KEY_LOOKS[p] || ''}" autocomplete="off"></label><button type="button" class="btn sm" data-act="pv-test" data-p="${p}">${ic('check', 'sm')} Test</button><a class="btn sm ghost" href="${S.aiProviders[p].keyUrl}" target="_blank" rel="noopener">Get a key ↗</a></div>

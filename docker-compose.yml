@@ -13,9 +13,6 @@
 #   APP_MEMORY    the most memory the app and its ffmpeg programs may use, for example 24g (setup-server.sh sets it
 #                 to three quarters of the server's memory): a fault that eats memory then restarts the app
 #                 instead of taking the whole server, its SSH access included, down with it. 0 = no limit
-#   VLM_CPUS, VLM_MEMORY  the local vision model's share of the server (docker-compose.vlm.yml)
-include:
-  - docker-compose.vlm.yml    # the local vision model's server (ollama), shared with docker-compose.site.yml
 services:
   app:
     build: .
@@ -28,8 +25,6 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
       TZ: ${TZ:-}
       TRUST_CLOUDFLARE: ${TRUST_CLOUDFLARE:-}
-      LOCAL_AI_URL: http://ollama:11434   # the local vision model's server (server/config.js)
-      LOCAL_AI_THREADS: ${VLM_CPUS:-4}    # a local answer runs on the cores the model server may use (docker-compose.vlm.yml)
     volumes:
       - ${STORAGE_PATH:-/srv/dfs-camera}:/data
     # No published port: only Caddy reaches the app, so every request from outside carries forwarding headers

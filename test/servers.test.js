@@ -90,10 +90,6 @@ test("what a server offers: the check's lines, its verdict and the camera estima
   const warned = judge({ ...good, os: 'almalinux 9', cores: 2, avx2: 0, time: now / 1000 + 400, recorder: 0 }, now);
   assert.equal(warned.ok, true); assert.equal(warned.warnings.length, 5);
   assert.equal(judge(parseCheck('ssh: connect to host'), now).ok, false, 'no answer is no fit');
-  // The local vision model: a server too small for it still installs, with a warning.
-  const small = judge({ ...good, memMb: 7900 }, now), tight = judge({ ...good, diskGb: 24 }, now);
-  assert.deepEqual([small.ok, small.warnings.length, /local vision model needs a server with 16 GB/.test(small.warnings[0])], [true, 1, true]);
-  assert.deepEqual([tight.ok, tight.warnings.length, /local vision model takes 8 GB/.test(tight.warnings[0])], [true, 1, true]);
 });
 
 test("a server's address and ports as typed: nothing that ssh could read as an option or a command", () => {
@@ -134,6 +130,47 @@ test('a site server answers its console only, and checks each user as the consol
 });
 
 let siteId = '';
+test("the vision model server: set up with the console's certificate, added by the certificate it shows, passed on to a site server", async () => {
+  const https = await import('node:https'), { execFileSync } = await import('node:child_process');
+  const { modelShare, modelMark } = await import('../server/modelserver.js');
+  // Nothing is set up: the card says so, and gives the command with the console's certificate in it (no key).
+  const first = (await con('GET', '/api/admin/servers/model')).data;
+  assert.deepEqual([first.server, first.status.state, first.commandError], [null, 'off', '']);
+  const [, port, model, parallel, cert64] = /bash -s -- (\d+) (\S+) (\d+) (\S+)$/.exec(first.command);
+  const clientCert = Buffer.from(cert64, 'base64').toString();
+  assert.deepEqual([port, model, parallel, clientCert.includes('BEGIN CERTIFICATE'), first.command.includes('PRIVATE')], ['11443', 'gemma4:26b-a4b', '4', true, false]);
+  assert.match(Buffer.from(/^echo (\S+) \|/.exec(first.command)[1], 'base64').toString(), /ssl_verify_client on/);
+  // A stand-in model server: https with a certificate of its own, answering only who shows the console's.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-model-test-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=stand-in', '-keyout', path.join(dir, 'k.pem'), '-out', path.join(dir, 'c.pem')], { stdio: 'ignore' });
+  let has = false;
+  const gpu = https.createServer({ key: fs.readFileSync(path.join(dir, 'k.pem')), cert: fs.readFileSync(path.join(dir, 'c.pem')), requestCert: true, rejectUnauthorized: true, ca: [clientCert] }, (req, res) =>
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(req.url === '/api/tags' ? { models: has ? [{ name: 'gemma4:26b-a4b' }] : [] } : { models: [{ name: 'gemma4:26b-a4b', size: 100, size_vram: 100 }] })));
+  await new Promise(r => gpu.listen(0, '127.0.0.1', r));
+  const at = gpu.address().port;
+  try {
+    // Without the model it is not saved; with it, it is, and its certificate is the one it showed.
+    const early = await con('POST', '/api/admin/servers/model', { host: '127.0.0.1', port: at });
+    assert.equal(early.status, 502); assert.match(early.data.error, /has not got the model/);
+    assert.equal((await con('GET', '/api/admin/servers/model')).data.server, null);
+    has = true;
+    const added = await con('POST', '/api/admin/servers/model', { host: '127.0.0.1', port: at });
+    assert.deepEqual([added.status, added.data.server?.port, added.data.status.state, added.data.status.gpu], [200, at, 'ready', 100], JSON.stringify(added.data));
+    assert.match(added.data.server.fingerprint, /^SHA256:/);
+    assert.equal(JSON.stringify(added.data).includes('PRIVATE'), false, 'no page gets a key');
+    // Someone without the console's certificate gets no answer from it.
+    await assert.rejects(fetch(`https://127.0.0.1:${at}/api/tags`));
+    assert.equal((await con('POST', '/api/admin/servers/model', { host: 'bad host', port: at })).status, 400);
+    // A site server takes it from its console, calls the model server itself, and shows the console's mark from then on.
+    assert.equal((await asked(SYSTEM, 'GET', '/api/hub/info')).data.modelMark, '');
+    assert.deepEqual(await servers.ask(SERVER, 'PUT', '/api/hub/model-server', modelShare()), { state: 'ready' });
+    assert.deepEqual([(await asked(SYSTEM, 'GET', '/api/hub/info')).data.modelMark, modelMark().length], [modelMark(), 16]);
+    // Removed: off on the console, and on the site server once it is told.
+    assert.equal((await con('DELETE', '/api/admin/servers/model')).data.status.state, 'off');
+    assert.deepEqual(await servers.ask(SERVER, 'PUT', '/api/hub/model-server', modelShare()), { state: 'off' });
+  } finally { gpu.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a site on its own server: added on the console, kept on the server, used through the console', async () => {
   db.servers.push(structuredClone(SERVER));
   const local = db.sites[0].id, farId = (await asked(SYSTEM, 'GET', '/api/hub/info')).data.site.id;

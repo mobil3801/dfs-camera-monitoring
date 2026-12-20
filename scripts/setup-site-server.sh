@@ -20,7 +20,6 @@ set_zone
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
 set_app_memory
-set_vlm
 
 # The firewall lets in SSH and the app's port from the console's address only: nothing else on the internet can
 # reach this server. The app's container uses the server's own network (docker-compose.site.yml), so these rules
@@ -67,6 +66,7 @@ echo "::step build"
 echo "[4/4] Building and starting the app"
 "${compose[@]}" up -d --build --remove-orphans
 wait_healthy "${compose[@]}"
+drop_local_vlm
 docker image prune -f >/dev/null 2>&1 || true   # the image this build replaced
 
 echo "::cert"

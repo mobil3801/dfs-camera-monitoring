@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { MODELS_DIR, LOCAL_AI_URL, LOCAL_AI_MODEL } from './config.js'; // MODELS_DIR is live: it follows a storage move, so it is read at call time
+import { MODELS_DIR } from './config.js'; // MODELS_DIR is live: it follows a storage move, so it is read at call time
 import { writeFileAtomic } from './storage.js';
 
 const ZOO = 'https://github.com/opencv/opencv_zoo/raw/main/models';
@@ -39,71 +39,9 @@ export async function ensureModel(m, onDownload = () => {}) {
   if (crypto.createHash('sha256').update(buf).digest('hex') !== m.sha256) throw new Error(`The downloaded model ${m.file} is damaged (checksum mismatch). Try again later.`);
   return writeFileAtomic(file, buf);
 }
-// All of them, one after another: [{ file, ok, error }]. The local vision model too, where this server has a model
-// server (ensureLocalModel).
+// All of them, one after another: [{ file, ok, error }].
 export async function ensureModels() {
   const out = [];
   for (const m of Object.values(MODELS)) out.push(await ensureModel(m).then(() => ({ file: m.file, ok: true }), e => ({ file: m.file, ok: false, error: e.message })));
-  if (LOCAL_AI_URL) out.push(await ensureLocalModel().then(() => ({ file: LOCAL_AI_MODEL, ok: true }), e => ({ file: LOCAL_AI_MODEL, ok: false, error: e.message })));
   return out;
-}
-
-// ---------- the local vision model ----------
-// The model server beside the app (config.js LOCAL_AI_URL: Ollama) downloads and keeps its own models; the app only
-// asks it to. local: what Settings shows of it (localModel): state 'off' (no model server here), 'missing',
-// 'downloading' (pct of it), 'ready', and the last error.
-const local = { model: LOCAL_AI_MODEL, state: LOCAL_AI_URL ? 'missing' : 'off', pct: 0, error: '' };
-export const localModel = () => ({ ...local });
-const ollama = (path, init = {}, timeoutMs = 20000) => fetch(LOCAL_AI_URL + path, { ...init, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
-// Whether the model server has the model ("gemma3:12b"; a name without a tag is its ":latest").
-async function hasLocalModel() {
-  const res = await ollama('/api/tags');
-  if (!res.ok) throw new Error(`The model server answered HTTP ${res.status}`);
-  const want = LOCAL_AI_MODEL.includes(':') ? LOCAL_AI_MODEL : LOCAL_AI_MODEL + ':latest';
-  return ((await res.json()).models || []).some(m => m.name === want || m.model === want);
-}
-// Resolves once the model server has the model, downloaded first when it is missing (about 8 GB for Gemma 3 12B: the
-// answer is read as it comes, one line of progress at a time, so a long download is not a request without an answer).
-// Asked again while a download runs, it waits for that one. Rejects with what the model server said.
-let pulling = null;
-export function ensureLocalModel() {
-  if (!LOCAL_AI_URL) return Promise.reject(new Error('This server has no model server (LOCAL_AI_URL is not set).'));
-  return pulling ||= (async () => {
-    try {
-      if (!await hasLocalModel()) {
-        Object.assign(local, { state: 'downloading', pct: 0, error: '' });
-        console.log(`[models] downloading the local vision model ${LOCAL_AI_MODEL}`);
-        const res = await ollama('/api/pull', { method: 'POST', body: JSON.stringify({ model: LOCAL_AI_MODEL }) }, 2 * 3600e3);
-        if (!res.ok || !res.body) throw new Error(`The model server answered HTTP ${res.status}`);
-        let rest = '', ok = false;
-        const line = s => {
-          if (!s.trim()) return;
-          const x = JSON.parse(s);
-          if (x.error) throw new Error(x.error);
-          if (x.total > 0) local.pct = Math.max(local.pct, Math.floor((x.completed || 0) / x.total * 100));
-          if (x.status === 'success') ok = true;
-        };
-        for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
-          const lines = (rest + chunk).split('\n'); rest = lines.pop();
-          lines.forEach(line);
-        }
-        line(rest);
-        if (!ok) throw new Error('The download ended before the model was complete.');
-        console.log(`[models] the local vision model ${LOCAL_AI_MODEL} is in place`);
-      }
-      Object.assign(local, { state: 'ready', pct: 100, error: '' });
-    } catch (e) {
-      const error = e.name === 'TimeoutError' ? 'The model server did not answer in time.' : e.cause?.code === 'ECONNREFUSED' || e.message === 'fetch failed' ? 'The model server is not reachable.' : e.message;
-      Object.assign(local, { state: 'missing', error });
-      throw new Error(error);
-    } finally { pulling = null; }
-  })();
-}
-// At the app's start (index.js): the model is made sure of in the background, tried again every RETRY_MS until it is
-// there (the model server may start after the app, and a download can break).
-const RETRY_MS = 5 * 60e3;
-export function startLocalModel() {
-  if (!LOCAL_AI_URL) return;
-  const go = () => ensureLocalModel().catch(e => { console.warn(`[models] local vision model ${LOCAL_AI_MODEL}: ${e.message}`); setTimeout(go, RETRY_MS).unref(); });
-  go();
 }

@@ -39,19 +39,16 @@ set_app_memory() {
   fi
 }
 
-# The local vision model's share of the server (VLM_CPUS and VLM_MEMORY in .env, read by docker-compose.vlm.yml):
-# half of the cores, and 12g or half of the memory when that is less, set once. Call it after .env was read.
-set_vlm() {
-  if [ -z "${VLM_CPUS:-}" ]; then
-    VLM_CPUS=$(( $(nproc) / 2 )); [ "$VLM_CPUS" -ge 1 ] || VLM_CPUS=1
-    printf "VLM_CPUS=%s\n" "$VLM_CPUS" >> .env
-    export VLM_CPUS
-  fi
-  if [ -z "${VLM_MEMORY:-}" ]; then
-    VLM_MEMORY=$(awk '/MemTotal/ { m = $2 / 1024 / 2; printf "%dm", m < 12288 ? m : 12288 }' /proc/meminfo)
-    printf "VLM_MEMORY=%s\n" "$VLM_MEMORY" >> .env
-    export VLM_MEMORY
-  fi
+# The model server that ran beside the app until 1.0.86 is gone from the compose files (the vision model now runs on
+# one machine with a graphics card for every site: README "Vision model server"). What it left on this server goes
+# too: its container went with --remove-orphans; here its 8 GB of models, its image and its two lines in .env.
+# Call it after the app was started.
+drop_local_vlm() {
+  local volumes
+  volumes=$(docker volume ls -q | grep '_ollama_models$' || true)
+  [ -z "$volumes" ] || { docker volume rm $volumes >/dev/null 2>&1 && echo "  The model server that ran on this server was removed, with its models"; } || true
+  docker image rm ollama/ollama >/dev/null 2>&1 || true
+  sed -i '/^VLM_\(CPUS\|MEMORY\)=/d' .env
 }
 
 # Waits up to 90 s for the app's container to say it is healthy; ends the script with its last log lines when it

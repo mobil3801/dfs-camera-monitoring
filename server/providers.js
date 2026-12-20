@@ -2,21 +2,23 @@
 // any OpenAI-compatible server (OpenAI, Azure-style gateways, Groq, Ollama, LM Studio, vLLM…), Google Gemini and
 // Anthropic Claude. A model id "<provider>:<model>" (openai:gpt-4.1, google:gemini-2.5-flash,
 // anthropic:claude-opus-5-5) goes to that provider; any other id is an OpenRouter model (openrouter.js chat()).
-// Where the server has a model server of its own (config.js LOCAL_AI_URL: Ollama, README "Local vision model"), that
-// is one more provider, "This server" (local:gemma3:12b): the same OpenAI-compatible call, with no key and no cost.
+// The vision model server (modelserver.js: one machine with a graphics card for every site, README "Vision model
+// server") is one more provider, `local` (local:gemma4:26b-a4b): no key of a site's own and no cost a call.
 // Every sender takes the same request and returns { text, usage, model, finish } with OpenAI-style usage, so
 // openrouter.js tracks spend and reports errors the same way for all of them.
 import Anthropic from '@anthropic-ai/sdk';
 import { siteSettings } from './db.js';
 import { sameHost } from './shared.js';
-import { LOCAL_AI_URL, LOCAL_AI_THREADS } from './config.js';
+import { LOCAL_AI_PARALLEL } from './config.js';
+import { call, hasModelServer } from './modelserver.js';
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
   google: { label: 'Google Gemini', keyUrl: 'https://aistudio.google.com/apikey' },
   anthropic: { label: 'Anthropic Claude', keyUrl: 'https://platform.claude.com/settings/keys' },
-  // keyless: it has no key and no settings of a site's own (the pages show its state instead of a key field).
-  ...(LOCAL_AI_URL && { local: { label: 'This server', keyUrl: '', keyless: true } })
+  // keyless: it has no key and no settings of a site's own (the pages show its state instead of a key field). It
+  // can be called once a model server is set up (providerReady).
+  local: { label: 'Vision model server', keyUrl: '', keyless: true }
 };
 // Every provider a site can set up, OpenRouter with the direct ones, as Settings lists them (A to Z). None is the
 // default: a site starts with no key and no model, and uses only the providers it has a key for.
@@ -25,8 +27,11 @@ export const ALL_PROVIDERS = Object.fromEntries(Object.entries({ ...PROVIDERS, o
 export const providerLabel = p => ALL_PROVIDERS[p]?.label || p;
 const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const TIMEOUT = 90000;
-// The local model answers on this server's own processor: minutes, not seconds, and one call at a time (sendLocal).
-const LOCAL = { apiKey: '', baseUrl: `${LOCAL_AI_URL}/v1`, timeout: 8 * 60e3, tag: 'local' };
+// The model server answers on a graphics card, in about a second; the limit covers the waits around it: its own line
+// when several sites ask at once, and on a card the host shares in time with other customers (Hostinger's GPU
+// servers) their turns, about 75 s each, measured (README "Vision model server"). A camera keeps one look at a time
+// (analyzer.js w.busy), so a long wait holds up only its own camera.
+const LOCAL = { timeout: 5 * 60e3, tag: 'local' };
 
 // "anthropic:claude-opus-5-5" -> { provider: 'anthropic', id: 'claude-opus-5-5' }; OpenRouter ids have no such prefix.
 export function splitModel(model) {
@@ -48,7 +53,7 @@ export function providerConfig(siteId, p, over = {}) {
 // Configured = can be called: a key (an OpenAI-compatible server beside this one, such as Ollama, may need only an
 // address). OpenRouter's key is kept with the site's model settings (db.js openrouter.apiKey).
 export const providerReady = (siteId, p) => {
-  if (p === 'local') return !!PROVIDERS.local;
+  if (p === 'local') return hasModelServer();
   if (p === 'openrouter') return !!siteSettings(siteId).openrouter.apiKey;
   const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey;
 };
@@ -110,39 +115,41 @@ async function sendCompatible({ id, messages, images, maxTokens, temperature, js
   const choice = data.choices?.[0] || {}, raw = choice.message?.content ?? '';
   return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: `${c.tag || 'openai'}:${data.model || id}`, finish: choice.finish_reason };
 }
-// ---------- the local model (Ollama's own chat call) ----------
-// Its own call and not the OpenAI-compatible one, for what only it takes and tells: the threads to answer on
-// (LOCAL_AI_THREADS), the reply's real limit (a model on a processor must never write on to a large floor: no
-// replyRoom), and how long the prompt and the answer each took (localLast, for Settings and the log).
-// One at a time (a second one would only make both slower; each call's time limit starts when its turn comes).
-// localBusy: whether one is being answered or waits (analyzer.js shadow looks ask only a free model).
-let localLine = Promise.resolve(), localCalls = 0, last = null;
-export const localBusy = () => localCalls > 0;
-export const localLast = () => last && { ...last, waiting: localCalls };
+// ---------- the vision model server (Ollama's own chat call, modelserver.js call) ----------
+// Its own call and not the OpenAI-compatible one, for what only it takes and tells: thinking switched off (Gemma 4
+// thinks before every answer when left to itself: twice the time of a look), so the reply's real limit (no
+// replyRoom), and how long the prompt and the answer each took (localLast, for Settings
+// and the log). LOCAL_AI_PARALLEL at a time, as many as the model server answers at once; this server's further
+// calls wait here, and each call's time limit starts when its turn comes.
+// localBusy: whether every place is taken (analyzer.js shadow looks ask only a free model).
+let localCalls = 0, last = null;
+const localLine = [];
+export const localBusy = () => localCalls >= LOCAL_AI_PARALLEL;
+export const localLast = () => last && { ...last, waiting: Math.max(0, localCalls - LOCAL_AI_PARALLEL) };
 async function askLocal({ id, messages, images, maxTokens, temperature, json }, c) {
   const msgs = messages.map(m => ({ role: m.role, content: String(m.content) }));
   if (images.length) msgs[msgs.length - 1].images = images.map(b64);
-  const body = { model: id, messages: msgs, stream: false, ...(json && { format: 'json' }), options: { temperature, num_predict: maxTokens || 1024, ...(LOCAL_AI_THREADS && { num_thread: LOCAL_AI_THREADS }) } };
+  const body = { model: id, messages: msgs, stream: false, think: false, ...(json && { format: 'json' }), options: { temperature, num_predict: maxTokens || 1024 } };
   const began = Date.now(), sec = ns => Math.round((ns || 0) / 1e8) / 10;
   try {
-    const res = await fetch(`${LOCAL_AI_URL}/api/chat`, { method: 'POST', headers: openaiHeaders(c), body: JSON.stringify(body), signal: AbortSignal.timeout(c.timeout) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.error) throw fail(String(data.error || `HTTP ${res.status}`), res.ok ? 502 : res.status);
+    const data = await call('/api/chat', body, c.timeout);
     const usage = { prompt_tokens: data.prompt_eval_count || 0, completion_tokens: data.eval_count || 0 };
     usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
     last = { t: Date.now(), ok: true, pictures: images.length, promptTokens: usage.prompt_tokens, promptSec: sec(data.prompt_eval_duration), answerTokens: usage.completion_tokens, answerSec: sec(data.eval_duration), loadSec: sec(data.load_duration), totalSec: sec((Date.now() - began) * 1e6) };
     console.log(`[ai] local ${id}: ${last.totalSec} s (prompt ${last.promptTokens} tokens ${last.promptSec} s, answer ${last.answerTokens} tokens ${last.answerSec} s, ${last.pictures} pictures)`);
     return { text: String(data.message?.content ?? ''), usage, model: `${c.tag}:${data.model || id}`, finish: data.done_reason === 'length' ? 'length' : 'stop' };
   } catch (e) {
-    if (!e.status) last = { t: Date.now(), ok: false, pictures: images.length, totalSec: sec((Date.now() - began) * 1e6), error: e.name === 'TimeoutError' ? `no answer within ${c.timeout / 60e3} minutes` : e.message };
-    throw e.name === 'TimeoutError' ? fail(`This server's model gave no answer within ${c.timeout / 60e3} minutes`, 504) : e;
+    const late = e.name === 'TimeoutError';
+    last = { t: Date.now(), ok: false, pictures: images.length, totalSec: sec((Date.now() - began) * 1e6), error: late ? `no answer within ${c.timeout / 60e3} minutes` : e.message };
+    throw late ? fail(`The vision model server gave no answer within ${c.timeout / 60e3} minutes`, 504) : e;
   }
 }
-function sendLocal(req, c) {
+async function sendLocal(req, c) {
   localCalls++;
-  const out = localLine.then(() => askLocal(req, c));
-  localLine = out.then(() => {}, () => {});
-  return out.finally(() => { localCalls--; });
+  try {
+    if (localCalls > LOCAL_AI_PARALLEL) await new Promise(turn => localLine.push(turn));
+    return await askLocal(req, c);
+  } finally { localCalls--; localLine.shift()?.(); }
 }
 
 // ---------- Google Gemini (generateContent) ----------
@@ -213,8 +220,8 @@ async function sendAnthropic({ id, messages, images, maxTokens, json }, c) {
 const SENDERS = { openai: sendCompatible, google: sendGoogle, anthropic: sendAnthropic, local: sendLocal };
 // One call to a direct provider with the site's key. req: { id, messages, images, maxTokens, temperature, json }.
 export function sendDirect(siteId, provider, req) {
-  if (!PROVIDERS[provider]) throw fail('This server has no local AI model (no model server beside the app). Pick another model in Settings → AI models.', 400);
-  if (!providerReady(siteId, provider)) throw fail(`${PROVIDERS[provider].label} is not set up. Add its API key in Settings → AI models → AI providers.`, 401);
+  if (!providerReady(siteId, provider)) throw provider === 'local' ? fail('No vision model server is set up (Admin Panel → Site servers). Pick another model in Settings → AI models.', 400)
+    : fail(`${PROVIDERS[provider].label} is not set up. Add its API key in Settings → AI models → AI providers.`, 401);
   return SENDERS[provider](req, providerConfig(siteId, provider));
 }
 
@@ -230,20 +237,20 @@ export const listVendor = (siteId, p) => p === 'local' ? '' : p !== 'openai' ? p
 // over: an unsaved key or base URL from the settings form, to test it.
 export async function providerModels(siteId, p, over) {
   const c = providerConfig(siteId, p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
-  if (p === 'openai' || p === 'local') {
+  if (p === 'openai') {
     const res = await fetch(`${openaiBase(c)}/models`, { headers: openaiHeaders(c), signal: AbortSignal.timeout(20000) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
-    const ids = (data.data || data.models || []).map(m => m.id || m.name).filter(Boolean)
-      .filter(id => !/embed|whisper|tts|dall-e|moderation|transcribe|audio|realtime|search|image-|davinci|babbage/i.test(id));
-    if (p === 'openai') return ids.map(id => tag({ id, name: id, vision: null }));
-    // This server's own models cost nothing a call, and its model server says what each can do (Ollama: /api/show
-    // capabilities); one it says nothing for is left to the picture check.
-    return Promise.all(ids.map(async id => {
-      const caps = await fetch(`${LOCAL_AI_URL}/api/show`, { method: 'POST', headers: openaiHeaders(c), body: JSON.stringify({ model: id }), signal: AbortSignal.timeout(20000) }).then(r => r.json()).then(x => x.capabilities, () => null);
-      return tag({ id, name: id, priced: true, vision: Array.isArray(caps) ? caps.includes('vision') : null });
-    }));
+    return (data.data || data.models || []).map(m => m.id || m.name).filter(Boolean)
+      .filter(id => !/embed|whisper|tts|dall-e|moderation|transcribe|audio|realtime|search|image-|davinci|babbage/i.test(id))
+      .map(id => tag({ id, name: id, vision: null }));
   }
+  // The model server's models cost nothing a call, and it says what each can do (Ollama: /api/show capabilities);
+  // one it says nothing for is left to the picture check.
+  if (p === 'local') return Promise.all(((await call('/api/tags')).models || []).map(m => m.name).filter(Boolean).map(async id => {
+    const caps = await call('/api/show', { model: id }).then(x => x.capabilities, () => null);
+    return tag({ id, name: id, priced: true, vision: Array.isArray(caps) ? caps.includes('vision') : null });
+  }));
   if (p === 'google') {
     const data = await google(c, 'models?pageSize=1000');
     return (data.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))

@@ -81,7 +81,7 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
 DVR / NVR web port ──RTSP over HTTP, HTTP live stream (MJPEG/FLV) or snapshots 1 a second, while RTSP cannot be reached──► AI worker
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI frames from "Recorder snapshots": slow links)
 AI worker ──frame + active rules──► the camera's sub-agents (one per rule, one call per model their agents ask) ──► that vision model, through its provider's key ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
-                                   … or, where a site picked it, the vision model on the server itself (Ollama beside the app: "Local vision model"), with no key and no picture leaving the server
+                                   … or, where a site picked it, the vision model server (one machine with a graphics card for every site: "Vision model server"), with no key of the site's
 ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
@@ -1085,12 +1085,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     went to thinking is asked for once more without thinking (`send` in `server/openrouter.js`): that call is
     quick and cheap and answers, where the same request again would think the limit away again. Both calls are
     counted; only when the second is empty too is it the error "returned an empty answer".
-  - **This server** (`local`, only where the server has a model server beside the app: see *Local vision model*):
-    the model server's own chat call (`/api/chat`, `askLocal`), with no key, one call at a time (`sendLocal`) and
-    an 8 minute limit instead of 90 s. It answers on `LOCAL_AI_THREADS` threads (the cores the model server may
-    use: left to itself it starts one for every core it sees, more than its limit lets run) and writes at most
-    the tokens the call asked for (no reply floor: a model on a processor writes a few tokens a second). Each
-    call's times are logged and kept (`localLast`: seconds to read the prompt, seconds to write the answer, the
+  - **Vision model server** (`local`, once one is set up: see *Vision model server*): the model server's own
+    chat call (`/api/chat`, `askLocal`, sent by `call` in `server/modelserver.js`), with no key of the site's,
+    `LOCAL_AI_PARALLEL` calls at a time (`sendLocal`; a server's further calls wait in its line) and a 5 minute
+    limit instead of 90 s (it covers the turns of a card shared in time: see *Vision model server*). Thinking is switched off in the call (`think: false`: Gemma 4 thinks before every
+    answer when left to itself), so it writes at most the tokens the call asked for (no reply floor). Each call's times are logged and kept (`localLast`: seconds to read the prompt, seconds to write the answer, the
     tokens of each, the calls waiting). Its models cost nothing a call, and what each can do comes from the model
     server (`/api/show`).
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
@@ -1460,7 +1459,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications, POS feed (registers, exceptions, token), Reports shifts | `siteSettings[<siteId>]` in `db.json` |
 | AI usage counters (calls, tokens, cost; each day also per camera, and per camera and model) | `siteUsage[<siteId>]` in `db.json` |
 | The picture check's answers (whether each model of Google or an OpenAI-compatible server sees pictures, for the key it was asked with) | `modelChecks[<siteId>]` in `db.json` |
-| The looks a second model answered beside the model in use (*Compare a model*, see *Local vision model*) | `shadow[<siteId>]` in `db.json` |
+| The looks a second model answered beside the model in use (*Compare a model*, see *Vision model server*) | `shadow[<siteId>]` in `db.json` |
 
 - **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
   site of the camera (analysis, agents, faces, clips), of the alert (notifications) or of the request
@@ -1531,8 +1530,7 @@ requests that carry the console's signed word.
    **recorder answers from that server**. `judge` in `server/servers.js` turns it into what blocks the install
    (not root, another processor type, under 4 GB of memory, under 20 GB of free disk, no Docker and no apt, a
    Docker without compose, the port taken by something else, no internet), what is only a warning (another system
-   than Ubuntu or Debian, fewer than 4 cores, no AVX2, a clock more than 90 s off, the recorder not answering,
-   under 16 GB of memory or 30 GB of free disk for the local vision model) and
+   than Ubuntu or Debian, fewer than 4 cores, no AVX2, a clock more than 90 s off, the recorder not answering) and
    **about how many cameras it carries**: 2.5 a core, and 200 MB a camera past the first GB, whichever is less.
    That number is an estimate from this console's own load, not measured on a site server: on 2026-12-20 the
    console's server (8 cores) ran 16 AI cameras at 52% of its processor on average and 80% at most in an hour,
@@ -1545,12 +1543,12 @@ requests that carry the console's signed word.
    `scripts/setup-server.sh`), the **firewall** (ufw: SSH and the app's port from the console's address only,
    everything else closed, ufw installed when it is missing; `FIREWALL=0` in that `.env` leaves the firewall
    alone, and a firewall that was not set ends the step as a warning that stays on the card), a self-signed **certificate**
-   made once, and the app built and started (`docker-compose.site.yml`: the app and the local vision model's server, the app on the server's own
+   made once, and the app built and started (`docker-compose.site.yml`: the app alone, on the server's own
    network so the firewall holds for it, https by itself). The console then keeps the certificate, connects, and
    has the server download **every detector model** with its checksum (`MODELS` and `ensureModels` in
-   `server/models.js`), so the first camera does not wait for a download, and the **local vision model** (about
-   8 GB; see *Local vision model*). A model that fails to download is a warning: a detector's is fetched again on
-   first use, the vision model's every few minutes until it is there. A failed install shows the step and its output and can be run again.
+   `server/models.js`), so the first camera does not wait for a download. A model that fails to download is a warning: it is
+   fetched again on first use. The site's looks can go to the console's vision model server, which the site server
+   is told of by itself (see *Vision model server*). A failed install shows the step and its output and can be run again.
 5. **Add the site**: **Settings → Sites → Add site → Runs on** lists the installed servers that hold no site yet.
    The site takes the id it has on its server (`adoptSite`); the console stores only its name, address and server.
    The **DVR / NVR & Cameras** page of such a site names the server's address, which is the one to allow on the
@@ -1597,43 +1595,63 @@ moves to another address is shut out of its site servers until their firewall na
 <new address> to any port <SSH port and app port> proto tcp` in that panel's terminal). The console refuses a
 server that shows another SSH host key or another certificate than at its install.
 
-## Local vision model
+## Vision model server
 
-The owner's target (2026-12-20): a site's server does everything itself: motion, the detectors (people, hands,
-cash, the items in hands), then a **vision model on the same server** that judges the alert rules, with no hosted
-AI in between. The model is **Gemma 3 12B**, served by Ollama beside the app. It is installed and can be compared
-with the model in use; **no site uses it until it is picked**, and no detector was removed for it (the owner
-decides both from the comparison's numbers).
+One machine with a graphics card runs the vision model for **every site**: the console's own sites and each site
+server's. No server runs a model beside the app (the Ollama that ran on every server until 1.0.86 took about two
+minutes a look on a processor; the deploy removes it with its models: `drop_local_vlm` in `scripts/lib.sh`). The
+model is **Gemma 4 26B A4B** (the owner's choice, 2026-12-20), served by Ollama. Hosted providers stay a choice: a site uses the model server only once
+its model is picked, and no detector was removed for it.
 
-- **The model server** is one service, defined once: `docker-compose.vlm.yml`, included by `docker-compose.yml`
-  (the console's server) and `docker-compose.site.yml` (a site server). It listens on the server's own address only
-  (`127.0.0.1:11434`), keeps the model loaded, answers one request at a time, and may use at most `VLM_CPUS` cores
-  and `VLM_MEMORY` (`.env`; `set_vlm` in `scripts/lib.sh` writes them once: half of the cores, and 12 GB or half of
-  the memory when that is less), so the detectors and the video keep the rest. Its models are in a Docker volume
-  (`ollama_models`), not in the storage folder. The app's own memory limit (`APP_MEMORY`) is a limit, not a share:
-  the two limits together may be more than the server has.
-- **The app** knows it by `LOCAL_AI_URL` (each compose file sets it for its own network; unset on a PC, where
-  there is no local model) and has it download `LOCAL_AI_MODEL` (default `gemma3:12b`; `server/config.js`):
-  `ensureLocalModel` in `server/models.js` asks the model server whether it has the model and has it pulled when
-  not, at every start of the app in the background (`startLocalModel`, tried again every 5 minutes until it is
-  there) and in a site server's install step *Models*.
-- **A provider like the others** (`local` in `server/providers.js`, "This server"): model ids `local:gemma3:12b`,
-  in every model list of **Settings → AI models**, pickable as the default vision model or for single agents. Its
-  block under *AI providers* has no key field: it shows the model's state (ready, downloading with percent, not
-  there yet and why) and how its last call went: the seconds it took, split into reading the prompt and writing
-  the answer, or why it failed, and how many calls wait in its line (`GET /api/ai/local`).
+- **Setting one up** (**Admin Panel → Site servers → Vision model server**): rent a machine with an NVIDIA card
+  (Ubuntu; 24 GB of graphics memory or more: Gemma 4 26B A4B takes 20 GB with four looks at a time), paste the command the card shows into its terminal, make its port
+  (11443) reachable from the internet (Hostinger GPU servers map ports: *exposed services*), then **Add** with the
+  public address and port. The command is `scripts/setup-model-server.sh` with its arguments (`setupCommand` in
+  `server/modelserver.js`): it installs Ollama (this machine's own address only, the model kept loaded,
+  `LOCAL_AI_PARALLEL` looks at a time, default 4), downloads `LOCAL_AI_MODEL` (default `gemma4:26b-a4b`), and puts nginx
+  in front on the port, with a certificate made there once. Run again, it updates and keeps both.
+- **Who may call it.** nginx answers only a caller that shows **the console's certificate** (`db.modelClient`, made
+  once with openssl; the command carries its public half, so no password or key is typed anywhere), and passes on
+  only the four calls the app makes (`/api/chat`, `/api/tags`, `/api/ps`, `/api/show`). The console in turn accepts
+  only **the certificate the machine showed when it was added** (`db.modelServer.cert`, its fingerprint is on the
+  card and in the audit log); a machine set up anew is added again. It is saved only if it answers with the model.
+- **Site servers** get the model server and the console's certificate from their console
+  (`PUT /api/hub/model-server`, sent whenever the mark in a site server's `/api/hub/info` differs from the
+  console's: `modelMark`, `servers.js` `poll`) and then call the model server themselves: a look does not pass
+  through the console.
+- **A provider like the others** (`local` in `server/providers.js`, "Vision model server"): model ids
+  `local:gemma4:26b-a4b`, in every model list of **Settings → AI models** once a model server is set up, pickable as
+  the default vision model or for single agents. Its block under *AI providers* has no key field: it shows the
+  state (ready, cannot answer and why, none set up; `checkModelServer` reads it every 30 s) and how the last call
+  from this site's server went: the seconds it took, split into reading the prompt and writing the answer, or why
+  it failed, and how many calls wait (`GET /api/ai/local`). A model server that is set up and cannot answer is a
+  warning under **Admin Panel → System**.
 - **Compare a model** (**Settings → AI models → Compare a model**, `settings.analysis.shadowModel`, off by
   default; `shadowLook` in `server/analyzer.js`): each look's request, the same prompt and the same pictures, also
   goes to the model picked there. Its answer raises no alert, no observation and no notification, and the AI
-  failure watch does not count it. One compared look at a time per site, and never while the local model is busy:
-  a look that comes meanwhile is not compared, so a slow model holds no camera up. The last 300 compared looks of
-  the site are kept (`db.shadow`): each model's seconds and its verdict on every rule. The card shows how many
-  looks were compared, on how many both models gave the same answer (every rule matched for both or for neither),
-  each model's average and slowest answer, and the looks they disagreed on with their pictures
+  failure watch does not count it. One compared look at a time per site, and never while every place at the model
+  server is taken: a look that comes meanwhile is not compared, so a slow model holds no camera up. The last 300
+  compared looks of the site are kept (`db.shadow`): each model's seconds and its verdict on every rule. The card
+  shows how many looks were compared, on how many both models gave the same answer (every rule matched for both or
+  for neither), each model's average and slowest answer, and the looks they disagreed on with their pictures
   (`GET /api/ai/shadow`, `shadowReport`). `test/engine.test.js` shows it end to end.
-- **Not measured yet.** How long Gemma 3 12B takes for a look on a server without a graphics card, and how often
-  it agrees with the hosted model, is what the comparison is for; until it has run on a live site, expect minutes a
-  look, not seconds.
+- **Measured on the first one (2026-12-20, Hostinger GPU server, RTX 4090, 24 GB).** Gemma 4 26B A4B sits wholly on
+  the card (`ollama ps`: 100% GPU; 20 GB with four looks at a time). A look with one picture takes 0.5 to 1 s with
+  thinking off (1.8 s with it on, which is why `askLocal` switches it off). But Hostinger shares the card in time
+  with other customers (its scheduler, *haishare*): each gets it in turns. With looks sent one after another, this
+  machine's turns lasted about 30 s and the waits between them about 70 s (1 min 10 s, three times running): 60
+  looks in a row took 152 s, median 0.9 s, two of them waited (25 s and 75 s). Sent 2 to 5 s apart, as cameras
+  send them, 10 of 70 looks waited 73 to 76 s each, and the median stayed 0.9 s. Without the scheduler's two
+  settings for serving, which the setup script sets (`HAISHARE_IDLE_RELEASE_DWELL_MS`: keep the card through
+  pauses of up to 20 s; `HAISHARE_LOAD_HOLD_MS`: keep it while the model loads), it gave the card away after half
+  a second without a look, and loading the model took 7 minutes instead of 77 s. The other customers' turns cannot
+  be switched off from the machine (the 5 minute limit of a call covers them); a card of one's own has no such
+  waits. Hostinger's own usage charts (hPanel, and the API's `gpu_instances_metrics`) showed 0 for the machine's
+  processor, memory and card throughout: what the card does is read on the machine (`nvidia-smi`, `ollama ps`) and
+  on the model server's card in the Admin Panel.
+- **Without the console's setup** (a developer's PC, the tests): `LOCAL_AI_URL` names an Ollama by its plain
+  address, with no certificates.
+- `test/servers.test.js` shows the certificates, the adding and the passing on to a site server with a stand-in.
 
 ## Features
 
@@ -1653,16 +1671,16 @@ decides both from the comparison's numbers).
 | Alert Rules | 14 built-in rules in 4 groups (among them *Fuel pump safety*: smoking or a flame at the pumps, fuel spilling or pooling, a drive-off with the nozzle still in; and *Blocked exit*: an exit or the way to it blocked, a fire exit propped open) plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status, the alert rules each camera is in (the AI analyzes it only then; no AI switch here) and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, its staff area (see *The staff area*), AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
-| Settings | Per site (see *Sites are independent*): AI models, notifications, POS, Reports and alert clips; for the whole server: the rest. AI models (key, the server's own vision model where it has one, default and text model, *Compare a model*, an AI agent per enabled alert rule with a sub-agent named after each camera ticked in it, and each agent's model, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot, the alert's buttons and its clip; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), **POS** (the feed on or off, each register with the camera that sees it, the exceptions, how much of the register's history a look is told, the connector's address with an example, and the token: made when the feed is turned on or with *Make a new token*, shown whole once; see *POS feed*), **Reports** (the store's shifts: 1 to 6, each a name and a start time), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, POS transactions, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, POS transactions, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
+| Settings | Per site (see *Sites are independent*): AI models, notifications, POS, Reports and alert clips; for the whole server: the rest. AI models (key, the vision model server's state, default and text model, *Compare a model*, an AI agent per enabled alert rule with a sub-agent named after each camera ticked in it, and each agent's model, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot, the alert's buttons and its clip; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), **POS** (the feed on or off, each register with the camera that sees it, the exceptions, how much of the register's history a look is told, the connector's address with an example, and the token: made when the feed is turned on or with *Make a new token*, shown whole once; see *POS feed*), **Reports** (the store's shifts: 1 to 6, each a name and a start time), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, POS transactions, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, POS transactions, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
-| Admin Panel | Below Settings, for users with a `users`, `roles`, `security` or `servers` permission. **Site servers**: a server of its own for a new site, checked, installed, watched and removed from here (see *Site servers*). Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
+| Admin Panel | Below Settings, for users with a `users`, `roles`, `security` or `servers` permission. **Site servers**: a server of its own for a new site, checked, installed, watched and removed from here (see *Site servers*), and the **vision model server**: the one machine with a graphics card whose model every site can pick, with the command that sets it up (see *Vision model server*). Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
 
 - **A server per site** (see *Site servers*) costs that server's rent and nothing else here: the site's AI calls go
-  through its own key from its own server, as on the console; a site that picks the server's own vision model
-  (see *Local vision model*) pays for no AI call at all. How many cameras a server of a given size carries is
+  through its own key from its own server, as on the console; a site that picks the vision model server's model
+  (see *Vision model server*) pays for no AI call at all; that machine's rent is by the hour, whatever the looks. How many cameras a server of a given size carries is
   an estimate (2.5 a core, 200 MB a camera past the first GB; see *Site servers* for what it rests on) until it
   is measured on a real site server.
 - **Monitoring** (**Settings → AI models → Monitoring**, `settings.analysis`, per site) is the one place that sets
@@ -1994,7 +2012,7 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   on a stop the app gets 30 s to save its database; container logs are capped at 100 MB each.
 - `Dockerfile`: Node.js 26 on Debian 13 (`node:26-trixie-slim`), the app, Debian's ffmpeg 7.1 (`FFMPEG_PATH=/usr/bin/ffmpeg`: the `ffmpeg-static` Linux build crashes when it looks up a hostname, so a recorder addressed by name never connected) and go2rtc for Linux in `bin/`. Everything
   the app keeps is in `/data` (`DATA_DIR`), mounted from `STORAGE_PATH` on the server (default `/srv/dfs-camera`).
-- `docker-compose.yml`: the app, the local vision model's server (`docker-compose.vlm.yml`, see *Local vision model*) and Caddy (`Caddyfile`), which serves `https://<DOMAIN>` with a certificate it
+- `docker-compose.yml`: the app and Caddy (`Caddyfile`), which serves `https://<DOMAIN>` with a certificate it
   gets and renews itself and passes requests (WebSockets included) to the app. A second name can lead to it:
   the script asks for it, or add `REDIRECT_FROM=www.example.com` to `.env` (its DNS must point at the server too)
   and run the script again; that name then redirects to `https://<DOMAIN>`. The app's image has a fixed name (`dfs-camera-app`). The app's own port is not published, so every
@@ -2044,13 +2062,14 @@ server/
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker threads (one for every four cores, three at most; a picture to the one with the fewest waiting), their start, stop and restarts, models' download (the cash watch's two when a camera first needs them), queue (the tracker's, the cash watch's and the scene pictures at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json)
-  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels); the local vision model, which the model server beside the app downloads when asked (ensureLocalModel, startLocalModel, localModel) (face recognition, the person check and its pose model, the cash watch's models)
+  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models)
   hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
   servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install, Update and Remove over SSH, the pinned https requests, the health check every 10 s
   forward.js        The one place that sends a request on to a site's own server: API calls, stored pictures and clips, live tiles and live video, the far sites' part of /api/bootstrap, their events told to the console's browsers
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
-  providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk), and this server's own model (local)
+  providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk), and the vision model server (local)
+  modelserver.js    The vision model server: this server's link to it (call), its state, the console's certificate and setup command, adding and removing it, and what a site server gets of it (modelShare, modelMark, takeModelShare)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms); two still pictures compared with the people left out (gridChange)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows and the items in their hands (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail among them), problems reported by browsers (Admin Panel > System)
@@ -2071,12 +2090,12 @@ scripts/
   bump-version.js   One version bump per push: raises the patch version on the first commit since the last push
   hooks/pre-commit  Git hook that runs bump-version.js (git config core.hooksPath scripts/hooks, set by npm install)
   setup-server.sh   Rented Linux server setup: Docker, .env (address, setup password, memory limit), the server's clock (New York time), firewall, database backup, docker compose up, update timer, --rollback
-  lib.sh            The setup steps both server scripts share: Docker, the time zone, the app's memory limit, the local vision model's share of the server, the wait until the app answers
+  lib.sh            The setup steps both server scripts share: Docker, the time zone, the app's memory limit, the wait until the app answers, and the removal of the model server that ran beside the app until 1.0.86
   setup-site-server.sh  A site server's setup, run by the console over SSH: Docker, firewall for the console only, certificate, docker compose up
   check-server.sh   What a server offers, printed as key=value for the console's Check (it changes nothing)
+  setup-model-server.sh  The vision model server's setup, run once on the machine with the graphics card (the console shows the command): Ollama, the model, nginx with https for the console's certificate only
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
-docker-compose.vlm.yml    The local vision model's server (Ollama), included by both compose files
-docker-compose.site.yml   A site server: the app and the local vision model's server, the app on the server's own network, https by itself
+docker-compose.site.yml   A site server: the app alone, on the server's own network, https by itself
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer; the alert workflow (On it, kept as evidence and who may release it, cases of several alerts seen per camera, kept alerts outliving 31 days); Reports (totals, by rule, camera, shift and day, a user's cameras only, the AI cost for administrators, the shifts' checks); the POS feed (the token made, masked and replaced, refused requests, the POS's words for a type, transactions taken once, the prompt's lines for a rule about the cash only, the exceptions in Reports with the camera's look and alerts) (npm test)
   servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, and a site on its own server end to end with a second app process as the site server (added, used through the console, its events and log lines, away, deleted)

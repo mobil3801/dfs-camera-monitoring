@@ -176,6 +176,8 @@ const main = new Store('db.json', {
   // The site servers this console installed (servers.js; README "Site servers"); a site that runs on one names it
   // (site.serverId) and keeps nothing else here: its cameras, rules, settings and records are on its server.
   servers: [],
+  // The vision model server every site's looks can go to, and this console's certificate for it (modelserver.js;
+  // README "Vision model server"): modelServer { host, port, cert, addedAt }, modelClient { cert, key }. Unset = none.
   // Accounts (auth.js): users -> roles by user.roleIds; sessions and tokens -> users by userId.
   users: [], roles: [], sessions: {}, tokens: [],
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},

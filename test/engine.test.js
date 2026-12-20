@@ -64,10 +64,10 @@ const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, y
 // A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates,
 // one about concealing goods when its words are. ANSWERS: on these cameras the stand-in answers the first rule (R1)
 // with this verdict ({ matched, confidence }); everywhere else no rule matches. OBJECTS: the objects it gives on a camera.
-// The same stand-in is this server's own model server under /local (config.js LOCAL_AI_URL: Ollama): it has the model
-// gemma3:12b, which sees pictures; a call to it (local: true) is answered after LOCAL.ms with LOCAL.answer for R1.
+// The same stand-in is the vision model server under /local (config.js LOCAL_AI_URL: Ollama): it has the model
+// gemma4:26b-a4b, which sees pictures; a call to it (local: true) is answered after LOCAL.ms with LOCAL.answer for R1.
 const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, LOCAL = { ms: 400, answer: null };
-const LOCAL_GETS = { '/local/api/tags': { models: [{ name: 'gemma3:12b', model: 'gemma3:12b' }] }, '/local/v1/models': { data: [{ id: 'gemma3:12b' }] }, '/local/api/show': { capabilities: ['completion', 'vision'] } };
+const LOCAL_GETS = { '/local/api/tags': { models: [{ name: 'gemma4:26b-a4b', model: 'gemma4:26b-a4b' }] }, '/local/api/ps': { models: [] }, '/local/api/show': { capabilities: ['completion', 'vision'] } };
 const ai = http.createServer((req, res) => {
   if (LOCAL_GETS[req.url]) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(LOCAL_GETS[req.url]));
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -757,11 +757,11 @@ test('looks on cues: a movement alone is no AI call; the server decides a count 
   }
 });
 
-test('this server\'s own model is a provider without a key; compared with the model in use it gets the same request, raises nothing, and is never asked while it still answers', async () => {
+test('the vision model server is a provider without a key; compared with the model in use it gets the same request, raises nothing, and is never asked while it still answers', async () => {
   // The provider and its model, as the model server has it.
   assert.equal((await admin.get('/api/bootstrap' + q())).data.aiProviders.local?.keyless, true);
   assert.equal((await admin.get('/api/ai/local' + q())).data.state, 'ready');
-  const listed = (await admin.get('/api/openrouter/models' + q() + '&refresh=1')).data.models.find(m => m.id === 'local:gemma3:12b');
+  const listed = (await admin.get('/api/openrouter/models' + q() + '&refresh=1')).data.models.find(m => m.id === 'local:gemma4:26b-a4b');
   assert.deepEqual([listed?.provider, listed?.vision], ['local', true], JSON.stringify(listed));
   const nook = (await admin.post('/api/cameras' + q(), { name: 'Nook', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/nook.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   const rule = (await admin.post('/api/rules' + q(), { name: 'Nook theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [nook.id] })).data;
@@ -772,8 +772,8 @@ test('this server\'s own model is a provider without a key; compared with the mo
   for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: false })).status, 200);
   await sleep(1500);
   try {
-    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ' local:gemma3:12b ' } });
-    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, 'local:gemma3:12b', JSON.stringify(set.data).slice(0, 300));
+    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ' local:gemma4:26b-a4b ' } });
+    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, 'local:gemma4:26b-a4b', JSON.stringify(set.data).slice(0, 300));
     // The model in use sees nothing; the compared one is sure of a match, and takes 14 s to say so: longer than the
     // second look takes to come (5 s after the first, and the time its motion strip takes).
     Object.assign(LOCAL, { ms: 14000, answer: { matched: true, confidence: 0.95 } });
@@ -784,13 +784,13 @@ test('this server\'s own model is a provider without a key; compared with the mo
     for (let i = 0; i < 100 && !(await rows()).rows.length; i++) await sleep(200);
     const rep = await rows(), [row] = rep.rows;
     assert.equal(rep.rows.length, 1, 'one look compared: the second came while the model was busy');
-    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, 'local:gemma3:12b', false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
+    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, 'local:gemma4:26b-a4b', false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
     assert.ok(row.otherMs >= 13500 && row.ms < 5000, JSON.stringify(row));
-    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], ['local:gemma3:12b', 1, 0, 0]);
+    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], ['local:gemma4:26b-a4b', 1, 0, 0]);
     // The same request: the model it names apart, the compared call's prompt and picture are the real call's.
     const mine = calls.filter(c => c.cam === 'Nook' && c.t >= from), real = mine.find(c => !c.local), shadow = mine.filter(c => c.local);
     assert.equal(shadow.length, 1);
-    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], ['gemma3:12b', real.text, real.image]);
+    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], ['gemma4:26b-a4b', real.text, real.image]);
     // Its sure match raised nothing.
     const listedAlerts = (await admin.get('/api/alerts' + q())).data;
     assert.deepEqual((listedAlerts.items || listedAlerts).filter(a => a.ruleId === rule.id), []);

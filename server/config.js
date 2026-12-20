@@ -72,14 +72,14 @@ export const HOST = process.env.HOST || '0.0.0.0';
 export const HUB_KEY = process.env.HUB_KEY || '';
 export const SITE_SERVER = !!HUB_KEY;
 export const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY } : null;
-// The local vision model (README "Local vision model"): the address of the model server beside the app (Ollama; the
-// compose files set it, docker-compose.vlm.yml), '' where there is none (a PC), and the model the app has it download
-// (models.js). It is one more provider, "This server" (providers.js `local`), and never a default.
+// The vision model server (README "Vision model server"): one machine with a graphics card that answers the looks of
+// every site, set up under Admin Panel → Site servers (modelserver.js). LOCAL_AI_URL names one by its plain address
+// instead, with no certificates (an Ollama on a developer's PC, the tests' stand-in); '' = none.
 export const LOCAL_AI_URL = String(process.env.LOCAL_AI_URL || '').trim().replace(/\/+$/, '');
-// LOCAL_AI_THREADS: the processor threads a local answer runs on (the compose files give it the cores the model
-// server may use; 0 = the model server decides, which is every core it sees, more than it may use when it is capped).
-export const LOCAL_AI_THREADS = Math.max(0, Math.round(Number(process.env.LOCAL_AI_THREADS)) || 0);
-export const LOCAL_AI_MODEL = String(process.env.LOCAL_AI_MODEL || '').trim() || 'gemma3:12b';
+// The model the setup command has it download, and how many looks it answers at the same time (the setup command
+// tells the model server the same number; a server's further calls wait in its own line, providers.js sendLocal).
+export const LOCAL_AI_MODEL = String(process.env.LOCAL_AI_MODEL || '').trim() || 'gemma4:26b-a4b';
+export const LOCAL_AI_PARALLEL = Math.max(1, Math.round(Number(process.env.LOCAL_AI_PARALLEL)) || 4);
 export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever
 // the setting says. 0 = not locked, Settings > Local storage > Keep clips decides.
