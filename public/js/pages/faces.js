@@ -1,9 +1,8 @@
 // Faces: every person the face recognition has seen (server/faces.js), PER_PAGE to a page with the pager above and
 // below the grid (core.js pager, the server's shared.js paged), the face watchlist, uploaded reference photos, and the
 // face recognition settings. A watchlist person raises a critical alert when seen again. A person's page lists the
-// people who look most like them (possible duplicates) to merge with one click. "Who works here?" offers the people
-// seen on the most days as Employee (server faces.js staffSuggestions): the person tracker then names them staff.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can } from '../core.js';
+// people who look most like them (possible duplicates) to merge with one click.
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const PER_PAGE = 200;
@@ -22,11 +21,11 @@ export default {
   async render(view, [id]) {
     setTop({ title: 'Faces', crumb: 'Investigate', actions: `<button class="btn primary" data-act="face-add">${ic('plus', 'sm')} Add photo to watchlist</button><button class="btn" data-act="face-settings">${ic('settings', 'sm')} Settings</button>` });
     const r = await load();
-    view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div><div id="fstaff"></div>
+    view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div>
     <div class="toolbar"><div class="seg">${FILTERS.map(([k, l]) => `<button class="${F.filter === k ? 'on' : ''}" data-act="face-filter" data-v="${k}">${l}</button>`).join('')}</div>
       <input type="search" id="fq" placeholder="Search name, group or note" value="${esc(F.q)}" aria-label="Search faces" style="max-width:260px"><div id="fpage" style="display:contents"></div></div>
     <div id="fgrid"></div>`;
-    grid(r); staffCard();
+    grid(r);
     $('#fq').addEventListener('input', debounce(async e => { F.q = e.target.value; F.page = 1; grid(await load()); }, 250));
     if (id) openPerson(id);
     // New people and sightings arrive live; redraw at most every few seconds.
@@ -54,21 +53,6 @@ function statusCard(st) {
     ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Use these cameras' main stream.</div>` : ''}
     <p class="muted small" style="margin:10px 0 0">Recognition runs on the server: faces are never sent to an AI service. Face recognition is biometric data and is regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin. Code 22-1201 signage rules). Check your local law and post any notice it requires.</p></section>`;
 }
-
-// Who works here? The people seen on the most days who are in no group yet, each to mark Employee or Not staff
-// (only for who may edit the watchlist; nothing when there is nobody to offer).
-async function staffCard() {
-  const el = $('#fstaff'); if (!el || !can('watchlist.edit')) return;
-  const { items } = await api('/faces/staff').catch(() => ({ items: [] }));
-  el.innerHTML = !items.length ? '' : `<section class="card" style="margin-bottom:14px"><div class="hd"><h3>${ic('user', 'sm')} Who works here?</h3></div>
-    <p class="muted small" style="margin:0 0 10px">Seen on the most days of the last two weeks, at many hours: most likely your staff. Mark each one <b>Employee</b>, and the AI knows them as staff wherever face recognition sees them (their handling of goods is no shoplifting; the cash rule still watches their hands at the register). One person may be listed more than once.</p>
-    <div class="sights">${items.map(p => `<div class="sight">${faceCard(p)}<small class="muted">${p.days} days, ${p.hours} different hours</small><div class="row"><button class="btn sm primary" data-act="face-staff" data-id="${p.id}" data-v="1">Employee</button><button class="btn sm" data-act="face-staff" data-id="${p.id}">Not staff</button></div></div>`).join('')}</div></section>`;
-}
-onAct('face-staff', async t => {
-  await api('/faces/' + t.dataset.id, { method: 'PUT', body: t.dataset.v ? { list: 'Employee' } : { notStaff: true } });
-  toast(t.dataset.v ? 'Marked Employee: the AI knows this person as staff' : 'No longer offered as staff');
-  staffCard();
-});
 
 function grid(r) {
   const el = $('#fgrid'); if (!el) return;

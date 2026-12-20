@@ -262,14 +262,12 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .sight{position:relative;border:1px solid var(--line);border-radius:9px;overflow:hidden}
 .sight img{width:100%;aspect-ratio:1;object-fit:cover;display:block;border-radius:0}
 .sight>small,.sight>.fcard>small{display:block;padding:5px 7px;line-height:1.35}
-/* A face card in a tile (look-alikes, the people around an alert, who works here): the tile is its frame, red for
-   someone on the watchlist, and the tile's buttons fill its width under the card. */
+/* A face card in a tile (look-alikes, the people around an alert): the tile is its frame, red for someone on the
+   watchlist, and the tile's button fills its width under the card. */
 .sight>.fcard{border:0;border-radius:0;box-shadow:none}
 .sight:has(>.fcard.watch){border-color:var(--crit);box-shadow:0 0 0 1px var(--crit)}
-.sight>.btn,.sight>.row{margin:0 7px 7px}
+.sight>.btn{margin:0 7px 7px}
 .sight>.btn{width:calc(100% - 14px);justify-content:center;white-space:normal;text-align:center}
-.sight>.row{gap:6px}
-.sight>.row .btn{flex:1;justify-content:center}
 .sight .iconbtn{position:absolute;top:4px;right:4px;background:var(--surface)}
 @media (max-width:700px){.facemodal{grid-template-columns:1fr}}
 .results{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}

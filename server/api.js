@@ -29,7 +29,7 @@ import { heldAlerts, alertsOut, alertOut, acted as actedBy, setAck, setVerdict }
 import { posIngest, newPosToken, POS_KEYS } from './pos.js';
 import { buildReport } from './reports.js';
 import { clock, dayOf, addDays, dayStart, fmtFull, fmtT } from '../public/js/time.js';
-import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople, staffSuggestions, facesAround } from './faces.js';
+import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople, facesAround } from './faces.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
@@ -115,7 +115,7 @@ const ROUTES = [
   ['GET', '/alerts', ['alerts.view', 'recordings.view']], ['PUT', '/alerts/:id', ['alerts.edit']], ['POST', '/alerts/:id/comments', ['alerts.edit']], ['POST', '/alerts/resolve-all', ['alerts.edit']],
   ['DELETE', '/alerts/:id', ['alerts.delete']], ['POST', '/alerts/:id/report', ['cases.create']],
   ['GET', '/observations', ['events.view']], ['POST', '/search', ['events.view']], ['POST', '/ask', ['ai.view']],
-  ['GET', '/faces', ['watchlist.view']], ['GET', '/faces/staff', ['watchlist.view']], ['GET', '/alerts/:id/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['GET', '/faces/:id/similar', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
+  ['GET', '/faces', ['watchlist.view']], ['GET', '/alerts/:id/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['GET', '/faces/:id/similar', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
   ['DELETE', '/faces/:id', ['watchlist.delete']], ['DELETE', '/faces/:id/sightings/:t', ['watchlist.delete']], ['POST', '/faces/:id/merge', ['watchlist.edit']],
   ['GET', '/cases', ['cases.view']], ['POST', '/cases', ['cases.create']], ['PUT', '/cases/:id', ['cases.edit']], ['DELETE', '/cases/:id', ['cases.delete']],
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
@@ -826,8 +826,6 @@ api.get('/faces', (req, res) => {
   const page = paged(list, req.query, 300, 5000);
   res.json({ status: facesStatus(site), lists: [...new Set(mine.map(p => p.list).filter(Boolean))], ...page, items: page.items.map(p => personOut(req, p)) });
 });
-// Who works here? (faces.js staffSuggestions): the people seen on the most days, offered as Employee.
-api.get('/faces/staff', (req, res) => res.json({ items: staffSuggestions(siteId(req)).filter(x => seesPerson(req, x.person)).map(x => ({ ...personOut(req, x.person), days: x.days, hours: x.hours })) }));
 // The people seen around an alert (faces.js facesAround), each with the sighting nearest its moment.
 api.get('/alerts/:id/faces', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
