@@ -15,8 +15,6 @@ import { SEED_ROLES } from './permissions.js';
 
 initStorage();
 
-// How many AI agents the settings offer (Settings → AI models → AI agents).
-export const AGENT_SLOTS = 20;
 export const uid = (p = '') => p + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
 // Settings each site has its own copy of (db.siteSettings, read through siteSettings() below): a site is an
@@ -83,10 +81,9 @@ const SITE_DEFAULTS = {
     stream: 'sub',            // 'sub' (smaller files, 6 fps) or 'main' (HD, 15 fps, smooth)
     retentionDays: 30         // clips older than this are deleted (at most config.js ALERT_DAYS: a clip goes with its alert)
   },
-  // AI agents (analyzer.js): AGENT_SLOTS slots, each a model that takes camera frames; filled in below.
-  // mode 'auto': the analyzer picks how many agents (up to maxAgents) and splits the cameras between them;
-  // 'manual': each agent's own on/off and camera ticks decide.
-  agents: { mode: 'auto', maxAgents: 20, slots: [] },
+  // AI agents (analyzer.js): one per enabled alert rule, with a sub-agent per camera ticked in it, made from the
+  // rules themselves. Stored here is only the model an agent asks, by rule id ('' or none = the default vision model).
+  agents: { models: {} },
   notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' },
   // The POS feed (pos.js): the store's cash register system sends its transactions to POST /api/pos/transactions
   // with the site's token; each is kept with the camera that sees its register, and goes into that camera's looks.
@@ -197,9 +194,9 @@ const pstore = new Store('pos.json', { items: [] });
 // people (faces.js); its settings, AI usage and models' picture checks are db.siteSettings[siteId],
 // db.siteUsage[siteId] and db.modelChecks[siteId].
 const data = main.data;
-// A site's settings made complete: defaults for keys an upgrade added, and always AGENT_SLOTS agent slots (a new
-// site's first agent is on; on upgrade it takes over the old single-model setup's "Max AI calls at the same time").
-function complete(s) {
+// A site's settings made complete: defaults for keys an upgrade added, and older keys dropped. siteId: the stored
+// site's, for the upgrade from the 20 agent slots (oldAgents).
+function complete(s, siteId = '') {
   for (const k of Object.keys(SITE_DEFAULTS)) s[k] = { ...structuredClone(SITE_DEFAULTS[k]), ...(s[k] || {}) };
   delete s.recording; // around-the-clock recording was removed: only alert clips are saved
   delete s.analysis.noRuleIntervalSec; // a camera no alert rule watches makes no AI call (camRules), so it has no interval
@@ -208,13 +205,20 @@ function complete(s) {
   delete s.faces.retentionDays; // face sightings are kept config.js FACE_DAYS, the same for everyone
   s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - CLIP_AFTER_SEC)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
-  const oldCalls = s.analysis.maxConcurrent; delete s.analysis.maxConcurrent;
-  const oldSlots = Array.isArray(s.agents.slots) ? s.agents.slots : [];
-  s.agents.slots = Array.from({ length: AGENT_SLOTS }, (_, i) => ({
-    id: 'a' + (i + 1), name: 'Agent ' + (i + 1), enabled: false, model: '', cameraIds: [], calls: 1,
-    ...(i === 0 && !oldSlots.length ? { enabled: true, calls: oldCalls || 2 } : {}), ...(oldSlots[i] || {})
-  }));
+  delete s.analysis.maxConcurrent; // calls at the same time were the old agents' (oldAgents)
+  if (Array.isArray(s.agents.slots)) s.agents = { models: oldAgents(s.agents, siteId) };
+  if (!s.agents.models || typeof s.agents.models !== 'object' || Array.isArray(s.agents.models)) s.agents.models = {};
   return s;
+}
+// Upgrade from the 20 agent slots (automatic or manual, each with its own model, cameras and calls at once) to one
+// agent per alert rule (owner, 2026-12-20): when the slots that made the calls (automatic, the old default: agent 1,
+// the one every plan began with; manual: those that were on) asked one model of their own, every rule's agent of the
+// site asks it, so the calls keep their model; otherwise each asks the default vision model, as every new agent does.
+function oldAgents(old, siteId) {
+  const used = (old.mode || 'auto') === 'auto' ? old.slots.slice(0, 1) : old.slots.filter(x => x.enabled);
+  const models = [...new Set(used.map(x => x.model || ''))];
+  if (models.length !== 1 || !models[0] || !siteId) return {};
+  return Object.fromEntries(data.rules.filter(r => r.siteId === siteId).map(r => [r.id, models[0]]));
 }
 // The one place a site's settings are read: every module takes the settings of the camera's (or the request's)
 // site from here. An unknown site gets the defaults, never stored.
@@ -290,7 +294,7 @@ export function initSite(site) {
 // Upgrade from one shared set of settings, rules and plates to per-site ones, losing nothing: every existing site
 // gets the settings as they were, and its own copy of each rule and watchlist plate. The site with the most cameras
 // keeps the records themselves (ids, AI usage); the other sites' alerts and observations are pointed at their copies.
-// A rule, an agent or face recognition limited to cameras keeps only its own site's cameras; one that was limited
+// A rule or face recognition limited to cameras keeps only its own site's cameras; one that was limited
 // to cameras of other sites (or deleted ones) only is switched off in that site, because an empty camera list means
 // "every camera": no site starts watching or alerting on something it did not before.
 function migrateToSites() {
@@ -305,7 +309,7 @@ function migrateToSites() {
   if (legacy) for (const site of data.sites) {
     const s = structuredClone(shared), mine = camIds(site);
     const scope = x => { const had = x.cameraIds?.length; x.cameraIds = (x.cameraIds || []).filter(id => mine.has(id)); if (had && !x.cameraIds.length) x.enabled = false; };
-    for (const x of [s.faces, ...(s.agents?.slots || [])]) if (x) scope(x);
+    if (s.faces) scope(s.faces);
     data.siteSettings[site.id] = s;
   }
   if (usage) data.siteUsage[primary.id] = usage;
@@ -356,7 +360,7 @@ for (const site of data.sites) {
   // with a heartbeat of its own, follows its site. All of it stays changeable under Settings → AI models →
   // Monitoring and in a camera's Detection settings.
   const motionOnly = a && (a.motionOnlyV || 0) < SITE_DEFAULTS.analysis.motionOnlyV;
-  data.siteSettings[site.id] = complete(s);
+  data.siteSettings[site.id] = complete(s, site.id);
   if (motionOnly) {
     Object.assign(data.siteSettings[site.id].analysis, { motionGate: true, heartbeatSec: 0, motionOnlyV: SITE_DEFAULTS.analysis.motionOnlyV });
     for (const c of data.cameras) if (c.siteId === site.id && c.ai?.detect) { if (c.ai.detect.mode === 'continuous') delete c.ai.detect.mode; delete c.ai.detect.heartbeatSec; }

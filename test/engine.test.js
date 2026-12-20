@@ -6,7 +6,9 @@
 // is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
 // and that a movement that goes on waits for the interval. Then license plates: read only on a camera ticked in an
-// alert rule about vehicles, on no other camera of the site. Last, what keeps a camera busy (someone in view, a rule
+// alert rule about vehicles, on no other camera of the site; with them the AI agents: each enabled rule is one, named
+// after it, with a sub-agent named after each camera ticked in it, and a camera's agents share each look's call while
+// they ask the same model (one call per model otherwise, each with its own agents' rules). Last, what keeps a camera busy (someone in view, a rule
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
 // check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
 // clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
@@ -54,7 +56,7 @@ const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, y
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, whether
-// the prompt asks for the vehicles' license plates, and the prompt's text.
+// the prompt asks for the vehicles' license plates, the prompt's text and the model asked.
 // failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
 // CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, asked for it or not (as some models do).
 // EMPTY_CAMS: on these it sees nobody (everywhere else one person).
@@ -68,10 +70,10 @@ const ai = http.createServer((req, res) => {
   if (shown) return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(shown.moving ? walk[shown.n++ % walk.length] : still);
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
-    const user = JSON.parse(body).messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
+    const sent = JSON.parse(body), user = sent.messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
     const image = typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', down = failing[cam];
-    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text });
+    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text, model: sent.model });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
@@ -457,6 +459,29 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), 'the other camera still lists the car, without the plate the model gave unasked');
   const told = admin.events.filter(e => e.type === 'plate' && e.at >= ticked).map(e => e.data);
   assert.ok(told.length && told.every(d => d.camId === lot.id && d.plates.includes(PLATE)), 'the browsers are told when a plate is logged (an open Vehicles page reloads), for the reading camera only');
+  // The AI agents: each enabled rule is one, named after it, and each camera ticked in it is one of its sub-agents,
+  // named after the camera. Lot's two agents ask the same (default) model, so they share each look's one call, which
+  // carries both rules, each judged as its own agent's.
+  const agents = async () => (await status()).ai.agents;
+  let ag = await agents();
+  assert.deepEqual([ag[rule.id]?.name, Object.entries(ag[rule.id]?.cameras || {}).map(([id, c]) => [id, c.name])], ['Vehicle', [[lot.id, 'Lot']]], 'the Vehicle rule is an agent with one sub-agent, named after the camera ticked in it');
+  assert.deepEqual([ag[watchRule.id]?.name, ag[watchRule.id]?.cameras[lot.id]?.name, ag[watchRule.id]?.cameras[shop.id]?.name], ['Watch', 'Lot', 'Shop'], 'the Watch rule is an agent with a sub-agent for each camera ticked in it');
+  assert.ok(ag[rule.id].cameras[lot.id].runs > 0 && ag[watchRule.id].cameras[lot.id].runs > 0, 'both of Lot\'s sub-agents made its looks');
+  assert.ok(looksOf('Lot', ticked).every(c => c.text.includes('"Watch":') && c.text.includes('"Vehicle":') && c.text.includes('the task of its own agent')), 'Lot\'s agents share each look\'s call, with both rules in it, each its own agent\'s');
+  assert.ok(looksOf('Shop', ticked).every(c => c.text.includes('"Watch":') && !c.text.includes('"Vehicle":') && c.text.includes('agent for one alert rule')), 'Shop\'s one agent judges its one rule');
+  // The Vehicle agent given a model of its own: Lot's looks are then one call per model, each with its own agents'
+  // rules only, and only the Vehicle agent's call asks for the plates. Back on Default, one call a look again.
+  assert.equal((await admin.put('/api/settings' + q(), { agents: { models: { [rule.id]: 'test/plates' } } })).status, 200);
+  assert.deepEqual((await admin.get('/api/settings' + q())).data.agents, { models: { [rule.id]: 'test/plates' } }, 'only the agent\'s model is stored');
+  const split = Date.now() + 500;
+  await bothSeen(split);
+  const own = looksOf('Lot', split).filter(c => c.model === 'test/plates'), shared = looksOf('Lot', split).filter(c => c.model === 'test/vision');
+  assert.ok(own.length && shared.length, `a call per model (${JSON.stringify(looksOf('Lot', split).map(c => c.model))})`);
+  assert.ok(own.every(c => c.text.includes('"Vehicle":') && !c.text.includes('"Watch":') && c.plate), 'the Vehicle agent\'s call: its rule alone, with the plates');
+  assert.ok(shared.every(c => c.text.includes('"Watch":') && !c.text.includes('"Vehicle":') && !c.plate), 'the Watch agent\'s call: its rule alone, no plates');
+  assert.ok(looksOf('Shop', split).every(c => c.model === 'test/vision'), 'a camera the Vehicle agent does not watch keeps its one call');
+  assert.equal((await admin.put('/api/settings' + q(), { agents: { models: { [rule.id]: '' } } })).status, 200);
+  assert.deepEqual((await admin.get('/api/settings' + q())).data.agents, { models: {} }, 'Default is stored as no entry');
   // The site's License plate reading switch (Vehicles page) off: no camera reads plates, the ticked one neither; on again: it does.
   assert.equal((await admin.put('/api/settings' + q(), { analysis: { plateReading: false } })).status, 200);
   assert.deepEqual((await vehicles()).reading, [], 'switched off, no camera reads plates');
@@ -469,6 +494,8 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   v = await vehicles();
   assert.deepEqual([v.total, v.reading], [1, []], 'with the rule off no camera reads plates');
+  ag = await agents();
+  assert.ok(!(rule.id in ag) && watchRule.id in ag, 'a rule turned off has no agent; the others keep theirs');
 });
 
 test('the person check: it learns on every look, then a movement in an empty view goes to the AI only when it finds someone', async () => {

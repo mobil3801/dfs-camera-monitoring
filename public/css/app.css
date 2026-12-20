@@ -371,8 +371,13 @@ a.kpi:hover{border-color:var(--accent)}
 table.rowtable td>input,table.rowtable td>select{width:100%}
 .agmodel{min-width:240px;max-width:320px}
 label.f .agmodel{max-width:none}
-#agcard[data-mode="auto"] .manual-only,#agcard[data-mode="manual"] .auto-only,#moncard[data-mon="continuous"] .motion-only{display:none!important}
-.agcams summary{cursor:pointer;white-space:nowrap;padding:6px 0}
+#moncard[data-mon="continuous"] .motion-only{display:none!important}
+/* An agent's sub-agents, one line per camera */
+.agsubs{min-width:200px}
+.agsub{padding:3px 0}
+.agsub+.agsub{border-top:1px solid var(--line)}
+/* Phones: the table is one card per agent (.rtable), its model picker and sub-agents as wide as the card */
+@media (max-width:760px){.agtable .agmodelrow{flex:1;min-width:0}.agtable .agmodel{flex:1;min-width:0;max-width:none}.agsubs{flex:1;min-width:0}}
 .agcamlist{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;min-width:200px;padding:4px 0}
 @media (max-width:1100px){.dgrid{grid-template-columns:1fr}}
 /* Touch screens: iOS zooms the page in on a focused field whose text is under 16px. */

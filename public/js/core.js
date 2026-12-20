@@ -5,6 +5,8 @@ export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// A count with its noun: "1 look", "3 looks" (many: the plural when it is not the noun with an s).
+export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 // How long ago. secs: in seconds while that is under a minute and a half (a live tile's AI tag), not "just now".
 export const ago = (ms, secs = false) => { const s = Math.round((Date.now() - ms) / 1000); if (secs && s < 90) return Math.max(0, s) + ' s ago'; if (s < 45) return 'just now'; const m = Math.round(s / 60); if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); return h < 36 ? h + ' h ago' : Math.round(h / 24) + ' d ago'; };
 export const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
@@ -210,7 +212,7 @@ export async function saveSettings(body) {
 }
 // What the server stored differently from what a save sent: [{ path, key, sent, stored }] (stored undefined: the
 // server does not know that setting). Keys and other secrets come back masked and are left out; records in a list
-// (the AI agents) are matched by id; a field left empty that the server has no value for is the same.
+// (the POS registers, the Reports shifts) are matched by id; a field left empty that the server has no value for is the same.
 const SECRET = /apiKey|token|password/i;
 export function storedDiff(sent, got, path = '') {
   const out = [];
@@ -225,15 +227,19 @@ export function storedDiff(sent, got, path = '') {
   }
   return out;
 }
-// A note's field as the form names it: the text its label starts with, else the setting's path. The field is named
-// like the setting, or "<agent id>_<key>" (the agents table), or "d_<key>" (a camera's detection settings).
+// A note's field as the form names it: its data-label (a field in a table, with no label of its own: the AI agents'
+// models, "<rule name>: model"), else the text its label starts with (a row's field: "<row name>: <key>"), else the
+// setting's path. The field is named
+// like the setting, or "<parent>_<key>" (a field of a row of a settings table: "<row id>_<key>"; an agent's model:
+// "models_<rule id>"), or "d_<key>" (a camera's detection settings).
 function labelOf(form, n) {
-  const parts = n.path.split('.'), names = [`${parts.at(-2)}_${n.key === 'cameraIds' ? 'cam' : n.key}`, `d_${n.key}`, n.key];
+  const parts = n.path.split('.'), names = [`${parts.at(-2)}_${n.key}`, `d_${n.key}`, n.key];
   for (const name of names) {
-    const el = form?.elements[name], label = (el instanceof RadioNodeList ? el[0] : el)?.closest?.('label'), first = label?.firstChild;
+    const el = form?.elements[name], one = el instanceof RadioNodeList ? el[0] : el, label = one?.closest?.('label'), first = label?.firstChild;
+    if (one?.dataset?.label) return one.dataset.label;
     const text = (first?.nodeType === 3 ? first.textContent : '').split(/[:(]/)[0].trim();
     if (text) return text;
-    if (el && name !== n.key) return `${form.elements[`${parts.at(-2)}_name`]?.value || parts.at(-2)}: ${n.key}`; // an agent's row has no labels
+    if (el && name !== n.key) return `${form.elements[`${parts.at(-2)}_name`]?.value || parts.at(-2)}: ${n.key}`; // a row of a settings table (POS registers, shifts) has no labels
   }
   return n.path;
 }

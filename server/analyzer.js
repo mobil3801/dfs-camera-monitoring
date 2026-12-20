@@ -51,12 +51,22 @@
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
 // camDetect). A camera that keeps moving with nothing in view that keeps it busy (keepsBusy) is looked at less often
 // (QUIET_MAX_MS).
-// The calls are made by AI agents (settings.agents.slots, up to 20): each agent is one model with a number of calls
-// at once. In automatic mode (the default) autoPlan picks how many agents to use and gives each camera a lead agent;
-// in manual mode each agent's on/off and camera ticks (none = all) decide. A due frame goes to a free agent for its
-// camera; an agent that hits a rate limit rests a minute and the frame goes to another one.
+// The calls are made by AI agents, one per alert rule (owner, 2026-12-20: "one dedicated agent named after each
+// enabled alert rule, with one sub-agent per configured camera", watching "only for the issues described" in the
+// rule's "What should the AI watch for?" box). Each enabled rule is an agent, named after it, and each camera ticked in
+// it is one of its sub-agents, named after that camera, which watches only that camera for only that rule. A look at a
+// camera is made by its sub-agents whose rule is active now, each judging its own rule alone, by that rule's words
+// alone (buildPrompt, ruleText), with its own verdict, alerts and numbers: a camera in several rules has a sub-agent in
+// each, each on its own. Sub-agents make no calls of their own: they go through the look's one call while their agents
+// share a model (owner, 2026-12-20: "without increasing AI calls and cost", and that all sub-agents call through the
+// one AI call): one call a look, as before, however many rules watch the camera. An agent given a model of its own
+// (settings.agents.models, else the site's default vision model) adds a call for its cameras, as one call asks one
+// model (callGroups, askAgents). Their answers make the look's one observation (analyze). Nothing of them is stored
+// but the agent's model: they are the rules, so a rule turned on or off, a camera ticked or unticked, a rule's hours
+// and a deleted camera add, remove or rest them with nothing to keep in step (aiStatus agents). An agent whose call
+// hit a rate limit rests a minute with all its sub-agents (agentOf, subAgents), and the camera's other sub-agents go on.
 // Every site is independent: a camera is analyzed with its own site's settings, agents, AI keys, rules and plate
-// watchlist (db.js siteSettings), and each site has its own agent plan and status.
+// watchlist (db.js siteSettings), and each site has its own agents and status.
 // All of it runs here, on the server, and nowhere else: one worker per camera (the workers map: reconcile never
 // starts a second one for a camera), started with the server and kept running whether or not a browser is open.
 // Browsers never analyze anything; they get each result once it is made (events.js broadcast), all the same one.
@@ -86,11 +96,18 @@ import { clock, fmtFull } from '../public/js/time.js';
 import { posText, onException, aboutRegister } from './pos.js';
 
 const workers = new Map();   // camId -> worker state
-const agents = new Map();    // "<siteId>:<agent id>" -> { busy, runs, errors, avgMs, restUntil, lastError }
+// The agents' state since the server started, by rule id (rule ids are unique across sites): an agent's rest after a
+// rate limit, and each sub-agent's calls ("<rule id>|<camera id>"). The agents themselves are the rules (aiStatus).
+const agents = new Map();    // rule id -> { restUntil }
+const subs = new Map();      // "<rule id>|<camera id>" -> { busy, runs, errors, matches, avgMs, lastAt, lastError }
+const calling = new Map();   // siteId -> AI calls of looks being answered now (aiStatus inFlight)
+const agentOf = ruleId => agents.get(ruleId) || agents.set(ruleId, { restUntil: 0 }).get(ruleId);
+const subOf = (ruleId, camId) => { const k = `${ruleId}|${camId}`; return subs.get(k) || subs.set(k, { busy: 0, runs: 0, errors: 0, matches: 0, avgMs: 0, lastAt: 0, lastError: '' }).get(k); };
+// The model an agent asks: the one picked for it (Settings → AI models → AI agents), '' = the site's default vision model.
+const agentModel = rule => siteSettings(rule.siteId).agents.models?.[rule.id] || '';
 const RATE_LIMIT_REST = 60e3;
+const rateLimited = e => e?.status === 429 || /rate.?limit|too many requests|quota/i.test(e?.message || '');
 const URGENT_GAP_MS = 8000;  // a movement the tracker reports gets a look at once, but at most one per 8 s per camera
-const ASSUMED_MS = 6000;     // time per call for an agent that has not run yet (sizing only)
-const HEADROOM = 1.25;       // automatic mode sizes for 25% more frames than the cameras ask for
 // A movement that begins on a still camera is noticed at its first frame, when whoever moves is only just coming
 // into the picture: a look at that frame would see an edge of them, and the next look can be a whole interval away. So
 // the look waits until the movement is this old and takes its strongest frame so far. A movement that by then was
@@ -267,12 +284,15 @@ function markText(rule) {
     (tr ? `\n    Always mark ${tr.what} as its own object, label "${tr.label}", with a tight box around the cash itself, tied to this rule, even when the rule is not met.` : '');
 }
 
-// A rule as the model reads it: the operator's own instruction (what to detect), first and binding, plus, for
-// built-in rules, what usually counts and what does not.
+// A rule as the model reads it: the operator's own instruction (what to detect: the rule's "What should the AI watch
+// for?" text, as its reading has it), first, binding and the whole of what the rule's agent watches for, plus, for
+// built-in rules, help to recognize it: how it can look and what does not count. The help only narrows: it never adds
+// a situation the operator's words do not name (owner, 2026-12-20: the agents watch "only for the issues" described
+// in that box).
 function ruleText(rule) {
   const g = ruleGuide(rule);
   return `"${rule.name}": ${ruleActions(rule)?.detect || rule.prompt}` + (g
-    ? `\n    Help (never overrides the rule's own words above): counts: ${g.yes}. Does NOT count: ${g.no}.${g.history ? '\n    Use the recent frames of this camera (above), if given: this often shows only over time.' : ''}`
+    ? `\n    Help to recognize only what the words above describe (it never adds a situation they do not name, and never overrides them): it can look like ${g.yes}, where the words include that. Does NOT count: ${g.no}.${g.history ? '\n    Use the recent frames of this camera (above), if given: this often shows only over time.' : ''}`
     : '\n    Follow the rule\'s words exactly: every condition in it must hold; similar-looking but different situations do not count.');
 }
 
@@ -325,9 +345,11 @@ const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
 // reading says so: readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked: plates are
 // never read on a camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the
 // zoomed read and its close-up (zoomPlates), the plate log, the plate watchlist, and the Vehicles page's list of
-// reading cameras (api.js).
+// reading cameras (api.js). Of a look's calls, only one that carries a rule about vehicles asks for the plates (askAgents).
 export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.siteId).analysis.plateReading !== false && rules.some(r => ruleActions(r)?.plates === true);
 
+// rules: the rules the call judges, those of the look's sub-agents that share it (askAgents), or none (Analyze now on
+// a camera in no rule).
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
 // moved: where the picture changed since the last look ('' when all over, or unknown).
 // plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
@@ -354,7 +376,7 @@ Return JSON with exactly these keys:
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule",${strip && rules.some(conceals) ? HELD_KEY : ''} "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
 "box" is the object's bounding box as fractions of ${closeUp ? 'the first picture\'s' : 'image'} width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
-${rules.length ? `Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
+${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words; what one rule describes never counts for another. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
 ` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && conceals(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)))}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
@@ -582,7 +604,9 @@ function checkDue(rule, camId, t) {
 const quietNotify = notify => ({ browser: false, webhook: false, telegram: notify ? !!notify.telegram : true });
 // Whether a camera's looks may get the motion strip now: the site has it on and an active rule about theft watches
 // it, or the look is the pocket cue's (cue) on a camera a cash rule watches ('pocket' asks whether it may at all).
-const stripWanted = (cam, rules = rulesFor(cam), cue = '') => siteSettings(cam.siteId).analysis.motionStrip !== false && (rules.some(conceals) || (cue === 'pocket' && rules.some(pockets)));
+// stripFor: whether the strip is for a rule (its sub-agent's call gets it: askAgents).
+const stripFor = (rule, cue = '') => conceals(rule) || (cue === 'pocket' && pockets(rule));
+const stripWanted = (cam, rules = rulesFor(cam), cue = '') => siteSettings(cam.siteId).analysis.motionStrip !== false && rules.some(r => stripFor(r, cue));
 // The AI stream's recent frames of a camera that may get the strip and whose video the server does not hold (onFrame):
 // w.recent, [{ t, jpeg }] oldest first, RECENT_MS of them; none otherwise.
 function keepRecent(cam, w, jpeg, at) {
@@ -628,37 +652,75 @@ async function motionStrip(cam, rules, jpeg, t, present, cue = '') {
   } catch (e) { stats.failed++; console.warn('[ai] motion strip', cam.name, e.message); return null; }
 }
 
-// moved: where the picture changed since the last look (onFrame), for the prompt.
-// t: when the frame was taken (onFrame sends the frame of the strongest movement, which is not the newest one).
-// still: the frame is the camera's still picture, with nothing moving in it (onFrame: the still look).
-// present: someone may be at the cash (onFrame), for the bank note close-up (cashCloseUp); Analyze now always is.
-// cue: the person tracker's cue that asked for the look ('dwell', 'fall', 'scuffle', 'conceal'), kept on the
-// observation (its `cue`), so how often each one led to a rule match can be counted afterwards.
-// eventAt: when the camera's motion event the frame is part of began (onFrame), 0 for none. With the people the person
-// tracker follows it dates the incident, so an alert's clip starts there (incidentStart, clips.js clipBefore).
-export async function analyze(cam, jpeg, { manual = false, model, agent, hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
-  const rules = rulesFor(cam), st = siteSettings(cam.siteId), det = camDetect(cam);
-  const plates = readsPlates(cam, rules); // a vehicle rule has this camera ticked: its vehicles' plates are read
-  const started = Date.now();
-  // Rules with zones on this camera: the model gets the frame with the zones outlined; the stored frame stays clean.
-  // The bank note close-up (cashCloseUp) and the motion strip (motionStrip) are cut meanwhile.
-  const groups = zoneGroups(rules, cam.id);
-  const [image, close, strip] = await Promise.all([drawZones(jpeg, groups), cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue)]);
-  const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region, [peopleText(cam.id, groups), cashText(cam.id)].filter(Boolean).join('\n'), strip, posText(cam, rules, t)) }],
-    images: [image, close?.jpeg, strip?.jpeg].filter(Boolean), json: true, model: model || undefined,
-    // No thinking: the alerts of this look are sent the moment its reply is in.
-    think: false,
-    // Each rule's evidence needs room: never let the reply be cut off before the last rule (nor the bank notes).
-    maxTokens: Math.max(st.openrouter.maxTokens || 0, 500 + rules.length * 90 + (close ? 250 : 0))
-  });
-  // A reply that cannot be read (cut off, not JSON) is a failed analysis (the worker's error), never a look that saw nobody.
-  let r;
-  try { r = parseJson(text); } catch { throw new Error('The AI reply could not be read (cut off or not JSON)'); }
-  const frame = saveFrame(cam.id, t, jpeg);
-  // Each rule's verdict, normalized; kept on the observation (only the notable ones) for the next frames' history.
-  // held: a theft rule's match whose item the model still saw in a hand after the frame, in the motion strip
-  // (inHandAfter): carried, not hidden, so it is no match and no alert (motionStrip); kept to count them.
+// A look's calls: the camera's sub-agents grouped by their agents' model, one call per model (an agent on Default asks
+// the site's default vision model). While the agents keep one model (Default, as every agent starts) a look is one
+// call, however many rules watch the camera: no agent costs a call of its own (owner, 2026-12-20: "without
+// increasing AI calls and cost"). In it each sub-agent's rule is its own entry, judged on its own words alone
+// (buildPrompt). An agent given another model adds a call for the cameras it watches. A look with no rule (Analyze now
+// on a camera no rule watches) is one call to the default model.
+function callGroups(cam, rules) {
+  if (!rules.length) return [{ model: '', rules: [] }];
+  const by = new Map(), fallback = siteSettings(cam.siteId).openrouter.model;
+  for (const r of rules) { const m = agentModel(r) || fallback; (by.get(m) || by.set(m, []).get(m)).push(r); }
+  return [...by].map(([model, list]) => ({ model, rules: list }));
+}
+
+// One call of a look, for the sub-agents of the rules it carries (rules: theirs, of one model): the frame with their
+// rules' zones outlined (image, drawZones), and what is for those rules only: the bank note close-up and the cash
+// paths when a cash rule is among them (trackOf), the motion strip for a theft rule (stripFor), the POS transactions
+// for a rule about the register (posText), the plates for a rule about vehicles (readsPlates), the person tracker's
+// times (not when every rule is about something with nobody in view: fire, a spill), and the look's reason when it is
+// about one of them (hintFor). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
+// provider refuses it for a rate limit its agents rest (agentOf). Resolves the answer: { rules, r (the reply), usage,
+// model, plates, close, strip }.
+async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip }) {
+  const groups = zoneGroups(rules, cam.id), plates = readsPlates(cam, rules);
+  const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
+  const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : ''].filter(Boolean).join('\n');
+  const mine = rules.map(r => subOf(r.id, cam.id)), began = Date.now();
+  for (const s of mine) s.busy++;
+  calling.set(cam.siteId, (calling.get(cam.siteId) || 0) + 1);
+  try {
+    const { text, usage, model: used } = await chat({
+      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, rules.some(r => hintFor(r, hint, cue)) ? hint : '', groups, moved, plates, closeUp?.region, told, shown, posText(cam, rules, t)) }],
+      images: [image, closeUp?.jpeg, shown?.jpeg].filter(Boolean), json: true, model: model || undefined,
+      // No thinking: the alerts of this look are sent the moment its reply is in.
+      think: false,
+      // Each rule's evidence needs room: never let the reply be cut off before the last rule (nor the bank notes).
+      maxTokens: Math.max(siteSettings(cam.siteId).openrouter.maxTokens || 0, 500 + rules.length * 90 + (closeUp ? 250 : 0))
+    });
+    // A reply that cannot be read (cut off, not JSON) is a failed call, never a look that saw nobody.
+    let r;
+    try { r = parseJson(text); } catch { throw new Error('The AI reply could not be read (cut off or not JSON)'); }
+    noteOutcome(cam.siteId, true);
+    const ms = Date.now() - began;
+    for (const s of mine) Object.assign(s, { runs: s.runs + 1, lastAt: Date.now(), lastError: '', avgMs: s.avgMs ? Math.round(s.avgMs * 0.8 + ms * 0.2) : ms });
+    return { rules, r, usage, model: used, asked: model, plates, close: closeUp, strip: shown };
+  } catch (e) {
+    noteOutcome(cam.siteId, false, e.message);
+    for (const s of mine) Object.assign(s, { errors: s.errors + 1, lastAt: Date.now(), lastError: e.message });
+    const stats = statsOf(cam.siteId); stats.lastError = `${cam.name}${rules.length ? ` (${rules.map(x => x.name).join(', ')})` : ''}: ${e.message}`; stats.lastErrorAt = Date.now();
+    console.warn('[ai]', cam.name, e.message);
+    if (rateLimited(e)) for (const x of rules) agentOf(x.id).restUntil = Date.now() + RATE_LIMIT_REST;
+    throw e;
+  } finally { for (const s of mine) s.busy--; calling.set(cam.siteId, calling.get(cam.siteId) - 1); }
+}
+
+// Whether the reason for a look (a tracker's cue, the POS feed, the cash tracker) is about a rule, so that its
+// sub-agent is told it: a cue of the person tracker, for the rules about that cue (ruleCues); the POS feed's ('pos'),
+// for the rules about the register (pos.js aboutRegister); the cash tracker's (no cue), for the rules whose cash it
+// follows (trackOf).
+const hintFor = (rule, hint, cue) => !!hint && (cue === 'pos' ? aboutRegister(rule) : cue ? ruleCues(rule).includes(cue) : !!trackOf(rule));
+
+// One call's answer read (analyze): the verdicts on its rules, and the objects it gave. An object's rules are kept
+// only for rules the look matched: a verdict's confidence is how sure the model is of its answer, so a sure "no" (0.7,
+// 0.9) is no reason to mark anyone. Marking on those tied a customer to the shoplifting rule on most looks, and an
+// alert's clip then drew a box where that customer had stood a look before (MOBIL, 2026-12-18). The screens mark only
+// such objects, and only while their rule is on (ruleMarks in public/js/core.js). Tracked objects (cash for the cash
+// rule) are marked whenever they are visible, whatever the verdict, under the rule's label, and followed between looks
+// (track.js: followed). held: a theft rule's match whose item the model still saw in a hand after the frame, in the
+// motion strip (inHandAfter): carried, not hidden, so it is no match and no alert (motionStrip); kept to count them.
+function readAnswer({ rules, r, plates, close, strip }) {
   const verdicts = [];
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
@@ -666,14 +728,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     const matched = truthy(m.matched), held = matched && !!strip && conceals(rule) && truthy(m.inHandAfter);
     verdicts.push({ rule, matched: matched && !held, ...(held && { held }), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || ''), summary: String(m.summary || '') });
   }
-  // o.rules: ids of the rules the object is evidence for, kept only for rules the look matched: a verdict's confidence
-  // is how sure the model is of its answer, so a sure "no" (0.7, 0.9) is no reason to mark anyone. Marking on those
-  // tied a customer to the shoplifting rule on most looks, and an alert's clip then drew a box where that customer had
-  // stood a look before (MOBIL, 2026-12-18). The screens mark only such objects, and only while their rule is on
-  // (ruleMarks in public/js/core.js). Tracked objects (cash) are marked whatever the verdict, below.
   const likely = new Set(verdicts.filter(v => v.matched).map(v => v.rule.id));
-  // Tracked objects (cash for the cash rule) are marked whenever they are visible, whatever the verdict, under the
-  // rule's label, and followed between looks (track.js).
   const trackRules = rules.filter(tracks), followed = new Set();
   // The tracked label (cash) and its rule, for the bank notes of the close-up.
   const cashRule = trackRules[0], cashTrack = trackOf(cashRule || rules.find(x => trackOf(x)));
@@ -683,8 +738,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
     const obj = {
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
       // The plate the model read on a vehicle: kept on the observation, and in the plate log once the zoomed reads are
-      // in (logPlates: the Vehicles page). Only on a camera that reads plates: one a model gives unasked on another
-      // camera is not kept.
+      // in (logPlates: the Vehicles page). Only from a call that asked for plates: one a model gives unasked is not kept.
       ...(plates && readPlate(o) && { plate: readPlate(o) }),
       box: normBox(o.box, corners),
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
@@ -695,28 +749,82 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   });
   // The bank notes the model found in the close-up, back on the frame, as the cash rule's marks (followed like any
   // other). They take the place of the cash the model marked on the first picture inside the close-up's part.
-  const bills = !close ? [] : (Array.isArray(r.banknotes) ? r.banknotes : []).slice(0, BANKNOTES_MAX), billCorners = cornerBoxes(bills.map(b => b?.box));
+  const bills = !close || !cashTrack ? [] : (Array.isArray(r.banknotes) ? r.banknotes : []).slice(0, BANKNOTES_MAX), billCorners = cornerBoxes(bills.map(b => b?.box));
   const notes = bills.map(b => ({ b, box: normBox(b?.box, billCorners) })).filter(n => n.box && n.box[2] > 0 && n.box[3] > 0)
     .map(({ b, box }) => ({ label: cashTrack.label, attributes: [b.in, b.attributes].filter(x => x && typeof x === 'string').join(': ').slice(0, 200), box: toFrame(box, close.region), rules: cashRule ? [cashRule.id] : [] }));
   if (notes.length) {
     for (let i = objects.length - 1; i >= 0; i--) if (objects[i].box && cashTrack.match.test(objects[i].label) && centerIn(objects[i].box, close.region)) objects.splice(i, 1);
     for (const n of notes) { objects.push(n); if (cashRule) followed.add(n); }
   }
-  const zoom = plates && zoomPlates(cam, objects, model, t); // runs while the rules below are handled
+  return { verdicts, objects, followed, description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20) };
+}
+// What kind of thing an object is, to find the same one in the answers of a look's calls: a person or a vehicle by any
+// of the names models give them, else its label.
+const kindOf = label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'vehicle' : label;
+
+// The look, made by the camera's sub-agents (rules: their rules, the camera's rules that are active now; onFrame leaves
+// out those whose agent rests after a rate limit, and a look made again asks only those whose call failed), in as few
+// calls as their agents' models allow (callGroups: one while they share a model), all at the same time (askAgents).
+// The answers make the look's one observation and its alerts.
+// hint: why the camera is looked at now (onFrame: a tracker's cue, the POS feed), told to a call when it is about one
+// of its rules (hintFor).
+// moved: where the picture changed since the last look (onFrame), for the prompt.
+// t: when the frame was taken (onFrame sends the frame of the strongest movement, which is not the newest one).
+// still: the frame is the camera's still picture, with nothing moving in it (onFrame: the still look).
+// present: someone may be at the cash (onFrame), for the bank note close-up (cashCloseUp); Analyze now always is.
+// cue: the person tracker's cue that asked for the look ('dwell', 'fall', 'scuffle', 'conceal'), kept on the
+// observation (its `cue`), so how often each one led to a rule match can be counted afterwards.
+// eventAt: when the camera's motion event the frame is part of began (onFrame), 0 for none. With the people the person
+// tracker follows it dates the incident, so an alert's clip starts there (incidentStart, clips.js clipBefore).
+// Resolves { observation, alerts, failed }: failed, the sub-agents whose call failed ({ rule, error }), whose rules the
+// look has no verdict on. When every call failed it throws the first one's error, with failed on it.
+export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam), hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
+  const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
+  // Each call's frame has its rules' zones outlined; the stored frame stays clean. The bank note close-up
+  // (cashCloseUp) and the motion strip (motionStrip) are cut meanwhile, once for the look.
+  const [close, strip, ...images] = await Promise.all([cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue), ...parts.map(p => drawZones(jpeg, zoneGroups(p.rules, cam.id)))]);
+  const history = recentObs(cam.id), failed = [];
+  const answers = (await Promise.allSettled(parts.map((p, i) => askAgents(cam, p, { image: images[i], jpeg, t, hint, cue, moved, history, close, strip }))))
+    .flatMap((x, i) => {
+      if (x.status === 'fulfilled') return [x.value];
+      const error = x.reason instanceof Error ? x.reason : new Error(String(x.reason));
+      failed.push(...(parts[i].rules.length ? parts[i].rules : [null]).map(rule => ({ rule, error })));
+      return [];
+    });
+  if (!answers.length) throw Object.assign(failed[0].error, { failed });
+  const frame = saveFrame(cam.id, t, jpeg);
+  // The look's scene (description, tags and the objects in view) is the answer of a call with a rule that matched,
+  // else the first one's (a look is one call while the agents share a model). From the others come only what their
+  // rules tie to themselves (evidence, the cash they follow) and the plates they ask for, put on the scene's own object
+  // where it has the same one (the same kind of thing, mostly in the same place). The counts are the highest any call
+  // gave: someone one of them saw is there.
+  const read = answers.map(readAnswer), scene = read.find(x => x.verdicts.some(v => v.matched)) || read[0];
+  const objects = [...scene.objects], followed = new Set(scene.followed), verdicts = read.flatMap(x => x.verdicts);
+  for (const x of read) if (x !== scene) for (const o of x.objects) {
+    if (!o.rules.length && !o.plate) continue;
+    const same = o.box && objects.find(y => y.box && kindOf(y.label) === kindOf(o.label) && overlap(y.box, o.box) > 0.5);
+    if (!same) { objects.push(o); if (x.followed.has(o)) followed.add(o); continue; }
+    for (const id of o.rules) if (!same.rules.includes(id)) same.rules.push(id);
+    if (o.plate && !same.plate) same.plate = o.plate;
+    if (x.followed.has(o)) { same.label = o.label; followed.add(same); }
+  }
+  // Plates: asked by the call of a rule about vehicles (readsPlates), and zoomed with that call's model.
+  const plateCall = answers.find(a => a.plates), plates = !!plateCall;
+  const zoom = plates && zoomPlates(cam, objects, plateCall.asked, t); // runs while the rules below are handled
   const obs = {
-    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: used, agent: agent || '', ms: Date.now() - started, manual, ...(still && { still: true }), ...(cue && { cue }), ...(close && { closeUp: close.region }), ...(strip && { strip: true }),
-    description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0,
-    objects, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20),
-    tokens: usage?.total_tokens || 0,
+    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: [...new Set(answers.map(a => a.model).filter(Boolean))].join(', '), ms: Date.now() - started, manual, ...(still && { still: true }), ...(cue && { cue }), ...(close && { closeUp: close.region }), ...(strip && { strip: true }),
+    description: scene.description, people: Math.max(...read.map(x => x.people)), vehicles: Math.max(...read.map(x => x.vehicles)),
+    objects, tags: [...new Set([scene, ...read].flatMap(x => x.tags))].slice(0, 20),
+    tokens: answers.reduce((n, a) => n + (a.usage?.total_tokens || 0), 0),
     rules: verdicts.filter(v => v.matched || v.held || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence, ...(v.held && { held: true }) }))
   };
   observations.items.unshift(obs);
   // The site's cap: its oldest observations beyond it go (counted only once the whole store is past the cap).
-  const max = st.analysis.maxObservations || 20000;
+  const max = siteSettings(cam.siteId).analysis.maxObservations || 20000;
   if (observations.items.length > max) { let n = 0; observations.items = observations.items.filter(o => o.siteId !== cam.siteId || ++n <= max); }
   saveObs();
   broadcast('observation', obs);
-  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })), tillZonesOf(cam, rules));
+  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })), tillZonesOf(cam, rulesFor(cam)));
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once. A theft or cash rule's
   // match below its minimum confidence, from TO_CHECK_MIN, is a check instead (checkDue): a quiet alert to look at.
@@ -730,6 +838,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
       : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : checkable(rule) && v.confidence >= TO_CHECK_MIN && checkDue(rule, cam.id, t) ? 'checks' : '';
     // The rule's detection funnel on this camera today (Reports): what the look saw and what came of it.
     countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held) && 'matched', v.held && 'held', outcome].filter(Boolean));
+    if (v.matched) subOf(rule.id, cam.id).matches++; // the sub-agent's matches (aiStatus)
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
     if (close && trackOf(rule)) closeFrame ||= { frame: saveFrame(cam.id, t, close.jpeg), box: close.region };
     const check = outcome === 'checks', notify = check ? quietNotify(act?.notify) : act?.notify;
@@ -753,7 +862,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
    }
   };
   if (plates) { if (manual) await watch(); else watch().catch(e => console.warn('[ai] plates', cam.name, e.message)); }
-  return { observation: obs, alerts };
+  return { observation: obs, alerts, failed };
 }
 
 // Manual "Analyze now" from the UI: one look per camera, whoever asks. Users who press it for the same camera at the
@@ -1046,8 +1155,9 @@ function onFrame(cam, w, jpeg, g) {
     // someone is in view: OCCUPIED_MOTION).
     inEvent(cam, w, w.eventAt ? w.lastMotionAt : now);
   }
-  const slot = pickAgent(cam, now); if (!slot) return; // every agent for this camera is busy: next frame tries again
-  const st = agentState(cam.siteId, slot.id), stats = statsOf(cam.siteId);
+  // The camera's sub-agents that make this look (subAgents); a look made again asks only those whose call failed.
+  const asked = subAgents(cam, now, again ? w.retry.rules : null);
+  if (!asked.length) { if (again) w.retry = null; return; } // every agent of the camera (or of the look owed) rests after a rate limit: a later frame tries again
   const hint = again ? '' : w.urgent || '';
   // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
   // newest frame by the time the look is due). The person tracker's cue frame when it asked for the look (while
@@ -1066,16 +1176,29 @@ function onFrame(cam, w, jpeg, g) {
   // Where the picture moved for this look (null: a still picture, or a look not at a movement): the person check's
   // zoomed pass and its record (learnsFrom).
   const moveBox = again ? w.retry.box : !settled && !urgent ? w.box : null;
-  w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.check = null; w.agent = slot.name; st.busy++;
+  w.busy = true; w.lookAt = w.lastRun = now; w.credit = Math.max(0, w.credit - 1); w.retry = null; w.check = null;
   tell(cam.id, w);
   if (!again) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.urgent = ''; w.urgentShot = null; }
   // On a camera with the person check, every look's frame is checked too (the frame the check let through already
   // was): what the check finds there against what the AI sees is the camera's record (learn). null: no answer.
   const audit = !!checkedShot?.audit, checking = plan && detectorReady() ? objectsIn(shot.jpeg, zoomRegion(moveBox), plan).then(objects => findsSomeone(objects, plan), () => null) : null;
-  const started = Date.now();
+  // The sub-agents whose call failed (all of them when the look failed: missed returns whether they are owed again):
+  // the movement is not lost with a failed call, their rules are asked again within seconds (RETRY_GAP_MS), with this
+  // frame or, when it is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS). Not when the
+  // provider refused the picture for its content (REFUSED: it would again, and every try is paid), nor while a rate
+  // limit rests their agent, and RETRIES times at most.
+  const missed = failed => {
+    w.error = failed.map(f => (f.rule ? f.rule.name + ': ' : '') + f.error.message).join(' · ');
+    if (!failed.length) { w.fails = 0; return false; }
+    w.errors++;
+    const rules = failed.filter(f => f.rule && !REFUSED.test(f.error.message) && !rateLimited(f.error)).map(f => f.rule.id);
+    if (!rules.length || ++w.fails > RETRIES) return false;
+    w.retry = { t: shot.t, jpeg: shot.jpeg, moved, box: moveBox, still: settled, rules };
+    return true;
+  };
   // present: someone may be at the cash, for the bank note close-up (cashCloseUp).
-  analyze(cam, shot.jpeg, { model: slot.model, agent: slot.name, hint, moved, t: shot.t, still: settled, present: w.inView || w.occupied || urgent || !!checkedShot?.found, cue, eventAt: w.eventAt })
-    .then(({ observation: o }) => {
+  analyze(cam, shot.jpeg, { rules: asked, hint, moved, t: shot.t, still: settled, present: w.inView || w.occupied || urgent || !!checkedShot?.found, cue, eventAt: w.eventAt })
+    .then(({ observation: o, failed }) => {
       // Someone the person check looks for is in view: the camera's next looks do not wait for a check.
       w.inView = seesSomeone(o, plan);
       // The AI saw nobody: whom the person tracker followed when the frame was taken is no one (stage 1c, people.js doubtPeople).
@@ -1088,69 +1211,22 @@ function onFrame(cam, w, jpeg, g) {
       w.quiet = w.occupied ? 0 : settled ? w.quiet : Math.min(QUIET_STEPS, w.quiet + 1);
       // People in a picture that was moving: the still picture after it is looked at once more (the still look).
       w.owesStill = !settled && o.people > 0;
-      w.error = ''; w.fails = 0; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
-      noteOutcome(cam.siteId, true);
+      w.runs++; missed(failed);
     })
     .catch(e => {
-      w.error = e.message; w.errors++; st.errors++; st.lastError = e.message; noteOutcome(cam.siteId, false, e.message);
-      // The movement is not lost with the failed call: it is looked at again within seconds (RETRY_GAP_MS), this
-      // frame or, when the frame is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS).
-      if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved, box: moveBox, still: settled };
-      else if (settled) w.owesStill = false; // the still look is given up with its last try: an idle camera does not keep calling a failing API
-      stats.lastError = `${cam.name} (${slot.name}): ${e.message}`; stats.lastErrorAt = Date.now(); console.warn('[ai]', cam.name, slot.name, e.message);
-      // Rate limited: this agent rests and the camera is due again at once (the look that was refused is back in
-      // its hand), so another agent takes its next frame.
-      if (e.status === 429 || /rate.?limit|too many requests|quota/i.test(e.message)) { st.restUntil = Date.now() + RATE_LIMIT_REST; w.lastRun = 0; w.credit = Math.min(LOOKS_IN_HAND, w.credit + 1); }
+      // Every call of the look failed (e.failed: askAgents logged each), or the look itself did.
+      if (!e.failed) console.warn('[ai]', cam.name, e.message);
+      if (!missed(e.failed || asked.map(rule => ({ rule, error: e }))) && settled) w.owesStill = false; // the still look is given up with its last try: an idle camera does not keep calling a failing API
     })
     .finally(w.release = release);
   // Once only: the watchdog (reconcile) gives up a look that never ends, and the look may still end later.
   let released = false;
-  function release() { if (released) return; released = true; w.busy = false; st.busy--; tell(cam.id, w); }
+  function release() { if (released) return; released = true; w.busy = false; tell(cam.id, w); }
 }
 
-const agentState = (siteId, id) => { const k = `${siteId}:${id}`; return agents.get(k) || agents.set(k, { busy: 0, runs: 0, errors: 0, avgMs: 0, restUntil: 0, lastError: '' }).get(k); };
-const covers = (slot, cam) => !slot.cameraIds.length || slot.cameraIds.includes(cam.id);
-const aiCameras = siteId => db.cameras.filter(c => c.siteId === siteId && monitored(c));
-// Frames a minute: what one camera asks for at most, and what one agent can do at its measured speed.
-const camPerMin = c => 60 / camIntervalSec(c);
-const agentPerMin = (siteId, s) => s.calls * 60000 / (agentState(siteId, s.id).avgMs || ASSUMED_MS);
-
-// Automatic mode, per site: agents 1, 2, 3… are added until they can analyze every camera of the site an alert rule watches at its interval with all of
-// them in motion, plus headroom (at most maxAgents); the cameras are then dealt out to them in turn as their lead
-// agent. Recomputed every minute (agent speeds change) and after a settings save.
-const plans = new Map(); // siteId -> { at, ids, lead, need, capacity }
-// siteId: that site's plan is made again; none: every site's.
-export const replan = siteId => { if (siteId) plans.delete(siteId); else plans.clear(); };
-function autoPlan(siteId) {
-  let plan = plans.get(siteId);
-  if (plan && Date.now() - plan.at < 60e3) return plan;
-  const cfg = siteSettings(siteId).agents, cams = aiCameras(siteId);
-  const need = cams.reduce((n, c) => n + camPerMin(c), 0);
-  const ids = []; let capacity = 0;
-  for (const s of cfg.slots.slice(0, cfg.maxAgents)) {
-    if (ids.length && capacity >= need * HEADROOM) break;
-    ids.push(s.id); capacity += agentPerMin(siteId, s);
-  }
-  plan = { at: Date.now(), ids, lead: Object.fromEntries(cams.map((c, i) => [c.id, ids[i % ids.length]])), need: Math.round(need), capacity: Math.round(capacity) };
-  plans.set(siteId, plan);
-  return plan;
-}
-
-// The free agent of the camera's site for this camera. Automatic: its lead agent first, then any other agent in the plan. Manual: agents
-// that tick it first, then agents set to all cameras. Then the least busy, then the fastest.
-function pickAgent(cam, now) {
-  const cfg = siteSettings(cam.siteId).agents, auto = cfg.mode === 'auto', p = auto && autoPlan(cam.siteId);
-  const pool = auto ? cfg.slots.filter(s => p.ids.includes(s.id)) : cfg.slots.filter(s => s.enabled && covers(s, cam));
-  let best = null, bestKey = null;
-  for (const slot of pool) {
-    const st = agentState(cam.siteId, slot.id);
-    if (st.busy >= slot.calls || st.restUntil > now) continue;
-    const key = [(auto ? p.lead[cam.id] === slot.id : slot.cameraIds.length > 0) ? 0 : 1, st.busy / slot.calls, st.avgMs || 0];
-    if (!best || compare(key, bestKey) < 0) { best = slot; bestKey = key; }
-  }
-  return best;
-}
-const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+// The sub-agents a look at a camera is made by: one per rule of the camera that is active now (rulesFor), but not those
+// whose agent rests after a rate limit (agentOf); only: the rules of a look made again, those whose call failed.
+const subAgents = (cam, now, only = null) => rulesFor(cam).filter(r => (!only || only.includes(r.id)) && !(agentOf(r.id).restUntil > now));
 
 // Start/stop workers so they match the current settings: a camera runs while an alert rule watches it (monitored: a
 // rule's hours start and end it) and its site's AI is set up: a provider's key and a default vision model of a
@@ -1158,8 +1234,6 @@ const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]
 export function reconcile() {
   const on = new Map(db.sites.map(s => [s.id, hasKey(s.id)]));
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
-  // A camera's AI started or stopped: the automatic plan deals the cameras out again.
-  if (want.size !== workers.size || [...want].some(id => !workers.has(id))) replan();
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); motionState(id, false, Date.now(), false); }
   for (const id of want) if (!workers.has(id)) {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
@@ -1191,20 +1265,20 @@ export function reconcile() {
 // After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
 // analyzed with the settings as they are now, and why each of the others is not. Call it after reconcile().
 export function applyReport(siteId) {
-  const cfg = siteSettings(siteId), missing = aiMissing(siteId), manual = cfg.agents.mode !== 'auto', on = cfg.agents.slots.filter(s => s.enabled), idle = [];
+  const missing = aiMissing(siteId), idle = [];
   let running = 0;
   for (const c of db.cameras) {
     if (c.siteId !== siteId || !camRules(c).length) continue;
-    const reason = c.enabled === false ? 'the camera is disabled' : !rulesFor(c).length ? 'its alert rules are outside their hours' : missing ? missing
-      : manual && !on.length ? 'no agent is on' : manual && !on.some(s => covers(s, c)) ? 'no agent that is on watches it' : !workers.has(c.id) ? 'its AI worker did not start' : '';
+    const reason = c.enabled === false ? 'the camera is disabled' : !rulesFor(c).length ? 'its alert rules are outside their hours' : missing || (!workers.has(c.id) ? 'its AI worker did not start' : '');
     if (reason) idle.push({ id: c.id, name: c.name, reason }); else running++;
   }
   return { running, idle };
 }
 
 // One site's AI status: its switch and key (hasKey: its AI can be called; missing: what keeps it from being called,
-// openrouter.js aiMissing; keyed: the providers it has a key for), its agents and plan, and the workers of its cameras. A camera's error is
-// its last AI call's; its stream's trouble is apart: streamError (cleared when the stream is live again) and
+// openrouter.js aiMissing; keyed: the providers it has a key for; inFlight: its AI calls being answered now), its
+// agents (agentsOf), and the workers of its cameras. A camera's error is its last look's (each failed call, with the
+// rules it was for); its stream's trouble is apart: streamError (cleared when the stream is live again) and
 // via, the HTTP source it reads because RTSP cannot be reached (stream.js aiVia; '' on RTSP), and
 // lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
 // Per camera also: its motion (eventAt: when the motion event it is in began, 0 = idle; motionEvents since the
@@ -1226,8 +1300,22 @@ export function applyReport(siteId) {
 // engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now
 // (they only receive), requests that were answered by another's call (joined) or by a kept result (reused:
 // shared.js), how long it has run, and the person check's detector (detector.js detectorStatus).
+// The site's AI agents, one per enabled alert rule, by rule id: its name, its model (the one picked for it, '' = the
+// default vision model), whether it is within its hours (active) and resting after a rate limit, the calls of its
+// sub-agents added up (busy, runs, errors, matches, and avgMs, the time of a call), and its sub-agents (cameras): one per
+// camera of the site ticked in the rule, by camera id, named after the camera (owner, 2026-12-20), each with its own numbers since the server started (runs, errors,
+// matches, avgMs, lastAt: its last call, lastError) and off when the camera is disabled. A rule turned off has no agent.
+function agentsOf(siteId, now = Date.now()) {
+  const blank = { busy: 0, runs: 0, errors: 0, matches: 0, avgMs: 0, lastAt: 0, lastError: '' }, sum = (list, k) => list.reduce((n, x) => n + x[k], 0);
+  return Object.fromEntries(db.rules.filter(r => r.siteId === siteId && r.enabled).map(r => {
+    const cameras = Object.fromEntries(db.cameras.filter(c => c.siteId === siteId && r.cameraIds?.includes(c.id))
+      .map(c => [c.id, { name: c.name, ...(subs.get(`${r.id}|${c.id}`) || blank), ...(c.enabled === false && { off: true }) }]));
+    const all = Object.values(cameras), runs = sum(all, 'runs');
+    return [r.id, { name: r.name, model: agentModel(r), active: scheduleActive(r, now), resting: (agents.get(r.id)?.restUntil || 0) > now, busy: sum(all, 'busy'), runs, errors: sum(all, 'errors'), matches: sum(all, 'matches'), avgMs: runs ? Math.round(all.reduce((n, x) => n + x.avgMs * x.runs, 0) / runs) : 0, cameras }];
+  }));
+}
 export function aiStatus(siteId) {
-  const cfg = siteSettings(siteId), stats = statsOf(siteId), states = cfg.agents.slots.map(s => [s.id, agentState(siteId, s.id)]);
+  const stats = statsOf(siteId);
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, now = Date.now();
   const checkOf = (cam, w) => {
     if (!checkPlan(cam)) return null;
@@ -1236,13 +1324,12 @@ export function aiStatus(siteId) {
   };
   return {
     engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000), detector: detectorStatus() },
-    hasKey: hasKey(siteId), missing: aiMissing(siteId), keyed: keyedProviders(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
+    hasKey: hasKey(siteId), missing: aiMissing(siteId), keyed: keyedProviders(siteId), inFlight: calling.get(siteId) || 0,
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, trouble: aiTrouble(siteId),
-    plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
-    agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
+    agents: agentsOf(siteId, now),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam), tp = trackPlan(cam, d);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
     }))
   };
 }

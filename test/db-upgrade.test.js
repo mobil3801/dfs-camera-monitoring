@@ -1,7 +1,8 @@
 // An existing database, as db.js upgrades it when it loads one: each site gets the built-in alert rules added to
 // the catalog since the database last saw it (rules-catalog.js RULES_ADDED), once, off and with no camera ticked;
 // a rule the owner deleted earlier is not brought back; a case made from one alert (alertId) holds it in alertIds;
-// settings saved before the POS feed and the Reports shifts get their defaults. Run with: npm test
+// settings saved before the POS feed and the Reports shifts get their defaults; the 20 AI agent slots become one
+// agent per alert rule, keeping the model the calls asked. Run with: npm test
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,13 +13,14 @@ import { execFileSync } from 'node:child_process';
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-upgrade-test-')), DB_FILE = path.join(DATA, 'database', 'db.json');
 process.env.DATA_DIR = DATA;
 // A store from before the larger catalog: its site has two of the built-in rules (the owner deleted the others),
-// one of them watching the till camera, and a report made from one alert.
+// one of them watching the till camera, a report made from one alert, and the AI agent slots of automatic mode, agent 1
+// with a model of its own.
 const rule = key => ({ id: 'r_' + key, key, siteId: 's_old', name: key, prompt: 'x', severity: 'warning', enabled: true, cameraIds: ['c_till'], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } });
 fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
 fs.writeFileSync(DB_FILE, JSON.stringify({
   sites: [{ id: 's_old', name: 'Old store', address: '' }], sitesSeeded: true, rolesSeeded: true, aiByRules: true,
   cameras: [{ id: 'c_till', siteId: 's_old', name: 'Till', sourceType: 'demo', ai: {} }],
-  siteSettings: { s_old: {} },
+  siteSettings: { s_old: { agents: { mode: 'auto', maxAgents: 20, slots: [{ id: 'a1', name: 'Agent 1', enabled: true, model: 'old/vision', cameraIds: [], calls: 2 }, { id: 'a2', name: 'Agent 2', enabled: false, model: 'other/model', cameraIds: ['c_till'], calls: 1 }] } } },
   rules: [rule('cash'), rule('shoplift')],
   cases: [{ id: 'k_old', siteId: 's_old', type: 'report', title: 'Old report', notes: '', alertId: 'a_old', status: 'open', created: 1 }],
   alerts: [{ id: 'a_old', time: Date.now(), siteId: 's_old', camId: 'c_till', kind: 'rule', ruleId: 'r_cash', severity: 'critical', title: 'Cash', summary: '', status: 'open', verdict: null, comments: [], log: [], objects: [] }]
@@ -46,6 +48,12 @@ test('a site gets the built-in rules added since, once, off and with no camera t
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, DATA_DIR: DATA }, encoding: 'utf8' });
   const again = JSON.parse(out.split('\n').find(l => l.startsWith('rules ')).slice(6)); // what it logs as it loads comes before
   assert.deepEqual(again.sort(), mine.map(r => r.key).sort());
+});
+
+test('the 20 AI agent slots become one agent per alert rule, whose calls keep the model they asked', () => {
+  // Automatic mode: agent 1 began every plan, so each rule the site had asks its model; agent 2's is not kept, and
+  // nothing else of the slots is (mode, cameras, calls at once).
+  assert.deepEqual(siteSettings('s_old').agents, { models: { r_cash: 'old/vision', r_shoplift: 'old/vision' } });
 });
 
 test('a case made from one alert holds it', () => {

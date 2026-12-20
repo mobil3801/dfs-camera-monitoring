@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels, checkPictures } from './openrouter.js';
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
+import { analyzeNow, reconcile, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost, paged } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
@@ -157,7 +157,7 @@ const recorderOk = (req, cam) => { const r = cam.recorderId && find(db.recorders
 // What the server keeps per camera id (tracks, AI workers), for the cameras this user may see only.
 const ownCams = (req, byCam) => Object.fromEntries(Object.entries(byCam || {}).filter(([id]) => sc(req).cam(id)));
 // A site's AI status (analyzer.js aiStatus) with only this user's cameras in it.
-const aiOf = (req, id) => { const s = aiStatus(id); return { ...s, cameras: ownCams(req, s.cameras) }; };
+const aiOf = (req, id) => { const s = aiStatus(id); return { ...s, cameras: ownCams(req, s.cameras), agents: Object.fromEntries(Object.entries(s.agents).map(([k, g]) => [k, { ...g, cameras: ownCams(req, g.cameras) }])) }; };
 
 api.get('/events', sseHandler);
 // A browser's own trouble (a script error, live video that stalled: public/js/core.js report()), for the System
@@ -215,7 +215,7 @@ api.post('/sites/:id/move', (req, res) => {
   let n = 0;
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
   if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; }
-  unlinkCameras(camIds, false); // the old site's agents and face recognition forget them; the moved rules keep them
+  unlinkCameras(camIds, false); // the old site's face recognition forgets them; the moved rules keep them (and are their agents in the new site)
   for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, posLog.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
   reconcile();
   audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveVehicles(); saveFaces(); savePos(); res.json({ ok: true, moved: n });
@@ -539,19 +539,18 @@ api.put('/cameras/:id', (req, res) => {
   if (next.recorderId !== cam.recorderId && !recorderOk(req, next)) return bad(res, 'Not found', 404);
   const before = CAM_SOURCE(cam);
   const moved = next.siteId !== cam.siteId, old = structuredClone(cam), links = moved && structuredClone({ rules: db.rules, siteSettings: db.siteSettings });
-  if (moved) { if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404); unlinkCameras([cam.id]); } // its old site's rules, agents and faces forget it
+  if (moved) { if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404); unlinkCameras([cam.id]); } // its old site's rules (their agents' sub-agents) and faces forget it
   replaceWith(cam, next);
   if (!commit(res, () => { replaceWith(cam, old); if (links) Object.assign(db, links); })) return;
   if (before !== CAM_SOURCE(cam)) restartCamera(cam.id);
   reconcile(); res.json({ ...pubCamera(cam, req.auth), applied: applyReport(cam.siteId) });
 });
-// Rules and their zones (unless rules is false), AI agents, face recognition and the POS registers (of every site)
-// forget these cameras. The caller saves.
+// Rules and their zones (unless rules is false: the rules' agents lose those sub-agents), face recognition and the POS
+// registers (of every site) forget these cameras. The caller saves.
 function unlinkCameras(camIds, rules = true) {
   const ids = new Set(camIds), keep = id => !ids.has(id);
   if (rules) db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; if (r.zoneNums) r.zoneNums = r.zoneNums.filter(keep); });
   for (const s of Object.values(db.siteSettings)) {
-    s.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(keep); });
     s.faces.cameraIds = (s.faces.cameraIds || []).filter(keep);
     s.pos.registers = (s.pos?.registers || []).filter(r => keep(r.camId));
   }
@@ -607,7 +606,9 @@ api.get('/cameras/:id/snapshot', async (req, res) => {
 });
 api.post('/cameras/:id/analyze', async (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
-  try { res.json(await analyzeNow(cam)); } catch (e) { bad(res, e.message, 502); }
+  // failed: the sub-agents whose call failed (their rules have no verdict in this look), by rule.
+  try { const r = await analyzeNow(cam); res.json({ ...r, failed: (r.failed || []).map(x => ({ ruleId: x.rule?.id || null, name: x.rule?.name || '', error: x.error.message })) }); }
+  catch (e) { bad(res, e.message, 502); }
 });
 
 // ---------- rules ----------
@@ -1102,18 +1103,13 @@ api.put('/settings', (req, res) => {
       if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
       after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));
     }
-    // AI agents: matched by id to the fixed slots (db.js). Empty model = default vision model, no cameras = all.
-    if (b.agents) {
-      if (['auto', 'manual'].includes(b.agents.mode)) s.agents.mode = b.agents.mode;
-      if (b.agents.maxAgents !== undefined) s.agents.maxAgents = Math.min(AGENT_SLOTS, Math.max(1, Math.round(Number(b.agents.maxAgents)) || s.agents.maxAgents));
-    }
-    if (Array.isArray(b.agents?.slots)) for (const a of b.agents.slots) {
-      const slot = s.agents.slots.find(x => x.id === a?.id); if (!slot) continue;
-      slot.name = String(a.name || '').trim().slice(0, 40) || slot.name;
-      slot.enabled = !!a.enabled;
-      slot.model = String(a.model || '').trim();
-      slot.cameraIds = (Array.isArray(a.cameraIds) ? a.cameraIds : []).map(String).filter(ownCam);
-      slot.calls = Math.min(10, Math.max(1, Math.round(Number(a.calls)) || 1));
+    // AI agents: one per enabled alert rule of the site, made from the rules (analyzer.js). Saved is only the model each
+    // asks, by rule id: '' (Default, the default vision model) is kept as no entry, and the entries of rules no longer
+    // in the site go.
+    if (b.agents?.models && typeof b.agents.models === 'object' && !Array.isArray(b.agents.models)) {
+      const mine = new Set(db.rules.filter(r => r.siteId === site.id).map(r => r.id)), models = {};
+      for (const [id, m] of Object.entries({ ...s.agents.models, ...b.agents.models })) { const v = String(m || '').trim().slice(0, 200); if (mine.has(id) && v) models[id] = v; }
+      s.agents.models = models;
     }
     if (b.faces) {
       const stream = () => JSON.stringify([s.faces.stream, s.faces.fps, s.faces.frameWidth]), before = stream();
@@ -1162,8 +1158,7 @@ api.put('/settings', (req, res) => {
       else s.reports.shifts = list.sort((x, y) => x.start.localeCompare(y.start));
     }
     s.rev = (s.rev || 0) + 1;
-    // The interval, the mode and the agents change what the cameras ask of the agents: the automatic plan is made again.
-    after.push(() => { replan(site.id); audit(`${site.name}: settings updated`); });
+    after.push(() => audit(`${site.name}: settings updated`));
   }
   if (problems.length) { undo(); return bad(res, 'Not saved. ' + problems.join(' ')); }
   if (!commit(res, undo)) return;
