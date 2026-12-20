@@ -56,18 +56,19 @@ export function acted(a, msg, who, answer = true) {
 // the Alerts page (api.js) and from Telegram's buttons (telegram.js). Either verdict resolves the alert (a resolved
 // alert is in Playback, an open one in Alerts); Suspicious also keeps it as evidence (keep.auto), and Not suspicious
 // releases what that kept. Each returns whether anything changed; the caller saves and tells the consoles.
+// logged false: one of a batch (api.js POST /alerts/mark), whose audit line is the batch's own.
 export function setAck(a, on, who) {
   if (on && !a.ack) { a.ack = { by: who, t: Date.now() }; acted(a, 'On it', who); return true; }
   if (!on && a.ack) { delete a.ack; acted(a, 'No longer on it', who); return true; }
   return false;
 }
-export function setVerdict(a, verdict, who) {
+export function setVerdict(a, verdict, who, logged = true) {
   if (!['safe', 'suspicious'].includes(verdict)) return false;
   a.verdict = verdict; a.status = 'resolved';
   acted(a, `Marked ${verdict === 'safe' ? 'not suspicious' : 'suspicious'}`, who);
   if (verdict === 'suspicious' && !a.keep) { a.keep = { by: who, t: Date.now(), why: 'Marked suspicious', auto: true }; acted(a, 'Kept as evidence (marked suspicious)', who); }
   if (verdict === 'safe' && a.keep?.auto) { delete a.keep; acted(a, 'Released from evidence (marked not suspicious)', who); }
-  audit(`Alert marked ${verdict}: ${a.title}`, who);
+  if (logged) audit(`Alert marked ${verdict}: ${a.title}`, who);
   return true;
 }
 

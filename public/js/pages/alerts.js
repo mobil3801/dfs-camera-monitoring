@@ -5,14 +5,16 @@
 // without a Not suspicious / Suspicious mark) of the chosen period, newest on top, or every decided one kept as
 // evidence ("Kept as evidence"). Resolving or marking an alert moves it to Playback, Reopen moves it back. The server
 // deletes an alert after S.alertDays days, unless it is kept as evidence (marked Suspicious, kept by hand, or in a
-// case: server alerts.js heldAlerts).
+// case: server alerts.js heldAlerts). Each row has a tick box (alerts.edit or alerts.delete): the ticked alerts are
+// marked Not suspicious or Suspicious together, or deleted together, from the bar over the list; a row's own delete
+// button and the batch's Delete are for who may delete alerts (alerts.delete: administrators).
 import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, modal, closeModal, camOptions, cap, copyText, can, keptAlert, aiTroubleNote } from '../core.js';
 import { setTop, drawBell, drawNav, setSite, refresh } from '../app.js';
 import { faceCard, markAs } from './faces.js';
 
-// Each page keeps its own filters and selection (sel: the alert opened last, marked in the list); AF is the one on screen. days: Playback's period, the last 7 days
+// Each page keeps its own filters and selection (sel: the alert opened last, marked in the list; picked: the ids ticked for a batch); AF is the one on screen. days: Playback's period, the last 7 days
 // until another is chosen; its longest is everything the server keeps; KEPT: the decided alerts kept as evidence, of any age.
-const filters = page => ({ page, severity: 'all', ruleId: 'all', camId: 'all', days: 7, sel: null });
+const filters = page => ({ page, severity: 'all', ruleId: 'all', camId: 'all', days: 7, sel: null, picked: new Set() });
 const VIEWS = { alerts: filters('alerts'), playback: filters('playback') };
 let AF = VIEWS.alerts, list = [];
 const decided = () => AF.page === 'playback';
@@ -23,6 +25,19 @@ const belongs = a => pageOf(a) === AF.page && (!keptView() || keptAlert(a));
 const periods = () => [[1, 'Last 24 hours'], [7, 'Last 7 days'], [14, 'Last 14 days'], [S.alertDays, `Last ${S.alertDays} days`], [KEPT, 'Kept as evidence']];
 const EMPTY = () => `<div class="card empty">${keptView() ? `No decided alert is kept as evidence. An alert marked Suspicious, kept with Keep as evidence, or added to a case stays here with its snapshot and video past the usual ${S.alertDays} days, until it is released.`
   : decided() ? `No decided alerts of this period match these filters. An alert that is resolved or marked Not suspicious or Suspicious in <a href="#alerts">Alerts</a> moves here and is kept ${S.alertDays} days.` : 'No open alerts match these filters.'}</div>`;
+
+// A row of the list: the alert's tick box (for who may mark or delete), the alert, its delete button (alerts.delete).
+const picks = () => can('alerts.edit', 'alerts.delete');
+const row = a => `<div class="arow" data-id="${a.id}">${picks() ? `<input type="checkbox" data-chg="al-pick" value="${a.id}" aria-label="Select this alert" ${AF.picked.has(a.id) ? 'checked' : ''}>` : ''}${alertItem(a, a.id === AF.sel)}<button class="iconbtn sm" data-act="al-del" title="Delete alert" aria-label="Delete alert">${ic('trash', 'sm')}</button></div>`;
+// The bar over the list while alerts are ticked: how many, and what is done to all of them; Select all follows it.
+function drawBatch() {
+  const bar = $('#albatch'), n = AF.picked.size; if (!bar) return;
+  bar.hidden = !n;
+  bar.innerHTML = n ? `<b>${n} selected</b><button class="btn sm" data-act="al-batch-verdict" data-v="safe">${ic('check', 'sm')} Not suspicious</button><button class="btn sm danger" data-act="al-batch-verdict" data-v="suspicious">${ic('shield', 'sm')} Suspicious</button><span class="sp"></span><button class="btn sm" data-act="al-batch-del">${ic('trash', 'sm')} Delete</button><button class="btn sm ghost" data-act="al-pick-none">Clear</button>` : '';
+  const all = $('#alall'); if (all) { all.checked = n > 0 && n === list.length; all.indeterminate = n > 0 && n < list.length; }
+}
+const pickAll = on => { AF.picked = new Set(on ? list.map(a => a.id) : []); document.querySelectorAll('#alist .arow input').forEach(x => { x.checked = on; }); drawBatch(); };
+const plural = n => `${n} alert${n === 1 ? '' : 's'}`;
 
 export default { title: 'Alerts', render: (view, [id]) => alertList(view, id, 'alerts') };
 
@@ -42,14 +57,17 @@ export async function alertList(view, id, page) {
     if (a) list.unshift(a);
   }
   if (!list.find(a => a.id === AF.sel)) AF.sel = null;
+  AF.picked = new Set(list.filter(a => AF.picked.has(a.id)).map(a => a.id)); // what is ticked and still listed
   view.innerHTML = `${decided() ? '' : aiTroubleNote()}<div class="toolbar">
-      <span class="pill accent" id="alcount">${r.total} alerts</span>
+      <span class="pill accent" id="alcount">${r.total} alerts</span>${picks() && list.length ? '<label class="pickall"><input type="checkbox" data-chg="al-pick-all" id="alall"> Select all</label>' : ''}
     ${decided() ? `<select data-chg="al-f" data-k="days" aria-label="Period">${periods().map(([d, l]) => `<option value="${d}" ${String(AF.days) === String(d) ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
       <select data-chg="al-f" data-k="ruleId" aria-label="Type"><option value="all">All types</option>${S.rules.map(x => `<option value="${x.id}" ${AF.ruleId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="plate" ${AF.ruleId === 'plate' ? 'selected' : ''}>Watchlist plate</option><option value="face" ${AF.ruleId === 'face' ? 'selected' : ''}>Watchlist face</option><option value="check" ${AF.ruleId === 'check' ? 'selected' : ''}>To check</option></select>
       <select data-chg="al-f" data-k="camId" aria-label="Camera"><option value="all">All cameras</option>${camOptions(AF.camId)}</select>
       <select data-chg="al-f" data-k="severity" aria-label="Severity">${['all', 'critical', 'warning', 'info'].map(s => `<option value="${s}" ${AF.severity === s ? 'selected' : ''}>${s === 'all' ? 'All severities' : cap(s)}</option>`).join('')}</select>
       <span class="sp"></span>${!decided() && list.length ?'<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div>
-    <div class="alist" id="alist">${list.map(a => alertItem(a, a.id === AF.sel)).join('') || EMPTY()}</div>`;
+    <div class="batchbar" id="albatch" hidden></div>
+    <div class="alist" id="alist">${list.map(row).join('') || EMPTY()}</div>`;
+  drawBatch();
   // A link's alert opens in the popup; the link then names the page alone, so drawing the page again (refresh) does
   // not open the popup a second time.
   if (id && AF.sel === id) { openPop(); history.replaceState(null, '', '#' + page); }
@@ -59,7 +77,7 @@ export async function alertList(view, id, page) {
     if (decided() || a.siteId !== S.site || !matches(a) || !box || list.some(x => x.id === a.id)) return;
     if (!list.length) box.innerHTML = ''; // the "no open alerts" card
     list.unshift(a);
-    box.insertAdjacentHTML('afterbegin', alertItem(a)); counted(1);
+    box.insertAdjacentHTML('afterbegin', row(a)); counted(1); drawBatch();
   };
   // A clip finishing (clips.js) or another console changing the alert.
   const onUpdate = e => replace(e.detail);
@@ -135,9 +153,9 @@ onAct('al-face-watch', async t => {
 // back in Alerts; released in "Kept as evidence"), it leaves this list and its popup closes.
 const replace = a => {
   const i = list.findIndex(x => x.id === a.id); if (i < 0) return;
-  const btn = document.querySelector(`.aitem[data-id="${a.id}"]`);
+  const btn = document.querySelector(`#alist .aitem[data-id="${a.id}"]`);
   if (!belongs(a)) {
-    list.splice(i, 1); btn?.remove();
+    list.splice(i, 1); btn?.closest('.arow').remove(); AF.picked.delete(a.id); drawBatch();
     counted(-1);
     if (!list.length) $('#alist').innerHTML = EMPTY();
     if (a.id === AF.sel) { AF.sel = null; if (popOpen()) { closeModal(); toast(pageOf(a) === AF.page ? 'No longer kept as evidence' : `Moved to ${cap(pageOf(a))}`); } }
@@ -156,7 +174,29 @@ onChange('al-f', t => { AF[t.dataset.k] = t.value; history.replaceState(null, ''
 onAct('al-verdict', async t => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { verdict: t.dataset.v } })); countOpen(); });
 onAct('al-resolve', async () => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { status: 'resolved' } })); countOpen(); });
 onAct('al-reopen', async () => { replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { status: 'open' } })); countOpen(); });
-onAct('al-del', async () => { if (!confirm(keptAlert(cur()) ? 'This alert is kept as evidence. Delete it and its record anyway (it also leaves its cases)?' : 'Delete this alert and its record?')) return; await api('/alerts/' + AF.sel, { method: 'DELETE' }); AF.sel = null; countOpen(); refresh(); /* the list stays where it was */ });
+// Delete: a row's own button (its alert) or the popup's (the open alert).
+onAct('al-del', async t => {
+  const id = t.closest('.arow')?.dataset.id || AF.sel, a = list.find(x => x.id === id);
+  if (!a || !confirm(keptAlert(a) ? 'This alert is kept as evidence. Delete it and its record anyway (it also leaves its cases)?' : 'Delete this alert and its record?')) return;
+  await api('/alerts/' + id, { method: 'DELETE' }); if (AF.sel === id) AF.sel = null;
+  countOpen(); refresh(); /* the list stays where it was */
+});
+// The ticked alerts: marked together (each as its own verdict button does) or deleted together.
+onChange('al-pick', t => { if (t.checked) AF.picked.add(t.value); else AF.picked.delete(t.value); drawBatch(); });
+onChange('al-pick-all', t => pickAll(t.checked));
+onAct('al-pick-none', () => pickAll(false));
+onAct('al-batch-verdict', async t => {
+  const ids = [...AF.picked], sus = t.dataset.v === 'suspicious', name = sus ? 'Suspicious' : 'Not suspicious';
+  if (!ids.length || !confirm(`Mark ${plural(ids.length)} ${name}?${sus ? ' They are kept as evidence.' : ''}${decided() ? '' : ' They move to Playback.'}`)) return;
+  const r = await api('/alerts/mark', { body: { ids, verdict: t.dataset.v } });
+  AF.picked.clear(); toast(`${plural(r.marked)} marked ${name}`); countOpen(); refresh();
+});
+onAct('al-batch-del', async () => {
+  const picked = list.filter(a => AF.picked.has(a.id)), kept = picked.filter(keptAlert).length;
+  if (!picked.length || !confirm(`Delete ${plural(picked.length)} and their records?${kept ? ` ${kept} of them ${kept === 1 ? 'is' : 'are'} kept as evidence and will leave their cases.` : ''} This cannot be undone.`)) return;
+  const r = await api('/alerts/delete', { body: { ids: picked.map(a => a.id) } });
+  AF.picked.clear(); toast(`${plural(r.deleted)} deleted`); countOpen(); refresh();
+});
 onAct('al-report', async t => {
   t.disabled = true; t.innerHTML = '<span class="spin"></span> Writing report…';
   try { await api(`/alerts/${AF.sel}/report`, { body: {} }); toast('Report created in Case Management'); location.hash = '#cases'; }

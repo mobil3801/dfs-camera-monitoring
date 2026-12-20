@@ -488,6 +488,19 @@ test('the alert workflow: On it, kept as evidence, cases of several alerts, each
   assert.equal((await admin.post('/api/alerts/resolve-all?siteId=' + site, {})).status, 200);
   const bulk = await one('w_bulk');
   assert.deepEqual([bulk.status, bulk.actedAt, bulk.log.at(-1).msg, bulk.log.at(-1).user], ['resolved', undefined, 'Bulk resolved', 'owner']);
+  // A batch: the ticked alerts are marked together, each as its own button does, the ones of the user's cameras
+  // only; deleting them needs alerts.delete.
+  db.alerts.unshift(mk('w_b1', front, sent), mk('w_b2', back, sent));
+  r = await gail.post('/api/alerts/mark?siteId=' + site, { ids: ['w_b1', 'w_b2', 'no_such_alert'], verdict: 'suspicious' });
+  assert.equal(r.data.marked, 1, 'her camera only');
+  const b1 = await one('w_b1');
+  assert.deepEqual([b1.status, b1.verdict, b1.keep.auto, b1.log.at(-2).msg, b1.log.at(-2).user], ['resolved', 'suspicious', true, 'Marked suspicious', 'gail']);
+  assert.equal((await one('w_b2')).status, 'open');
+  assert.equal((await admin.post('/api/alerts/mark?siteId=' + site, { ids: ['w_b2'], verdict: 'maybe' })).status, 400);
+  assert.equal((await admin.post('/api/alerts/mark?siteId=' + site, { ids: ['w_b2'] })).status, 400);
+  assert.equal((await gail.post('/api/alerts/delete?siteId=' + site, { ids: ['w_b1'] })).status, 403);
+  assert.equal((await admin.post('/api/alerts/delete?siteId=' + site, { ids: ['w_b1', 'w_b2', 'no_such_alert'] })).data.deleted, 2);
+  assert.ok(!db.alerts.some(a => a.id.startsWith('w_b') && a.id !== 'w_back' && a.id !== 'w_bulk'));
   // A case holds several alerts: each one says so (cases) and is kept while it is in one.
   const k = (await admin.post('/api/cases?siteId=' + site, { title: 'Register 1 shortage', type: 'investigation', alertIds: ['w_front', 'w_back', 'no_such_alert'] })).data;
   assert.deepEqual([k.alertIds, k.alerts.map(a => a.id), k.by], [['w_front', 'w_back'], ['w_front', 'w_back'], 'owner']);

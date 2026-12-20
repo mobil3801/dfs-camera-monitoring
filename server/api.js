@@ -112,8 +112,8 @@ const ROUTES = [
   ['GET', '/cameras', ANY], ['POST', '/cameras', ['cameras.create']], ['POST', '/cameras/test', CAM_SETUP], ['PUT', '/cameras', ['cameras.edit']], ['PUT', '/cameras/:id', ['cameras.edit']],
   ['DELETE', '/cameras/:id', ['cameras.delete']], ['GET', '/cameras/:id/snapshot', ['live.view', 'ai.edit', 'cameras.view']], ['POST', '/cameras/:id/analyze', ['ai.edit']],
   ['GET', '/rules', ['ai.view']], ['POST', '/rules', ['ai.create'], 'site'], ['PUT', '/rules/:id', ['ai.edit']], ['DELETE', '/rules/:id', ['ai.delete']], ['GET', '/rules/active/:camId', ANY],
-  ['GET', '/alerts', ['alerts.view', 'recordings.view']], ['PUT', '/alerts/:id', ['alerts.edit']], ['POST', '/alerts/:id/comments', ['alerts.edit']], ['POST', '/alerts/resolve-all', ['alerts.edit']],
-  ['DELETE', '/alerts/:id', ['alerts.delete']], ['POST', '/alerts/:id/report', ['cases.create']],
+  ['GET', '/alerts', ['alerts.view', 'recordings.view']], ['PUT', '/alerts/:id', ['alerts.edit']], ['POST', '/alerts/:id/comments', ['alerts.edit']], ['POST', '/alerts/resolve-all', ['alerts.edit']], ['POST', '/alerts/mark', ['alerts.edit']],
+  ['DELETE', '/alerts/:id', ['alerts.delete']], ['POST', '/alerts/delete', ['alerts.delete']], ['POST', '/alerts/:id/report', ['cases.create']],
   ['GET', '/observations', ['events.view']], ['POST', '/search', ['events.view']], ['POST', '/ask', ['ai.view']],
   ['GET', '/faces', ['watchlist.view']], ['GET', '/alerts/:id/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['GET', '/faces/:id/similar', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
   ['DELETE', '/faces/:id', ['watchlist.delete']], ['DELETE', '/faces/:id/sightings/:t', ['watchlist.delete']], ['POST', '/faces/:id/merge', ['watchlist.edit']],
@@ -150,6 +150,8 @@ api.use('/admin', admin);
 const sc = req => req.auth.scope;
 const camOf = (req, res) => { const c = find(db.cameras, req.params.id); if (c && sc(req).cam(c.id)) return c; bad(res, 'Not found', 404); return null; };
 const alertOf = (req, res) => { const a = find(db.alerts, req.params.id); if (a && sc(req).rec(a)) return a; bad(res, 'Not found', 404); return null; };
+// The alerts a request names by id (a batch, a case's alerts), each once: the ones the user may see.
+const alertsById = (req, ids) => [...new Set((Array.isArray(ids) ? ids : []).map(String))].map(id => find(db.alerts, id)).filter(a => a && sc(req).rec(a));
 // What belongs to a site as a whole (its recorders, rules, watchlists) needs the whole site.
 const wholeSite = (req, res, id) => sc(req).site(id) || (denied(res), false);
 // A camera may only use a recorder (its address and login) of a site the user has whole.
@@ -713,12 +715,33 @@ api.post('/alerts/resolve-all', (req, res) => {
   for (const a of alertsOut(done)) broadcast('alert-update', a); // every open console moves them to Playback, as after a single Resolve
   res.json({ resolved: done.length });
 });
-// Deleting an alert takes it out of the cases that held it, kept as evidence or not.
+// The alerts ticked in the list (ids), marked Not suspicious or Suspicious together: each as its own verdict button
+// does (alerts.js setVerdict), with one audit line for the batch. An alert the user may not see is passed over.
+api.post('/alerts/mark', (req, res) => {
+  const b = req.body, wrong = notOneOf(b, { verdict: ALERT_VERDICTS }); if (wrong || !b.verdict) return bad(res, wrong || 'Pick Not suspicious or Suspicious.');
+  const done = alertsById(req, b.ids);
+  for (const a of done) setVerdict(a, b.verdict, req.auth.user.username, false);
+  if (done.length) audit(`${done.length} alert${done.length === 1 ? '' : 's'} marked ${b.verdict}`);
+  for (const a of alertsOut(done)) broadcast('alert-update', a);
+  res.json({ marked: done.length });
+});
+// Deleting alerts takes them out of the cases that held them, kept as evidence or not.
+function dropAlerts(list) {
+  const gone = new Set(list.map(a => a.id));
+  db.alerts = db.alerts.filter(a => !gone.has(a.id));
+  for (const c of db.cases) if (c.alertIds.some(id => gone.has(id))) c.alertIds = c.alertIds.filter(id => !gone.has(id));
+}
 api.delete('/alerts/:id', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
-  db.alerts = db.alerts.filter(x => x !== a);
-  for (const c of db.cases) if (c.alertIds.includes(a.id)) c.alertIds = c.alertIds.filter(id => id !== a.id);
+  dropAlerts([a]);
   audit(`Alert deleted: ${a.title}${a.keep ? ' (it was kept as evidence)' : ''}`); res.json({ ok: true });
+});
+// The alerts ticked in the list (ids), deleted together.
+api.post('/alerts/delete', (req, res) => {
+  const done = alertsById(req, req.body.ids), kept = done.filter(a => a.keep).length;
+  dropAlerts(done);
+  if (done.length) audit(`${done.length} alert${done.length === 1 ? '' : 's'} deleted${kept ? ` (${kept} kept as evidence)` : ''}`);
+  res.json({ deleted: done.length });
 });
 
 // AI-written incident report -> case. One report per alert: users who ask for it at the same moment get the same
@@ -890,7 +913,7 @@ function caseOut(req, c) {
   return { ...c, alertIds: alerts.map(a => a.id), alerts: alerts.map(a => pick(a, CASE_ALERT)) };
 }
 // The alerts of a request (ids) that may go into a case of the site: ones of that site the user may see.
-const caseAlerts = (req, ids, site) => [...new Set((Array.isArray(ids) ? ids : []).map(String))].map(id => find(db.alerts, id)).filter(a => a && a.siteId === site && sc(req).rec(a));
+const caseAlerts = (req, ids, site) => alertsById(req, ids).filter(a => a.siteId === site);
 // Alerts that joined or left a case: in their activity (joining one answers an alert: acted), and every console
 // shows the change.
 function noteCase(req, c, list, msg, answer) { for (const a of list) { acted(req, a, `${msg} ${c.title}`, answer); broadcast('alert-update', alertOut(a)); } }
