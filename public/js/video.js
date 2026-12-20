@@ -193,7 +193,9 @@ export function retryRelay(root) { for (const el of root.querySelectorAll('.vid[
 // Marks the server follows between AI looks (server/track.js, e.g. cash): camId -> { at (received), objects, history
 // (the track events of the last TRAIL_S seconds, as [{ s, objects }]: each mark's trail, core.js withTrails) }. While
 // fresh they replace the last look's marks of the same label, so the mark moves with the object, drawn with where it
-// went, the hand it is in and what became of it (into the register, out of sight).
+// went, the hand it is in and what became of it (into the register, out of sight). The cash watch's marks come with
+// them (server/cash-watch.js: every hand, the cash in it, and the state of the camera's cash, which carries the cash
+// label: while the watch is on, the last look's own cash marks are left out, and only cash found now is drawn).
 const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
 // The people the server's person tracker follows (server/people.js peopleMarks: about once a second while a camera

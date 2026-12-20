@@ -1,6 +1,7 @@
-// The local AI models: face recognition (faces.js: YuNet, SFace) and the person check (detector.js: YOLOX-S, with the
-// pose model MediaPipe BlazePose for the tracker's concealment gesture). All of them come from the OpenCV Zoo
-// (Apache-2.0), are downloaded once into the storage folder's models/ and are checked by SHA-256 before every start,
+// The local AI models: face recognition (faces.js: YuNet, SFace), the person check (detector.js: YOLOX-S, with the
+// pose model MediaPipe BlazePose for the tracker's concealment gesture) and the cash watch (detector.js: MediaPipe
+// palm detection, and the picture half of CLIP ViT-B/16). They come from the OpenCV Zoo (Apache-2.0), CLIP from
+// Hugging Face at a pinned revision (MIT). All are downloaded once into the storage folder's models/ and are checked by SHA-256 before every start,
 // so a damaged or swapped file is downloaded again, never loaded.
 import fs from 'node:fs';
 import path from 'node:path';

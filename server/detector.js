@@ -13,11 +13,17 @@
 // at its next start. Those pictures also ask for the hands pass (detect's hands: the items in people's hands,
 // people.js followItems), made only while the detector has nothing else waiting: it never delays the check, and on
 // a busy detector the tracker follows the items the whole picture shows.
+// The cash watch (cash-watch.js) uses the thread too, at the same low priority, with two models of its own that are
+// downloaded when a camera first needs them (detect's cash; cashState): a palm detector for the hands (MediaPipe, OpenCV
+// Zoo, Apache-2.0, 3.9 MB, about 6 ms a tile) and a picture model that tells bank notes from what else a hand holds
+// (CLIP ViT-B/16's picture half, OpenAI, MIT, 87 MB, about 70 ms a cut: detector-worker.js).
 import { Worker } from 'node:worker_threads';
 import { ZOO, ensureModel } from './models.js';
 
 const MODEL = { file: 'object_detection_yolox_2022nov.onnx', url: `${ZOO}/object_detection_yolox/object_detection_yolox_2022nov.onnx`, sha256: 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063' };
 const POSE_MODEL = { file: 'pose_estimation_mediapipe_2023mar.onnx', url: `${ZOO}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx`, sha256: '9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f' };
+const PALM_MODEL = { file: 'palm_detection_mediapipe_2023feb.onnx', url: `${ZOO}/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx`, sha256: '78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c' };
+const CLIP_MODEL = { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' };
 const THREADS = 2;          // the model's threads (intraOpNumThreads): the model alone took 115-146 ms a picture with 2, 211-226 ms with 1
 const TIMEOUT_MS = 4000;    // a picture not checked by then is not checked (the analyzer looks as it would without)
 const MAX_QUEUE = 6;        // pictures given to the thread and not answered yet; more are refused at once
@@ -29,13 +35,34 @@ const LATE_LIMIT = 3;        // this many pictures in a row not answered in time
 // checks: pictures answered (the check's and the tracker's), tracked: the tracker's among them, busy: the tracker's
 // refused because the detector had enough to do; pose: the pose model ('off' until the thread starts, 'ready', or
 // why it is missing), poses: the people it looked at, poseMs: the time that took a picture (on average); hands: the
-// hands pass's regions looked at, handsMs: their time a picture that had any (on average).
-const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0, hands: 0, handsMs: 0 };
+// hands pass's regions looked at, handsMs: their time a picture that had any (on average); cash: the cash watch's
+// models ('off' until a camera needs them, 'downloading', 'ready', or why they are missing), cashRuns: its pictures,
+// cashMs: the time one takes (on average).
+const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0, hands: 0, handsMs: 0, cash: 'off', cashAt: 0, cashRuns: 0, cashMs: 0 };
 let worker = null, starting = null, seq = 0, queued = 0, wantedAt = 0, late = 0, standIn = null;
 const waiting = new Map(); // id -> { resolve, reject, timer }
 
-// Tests: a stand-in for the model, fn(jpeg, { region, want, pose, hands }) -> objects (or a promise of them); null puts the model back.
+// Tests: a stand-in for the model, fn(jpeg, { region, want, pose, hands, people, cash }) -> objects (or a promise of
+// them; for a cash picture a list with its `cash`: { hands, cells }); null puts the model back.
 export function useDetector(fn) { standIn = fn; }
+// The cash watch's models: downloaded once a camera needs them (cash-watch.js asks: cashReady), then given to
+// the thread, which loads them at its first cash picture. A failed download is tried again RETRY_MS later.
+function ensureCash() {
+  if (state.cash === 'ready' || state.cash === 'downloading' || (state.cash !== 'off' && Date.now() - state.cashAt < RETRY_MS)) return;
+  const w = worker; state.cash = 'downloading';
+  Promise.all([ensureModel(PALM_MODEL), ensureModel(CLIP_MODEL)]).then(([palm, clip]) => {
+    if (worker !== w) { state.cash = 'off'; return; } // the thread was ended meanwhile: the next picture asks again
+    w.postMessage({ type: 'cashModels', palm, clip }); state.cash = 'ready';
+    console.log('[check] Cash watch ready (palm detector and bank note model on the server).');
+  }, e => { state.cash = e.message; state.cashAt = Date.now(); console.warn('[check]', e.message); });
+}
+// Whether the cash watch can be given pictures now (asks for its models when it cannot yet).
+export function cashReady() {
+  if (standIn) return true;
+  if (state.status !== 'ready' || !worker) return false;
+  ensureCash();
+  return state.cash === 'ready';
+}
 export const detectorReady = () => !!standIn || state.status === 'ready';
 
 // The objects in a JPEG of at least minScore: [{ label, score, box: [x, y, w, h] as fractions, zoomed? }]
@@ -45,10 +72,12 @@ export const detectorReady = () => !!standIn || state.status === 'ready';
 // hands: with them, the labels the hands pass keeps (detector-worker.js), dropped while any picture is waiting.
 // people: the people's boxes in this picture, already found (a sharper cut of them: analyzer.js sharpPoses): the
 // model does not look for objects, only the poses and the hands pass are made. The list also carries the picture's
-// width and height in pixels.
-export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null } = {}) {
-  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people })).then(objects => { state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });
+// width and height in pixels. cash: the cash watch's picture instead ({ score, cells }: detector-worker.js;
+// after cashReady()): the list is empty and carries `cash`: { hands, cells }, and `ms`, the time it took.
+export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null, cash = null } = {}) {
+  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people, cash })).then(objects => { if (objects.cash) return Object.assign([], { cash: objects.cash, ms: 0 }); state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });
   if (state.status !== 'ready' || !worker) return Promise.reject(new Error('The person check is not running'));
+  if (cash && state.cash !== 'ready') return Promise.reject(new Error('The cash watch is not ready'));
   if (low && queued >= LOW_QUEUE) { state.busy++; return Promise.reject(new Error('The person check is busy')); }
   if (queued >= MAX_QUEUE) { state.failed++; return Promise.reject(new Error('The person check is busy')); }
   return new Promise((resolve, reject) => {
@@ -59,7 +88,7 @@ export function detect(jpeg, minScore, { region = null, want = null, low = false
     }, TIMEOUT_MS);
     const zoomHands = pose && hands?.length && !queued ? hands : null;
     waiting.set(id, { resolve, reject, timer, low }); queued++;
-    worker.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands, people }, [ab]);
+    worker.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands, people, cash }, [ab]);
   });
 }
 function onMessage(m) {
@@ -68,6 +97,8 @@ function onMessage(m) {
   const job = waiting.get(m.id); if (!job) return; // answered after its time ran out
   waiting.delete(m.id); clearTimeout(job.timer);
   if (m.error) { state.failed++; job.reject(new Error(m.error)); return; }
+  // A cash picture is counted on its own (cashRuns, cashMs): it is no check of the person check's.
+  if (m.cash) { state.cashRuns++; state.cashMs = state.cashMs ? Math.round(state.cashMs * 0.9 + m.ms * 0.1) : m.ms; job.resolve(Object.assign(m.objects, { aspect: m.width / m.height, width: m.width, height: m.height, cash: m.cash, ms: m.ms })); return; }
   state.checks++; if (job.low) state.tracked++; state.avgMs = state.avgMs ? Math.round(state.avgMs * 0.9 + m.ms * 0.1) : m.ms;
   if (m.poses) { state.poses += m.poses; state.poseMs = state.poseMs ? Math.round(state.poseMs * 0.9 + m.poseMs * 0.1) : m.poseMs; }
   if (m.hands) { state.hands += m.hands; state.handsMs = state.handsMs ? Math.round(state.handsMs * 0.9 + m.handsMs * 0.1) : m.handsMs; }
@@ -84,6 +115,7 @@ function dropWaiting(msg) {
 function fail(msg) {
   state.status = 'error'; state.error = msg; state.errorAt = Date.now(); console.warn('[check]', msg);
   const w = worker; worker = null; retire(w); dropWaiting(msg);
+  if (state.cash === 'ready') state.cash = 'off'; // a new thread is given the models again
 }
 function start() {
   starting = (async () => {
@@ -118,7 +150,7 @@ export function wantDetector(on) {
     if (!worker && !starting && (state.status !== 'error' || now - state.errorAt > RETRY_MS)) start();
   } else if (worker && !queued && now - wantedAt > IDLE_STOP_MS) {
     const w = worker; worker = null; retire(w); dropWaiting('The person check was stopped');
-    state.status = 'off'; state.pose = 'off';
+    state.status = 'off'; state.pose = 'off'; if (state.cash === 'ready') state.cash = 'off';
   }
 }
 
@@ -126,5 +158,6 @@ export function wantDetector(on) {
 // server started the pictures checked, the checks that failed (busy, late, an error) and the time one takes (ms),
 // and the tracker's pictures among them (tracked) and those refused while the detector was busy (busy); the pose
 // model (pose: 'off', 'ready' or why it is missing), the people it looked at (poses) and its time a picture (poseMs);
-// the hands pass's regions (hands) and their time a picture (handsMs).
-export const detectorStatus = () => ({ status: standIn ? 'ready' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs, hands: state.hands, handsMs: state.handsMs });
+// the hands pass's regions (hands) and their time a picture (handsMs); the cash watch's models (cash: 'off',
+// 'downloading', 'ready' or why they are missing), its pictures (cashRuns) and the time one takes (cashMs).
+export const detectorStatus = () => ({ status: standIn ? 'ready' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs, hands: state.hands, handsMs: state.handsMs, cash: standIn ? 'ready' : state.cash, cashRuns: state.cashRuns, cashMs: state.cashMs });

@@ -2,10 +2,11 @@
 // worker thread does it after the model runs: the boxes of its three anchor grids, objectness times class score,
 // one box per object and class, as fractions of the picture; and the zoomed pass on the part of the picture that
 // moved (its region, the cut, and its objects back in the whole picture), and the hands pass's regions around the
-// posed people's hands. The model itself is not loaded here.
+// posed people's hands; and the cash watch's two models: the palm model's tiles and its answer read into hands, and
+// the bank note model's picture vector compared with the lines of words. The models themselves are not loaded here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, palmsOf, cashOf, cutAround } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -85,4 +86,37 @@ test('the hands pass: a square around each posed person\'s hands, enlarged up to
   const regions = handsRegions([person([0.1, 0.3, 0.05, 0.2]), person([0.4, 0.3, 0.06, 0.3]), person([0.7, 0.3, 0.05, 0.25])], 768, 432);
   assert.equal(regions.length, 2);
   near(regions[0], [0.326, 0.345, 0.208, 0.37], 'the tallest first');
+});
+
+test('the cash watch: the palm model looks at square tiles, and its answer is read into hands on the picture', () => {
+  // A 16:9 picture: two squares of its height, the second flush with its right edge; a square picture: itself.
+  assert.deepEqual(palmTiles(1280, 720), [{ x: 0, y: 0, side: 720 }, { x: 560, y: 0, side: 720 }]);
+  assert.deepEqual(palmTiles(640, 640), [{ x: 0, y: 0, side: 640 }]);
+  assert.deepEqual(palmTiles(720, 1280), [{ x: 0, y: 0, side: 720 }, { x: 0, y: 560, side: 720 }]);
+  // The model's anchors: 24 x 24 cells with 2 each, then 12 x 12 with 6. One hand at the first grid's cell (5, 10),
+  // 12 pixels right of its middle, 40 x 48 model pixels; one on the second grid's cell (3, 2); one too unsure.
+  const N = 24 * 24 * 2 + 12 * 12 * 6, boxes = new Float32Array(N * 18), scores = new Float32Array(N).fill(-8);
+  const a = (10 * 24 + 5) * 2, b = 24 * 24 * 2 + (2 * 12 + 3) * 6 + 4;
+  boxes.set([12, 0, 40, 48], a * 18); scores[a] = 2;
+  boxes.set([0, -8, 32, 32], b * 18); scores[b] = 0.5;
+  boxes.set([0, 0, 30, 30], 7 * 18); scores[7] = -1;
+  const found = palmsOf(boxes, scores, { x: 560, y: 0, side: 720 }, 0.5), k = 720 / 192;
+  assert.equal(found.length, 2);
+  near([found[0].score, found[1].score], [0.881, 0.622], 'the scores');
+  near([found[0].x, found[0].y, found[0].w, found[0].h].map(v => v / 1000), [560 + (5.5 * 8 + 12 - 20) * k, (10.5 * 8 - 24) * k, 40 * k, 48 * k].map(v => v / 1000), 'the first hand');
+  near([found[1].x, found[1].y].map(v => v / 1000), [560 + (3.5 * 16 - 16) * k, (2.5 * 16 - 8 - 16) * k].map(v => v / 1000), 'the second hand');
+});
+
+test('the cash watch: how much a cut looks like bank notes is the share of the cash lines among all the words', () => {
+  const words = [{ cash: true, e: [1, 0, 0] }, { cash: true, e: [0.8, 0.6, 0] }, { e: [0, 1, 0] }, { e: [0, 0, 1] }];
+  assert.equal(cashOf([3, 0, 0], words), 1);          // along a cash line (the vector's length does not matter)
+  assert.equal(cashOf([0, 0, 2], words), 0);          // along another thing's line
+  assert.equal(cashOf([0, 0, 0], words), 0.5);        // nothing to go by: two of the four lines are cash
+  const mid = cashOf([0.4875, 1, 0], words);         // a little nearer another thing's line than a cash line
+  assert.ok(mid > 0.2 && mid < 0.4, `between the two: ${mid}`);
+  // The cut of a hand: a square around its middle, black where it reaches past the picture.
+  const img = { width: 8, height: 6, data: new Uint8ClampedArray(8 * 6 * 4).fill(200) };
+  const part = cutAround(img, 1, 1, 8);
+  assert.deepEqual([part.width, part.height], [8, 8]);
+  assert.deepEqual([part.data[0], part.data[(3 * 8 + 3) * 4], part.data[(7 * 8 + 7) * 4]], [0, 200, 200]);
 });

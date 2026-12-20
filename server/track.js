@@ -18,6 +18,9 @@
 // in people's hands the person tracker follows: noteItems; marksBetween), which clips.js stores with an alert's video
 // clip so the alert page draws them on the clip as it plays; the live tiles and the clip player draw each tracked
 // mark's trail (public/js/core.js withTrails, drawBoxes).
+// The cash watch (cash-watch.js: the hands and the cash in them, found on the server a few times a second) gives its
+// marks here too (noteWatch): they go out with the tracked ones, in the same 'track' event and the same timeline,
+// and its reports reach the analyzer the same way (signal).
 import { follow } from './stream.js';
 import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { broadcast } from './events.js';
@@ -50,7 +53,9 @@ const END_SHOW_MS = 3000;      // the live tiles and clips draw where a path end
 const STAGE_MIN_MS = 600;      // a stretch of a path this short between two others (a hand or a zone's edge passed) is not named
 const TEXT_PATHS = 3, TEXT_STAGES = 5; // per prompt, per path
 
-const cams = new Map();        // camId -> { tracks, ended, registers, unsub, lastAt, ai: { t, objects } (the last look's untracked marks), counts }
+const WATCH_MS = 1500;         // the cash watch's marks count this long after their picture
+
+const cams = new Map();        // camId -> { tracks, ended, registers, unsub, lastAt, ai: { t, objects } (the last look's untracked marks), watch: { t, objects } (the cash watch's marks), counts }
 const history = new Map();     // camId -> [{ t, objects }] (newest last; a look's comes in late, with its frame's time)
 const itemHistory = new Map(); // camId -> [{ t, objects }]: the items in people's hands (noteItems), newest last
 let seq = 0, movementHandler = null;
@@ -59,15 +64,18 @@ let seq = 0, movementHandler = null;
 // text }), places as 0-1. end: 'moving' (it left a register zone, or moved far, and is in sight), 'hand' (out of sight
 // in a hand), 'gone' (out of sight elsewhere), or 'register' (out of sight inside a register zone: normal; sent only
 // for a mark reported before, so a look asked for about it can be called off); text: its path in words (pathWords).
+// The cash watch's reports (cash-watch.js) come with { id, label, end: 'hand', reason }: the whole reason for the look.
 export const onMovement = fn => { movementHandler = fn; };
+export function signal(camId, m) { try { movementHandler?.(camId, m); } catch (e) { console.warn('[track]', e.message); } }
 
 const round = b => b.map(v => Math.round(v * 1000) / 1000);
 // Recent marks per camera, for alert clips: each entry is everything marked at that moment (the last AI look's
 // marks with the tracked ones where they are now: with their id, the hand they are in and what became of them, as
-// the live tiles draw them). Kept HISTORY_MS.
+// the live tiles draw them; the cash watch's hands, cash and state as it gave them). Kept HISTORY_MS.
+const WATCH_KEYS = ['hand', 'hot', 'pct', 'cash', 'state'];
 function noteMarks(camId, t, objects) {
   const h = history.get(camId) || history.set(camId, []).get(camId);
-  h.push({ t, objects: objects.map(o => ({ label: o.label, box: round(o.box), rules: o.rules, ...(o.tracked && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }) })) });
+  h.push({ t, objects: objects.map(o => ({ label: o.label, ...(o.box && { box: round(o.box) }), rules: o.rules, ...((o.tracked || o.hand || o.cash) && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }), ...Object.fromEntries(WATCH_KEYS.filter(k => o[k] !== undefined).map(k => [k, o[k]])) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The items in people's hands the person tracker follows (people.js itemMarks, after each of its pictures: analyzer.js
@@ -279,7 +287,7 @@ function endPath(camId, c, tr, now) {
 function report(camId, c, tr, ended, now) {
   if (!ended || ended.end !== 'register') { tr.reported = true; c.counts.reported++; }
   const to = ended ? null : center(tr.box);
-  try { movementHandler?.(camId, { id: tr.id, label: tr.label, from: tr.from, to, ms: now - tr.t0, end: ended?.end || 'moving', text: pathWords(ended || tr, now, c.registers.length > 0) }); } catch (e) { console.warn('[track]', e.message); }
+  signal(camId, { id: tr.id, label: tr.label, from: tr.from, to, ms: now - tr.t0, end: ended?.end || 'moving', text: pathWords(ended || tr, now, c.registers.length > 0) });
 }
 
 // A path in words, for the prompt (cashText) and the reason for a look (report): where the AI marked it and in what
@@ -349,7 +357,7 @@ function markOf(tr) {
 const endMark = p => ({ id: p.id, label: p.label, box: round(p.box), rules: p.rules, tracked: true, dash: true, note: p.end === 'register' ? 'into register' : p.end === 'hand' ? `out of sight · ${handName(p.hand)}` : 'out of sight', ...(p.end === 'hand' && { held: true }) });
 const showing = (c, t) => c.ended.filter(p => t - p.endedAt <= END_SHOW_MS && t >= p.endedAt);
 function publish(camId, c, t) {
-  const objects = [...c.tracks.map(markOf), ...showing(c, t).map(endMark)];
+  const objects = [...c.tracks.map(markOf), ...showing(c, t).map(endMark), ...(c.watch && Math.abs(t - c.watch.t) < WATCH_MS ? c.watch.objects : [])];
   noteMarks(camId, t, [...(c.ai && t - c.ai.t < AI_MARKS_MS ? c.ai.objects : []), ...objects]);
   if (objects.length || c.unsub) broadcast('track', { camId, t, objects });
 }
@@ -358,6 +366,12 @@ function stopIfIdle(camId, c, t) {
   c.unsub(); c.unsub = null;
   broadcast('track', { camId, t, objects: [] });
 }
+
+// The cash watch's marks of a picture taken at t (cash-watch.js publish: hands, the cash in them, the state): sent
+// out at once with the tracked marks, and with them on every tracked frame while they are fresh (WATCH_MS).
+export function noteWatch(camId, t, objects) { const c = camOf(camId); c.watch = { t, objects }; publish(camId, c, t); }
+// Where the marks the tracker follows on a camera are now (their middles), for the cash watch's state.
+export const cashPlaces = camId => (cams.get(camId)?.tracks || []).map(tr => center(tr.box));
 
 // Tracks of every camera, for /api/status: each mark where it is, whether it moved far, the hand it is in and whether
 // that hand hides it, and how many places its path has.

@@ -429,6 +429,12 @@ export function withTrails(objects, history, s) {
 // its pose (the points the pose model sees well: visibility of at least a half). A mark the server follows (an id)
 // has a cross at its middle and, with a trail (withTrails), the line of where it went; one with at, a ring where the
 // hand that holds it is; one with note, that after its label ("cash · A right hand", "cash · into register").
+// The cash watch's marks (server/cash-watch.js): a hand (hand) has no box drawn: a dot at its middle, its trail and
+// over it its number and, once scored, how much it looks like it holds cash ("hand 3 62%"), blue, red once it does
+// (hot; its label is then under the dot); the cash in a hand (cash), a green box with its trail; the state of the camera's cash (state, its words in
+// note), a caption at the top of the picture in the state's color.
+const HAND_COLOR = '#3b82f6', HOT_COLOR = '#ef4444', CASH_COLOR = '#22c55e';
+const STATE_COLORS = { inside: CASH_COLOR, view: CASH_COLOR, stored: CASH_COLOR, outside: '#fbbf24', lost: HOT_COLOR, idle: '#9ca3af' };
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
   canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
@@ -439,9 +445,30 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   // Small marks that scale with the picture: 7 px labels on a grid tile, up to 10 px full screen; 1 px lines.
   const fs = Math.round(Math.min(10, Math.max(7, r.width / 60)) * dpr), pad = Math.round(2 * dpr);
   x.font = `600 ${fs}px Inter, sans-serif`; x.textBaseline = 'alphabetic';
+  // A label: dark words on the mark's color, its left edge at lx (kept inside the picture), its top at ty.
+  const tag = (lab, lx, ty, col) => {
+    const tw = x.measureText(lab).width + pad * 2, th = fs + pad, left = Math.max(0, Math.min(lx, canvas.width - tw)), top = Math.max(0, ty);
+    x.globalAlpha = 0.85; x.fillStyle = col; x.fillRect(left, top, tw, th); x.globalAlpha = 1;
+    x.fillStyle = '#0b0d14'; x.fillText(lab, left + pad, top + fs - Math.round(dpr));
+  };
+  // Where a mark went: a line through its last places.
+  const trail = (pts, col) => {
+    x.strokeStyle = col; x.lineWidth = 2 * dpr; x.lineJoin = 'round'; x.beginPath();
+    pts.forEach(([px, py], i) => i ? x.lineTo(ox + px * w, oy + py * h) : x.moveTo(ox + px * w, oy + py * h));
+    x.stroke(); x.lineJoin = 'miter'; x.lineWidth = dpr;
+  };
   for (const o of objects) {
+    if (o.state) { const lab = `‹ ${o.note || o.state} ›`; tag(lab, ox + (w - x.measureText(lab).width) / 2 - pad, oy + Math.round(4 * dpr), STATE_COLORS[o.state] || STATE_COLORS.idle); continue; }
     if (!o.box) continue;
-    const [bx, by, bw, bh] = o.box; const col = o.item || o.held ? '#ef4444' : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
+    if (o.hand) {
+      const col = o.hot ? HOT_COLOR : HAND_COLOR, cx = ox + (o.box[0] + o.box[2] / 2) * w, cy = oy + (o.box[1] + o.box[3] / 2) * h, k = 3.5 * dpr;
+      if (o.trail) trail(o.trail, col);
+      x.fillStyle = col; x.beginPath(); x.arc(cx, cy, k, 0, 2 * Math.PI); x.fill(); x.strokeStyle = '#fff'; x.lineWidth = dpr; x.stroke();
+      const lab = o.pct === undefined ? o.label : `${o.label} ${o.pct}%`;
+      tag(lab, cx - x.measureText(lab).width / 2 - pad, o.hot ? cy + k + pad : cy - k - fs - pad * 2, col); // under the dot while it holds cash: the cash's label is over its box
+      continue;
+    }
+    const [bx, by, bw, bh] = o.box; const col = o.cash ? CASH_COLOR : o.item || o.held ? '#ef4444' : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
     x.lineWidth = o.item || o.held ? 2 * dpr : dpr;
     x.strokeStyle = col; x.setLineDash(o.dash ? [4 * dpr, 3 * dpr] : []); x.strokeRect(X, Y, bw * w, bh * h); x.setLineDash([]); x.lineWidth = dpr;
@@ -451,17 +478,13 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
       x.stroke();
     }
     if (o.trail) { // where it went: a line through its last places, a dot where the line begins
-      x.lineWidth = 2 * dpr; x.lineJoin = 'round'; x.beginPath();
-      o.trail.forEach(([px, py], i) => i ? x.lineTo(ox + px * w, oy + py * h) : x.moveTo(ox + px * w, oy + py * h));
-      x.stroke(); x.lineJoin = 'miter'; x.fillStyle = col; x.beginPath(); x.arc(ox + o.trail[0][0] * w, oy + o.trail[0][1] * h, 2 * dpr, 0, 2 * Math.PI); x.fill(); x.lineWidth = dpr;
+      trail(o.trail, col);
+      x.fillStyle = col; x.beginPath(); x.arc(ox + o.trail[0][0] * w, oy + o.trail[0][1] * h, 2 * dpr, 0, 2 * Math.PI); x.fill();
     }
-    if (o.id) { const cx = X + bw * w / 2, cy = Y + bh * h / 2, k = 3 * dpr; x.beginPath(); x.moveTo(cx - k, cy); x.lineTo(cx + k, cy); x.moveTo(cx, cy - k); x.lineTo(cx, cy + k); x.stroke(); }
+    if (o.id && !o.cash) { const cx = X + bw * w / 2, cy = Y + bh * h / 2, k = 3 * dpr; x.beginPath(); x.moveTo(cx - k, cy); x.lineTo(cx + k, cy); x.moveTo(cx, cy - k); x.lineTo(cx, cy + k); x.stroke(); }
     if (o.at) { x.lineWidth = 2 * dpr; x.beginPath(); x.arc(ox + o.at[0] * w, oy + o.at[1] * h, 5 * dpr, 0, 2 * Math.PI); x.stroke(); x.lineWidth = dpr; }
     // The label over the box's top left, kept inside the picture (a long one at its right edge moves left).
-    const lab = o.note ? `${o.label} · ${o.note}` : o.label, tw = x.measureText(lab).width + pad * 2, th = fs + pad, ty = Math.max(0, Y - th);
-    const lx = Math.max(0, Math.min(X, canvas.width - tw));
-    x.globalAlpha = 0.85; x.fillStyle = col; x.fillRect(lx, ty, tw, th); x.globalAlpha = 1;
-    x.fillStyle = '#0b0d14'; x.fillText(lab, lx + pad, ty + fs - Math.round(dpr));
+    tag(o.note ? `${o.label} · ${o.note}` : o.label, X, Y - fs - pad, col);
   }
 }
 

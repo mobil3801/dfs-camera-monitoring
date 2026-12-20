@@ -19,14 +19,28 @@
 //               larger there. Only those labels are kept from it (a part of a body is no new person).
 //               people: the people's boxes, already found (a sharper cut of them: analyzer.js sharpPoses): the model
 //               does not look for objects; those people are the objects, and the poses and the hands pass are made.
+//               cash: { score, cells }: the cash watch's picture (cash-watch.js; nothing above is done for it): the
+//               hands in it, found by the palm model on square tiles of the picture (palmTiles), and for those at
+//               the places of `score` ([[x, y]], 0-1: the hands whose turn it is) how much the cut around the hand
+//               looks like bank notes (cashOf), and the same for each of `cells` ([[x, y, w, h]], 0-1: a box, such
+//               as a mark of the AI's; its cut is a square around its middle). MediaPipe palm detection (OpenCV Zoo palm_detection_mediapipe_2023feb, Apache-2.0, 3.9 MB,
+//               about 6 ms a tile): 192x192 input, red-green-blue 0-1. CLIP ViT-B/16's picture half (OpenAI, MIT;
+//               the 8-bit ONNX of Xenova/clip-vit-base-patch16, 87 MB, about 70 ms a cut): 224x224 input, compared
+//               with the lines of cash-words.json (scripts/cash-words.mjs made their vectors with its text half).
+//               {type:'cashModels', palm, clip}  the two models' files (detector.js, once they are downloaded);
+//               they are loaded at the first cash picture
 //               {type:'close'}        finish the current picture, free the models and end the thread
 // Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
+//               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash? }], cells: [0-1, ...] }, ms, width, height}
+//               (cash: how much like bank notes, 0-1, on the hands that were looked at; cells: the same per cell)
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
 //               zoomed: found by the zoomed pass or the hands pass; width, height: the picture's, in pixels; pose:
 //               { score, kp } (poseOf), on a person whose pose the model found; poses: the people it looked at,
 //               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time.
 // Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
-// poseSquare, poseOf, handsRegions and LABELS: the models are loaded in a worker alone.
+// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, cutAround and LABELS: the models are loaded in a
+// worker alone.
+import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
 import { decode, letterbox, nms, iou } from './motion.js';
 
@@ -147,10 +161,60 @@ export function handsRegions(objects, width, height) {
   return out;
 }
 
-// letterbox's planes (blue, green, red, 0-255) as the pose model's input: pixel by pixel, red-green-blue, 0-1.
-function toPoseInput(planes) {
-  const n = POSE_SIZE * POSE_SIZE, t = new Float32Array(n * 3);
+// letterbox's planes (blue, green, red, 0-255) of a size x size input as the pose and palm models take it: pixel by
+// pixel, red-green-blue, 0-1.
+function toPixels(planes, size) {
+  const n = size * size, t = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { t[i * 3] = planes[2 * n + i] / 255; t[i * 3 + 1] = planes[n + i] / 255; t[i * 3 + 2] = planes[i] / 255; }
+  return t;
+}
+
+// ---------- the cash watch's picture (track.js) ----------
+// The palm model's anchors, in the order of its output: a 24x24 grid with 2 anchors a cell, then a 12x12 grid with
+// 6, row by row, each the cell's middle as a fraction of the input.
+const PALM_SIZE = 192, PALM_ROW = 18, PALM_NMS = 0.3;
+const PALM_ANCHORS = [[24, 2], [12, 6]].flatMap(([g, n]) => Array.from({ length: g * g * n }, (_, i) => [(Math.floor(i / n) % g + 0.5) / g, (Math.floor(i / n / g) + 0.5) / g]));
+// The squares of a width x height picture the palm model looks at, as whole pixels [{ x, y, side }]: the picture's
+// shorter side each, spread evenly along its longer one (two for a 16:9 picture, overlapping a little), so a hand is
+// two to three times larger in the model's input than in the whole picture shrunk to it.
+export function palmTiles(width, height) {
+  const side = Math.min(width, height), long = Math.max(width, height), n = Math.ceil(long / side);
+  return Array.from({ length: n }, (_, i) => { const at = n > 1 ? Math.round(i * (long - side) / (n - 1)) : 0; return width >= height ? { x: at, y: 0, side } : { x: 0, y: at, side }; });
+}
+// The hands in the palm model's answer for one tile (boxes: anchors x 18 numbers, the box's middle and size in input
+// pixels relative to its anchor, then 7 points; scores: one per anchor, before a sigmoid) of at least minScore, as
+// { score, x, y, w, h } in the picture's pixels (tile: its square there).
+export function palmsOf(boxes, scores, tile, minScore) {
+  const k = tile.side / PALM_SIZE, out = [];
+  for (let i = 0; i < PALM_ANCHORS.length; i++) {
+    const score = 1 / (1 + Math.exp(-scores[i]));
+    if (score < minScore) continue;
+    const o = i * PALM_ROW, w = boxes[o + 2] * k, h = boxes[o + 3] * k;
+    out.push({ score, x: tile.x + (boxes[o] + PALM_ANCHORS[i][0] * PALM_SIZE) * k - w / 2, y: tile.y + (boxes[o + 1] + PALM_ANCHORS[i][1] * PALM_SIZE) * k - h / 2, w, h });
+  }
+  return out;
+}
+// The square cut of a picture around (cx, cy) with the given side, all in pixels (black where it reaches past it).
+export const cutAround = (img, cx, cy, side) => { const s = Math.max(8, Math.round(side)); return cut(img, Math.round(cx - s / 2), Math.round(cy - s / 2), s, s); };
+// How much a cut looks like bank notes, 0-1: its picture vector (CLIP's, any length) against each line of words
+// ([{ cash?, e }], unit vectors: cash-words.json), as CLIP scores them (100 x the cosine, then a softmax over the
+// lines); the share of the lines that are cash.
+export function cashOf(vector, words) {
+  const n = Math.hypot(...vector) || 1;
+  const z = words.map(w => { let d = 0; for (let i = 0; i < vector.length; i++) d += vector[i] * w.e[i]; return 100 * d / n; });
+  const top = Math.max(...z), p = z.map(v => Math.exp(v - top)), sum = p.reduce((a, b) => a + b, 0);
+  return Math.round(words.reduce((a, w, i) => a + (w.cash ? p[i] : 0), 0) / sum * 100) / 100;
+}
+// A hand's cut for cashOf: CASH_CUT times the palm's box (the fingers and what they hold reach past the palm), at
+// least CASH_CUT_MIN pixels. The palm model's hands count from PALM_SCORE.
+const CLIP_SIZE = 224, CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073], CLIP_STD = [0.26862954, 0.26130258, 0.27577711];
+// A cell's cut: CELL_CUT times the box's longer side.
+const CASH_CUT = 2.5, CASH_CUT_MIN = 48, CELL_CUT = 1.4, PALM_SCORE = 0.5, PALMS_MAX = 6, SCORE_REACH = 0.12, SCORE_SIZES = 3;
+// letterbox's planes of a 224x224 input as CLIP takes it: red, green and blue planes, each value less the plane's
+// mean and divided by its spread.
+function toClipInput(planes) {
+  const n = CLIP_SIZE * CLIP_SIZE, t = new Float32Array(n * 3);
+  for (let c = 0; c < 3; c++) for (let i = 0, src = (2 - c) * n; i < n; i++) t[c * n + i] = (planes[src + i] / 255 - CLIP_MEAN[c]) / CLIP_STD[c];
   return t;
 }
 
@@ -170,14 +234,46 @@ if (!isMainThread) {
     const people = objects.filter(o => o.label === 'person' && o.box[3] * img.height >= POSE_MIN_PX).sort((a, b) => b.box[3] - a.box[3]).slice(0, POSE_MAX);
     for (const o of people) {
       const sq = poseSquare(o.box, img.width, img.height);
-      const out = await poseSession.run({ [poseSession.inputNames[0]]: new ort.Tensor('float32', toPoseInput(letterbox(cut(img, sq.x, sq.y, sq.side, sq.side), POSE_SIZE).data), [1, POSE_SIZE, POSE_SIZE, 3]) });
+      const out = await poseSession.run({ [poseSession.inputNames[0]]: new ort.Tensor('float32', toPixels(letterbox(cut(img, sq.x, sq.y, sq.side, sq.side), POSE_SIZE).data, POSE_SIZE), [1, POSE_SIZE, POSE_SIZE, 3]) });
       const pose = poseOf(out[poseSession.outputNames[0]].data, out[poseSession.outputNames[1]].data[0], sq, img.width, img.height);
       if (pose) o.pose = pose;
     }
     return people.length;
   }
+  // The cash watch's two models, loaded at its first picture (their files come once detector.js has them).
+  const opts = { logSeverityLevel: 3, intraOpNumThreads: workerData.threads || 2, graphOptimizationLevel: 'all' };
+  let cashFiles = null, cashModels = null;
+  const loadCash = () => cashModels ||= (async () => {
+    if (!cashFiles) throw new Error('The cash watch has no models yet');
+    const words = JSON.parse(fs.readFileSync(new URL('./cash-words.json', import.meta.url), 'utf8')).words;
+    return { palm: await ort.InferenceSession.create(cashFiles.palm, opts), clip: await ort.InferenceSession.create(cashFiles.clip, opts), words };
+  })().catch(e => { cashModels = null; throw e; });
+  async function cashPass(img, q) {
+    const { palm, clip, words } = await loadCash(), W = img.width, H = img.height, found = [];
+    for (const tile of palmTiles(W, H)) {
+      const out = await palm.run({ [palm.inputNames[0]]: new ort.Tensor('float32', toPixels(letterbox(cut(img, tile.x, tile.y, tile.side, tile.side), PALM_SIZE).data, PALM_SIZE), [1, PALM_SIZE, PALM_SIZE, 3]) });
+      const a = out[palm.outputNames[0]], b = out[palm.outputNames[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
+      found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, PALM_SCORE));
+    }
+    const looksLike = async part => cashOf((await clip.run({ pixel_values: new ort.Tensor('float32', toClipInput(letterbox(part, CLIP_SIZE).data), [1, 3, CLIP_SIZE, CLIP_SIZE]) })).image_embeds.data, words);
+    const r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+    const hands = nms(found, PALM_NMS).slice(0, PALMS_MAX).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r((f.x + f.w) / W) - r(f.x / W), r((f.y + f.h) / H) - r(f.y / H)].map(v => Math.round(v * 1000) / 1000), px: f }));
+    // The hands to look at: the nearest one to each place asked for (where the hand was a picture ago: it may have
+    // moved SCORE_REACH of the picture's width since, or SCORE_SIZES times its own size).
+    // The nearest pairs first, as cash-watch.js matches them.
+    const pairs = (q.score || []).flatMap(p => hands.map(h => ({ p, h, d: Math.hypot(p[0] * W - h.px.x - h.px.w / 2, p[1] * H - h.px.y - h.px.h / 2) })).filter(x => x.d <= Math.max(SCORE_SIZES * Math.max(x.h.px.w, x.h.px.h), SCORE_REACH * W))), done = new Set();
+    for (const { p, h } of pairs.sort((a, b) => a.d - b.d)) {
+      if (done.has(p) || h.cash !== undefined) continue;
+      done.add(p);
+      h.cash = await looksLike(cutAround(img, h.px.x + h.px.w / 2, h.px.y + h.px.h / 2, Math.max(CASH_CUT_MIN, CASH_CUT * Math.max(h.px.w, h.px.h))));
+    }
+    const cells = [];
+    for (const [x, y, w, h] of q.cells || []) cells.push(await looksLike(cutAround(img, (x + w / 2) * W, (y + h / 2) * H, Math.max(CASH_CUT_MIN, CELL_CUT * Math.max(w * W, h * H)))));
+    return { hands: hands.map(({ px, ...h }) => h), cells };
+  }
   async function handle(m) {
     const started = performance.now(), img = decode(Buffer.from(m.jpeg));
+    if (m.cash) return { id: m.id, objects: [], cash: await cashPass(img, m.cash), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
     let objects = m.people ? m.people.map(box => ({ label: 'person', score: 1, box })) : await run(img, m.minScore);
     if (!m.people && m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
       const part = crop(img, m.region);
@@ -195,7 +291,8 @@ if (!isMainThread) {
   // runs (worker.terminate()) crashes the whole process.
   let current = Promise.resolve();
   parentPort.on('message', m => {
-    if (m.type === 'close') { current.finally(async () => { await session.release(); await poseSession?.release(); parentPort.close(); }); return; }
+    if (m.type === 'close') { current.finally(async () => { await session.release(); await poseSession?.release(); const c = await cashModels?.catch(() => null); await c?.palm.release(); await c?.clip.release(); parentPort.close(); }); return; }
+    if (m.type === 'cashModels') { cashFiles = { palm: m.palm, clip: m.clip }; return; }
     current = current.then(() => handle(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message }));
   });
   parentPort.postMessage({ type: 'ready', pose: !!poseSession });
