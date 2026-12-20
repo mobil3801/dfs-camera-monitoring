@@ -112,7 +112,7 @@ export const canPage = k => !PAGE_PERMS[k] || can(...PAGE_PERMS[k]);
 // is for everyone. Someone without the permission does not get the control: buttons are hidden, switches disabled.
 const CONTROL_PERMS = {
   act: {
-    'al-verdict': ['alerts.edit'], 'al-resolve': ['alerts.edit'], 'al-reopen': ['alerts.edit'], 'resolve-all': ['alerts.edit'], 'al-del': ['alerts.delete'],
+    'al-verdict': ['alerts.edit'], 'al-resolve': ['alerts.edit'], 'al-reopen': ['alerts.edit'], 'resolve-all': ['alerts.edit'], 'al-del': ['alerts.delete'], 'al-batch-verdict': ['alerts.edit'], 'al-batch-del': ['alerts.delete'],
     'al-ack': ['alerts.edit'], 'al-keep': ['alerts.edit'], 'al-release': ['alerts.delete'], 'al-case': ['cases.create', 'cases.edit'], 'case-unlink': ['cases.edit'],
     'al-report': ['cases.create'], 'case-from-alert': ['cases.create'], 'case-new': ['cases.create'], 'case-edit': ['cases.edit'], 'case-close': ['cases.edit'], 'case-del': ['cases.delete'],
     'rec-new': ['cameras.create'], 'rec-edit': ['cameras.edit'], 'rec-test': CAM_SETUP, 'rec-auto': CAM_SETUP, 'rec-scan': CAM_SETUP, 'rec-del': ['cameras.delete'],

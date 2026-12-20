@@ -224,6 +224,14 @@ img.snap{display:block;width:100%;border-radius:8px;background:var(--video);aspe
 .alist{display:flex;flex-direction:column;gap:8px}
 .aitem{display:grid;grid-template-columns:84px 1fr auto;gap:10px;align-items:center;padding:6px 8px 6px 6px;border:1px solid var(--line);border-left:3px solid var(--line);border-radius:10px;cursor:pointer;background:var(--surface);text-align:left;width:100%;font:inherit;color:inherit}
 .aitem:hover{background:var(--surface2)}
+/* A row of the Alerts / Playback list: its tick box, the alert, its delete button; the bar of what is ticked stays in sight */
+.arow{display:flex;align-items:center;gap:8px}
+.arow .aitem{flex:1;min-width:0}
+.arow input,.pickall input{width:18px;height:18px;flex:none;cursor:pointer;margin:0}
+.pickall{display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.batchbar{position:sticky;top:0;z-index:5;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;margin-bottom:10px;border:1px solid var(--accent);border-radius:10px;background:var(--surface);box-shadow:0 4px 14px rgba(0,0,0,.08)}
+.batchbar[hidden]{display:none}
+.batchbar .sp{flex:1}
 .aitem.on{background:var(--accent-soft);border-color:var(--accent)}
 .aitem.critical{border-left-color:var(--crit)}.aitem.warning{border-left-color:var(--warn)}.aitem.info{border-left-color:var(--info)}
 .aitem .th{position:relative;width:84px;aspect-ratio:16/10;border-radius:6px;overflow:hidden;background:var(--video)}
