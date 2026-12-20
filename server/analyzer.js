@@ -77,11 +77,11 @@ import { heldVideo, heldStream, heldUntil } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
-import { noteLook, onMovement, noteItems } from './track.js';
+import { noteLook, onMovement, noteItems, cashText, cashInHand, cashStatus } from './track.js';
 import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
 import { zoneGroups, drawZones, zoneText, where } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
-import { centerIn } from '../public/js/boxes.js';
+import { centerIn, normBox, cornerBoxes } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
 import { posText, onException, aboutRegister } from './pos.js';
 
@@ -333,7 +333,8 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
 // closeUp: where the bank note close-up, the second picture, was cut from (cashCloseUp), or null when there is none.
 // hint: why the camera is looked at now, when a tracker asked for the look (the cash tracker, the person tracker).
-// people: what the person tracker measured about the people in view (people.js peopleText), or ''.
+// people: what the person tracker measured about the people in view (people.js peopleText) and where the cash the
+// cash tracker follows went (track.js cashText), or ''.
 // strip: the motion strip (motionStrip): { region } (a null region: the whole picture), or null when there is none.
 // With it, each theft rule (conceals) asks whether the item is still in a hand after the frame (HELD_TEXT, inHandAfter).
 function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null, people = '', strip = null, pos = '') {
@@ -381,8 +382,6 @@ export const plateWatch = (text, siteId) => { const seen = normPlate(text); retu
 export const plausiblePlate = p => p.length >= 4 && p.length <= 10
   && !/UNREAD|UNKNOWN|LEGIB|VISIBLE|UNCLEAR|OBSCUR|BLURR|HIDDEN|PARTIAL|NONE|NULL|PLATE|1234|2345|3456|ABCD|XXX/.test(p) && !/^(.)\1+$/.test(p);
 const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) ? p : ''; };
-// A box as the model gave it ([x, y, w, h], fractions of the picture or 0-1000), as stored: fractions; null when it is not one.
-const normBox = b => Array.isArray(b) && b.length === 4 && b.every(n => typeof n === 'number') ? b.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null;
 
 // The plate log (vehicles.json, the Vehicles page, /api/vehicles): the plates read on a look, once its zoomed reads
 // are in. One entry per visit: a plate on one camera, seen there again within PLATE_VISIT_MS of the visit, is the same
@@ -560,6 +559,9 @@ const stripOf = camId => stripStats.get(camId) || stripStats.set(camId, { made: 
 // the cash), without the inHandAfter answer (cash still in a hand can be a sale's change).
 const conceals = r => ruleCues(r).includes('conceal');
 const pockets = r => ruleCues(r).includes('pocket');
+// The register zones of a camera: the cash rules' zones there (the register or the cash drawer the operator marked),
+// for the pocket cue (people.js follow's tillZones) and the cash path (track.js noteLook's registers).
+const tillZonesOf = (cam, rules) => rules.filter(pockets).flatMap(r => r.zones?.[cam.id] || []);
 
 // Checks: a theft or cash rule's match (checkable) the model is less sure of than the rule's minimum confidence, from
 // TO_CHECK_MIN, becomes a quiet alert (alert.check, severity info: the Alerts page's "To check"), so a likely theft the
@@ -643,7 +645,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const groups = zoneGroups(rules, cam.id);
   const [image, close, strip] = await Promise.all([drawZones(jpeg, groups), cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue)]);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region, peopleText(cam.id, groups), strip, posText(cam, rules, t)) }],
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region, [peopleText(cam.id, groups), cashText(cam.id)].filter(Boolean).join('\n'), strip, posText(cam, rules, t)) }],
     images: [image, close?.jpeg, strip?.jpeg].filter(Boolean), json: true, model: model || undefined,
     // No thinking: the alerts of this look are sent the moment its reply is in.
     think: false,
@@ -675,14 +677,16 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const trackRules = rules.filter(tracks), followed = new Set();
   // The tracked label (cash) and its rule, for the bank notes of the close-up.
   const cashRule = trackRules[0], cashTrack = trackOf(cashRule || rules.find(x => trackOf(x)));
-  const objects = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20).map(o => {
+  // The reply's boxes, read as the model gave them: [x, y, w, h], or corners (normBox, cornerBoxes).
+  const given = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20), corners = cornerBoxes(given.map(o => o?.box));
+  const objects = given.map(o => {
     const obj = {
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
       // The plate the model read on a vehicle: kept on the observation, and in the plate log once the zoomed reads are
       // in (logPlates: the Vehicles page). Only on a camera that reads plates: one a model gives unasked on another
       // camera is not kept.
       ...(plates && readPlate(o) && { plate: readPlate(o) }),
-      box: normBox(o.box),
+      box: normBox(o.box, corners),
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
     };
     const tr = obj.box && trackRules.find(x => trackOf(x).match.test(obj.label));
@@ -691,7 +695,8 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   });
   // The bank notes the model found in the close-up, back on the frame, as the cash rule's marks (followed like any
   // other). They take the place of the cash the model marked on the first picture inside the close-up's part.
-  const notes = !close ? [] : (Array.isArray(r.banknotes) ? r.banknotes : []).slice(0, BANKNOTES_MAX).map(b => ({ b, box: normBox(b?.box) })).filter(n => n.box && n.box[2] > 0 && n.box[3] > 0)
+  const bills = !close ? [] : (Array.isArray(r.banknotes) ? r.banknotes : []).slice(0, BANKNOTES_MAX), billCorners = cornerBoxes(bills.map(b => b?.box));
+  const notes = bills.map(b => ({ b, box: normBox(b?.box, billCorners) })).filter(n => n.box && n.box[2] > 0 && n.box[3] > 0)
     .map(({ b, box }) => ({ label: cashTrack.label, attributes: [b.in, b.attributes].filter(x => x && typeof x === 'string').join(': ').slice(0, 200), box: toFrame(box, close.region), rules: cashRule ? [cashRule.id] : [] }));
   if (notes.length) {
     for (let i = objects.length - 1; i >= 0; i--) if (objects[i].box && cashTrack.match.test(objects[i].label) && centerIn(objects[i].box, close.region)) objects.splice(i, 1);
@@ -711,7 +716,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   if (observations.items.length > max) { let n = 0; observations.items = observations.items.filter(o => o.siteId !== cam.siteId || ++n <= max); }
   saveObs();
   broadcast('observation', obs);
-  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })));
+  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })), tillZonesOf(cam, rules));
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once. A theft or cash rule's
   // match below its minimum confidence, from TO_CHECK_MIN, is a check instead (checkDue): a quiet alert to look at.
@@ -825,7 +830,7 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
   return any ? { cues, pose: cues.has('conceal') || cues.has('pocket'), items: cues.has('conceal') } : null;
 }
 // The person tracker's frame (stage 1c): at most one every TRACK_MS (HELD_TRACK_MS while someone holds an item it
-// follows), while the camera may have someone in view (a motion event, people the tracker follows, or a last look
+// follows, or cash the cash tracker follows: track.js cashInHand), while the camera may have someone in view (a motion event, people the tracker follows, or a last look
 // that saw someone not long ago), to the detector at a low priority (refused while it is busy: the next frame tries
 // again). A cue the plan has (a rule is about it) becomes the reason for a look at once (w.urgent), unless one is
 // owed already, made at the cue's own frame (w.urgentShot: the moment the hand reached the body, the outline lay
@@ -836,11 +841,11 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
 // get its pictures in order. The staff area (camera.ai.staffZones) and the cash rules' zones (the pocket cue) go to
 // the tracker with them (people.js follow opts).
 function trackPeople(cam, w, jpeg, at, d) {
-  if (w.tracking || at - w.trackAt < (holdsItems(cam.id, at) ? HELD_TRACK_MS : TRACK_MS) || !detectorReady()) return;
+  if (w.tracking || at - w.trackAt < (holdsItems(cam.id, at) || cashInHand(cam.id, at) ? HELD_TRACK_MS : TRACK_MS) || !detectorReady()) return;
   if (!w.eventAt && !hasPeople(cam.id, at) && !(w.inView && at - w.lastRun < INVIEW_TRACK_MS)) return;
   const plan = trackPlan(cam, d); if (!plan) return;
   w.trackAt = at; w.tracking = true;
-  const rules = rulesFor(cam), opts = { staffZones: cam.ai?.staffZones || [], tillZones: rules.filter(pockets).flatMap(r => r.zones?.[cam.id] || []), pocket: plan.cues.has('pocket') };
+  const rules = rulesFor(cam), opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket') };
   detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? HANDS : null }).then(objects => sharpPoses(cam, w, objects, at, plan)).then(objects => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
@@ -1162,7 +1167,7 @@ export function reconcile() {
     // trackAt, cues: the person tracker (stage 1c): when it last took a frame, and the looks its cues asked for;
     // drawn, itemsDrawn: the live tiles and the clips' marks have people or items of it; trackShots: its last pictures.
     // recent: the AI stream's last frames, for the motion strip of a camera whose video the server does not hold (keepRecent).
-    const w = { trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
+    const w = { trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
@@ -1211,6 +1216,7 @@ export function applyReport(siteId) {
 // and since the server started its checks, the looks it skipped and its audits.
 // people: the person tracker on the camera (stage 1c), null where it does not run: the people it follows in view now,
 // the longest of them in view (seconds), and the looks its cues asked for since the server started.
+// cash: the cash paths on the camera (track.js cashStatus), null until the cash tracker first followed a mark there.
 // closeUp: the bank note close-up on the camera (cashCloseUp), null until it was first tried: since the server started
 // the close-ups made and failed, and noGain: its main video is not sharper than its AI frames (none for a while).
 // strip: the motion strip on the camera (motionStrip), null until one was first made: the strips made and failed since
@@ -1236,7 +1242,7 @@ export function aiStatus(siteId) {
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam), tp = trackPlan(cam, d);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
     }))
   };
 }
@@ -1274,15 +1280,21 @@ export function cleanup() {
   }
 }
 
-// The tracker saw a marked object (cash) move far or disappear after moving: the camera's next frame gets a look at
-// once (onFrame), with what moved in the prompt (w.urgent: the reason for the look, as the prompt says it), so the AI
-// decides whether it is suspicious and alerts.
+// The cash tracker saw a marked object (cash) leave the register, move far or go out of sight after moving, outside
+// the register zones (track.js): the camera's next frame gets a look at once (onFrame), with the mark's path in the
+// prompt (w.urgent: the reason for the look, as the prompt says it), so the AI decides whether it is suspicious and
+// alerts. A mark it reported that then went out of sight inside a register zone (into the register) calls off that
+// look while it has not been made (w.urgentCash: the reason it gave, while it is the one waiting).
 onMovement((camId, m) => {
   const w = workers.get(camId); if (!w) return;
-  const secs = Math.max(1, Math.round(m.ms / 1000));
+  if (m.end === 'register') {
+    if (w.urgentCash?.id === m.id && w.urgent === w.urgentCash.text) { w.urgent = ''; w.urgentShot = null; }
+    w.urgentCash = null;
+    return;
+  }
   w.urgentShot = null;
-  w.urgent = (m.to ? `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move to the ${where(m.to)} within ${secs} s`
-    : `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move and then disappear from view (hidden, put away or carried off) within ${secs} s`) + ' (marked things move all the time in normal work)';
+  w.urgent = `the server's motion tracker followed the ${m.label} you marked: ${m.text} (marked things move all the time in normal work)`;
+  w.urgentCash = { id: m.id, text: w.urgent };
 });
 
 // A look asked for by the POS feed (pos.js): an exception (a no sale, a void...) at a register this camera sees. It

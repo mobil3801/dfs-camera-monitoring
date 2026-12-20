@@ -5,7 +5,7 @@
 // with the hand, put down, put back, or out of sight at a bag or the body). No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, arms, peopleText, peopleMarks, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince } from '../server/people.js';
+import { follow, arms, peopleText, peopleMarks, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince, hands } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
@@ -326,4 +326,23 @@ test('grab and run: someone holding an item the tracker follows, or just after a
   // Running with empty hands is no cue.
   forgetPeople('r3');
   assert.deepEqual(run('r3', 0, 9, s => [runner(s)[1]]), []);
+});
+
+// The hands the cash tracker goes by (server/track.js): each hand's palm, a third of the forearm past the wrist the
+// pose model sees (the wrist itself without the elbow), cash within half the torso's length of it held there.
+test("the hands the cash tracker goes by: each hand's palm while its wrist is seen, for 2 s after the picture", () => {
+  forgetPeople('h1');
+  follow('h1', [posed(HANG, REACH)], T0, A);
+  const [left, right] = hands('h1', T0 + 500);
+  assert.deepEqual([left.id, left.side, left.at, left.t], ['A', 0, [0.41, 0.558], T0], 'the left hand hangs: its palm below the wrist');
+  assert.deepEqual([right.id, right.side, right.at], ['A', 1, [0.534, 0.39]], 'the right hand reaches out: its palm past the wrist');
+  assert.ok(Math.abs(left.r - 0.034) < 0.001, `half the torso's length (${left.r})`);
+  assert.deepEqual(hands('h1', T0 + 2500), [], 'not seen for 2 s: no hands');
+  // A wrist the pose model hardly sees is no hand; without the elbow, the hand is the wrist.
+  const kp = pose(HANG, REACH); kp[5][2] = 0.1; kp[4][2] = 0.1;
+  follow('h1', [{ ...standing(), pose: { score: 0.9, kp } }], T0 + 3000, A);
+  assert.deepEqual(hands('h1', T0 + 3000).map(h => [h.side, h.at]), [[1, [0.52, 0.39]]]);
+  // Someone a look saw no one at is doubted: no hands.
+  doubtPeople('h1', T0 + 3000, T0 + 3000);
+  assert.deepEqual(hands('h1', T0 + 3000), []);
 });

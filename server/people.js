@@ -17,7 +17,8 @@
 // the AI, never the tracker, decides whether anything is wrong. On a camera the cash rule watches (the pocket cue), a
 // hand that was inside the rule's zones there (the register, the cash drawer: tillZones), or reached out without
 // such zones, and within REACH_MS came to the waist, a pocket or the chest is the pocket cue, staff included (cash
-// into an employee's pocket: pocket). Someone who holds an item the tracker follows, or hid one or made the
+// into an employee's pocket: pocket); there the cash tracker (track.js) also follows the cash in people's hands
+// (hands). Someone who holds an item the tracker follows, or hid one or made the
 // gesture in the last RUN_ITEM_MS, moving fast (FAST) is the run cue (grab and run). On a camera with a staff area
 // (camera.ai.staffZones, marked in the camera form: where only staff stand, behind the counter), a person whose
 // feet were in it for STAFF_AREA_MS is staff for as long as the tracker follows them (staff): like staff recognized
@@ -95,7 +96,7 @@ const NEW_MISSES = 2, DOWNS = 2, UNSEEN_MS = 4000, ITEM_FORGET_MS = 60e3, GONE_W
 const STAFF = /\b(employees?|staff|cashiers?|clerks?|managers?|workers?|owners?|attendants?)\b/i;
 const STAFF_AREA_MS = 3000;    // feet in the camera's staff area this long (in all): staff from then on
 const RUN_ITEM_MS = 10e3, RUN_GAP_MS = 30e3; // the run cue: an item held now, or hidden or the gesture within this long; at most one per camera this often
-const SIDES = ['left', 'right'];
+export const SIDES = ['left', 'right'];
 const HIDDEN_AT = { bag: 'at a bag', waist: 'at the waist or a pocket', chest: 'at the chest or the inside of a jacket' };
 const HIDDEN_MARK = { bag: 'in bag?', waist: 'in pocket?', chest: 'in jacket?' };
 
@@ -484,6 +485,28 @@ export function itemMarks(camId, now = Date.now()) {
 // Whether someone on the camera holds an item the tracker follows (or one it may: not yet seen moving with the hand):
 // the analyzer then gives it a tracker picture twice as often (analyzer.js HELD_TRACK_MS).
 export const holdsItems = (camId, now = Date.now()) => !!cams.get(camId)?.items.some(it => it.state !== 'hidden' && now - it.seen <= UNSEEN_MS);
+// The hands of the people found on a camera within HAND_MS of now, for the cash tracker (track.js: which hand holds
+// the cash it follows, and where that hand takes it once the cash is out of sight in it): each { id (the person's
+// letter), side (0 left, 1 right), at: the hand's middle as fractions of the picture (the wrist the pose model sees,
+// and PALM of the forearm's length further on when it sees the elbow too: the palm and fingers), r: how near that
+// hand cash counts as held in it (frame widths, as place: CASH_HOLD of the person's torso length, or of a third of
+// their outline's length when the pose has no hips: behind a counter), t: when found }. Staff are in it (the cash rule
+// is about employees too); the doubted are not.
+const HAND_MS = 2000, PALM = 0.35, CASH_HOLD = 0.5;
+export function hands(camId, now = Date.now()) {
+  const out = [];
+  for (const tr of cams.get(camId)?.tracks || []) {
+    if (tr.doubted || !tr.kp || now - tr.last > HAND_MS) continue;
+    const T = tr.body?.T || tr.path.at(-1).s / 3;
+    for (const side of [0, 1]) {
+      const w = tr.kp[5 + side], e = tr.kp[3 + side];
+      if (!w || w[2] < WRIST_VIS) continue;
+      const at = e && e[2] >= POSE_VIS ? [w[0] + (w[0] - e[0]) * PALM, w[1] + (w[1] - e[1]) * PALM] : [w[0], w[1]];
+      out.push({ id: tr.id, side, at: at.map(v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000), r: CASH_HOLD * T, t: tr.last });
+    }
+  }
+  return out;
+}
 // Whether the tracker has someone in view on the camera now (found within LOST_MS).
 export const hasPeople = (camId, now = Date.now()) => !!cams.get(camId)?.tracks.some(tr => now - tr.last <= LOST_MS);
 // For /api/status: the people in view now, the longest of them in view (seconds) and the items in their hands

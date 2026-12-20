@@ -1,0 +1,133 @@
+// The cash path (server/track.js), on made-up pictures: a bank note the AI marked, followed frame after frame by its
+// template, tied to the hand that holds it (the person tracker's poses: server/people.js hands), followed with that
+// hand once it is out of sight in it, and where it ends: inside a register zone (into the register: normal, no look
+// asked for) or out of sight with the hand outside them (reported with its path in words, for a look at once). Also
+// what every look's prompt says about it (cashText), and the marks the live tiles and the alert clips draw: the hand
+// it is in and what became of it. Run with: npm test
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
+process.env.DATA_DIR = DATA;
+const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween } = await import('../server/track.js');
+const { follow, forgetPeople } = await import('../server/people.js');
+const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
+
+// The server modules keep timers of their own: the test ends the process itself.
+after(() => setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 200));
+
+const T0 = 1_800_000_000_000, CELL = 4, NOTE_W = 24, NOTE_H = 16;
+// The bank note: 24 x 16 pixels of black and white 4-pixel cells, on an even gray scene (nothing else there looks
+// like it, so where the template finds it is where it is).
+const note = (() => { let s = 11; const r = () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32; return Array.from({ length: (NOTE_W / CELL) * (NOTE_H / CELL) }, () => (r() < 0.5 ? 30 : 230)); })();
+// A tracker picture (480 x 270 gray) with the bank note's middle at p (fractions), or without it (null).
+function frame(p) {
+  const d = new Uint8Array(W * H).fill(128);
+  if (p) {
+    const x0 = Math.round(p[0] * W - NOTE_W / 2), y0 = Math.round(p[1] * H - NOTE_H / 2);
+    for (let y = 0; y < NOTE_H; y++) for (let x = 0; x < NOTE_W; x++) d[(y0 + y) * W + x0 + x] = note[Math.floor(y / CELL) * (NOTE_W / CELL) + Math.floor(x / CELL)];
+  }
+  return d;
+}
+// The AI's frame: that picture as a JPEG.
+const jpegOf = g => { const rgba = new Uint8Array(W * H * 4); g.forEach((v, i) => { rgba.set([v, v, v, 255], i * 4); }); return encode(rgba, W, H, 92); };
+// The AI's cash mark around p, tied to the cash rule, followed by the tracker.
+const cashMark = p => ({ label: 'cash', box: [p[0] - NOTE_W / W / 2, p[1] - NOTE_H / H / 2, NOTE_W / W, NOTE_H / H], rules: ['r_cash'], track: true });
+// Person A, whose right wrist is at `wrist` (vis: how well the pose model sees it; the elbow it does not see, so
+// the hand is the wrist). Their torso is 0.3 of the picture's height: the hand holds cash within half of it.
+const pose = (wrist, vis) => [[0.35, 0.2, 0.9], [0.3, 0.3, 0.9], [0.4, 0.3, 0.9], [0.28, 0.45, 0.9], [0.42, 0.45, 0.1], [0.28, 0.6, 0.9], [wrist[0], wrist[1], vis], [0.31, 0.6, 0.9], [0.39, 0.6, 0.9], [0.31, 0.8, 0.9], [0.39, 0.8, 0.9], [0.31, 0.95, 0.9], [0.39, 0.95, 0.9]];
+const seePerson = (cam, wrist, t, vis = 0.9) => follow(cam, [{ label: 'person', score: 0.9, box: [0.25, 0.15, 0.2, 0.82], pose: { kp: pose(wrist, vis) } }], t, 16 / 9, [], [], { pocket: true });
+const lerp = (a, b, s) => [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s];
+// The register: a zone at the top right (x 0.65-0.85, y 0.2-0.5).
+const REGISTER = [[0.65, 0.2], [0.85, 0.2], [0.85, 0.5], [0.65, 0.5]];
+const reports = [];
+onMovement((camId, m) => reports.push({ camId, ...m }));
+const reportsOf = cam => reports.filter(r => r.camId === cam);
+const objectsOf = (cam, to) => marksBetween(cam, T0, to).flatMap(m => m.objects);
+
+test('cash a hand carries from the counter into a register zone ends in the register: no look asked for', () => {
+  const cam = 'c_into', from = [0.3, 0.6], till = [0.75, 0.35];
+  forgetPeople(cam);
+  let t = T0;
+  seePerson(cam, from, t);
+  noteLook(cam, jpegOf(frame(from)), t, [cashMark(from)], [REGISTER]);
+  // Three seconds: the cashier's right hand takes the note to the register; the pose model sees the hand twice a second.
+  for (let i = 1; i <= 15; i++) {
+    t += 200; const p = lerp(from, till, i / 15);
+    if (i % 2 === 0) seePerson(cam, p, t);
+    trackFrame(cam, null, frame(p), t);
+    if (i === 8) assert.equal(cashInHand(cam, t), true, 'in the hand on its way');
+  }
+  // In the drawer: out of sight there, and the hand leaves without it.
+  for (let i = 1; i <= 10; i++) { t += 200; if (i % 2 === 0) seePerson(cam, lerp(till, [0.5, 0.7], i / 10), t); trackFrame(cam, null, frame(null), t); }
+  assert.deepEqual(reportsOf(cam), [], 'no look: carrying cash to the register is the normal way');
+  assert.equal(cashInHand(cam, t), false);
+  assert.deepEqual(cashStatus(cam), { now: 0, paths: 1, left: 0, register: 1, hand: 0, gone: 0, reported: 0 });
+  const text = cashText(cam, t);
+  assert.match(text, /^Cash the server's motion tracker followed on this camera/);
+  assert.match(text, /cash 1: marked 5 s ago at the middle left \(30%, 60%\), in person A's right hand, outside the register zones; then \d s ago at the [a-z ]+ \(\d+%, \d+%\), in person A's right hand, inside a register zone; then went out of sight inside a register zone 1 s ago \(into the register or the cash drawer\)\./);
+  assert.match(text, /went out of sight inside a register zone went into the register or the drawer: normal/);
+  assert.match(text, /no evidence by themselves\.$/);
+  assert.equal(cashText(cam, t + 31e3), '', 'half a minute later the prompt says no more about it');
+  // What the live tiles and the clips draw: the note in the hand (red, with the hand), then where it ended.
+  const marks = objectsOf(cam, t);
+  assert.ok(marks.some(o => o.id && o.held && o.note === 'A right hand' && o.at), 'in the hand: held, with where the hand is');
+  assert.ok(marks.some(o => o.id && o.dash && o.note === 'into register'), 'where it went into the register');
+});
+
+test('cash taken out of the register and out of sight in the hand at the waist: looked at twice, with its path', () => {
+  const cam = 'c_out', till = [0.75, 0.35], counter = [0.45, 0.62], waist = [0.38, 0.7];
+  forgetPeople(cam);
+  let t = T0;
+  seePerson(cam, till, t);
+  noteLook(cam, jpegOf(frame(till)), t, [cashMark(till)], [REGISTER]);
+  // Four seconds: out of the drawer and over the counter, in the right hand.
+  for (let i = 1; i <= 20; i++) { t += 200; const p = lerp(till, counter, i / 20); if (i % 2 === 0) seePerson(cam, p, t); trackFrame(cam, null, frame(p), t); }
+  const moved = reportsOf(cam);
+  assert.equal(moved.length, 1, 'it left the register: a look at once');
+  assert.equal(moved[0].end, 'moving');
+  assert.match(moved[0].text, /^marked 2 s ago at the middle right \(75%, 35%\), in person A's right hand, inside a register zone; then just now at the [a-z ]+ \(\d+%, \d+%\), in person A's right hand, outside the register zones; now at the [a-z ]+ \(\d+%, \d+%\)$/);
+  // The hand closes on it (out of the template's sight) and goes to the waist: the mark goes with the hand.
+  for (let i = 1; i <= 6; i++) { t += 200; if (i % 2 === 0) seePerson(cam, lerp(counter, waist, i / 6), t); trackFrame(cam, null, frame(null), t); }
+  assert.equal(reportsOf(cam).length, 1, 'carried in the hand: still followed');
+  assert.equal(cashInHand(cam, t), true);
+  // Into the pocket: the pose model no longer sees the wrist.
+  t += 200; seePerson(cam, waist, t, 0.1);
+  for (let i = 0; i < 3; i++) { t += 200; trackFrame(cam, null, frame(null), t); }
+  const all = reportsOf(cam);
+  assert.equal(all.length, 2, 'out of sight with the hand, outside the register: a look at once');
+  assert.equal(all[1].end, 'hand');
+  assert.match(all[1].text, /^marked 6 s ago at the middle right \(75%, 35%\), in person A's right hand, inside a register zone; then 4 s ago at the [a-z ]+ \(\d+%, \d+%\), in person A's right hand, outside the register zones; then 1 s ago at the middle center \(45%, 62%\), in person A's right hand \(out of sight in it: the tracker followed the hand\), outside the register zones; then went out of sight with person A's right hand just now at the bottom center \(38%, 70%\), outside the register zones$/);
+  assert.deepEqual(cashStatus(cam), { now: 0, paths: 1, left: 1, register: 0, hand: 1, gone: 0, reported: 2 });
+  assert.match(cashText(cam, t), /may have gone into a pocket, clothing or a bag/);
+  const marks = objectsOf(cam, t);
+  assert.ok(marks.some(o => o.id && o.held && o.dash && o.note === 'A right hand'), 'out of sight in the hand: dashed, red');
+  assert.ok(marks.some(o => o.id && o.held && o.note === 'out of sight · A right hand'), 'where it went out of sight');
+});
+
+test('a reported mark that then goes into the register is told too, so its look can be called off', () => {
+  const cam = 'c_back', till = [0.75, 0.35], away = [0.45, 0.62];
+  let t = T0;
+  noteLook(cam, jpegOf(frame(till)), t, [cashMark(till)], [REGISTER]);
+  for (let i = 1; i <= 10; i++) { t += 200; trackFrame(cam, null, frame(lerp(till, away, i / 10)), t); }
+  for (let i = 1; i <= 10; i++) { t += 200; trackFrame(cam, null, frame(lerp(away, till, i / 10)), t); }
+  for (let i = 0; i < 5; i++) { t += 200; trackFrame(cam, null, frame(null), t); }
+  assert.deepEqual(reportsOf(cam).map(r => r.end), ['moving', 'register'], 'out of the register and back in');
+  assert.match(reportsOf(cam)[0].text, /^marked just now at the middle right \(75%, 35%\), inside a register zone; then just now at the [a-z ]+ \(\d+%, \d+%\), outside the register zones; now at /, 'no hand: nothing said about one');
+  assert.ok(objectsOf(cam, t).some(o => o.id && o.note === 'at register' && !o.held), 'in the register in no hand: at register');
+});
+
+test('on a camera without register zones, a mark that moves far is reported, and again when it goes out of sight', () => {
+  const cam = 'c_nozone', from = [0.2, 0.5], to = [0.4, 0.5];
+  let t = T0;
+  noteLook(cam, jpegOf(frame(from)), t, [cashMark(from)]);
+  for (let i = 1; i <= 10; i++) { t += 200; trackFrame(cam, null, frame(lerp(from, to, i / 10)), t); }
+  for (let i = 0; i < 5; i++) { t += 200; trackFrame(cam, null, frame(null), t); }
+  const r = reportsOf(cam);
+  assert.deepEqual(r.map(x => x.end), ['moving', 'gone']);
+  assert.deepEqual(r[0].from.map(v => Math.round(v * 100)), [20, 50]);
+  assert.equal(r[1].text, 'marked 3 s ago at the middle left (20%, 50%); then went out of sight just now at the middle center (40%, 50%)', 'no zones: nothing said about them');
+});

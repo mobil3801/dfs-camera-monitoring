@@ -7,7 +7,7 @@
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
 import { centerIn } from './boxes.js';
-import { $$, esc, S, camOf, drawBoxes, ruleMarks, PERSON_LABEL, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, withTrails, TRAIL_S, PERSON_LABEL, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -190,8 +190,10 @@ export function sync(force = false) {
 // The Reconnect button: the tiles under root may try the relay again at once, not after RELAY_RETRY_MS.
 export function retryRelay(root) { for (const el of root.querySelectorAll('.vid[data-key]')) relayFailed.delete(el.dataset.key); }
 
-// Marks the server follows between AI looks (server/track.js, e.g. cash): camId -> { at (received), objects }.
-// While fresh they replace the last look's marks of the same label, so the mark moves with the object.
+// Marks the server follows between AI looks (server/track.js, e.g. cash): camId -> { at (received), objects, history
+// (the track events of the last TRAIL_S seconds, as [{ s, objects }]: each mark's trail, core.js withTrails) }. While
+// fresh they replace the last look's marks of the same label, so the mark moves with the object, drawn with where it
+// went, the hand it is in and what became of it (into the register, out of sight).
 const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
 // The people the server's person tracker follows (server/people.js peopleMarks: about once a second while a camera
@@ -221,7 +223,7 @@ function withPeople(marks, camId) {
 function marksOf(el, o, show) {
   const tr = lastTrack.get(el.dataset.cam), live = S.overlay && tr && Date.now() - tr.at < TRACK_FRESH_MS;
   let marks = show ? ruleMarks(o.objects, o.camId) : [];
-  if (live) { const labels = new Set(tr.objects.map(x => x.label)); marks = [...marks.filter(x => !labels.has(x.label)), ...ruleMarks(tr.objects, el.dataset.cam)]; }
+  if (live) { const labels = new Set(tr.objects.map(x => x.label)); marks = [...marks.filter(x => !labels.has(x.label)), ...ruleMarks(withTrails(tr.objects, tr.history, tr.at / 1000), el.dataset.cam)]; }
   return S.overlay ? withPeople(marks, el.dataset.cam) : marks;
 }
 
@@ -292,7 +294,9 @@ export function notePeople(m) {
 }
 
 export function noteTrack(m) {
-  lastTrack.set(m.camId, { at: Date.now(), objects: m.objects || [] });
+  const at = Date.now(), objects = m.objects || [], s = at / 1000;
+  const history = [...(lastTrack.get(m.camId)?.history || []).filter(h => h.s >= s - TRAIL_S), { s, objects }];
+  lastTrack.set(m.camId, { at, objects, history });
   paintOverlays(m.camId);
 }
 

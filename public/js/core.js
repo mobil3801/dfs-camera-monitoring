@@ -355,7 +355,7 @@ export function clipView(c, poster = '', caption = '', full = false) {
   return `<div class="muted small" style="margin-top:8px">No video clip${c.error ? `: ${esc(c.error)}` : ''}</div>`;
 }
 // The marks of the video shown as it plays (its marks: [{ s, objects }]): at each moment the last snapshot at or before it, for
-// at most MARK_HOLD_S (a mark the tracker lost is not left hanging).
+// at most MARK_HOLD_S (a mark the tracker lost is not left hanging), each tracked mark with its trail (withTrails).
 const MARK_HOLD_S = 2;
 export function clipMarks(root, c, full = false) {
   const v = root?.querySelector('video.clip'), cv = root?.querySelector('canvas.clipov'), marks = clipPart(c, full)?.marks || [];
@@ -364,7 +364,7 @@ export function clipMarks(root, c, full = false) {
   const paint = () => {
     const t = v.currentTime; let m = null;
     for (const x of marks) { if (x.s > t + 0.05) break; m = x; }
-    drawBoxes(cv, m && t - m.s <= MARK_HOLD_S ? m.objects : [], v.videoWidth || 16, v.videoHeight || 9);
+    drawBoxes(cv, m && t - m.s <= MARK_HOLD_S ? withTrails(m.objects, marks, t + 0.05) : [], v.videoWidth || 16, v.videoHeight || 9);
   };
   const loop = () => { paint(); raf = v.paused || v.ended || !v.isConnected ? 0 : requestAnimationFrame(loop); };
   v.addEventListener('play', () => { if (!raf) loop(); });
@@ -400,10 +400,29 @@ export const PERSON_LABEL = /person|man|woman/;
 // The lines of a pose (server/people.js peopleMarks kp: nose, shoulders, elbows, wrists, hips, knees, ankles, left
 // then right, as detector-worker.js POSE_POINTS): arms, shoulders, torso, hips, legs.
 const BONES = [[1, 2], [1, 3], [3, 5], [2, 4], [4, 6], [1, 7], [2, 8], [7, 8], [7, 9], [9, 11], [8, 10], [10, 12]];
+// The trail of each mark the server follows between AI looks (server/track.js: cash, each with its id): the middles
+// of its box in the marks of history ([{ s, objects }] in time order, s in seconds) of the last TRAIL_S seconds up to
+// s, oldest first, for drawBoxes. The live tiles (public/js/video.js, history: the server's recent track events) and
+// the alert clips (clipMarks, history: the clip's marks) draw it the same way. Other marks are as they are.
+export const TRAIL_S = 3;
+export function withTrails(objects, history, s) {
+  const ids = new Set((objects || []).filter(o => o.id).map(o => o.id));
+  if (!ids.size) return objects;
+  const pts = new Map();
+  for (const m of history) {
+    if (m.s > s) break;
+    if (m.s < s - TRAIL_S) continue;
+    for (const o of m.objects) if (o.id && ids.has(o.id) && o.box) { const p = pts.get(o.id) || pts.set(o.id, []).get(o.id); p.push([o.box[0] + o.box[2] / 2, o.box[1] + o.box[3] / 2]); }
+  }
+  return objects.map(o => pts.get(o.id)?.length > 1 ? { ...o, trail: pts.get(o.id) } : o);
+}
 // Draw AI boxes from an observation on a canvas laid over a video/image element. A mark with dash (a person the
-// server's tracker follows, an item out of sight) is drawn with a dashed line; one with person, in the people color
-// whatever its label; one with item (an item in a person's hand: server/people.js itemMarks), red with a thicker
-// line; one with kp, with its pose (the points the pose model sees well: visibility of at least a half).
+// server's tracker follows, an item out of sight, cash out of sight in a hand or gone) is drawn with a dashed line;
+// one with person, in the people color whatever its label; one with item (an item in a person's hand:
+// server/people.js itemMarks) or held (cash in a hand: server/track.js), red with a thicker line; one with kp, with
+// its pose (the points the pose model sees well: visibility of at least a half). A mark the server follows (an id)
+// has a cross at its middle and, with a trail (withTrails), the line of where it went; one with at, a ring where the
+// hand that holds it is; one with note, that after its label ("cash · A right hand", "cash · into register").
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
   canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
@@ -416,18 +435,27 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   x.font = `600 ${fs}px Inter, sans-serif`; x.textBaseline = 'alphabetic';
   for (const o of objects) {
     if (!o.box) continue;
-    const [bx, by, bw, bh] = o.box; const col = o.item ? '#ef4444' : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
+    const [bx, by, bw, bh] = o.box; const col = o.item || o.held ? '#ef4444' : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
-    x.lineWidth = o.item ? 2 * dpr : dpr;
+    x.lineWidth = o.item || o.held ? 2 * dpr : dpr;
     x.strokeStyle = col; x.setLineDash(o.dash ? [4 * dpr, 3 * dpr] : []); x.strokeRect(X, Y, bw * w, bh * h); x.setLineDash([]); x.lineWidth = dpr;
     if (o.kp) {
       x.beginPath();
       for (const [a, b] of BONES) { const p = o.kp[a], q = o.kp[b]; if (p?.[2] >= 0.5 && q?.[2] >= 0.5) { x.moveTo(ox + p[0] * w, oy + p[1] * h); x.lineTo(ox + q[0] * w, oy + q[1] * h); } }
       x.stroke();
     }
-    const lab = o.label, tw = x.measureText(lab).width + pad * 2, th = fs + pad, ty = Math.max(0, Y - th);
-    x.globalAlpha = 0.85; x.fillStyle = col; x.fillRect(X, ty, tw, th); x.globalAlpha = 1;
-    x.fillStyle = '#0b0d14'; x.fillText(lab, X + pad, ty + fs - Math.round(dpr));
+    if (o.trail) { // where it went: a line through its last places, a dot where the line begins
+      x.lineWidth = 2 * dpr; x.lineJoin = 'round'; x.beginPath();
+      o.trail.forEach(([px, py], i) => i ? x.lineTo(ox + px * w, oy + py * h) : x.moveTo(ox + px * w, oy + py * h));
+      x.stroke(); x.lineJoin = 'miter'; x.fillStyle = col; x.beginPath(); x.arc(ox + o.trail[0][0] * w, oy + o.trail[0][1] * h, 2 * dpr, 0, 2 * Math.PI); x.fill(); x.lineWidth = dpr;
+    }
+    if (o.id) { const cx = X + bw * w / 2, cy = Y + bh * h / 2, k = 3 * dpr; x.beginPath(); x.moveTo(cx - k, cy); x.lineTo(cx + k, cy); x.moveTo(cx, cy - k); x.lineTo(cx, cy + k); x.stroke(); }
+    if (o.at) { x.lineWidth = 2 * dpr; x.beginPath(); x.arc(ox + o.at[0] * w, oy + o.at[1] * h, 5 * dpr, 0, 2 * Math.PI); x.stroke(); x.lineWidth = dpr; }
+    // The label over the box's top left, kept inside the picture (a long one at its right edge moves left).
+    const lab = o.note ? `${o.label} · ${o.note}` : o.label, tw = x.measureText(lab).width + pad * 2, th = fs + pad, ty = Math.max(0, Y - th);
+    const lx = Math.max(0, Math.min(X, canvas.width - tw));
+    x.globalAlpha = 0.85; x.fillStyle = col; x.fillRect(lx, ty, tw, th); x.globalAlpha = 1;
+    x.fillStyle = '#0b0d14'; x.fillText(lab, lx + pad, ty + fs - Math.round(dpr));
   }
 }
 

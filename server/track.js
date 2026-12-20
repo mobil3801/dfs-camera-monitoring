@@ -1,15 +1,28 @@
-// Local tracking of AI-marked objects between AI looks (rules whose guide has `track`, e.g. cash: rules-catalog.js).
+// Local tracking of AI-marked objects between AI looks (rules whose guide has `track`, e.g. cash: rules-catalog.js),
+// and the cash path: where the cash goes, until it is in the register.
 // The vision AI looks at a camera every N seconds and marks, say, the banknotes; this module then follows each mark
 // on the camera's 'sub' frames (about 5 a second) by template matching, so the mark moves with the cash on the live
-// view and in alert clips. A mark that moves far from where the AI saw it, or is lost after moving, is reported to
-// the analyzer (onMovement), which looks again at once with that movement in the prompt: the AI, not the tracker,
-// decides whether it is suspicious and raises the alert (with its notifications).
-// Also keeps each camera's recent marks over time (AI marks and tracked ones, and the items in people's hands the
-// person tracker follows: noteItems; marksBetween), which clips.js stores with an alert's video clip so the alert
-// page draws them on the clip as it plays.
+// view and in alert clips. On a camera whose people the person tracker follows with their poses (a cash rule watches
+// it: people.js hands), a mark within a hand's reach is in that hand, and when the template loses the cash there
+// (folded into the hand, blurred as the hand moves) the mark goes where that hand goes, for CARRY_MS at most: cash in
+// a hand is followed with the hand. Each mark keeps its path: its places, each with the hand it was in and whether it
+// was inside one of the camera's register zones (the cash rule's zones there, the register or the cash drawer the
+// operator marked: analyzer.js tillZonesOf). A mark that goes out of sight inside a register zone went into the
+// register or the drawer: normal, it is not reported (and a look the tracker asked for about it that has not been made
+// yet is called off). One that left a register zone and moved far from where the AI saw it (on a camera without
+// register zones: one that moved far), or went out of sight after moving, in a hand or anywhere outside the register
+// zones, is reported to the analyzer (onMovement) with its path in words, and the analyzer looks again at once with
+// that as the reason for the look; every look at the camera also has the paths of the last PATH_TEXT_MS (cashText).
+// The AI, not the tracker, decides whether it is suspicious and raises the alert (with its notifications).
+// Also keeps each camera's recent marks over time (AI marks and tracked ones with their hand and state, and the items
+// in people's hands the person tracker follows: noteItems; marksBetween), which clips.js stores with an alert's video
+// clip so the alert page draws them on the clip as it plays; the live tiles and the clip player draw each tracked
+// mark's trail (public/js/core.js withTrails, drawBoxes).
 import { follow } from './stream.js';
 import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { broadcast } from './events.js';
+import { inZone, where } from './zones.js';
+import { hands, dur, SIDES } from './people.js';
 
 const W = TRACK_W, H = TRACK_H; // the grayscale working picture (the AI frame and the tracked frames; sub-stream
                                // pipelines make it themselves: stream.js PROFILES gray)
@@ -27,27 +40,41 @@ const HISTORY_MS = 120e3;
 const AI_MARKS_MS = 60e3;        // an AI look's other marks stay in the clip timeline this long at most
 const JOIN_MS = 2000;            // a snapshot counts in a clip's merged timeline this long after it was made (as long as the
                                  // clip player draws one: public/js/core.js MARK_HOLD_S)
+// The cash path.
+const LINK_MS = 1500;          // the cash was last seen at a hand this long ago at most: it is in that hand
+const KEEP_HAND = 1.5;         // the hand it is in keeps it this many times that hand's reach away (people.js hands r)
+const CARRY_MS = 8000;         // the template lost the cash in a hand: the mark goes with that hand this long at most
+const PATH_MAX = 300;          // places kept per mark (a minute at FPS): the first one, where the AI saw it, always
+const PATH_TEXT_MS = 30e3;     // a path that ended this recently is still in every look's prompt (cashText)
+const END_SHOW_MS = 3000;      // the live tiles and clips draw where a path ended (and what became of it) this long
+const STAGE_MIN_MS = 600;      // a stretch of a path this short between two others (a hand or a zone's edge passed) is not named
+const TEXT_PATHS = 3, TEXT_STAGES = 5; // per prompt, per path
 
-const cams = new Map();        // camId -> { tracks, unsub, lastAt, ai: { t, objects } (the last look's untracked marks) }
+const cams = new Map();        // camId -> { tracks, ended, registers, unsub, lastAt, ai: { t, objects } (the last look's untracked marks), counts }
 const history = new Map();     // camId -> [{ t, objects }] (newest last; a look's comes in late, with its frame's time)
 const itemHistory = new Map(); // camId -> [{ t, objects }]: the items in people's hands (noteItems), newest last
 let seq = 0, movementHandler = null;
 
-// The analyzer's callback for movements: fn(camId, { label, from:[x,y], to:[x,y] | null, ms }), centers as 0-1.
+// The analyzer's callback for a mark's movements: fn(camId, { id, label, from: [x, y], to: [x, y] | null, ms, end,
+// text }), places as 0-1. end: 'moving' (it left a register zone, or moved far, and is in sight), 'hand' (out of sight
+// in a hand), 'gone' (out of sight elsewhere), or 'register' (out of sight inside a register zone: normal; sent only
+// for a mark reported before, so a look asked for about it can be called off); text: its path in words (pathWords).
 export const onMovement = fn => { movementHandler = fn; };
 
+const round = b => b.map(v => Math.round(v * 1000) / 1000);
 // Recent marks per camera, for alert clips: each entry is everything marked at that moment (the last AI look's
-// marks with the tracked ones where they are now). Kept HISTORY_MS.
+// marks with the tracked ones where they are now: with their id, the hand they are in and what became of them, as
+// the live tiles draw them). Kept HISTORY_MS.
 function noteMarks(camId, t, objects) {
   const h = history.get(camId) || history.set(camId, []).get(camId);
-  h.push({ t, objects: objects.map(o => ({ label: o.label, box: o.box.map(v => Math.round(v * 1000) / 1000), rules: o.rules })) });
+  h.push({ t, objects: objects.map(o => ({ label: o.label, box: round(o.box), rules: o.rules, ...(o.tracked && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The items in people's hands the person tracker follows (people.js itemMarks, after each of its pictures: analyzer.js
 // trackPeople), for alert clips: drawn red there (item), dashed once out of sight (dash).
 export function noteItems(camId, t, items) {
   const h = itemHistory.get(camId) || itemHistory.set(camId, []).get(camId);
-  h.push({ t, objects: items.map(o => ({ label: o.label, box: o.box.map(v => Math.round(v * 1000) / 1000), item: true, ...(o.hidden && { dash: true }) })) });
+  h.push({ t, objects: items.map(o => ({ label: o.label, box: round(o.box), item: true, ...(o.hidden && { dash: true }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // Marks from `from` to `to` in time order, plus the last ones before `from` (what was on screen when the clip
@@ -116,69 +143,218 @@ function search(g, tp) {
 
 const center = b => [b[0] + b[2] / 2, b[1] + b[3] / 2];
 const dist = (a, b) => Math.hypot(a[0] - b[0], (a[1] - b[1]) * 9 / 16); // in frame widths
+// Which of the camera's register zones a point is inside (its index), or -1.
+const zoneOf = (p, zones) => zones.findIndex(z => inZone(p, z));
+const sameHand = (a, b) => !!a && !!b && a.id === b.id && a.side === b.side;
+const camOf = camId => cams.get(camId) || cams.set(camId, { tracks: [], ended: [], registers: [], unsub: null, lastAt: 0, ai: null, counts: { paths: 0, left: 0, register: 0, hand: 0, gone: 0, reported: 0 } }).get(camId);
 
 // Every AI look at a camera: `objects` ({ label, box, rules, track }) are its marks on the frame `jpeg` taken at t;
-// those with track: true are followed until the next look. A mark close to one already tracked keeps its id and the
-// place it was first seen, so slow carrying still adds up. The other marks stay in the clip timeline until the next
-// look (at most AI_MARKS_MS).
-export function noteLook(camId, jpeg, t, objects) {
-  const c = cams.get(camId) || cams.set(camId, { tracks: [], unsub: null, lastAt: 0, ai: null }).get(camId);
+// those with track: true are followed until the next look. A mark close to one already tracked keeps its id, its
+// path and the place it was first seen, so slow carrying still adds up. The other marks stay in the clip timeline
+// until the next look (at most AI_MARKS_MS). registers: the camera's register zones (polygons: analyzer.js
+// tillZonesOf), where cash that goes out of sight went into the register.
+export function noteLook(camId, jpeg, t, objects, registers = []) {
+  const c = camOf(camId);
+  c.registers = registers;
   const withBox = objects.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0);
   c.ai = { t, objects: withBox.filter(o => !o.track) };
   const marks = withBox.filter(o => o.track).slice(0, MAX_TRACKS);
   let g = null;
   if (marks.length) try { g = gray(decode(jpeg)); } catch { /* unreadable frame: nothing to track */ }
-  c.tracks = g ? marks.map(o => {
-    const old = c.tracks.find(x => x.label === o.label && dist(center(x.box), center(o.box)) < 0.08 && t - x.t0 < 60e3);
-    return { id: old?.id || ++seq, label: o.label, rules: o.rules, box: o.box.slice(), tp: template(g, o.box), from: old?.from || center(o.box), t0: old?.t0 || t, confirmedAt: t, lost: 0, moved: old?.moved || false };
+  const claimed = new Set();
+  const next = g ? marks.map(o => {
+    const old = c.tracks.find(x => !claimed.has(x) && x.label === o.label && dist(center(x.box), center(o.box)) < 0.08 && t - x.t0 < 60e3);
+    if (old) claimed.add(old); else c.counts.paths++;
+    const tr = { id: old?.id || ++seq, label: o.label, rules: o.rules, box: o.box.slice(), tp: template(g, o.box), from: old?.from || center(o.box), t0: old?.t0 || t, confirmedAt: t, lost: 0, moved: old?.moved || false, reported: old?.reported || false, path: old?.path || [], hand: old?.hand || null, handAt: old?.handAt || 0, handPt: old?.handPt || null, carried: 0 };
+    if (!old) addPoint(c, tr, t);
+    return tr;
   }) : [];
-  if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', (jpeg, g) => onFrame(camId, c, jpeg, g));
+  c.tracks = next; // a mark this look did not mark again is dropped (the AI no longer sees it there): no outcome
+  if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', (jpeg, g) => trackFrame(camId, jpeg, g));
   publish(camId, c, t);
-  stopIfIdle(camId, c, t);
+  stopIfIdle(camId, c, Date.now()); // t is the look's frame, seconds ago: a path that ended since is still drawn
 }
 
-// pic: the frame's grayscale picture from ffmpeg (stream.js), else the JPEG is decoded here.
-function onFrame(camId, c, jpeg, pic) {
-  const now = Date.now();
-  if (now - c.lastAt < 1000 / FPS || !c.tracks.length) return;
+// One tracked frame of a camera (its JPEG, and pic: the frame's grayscale picture from ffmpeg, stream.js; else the
+// JPEG is decoded here), at most FPS a second; now: when it came (the tests give it).
+export function trackFrame(camId, jpeg, pic, now = Date.now()) {
+  const c = cams.get(camId);
+  if (!c || now - c.lastAt < 1000 / FPS) return;
   c.lastAt = now;
-  let g; try { g = pic?.length === W * H ? { w: W, h: H, d: pic } : gray(decode(jpeg)); } catch { return; }
-  for (const tr of [...c.tracks]) {
-    if (now - tr.confirmedAt > MAX_UNCONFIRMED_MS) { drop(c, tr); continue; }
-    const m = search(g, tr.tp);
-    if (m.s < ACCEPT) {
-      if (++tr.lost >= LOST_FRAMES) {
-        const away = dist(center(tr.box), tr.from);
-        if (!tr.moved && away >= GONE_AFTER) report(camId, tr, null, now);
-        drop(c, tr);
-      }
-      continue;
+  if (c.tracks.length) {
+    let g; try { g = pic?.length === W * H ? { w: W, h: H, d: pic } : gray(decode(jpeg)); } catch { return; }
+    const hs = hands(camId, now);
+    for (const tr of [...c.tracks]) {
+      if (now - tr.confirmedAt > MAX_UNCONFIRMED_MS) { c.tracks = c.tracks.filter(x => x !== tr); continue; }
+      step(camId, c, tr, g, hs, now);
     }
-    tr.lost = 0;
-    const s = tr.tp.step, dx = (m.x - tr.tp.x) / g.w, dy = (m.y - tr.tp.y) / g.h;
-    tr.box = [Math.min(1 - tr.box[2], Math.max(0, tr.box[0] + dx)), Math.min(1 - tr.box[3], Math.max(0, tr.box[1] + dy)), tr.box[2], tr.box[3]];
-    tr.tp.x = m.x; tr.tp.y = m.y;
-    if (m.s >= REFRESH) for (let j = 0; j < tr.tp.th; j++) for (let i = 0; i < tr.tp.tw; i++) { const k = j * tr.tp.tw + i; tr.tp.t[k] = tr.tp.t[k] * 0.85 + g.d[(m.y + j * s) * g.w + m.x + i * s] * 0.15; }
-    if (!tr.moved && dist(center(tr.box), tr.from) >= MOVE) { tr.moved = true; report(camId, tr, center(tr.box), now); }
   }
   publish(camId, c, now);
   stopIfIdle(camId, c, now);
 }
 
-const drop = (c, tr) => { c.tracks = c.tracks.filter(x => x !== tr); };
-function report(camId, tr, to, now) {
-  try { movementHandler?.(camId, { label: tr.label, from: tr.from, to, ms: now - tr.t0 }); } catch (e) { console.warn('[track]', e.message); }
+// A mark on one tracked frame (g: its gray picture; hs: the hands the person tracker sees now, people.js hands):
+// found by its template, or carried by the hand it is in, or lost (its path ends: endPath).
+function step(camId, c, tr, g, hs, now) {
+  const m = search(g, tr.tp);
+  if (m.s >= ACCEPT) {
+    tr.lost = 0; tr.carried = 0;
+    const s = tr.tp.step, dx = (m.x - tr.tp.x) / g.w, dy = (m.y - tr.tp.y) / g.h;
+    tr.box = [Math.min(1 - tr.box[2], Math.max(0, tr.box[0] + dx)), Math.min(1 - tr.box[3], Math.max(0, tr.box[1] + dy)), tr.box[2], tr.box[3]];
+    tr.tp.x = m.x; tr.tp.y = m.y;
+    if (m.s >= REFRESH) for (let j = 0; j < tr.tp.th; j++) for (let i = 0; i < tr.tp.tw; i++) { const k = j * tr.tp.tw + i; tr.tp.t[k] = tr.tp.t[k] * 0.85 + g.d[(m.y + j * s) * g.w + m.x + i * s] * 0.15; }
+    // The hand it is in now: the nearest within its reach (the one it was in keeps it a little farther, so a hand at
+    // the edge of its reach does not flicker); none once it was seen away from hands for LINK_MS.
+    const h = holder(hs, center(tr.box), tr.hand);
+    if (h) { tr.hand = { id: h.id, side: h.side }; tr.handAt = now; tr.handPt = h.at; }
+    else if (tr.hand && now - tr.handAt > LINK_MS) { tr.hand = null; tr.handPt = null; }
+  } else {
+    // Out of the template's sight: in the hand it was just in (seen there within LINK_MS), it goes where that hand
+    // goes, for CARRY_MS at most; else, or once that hand is no longer found, it is lost. Cash that goes out of sight
+    // inside a register zone is not carried: it was put in the register (the empty hand leaves without it).
+    const inside = (tr.path.at(-1)?.zone ?? -1) >= 0;
+    const h = !inside && tr.hand && (tr.carried || now - tr.handAt <= LINK_MS) ? hs.find(x => sameHand(x, tr.hand)) : null;
+    if (h && (!tr.carried || now - tr.carried < CARRY_MS)) { tr.carried ||= now; tr.handAt = now; tr.handPt = h.at; tr.lost = 0; moveTo(tr, h.at, g); }
+    else if (tr.carried || ++tr.lost >= LOST_FRAMES) { endPath(camId, c, tr, now); return; }
+    else return; // a frame or two without it: it stays where it was
+  }
+  addPoint(c, tr, now);
+  const last = tr.path.at(-1), zoned = c.registers.length > 0;
+  // Carried out of sight in its hand into a register zone: the hand took it to the register (should that hand then
+  // go to a pocket, that is the person tracker's pocket cue: people.js).
+  if (tr.carried && last.zone >= 0) { endPath(camId, c, tr, now); return; }
+  // Moved far from where the AI saw it: reported once, unless the camera has register zones and it never left one
+  // (cash carried to the register, or about in it, is the normal way of cash) or is inside one now.
+  const left = zoned && last.zone < 0 && tr.path.some(p => p.zone >= 0);
+  if (!tr.moved && last.zone < 0 && (!zoned || left) && dist(last.c, tr.from) >= MOVE) { tr.moved = true; if (left) c.counts.left++; report(camId, c, tr, null, now); }
 }
+
+// The hand that holds cash whose middle is at p: the nearest hand within its reach (KEEP_HAND times that for the hand
+// it was in), or null.
+function holder(hs, p, was) {
+  let best = null, bd = Infinity;
+  for (const h of hs) {
+    const d = dist(h.at, p);
+    if (d <= h.r * (sameHand(h, was) ? KEEP_HAND : 1) && d < bd) { best = h; bd = d; }
+  }
+  return best;
+}
+// The mark's box moved to have its middle at p (the hand the cash is out of sight in), and its template's search with it.
+function moveTo(tr, p, g) {
+  const b = tr.box, [ox, oy] = center(b), tp = tr.tp;
+  tr.box = [Math.min(1 - b[2], Math.max(0, p[0] - b[2] / 2)), Math.min(1 - b[3], Math.max(0, p[1] - b[3] / 2)), b[2], b[3]];
+  const [nx, ny] = center(tr.box);
+  tp.x = Math.min(g.w - tp.tw * tp.step, Math.max(0, Math.round(tp.x + (nx - ox) * g.w)));
+  tp.y = Math.min(g.h - tp.th * tp.step, Math.max(0, Math.round(tp.y + (ny - oy) * g.h)));
+}
+// A place of a mark's path: where its middle is at t, the register zone it is inside (-1: none), the hand it is in
+// (h: { id, side }, or null) and whether that hand hides it (carried).
+function addPoint(c, tr, t) {
+  const p = round(center(tr.box));
+  tr.path.push({ t, c: p, zone: zoneOf(p, c.registers), h: tr.hand, ...(tr.carried && { carried: true }) });
+  if (tr.path.length > PATH_MAX) tr.path.splice(1, 1);
+}
+
+// A mark went out of sight: its path ends, inside a register zone ('register': into the register or the drawer), in
+// the hand it was in ('hand') or elsewhere ('gone'). Kept PATH_TEXT_MS for the prompt (cashText), drawn END_SHOW_MS
+// where it ended. Reported when it moved (GONE_AFTER) and did not end in the register; one that did and was reported
+// before is reported too, so the look asked for about it can be called off.
+function endPath(camId, c, tr, now) {
+  c.tracks = c.tracks.filter(x => x !== tr);
+  const last = tr.path.at(-1) || { c: round(center(tr.box)), zone: zoneOf(center(tr.box), c.registers) };
+  const inHand = tr.hand && (tr.carried || now - tr.handAt <= LINK_MS + LOST_FRAMES * 1000 / FPS) ? tr.hand : null;
+  const end = last.zone >= 0 ? 'register' : inHand ? 'hand' : 'gone';
+  const p = { id: tr.id, label: tr.label, rules: tr.rules, box: tr.box, path: tr.path, from: tr.from, t0: tr.t0, hand: inHand, end, endedAt: now };
+  c.ended = [...c.ended.filter(x => now - x.endedAt <= PATH_TEXT_MS), p].slice(-2 * TEXT_PATHS);
+  c.counts[end]++;
+  if (end === 'register' ? tr.reported : dist(last.c, tr.from) >= GONE_AFTER) report(camId, c, tr, p, now);
+}
+function report(camId, c, tr, ended, now) {
+  if (!ended || ended.end !== 'register') { tr.reported = true; c.counts.reported++; }
+  const to = ended ? null : center(tr.box);
+  try { movementHandler?.(camId, { id: tr.id, label: tr.label, from: tr.from, to, ms: now - tr.t0, end: ended?.end || 'moving', text: pathWords(ended || tr, now, c.registers.length > 0) }); } catch (e) { console.warn('[track]', e.message); }
+}
+
+// A path in words, for the prompt (cashText) and the reason for a look (report): where the AI marked it and in what
+// (a hand, a register zone), then each stretch of it in another hand or zone, and where it is now or went out of
+// sight. zoned: the camera has register zones (else nothing is said about zones). p: a mark (tr) or an ended path.
+// A place's state, after its place (", in person A's right hand, inside a register zone"), or '' (no hand the
+// tracker sees it in, no zones: the tracker cannot tell whether a hand it does not see holds it).
+const handWords = h => `person ${h.id}'s ${SIDES[h.side]} hand`;
+function stateWords(q, zoned) {
+  const hand = q.h ? `in ${handWords(q.h)}${q.carried ? ' (out of sight in it: the tracker followed the hand)' : ''}` : '';
+  const zone = zoned ? (q.zone >= 0 ? 'inside a register zone' : 'outside the register zones') : '';
+  return [hand, zone].filter(Boolean).map(s => ', ' + s).join('');
+}
+// A path's stretches: its places in a row in the same hand and zone state, the short ones between two others left out
+// (STAGE_MIN_MS), at most TEXT_STAGES (the first and the last ones). A first one that short in no hand, followed by
+// one in a hand in the same zone state, is that one's start: the AI's frame, before the tracker's first frame found
+// the hand the cash was in.
+function stagesOf(path) {
+  const key = q => `${q.zone >= 0}|${q.h ? q.h.id + q.h.side : ''}|${!!q.carried}`, all = [];
+  for (const q of path) { const k = key(q), s = all.at(-1); if (s?.k === k) s.end = q; else all.push({ k, q, end: q }); }
+  const [a, b] = all;
+  if (b && a.end.t - a.q.t < STAGE_MIN_MS && !a.q.h && b.q.h && (a.q.zone >= 0) === (b.q.zone >= 0)) { b.q = { ...b.q, t: a.q.t, c: a.q.c }; all.shift(); }
+  const out = [];
+  for (const s of all.filter((s, i) => i === 0 || i === all.length - 1 || s.end.t - s.q.t >= STAGE_MIN_MS)) { const o = out.at(-1); if (o?.k === s.k) o.end = s.end; else out.push(s); }
+  return out.length > TEXT_STAGES ? [out[0], ...out.slice(-(TEXT_STAGES - 1))] : out;
+}
+const ago = ms => ms < 1000 ? 'just now' : `${dur(ms)} ago`;
+function pathWords(p, now, zoned) {
+  const stages = stagesOf(p.path), last = p.path.at(-1);
+  if (!last) return '';
+  const parts = stages.map((s, i) => `${i ? '' : 'marked '}${ago(now - s.q.t)} at the ${where(s.q.c)}${stateWords(s.q, zoned)}`);
+  const outside = zoned ? ', outside the register zones' : '';
+  if (p.end === 'register') parts.push(`went out of sight inside a register zone ${ago(now - p.endedAt)} (into the register or the cash drawer)`);
+  else if (p.end === 'hand') parts.push(`went out of sight with ${handWords(p.hand)} ${ago(now - p.endedAt)} at the ${where(last.c)}${outside}`);
+  else if (p.end === 'gone') parts.push(`went out of sight ${ago(now - p.endedAt)} at the ${where(last.c)}${outside}`);
+  return parts.join('; then ') + (p.end ? '' : `; now at the ${where(last.c)}`);
+}
+
+// What the cash tracker followed on a camera lately, for every look's prompt there ('' when nothing to say): the
+// paths of the marks in a hand or moved (GONE_AFTER) and of those that went out of sight in the last PATH_TEXT_MS,
+// newest first (TEXT_PATHS at most), and what such paths can and cannot say.
+export function cashText(camId, now = Date.now()) {
+  const c = cams.get(camId);
+  if (!c) return '';
+  const zoned = c.registers.length > 0;
+  const shown = [...c.tracks.filter(tr => tr.hand || dist(center(tr.box), tr.from) >= GONE_AFTER).map(p => ({ p, t: now })), ...c.ended.filter(p => now - p.endedAt <= PATH_TEXT_MS).map(p => ({ p, t: p.endedAt }))]
+    .sort((a, b) => b.t - a.t).slice(0, TEXT_PATHS);
+  if (!shown.length) return '';
+  const what = shown[0].p.label, What = what[0].toUpperCase() + what.slice(1);
+  return `${What} the server's motion tracker followed on this camera since the earlier looks (it follows the ${what} you marked about ${FPS} times a second, and the hands of the people its person detector follows, named by that detector's letters; times and places are measured${zoned ? ", and the register zones are the cash rule's zones the operator marked: the register or the cash drawer" : ''}): ${shown.map(({ p }, i) => `${what} ${i + 1}: ${pathWords(p, now, zoned)}`).join('. ')}. ${zoned ? `${What} that went out of sight inside a register zone went into the register or the drawer: normal. ` : ''}${What} that went out of sight in a hand or anywhere ${zoned ? 'outside the register zones' : 'else'} may have gone into a pocket, clothing or a bag, or was put away, covered or handed to a customer: look in the picture for where it is. These paths say where the ${what} went, not why: they are no evidence by themselves.`;
+}
+// Whether cash the tracker follows on the camera is in someone's hand now: the person tracker then gets its pictures
+// twice as often (analyzer.js HELD_TRACK_MS), so the hand is followed closely.
+export const cashInHand = (camId, now = Date.now()) => !!cams.get(camId)?.tracks.some(tr => tr.hand && now - tr.handAt <= LINK_MS);
+
+// A tracked mark as the live tiles and clips draw it (public/js/core.js drawBoxes): its box and id (drawn with its
+// trail); while it is in a hand, held (red), with the hand (note: 'A right hand') and where that hand is (at), dashed
+// while the hand hides it; 'at register' while it is inside a register zone in no hand. A path that ended, drawn
+// END_SHOW_MS where it ended, dashed: 'into register', 'out of sight · A right hand' (red) or 'out of sight'.
+const handName = h => `${h.id} ${SIDES[h.side]} hand`;
+function markOf(tr) {
+  const zone = tr.path.at(-1)?.zone ?? -1;
+  return { id: tr.id, label: tr.label, box: round(tr.box), rules: tr.rules, tracked: true, ...(tr.hand ? { held: true, note: handName(tr.hand), ...(tr.handPt && { at: tr.handPt }) } : zone >= 0 && { note: 'at register' }), ...(tr.carried && { dash: true }) };
+}
+const endMark = p => ({ id: p.id, label: p.label, box: round(p.box), rules: p.rules, tracked: true, dash: true, note: p.end === 'register' ? 'into register' : p.end === 'hand' ? `out of sight · ${handName(p.hand)}` : 'out of sight', ...(p.end === 'hand' && { held: true }) });
+const showing = (c, t) => c.ended.filter(p => t - p.endedAt <= END_SHOW_MS && t >= p.endedAt);
 function publish(camId, c, t) {
-  const objects = c.tracks.map(tr => ({ id: tr.id, label: tr.label, box: tr.box.map(v => Math.round(v * 1000) / 1000), rules: tr.rules, tracked: true }));
+  const objects = [...c.tracks.map(markOf), ...showing(c, t).map(endMark)];
   noteMarks(camId, t, [...(c.ai && t - c.ai.t < AI_MARKS_MS ? c.ai.objects : []), ...objects]);
   if (objects.length || c.unsub) broadcast('track', { camId, t, objects });
 }
 function stopIfIdle(camId, c, t) {
-  if (c.tracks.length || !c.unsub) return;
+  if (c.tracks.length || showing(c, t).length || !c.unsub) return;
   c.unsub(); c.unsub = null;
   broadcast('track', { camId, t, objects: [] });
 }
 
-// Tracks of every camera, for /api/status.
-export const trackStatus = () => Object.fromEntries([...cams].filter(([, c]) => c.tracks.length).map(([id, c]) => [id, c.tracks.map(tr => ({ id: tr.id, label: tr.label, box: tr.box, moved: tr.moved }))]));
+// Tracks of every camera, for /api/status: each mark where it is, whether it moved far, the hand it is in and whether
+// that hand hides it, and how many places its path has.
+export const trackStatus = () => Object.fromEntries([...cams].filter(([, c]) => c.tracks.length).map(([id, c]) => [id, c.tracks.map(tr => ({ id: tr.id, label: tr.label, box: tr.box, moved: tr.moved, hand: tr.hand ? handName(tr.hand) : '', carried: !!tr.carried, points: tr.path.length }))]));
+// A camera's cash paths since the server started (analyzer.js aiStatus), or null when the tracker never followed a
+// mark there: now (followed now), paths (marks it began to follow), left (of them, reported for leaving a register
+// zone), register (went out of sight inside one), hand (out of sight in a hand), gone (out of sight elsewhere),
+// reported (movements reported for a look at once).
+export const cashStatus = camId => { const c = cams.get(camId); return c?.counts.paths ? { now: c.tracks.length, ...c.counts } : null; };

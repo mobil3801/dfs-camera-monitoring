@@ -54,7 +54,8 @@ export const RULES_ADDED = { pumps: 2, exit: 2 };
 
 // key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter,
 //          track: { label, what, match } objects the AI always marks (label, as "what" says) and the server then
-//          follows between AI looks (track.js); `match` catches the labels models use for them instead (and
+//          follows between AI looks (track.js: with the 'pocket' cue too, into the hands that hold them and on to
+//          the rule's zones, the register, or out of sight: the cash path); `match` catches the labels models use for them instead (and
 //          leaves out the things named after them: a cash register, drawer or box is no bank note); a
 //          camera such a rule watches gets the bank note close-up of its cash area (analyzer.js cashCloseUp),
 //          needs: 'person' when the rule can only be met with someone in view: the person check (analyzer.js stage
