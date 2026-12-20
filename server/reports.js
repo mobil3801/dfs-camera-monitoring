@@ -15,7 +15,7 @@
 //   sent, and a check marked Not suspicious is no false alarm of the rule.
 // - funnel: per rule and camera, what its looks found (openrouter.js countLook): looks, looks that saw someone, the
 //   person tracker's cues that asked for them, matches, theft matches the motion strip vetoed (the item was still in
-//   a hand afterwards), matches in the rule's cooldown, alerts and checks; with how the alerts and checks were marked.
+//   a hand afterwards), matches of a rule about people the person detector found no person for (unseen), matches in the rule's cooldown, alerts and checks; with how the alerts and checks were marked.
 import { db, siteSettings, siteUsage, DEFAULTS } from './db.js';
 import { heldAlerts } from './alerts.js';
 import { posReport } from './pos.js';
@@ -70,7 +70,7 @@ export function buildReport(site, days, cams) {
   const dayRows = new Map(dayList.map(d => [d, row({ day: d })]));
   const ruleRow = groupOf(rules), camRow = groupOf(camRows);
   let openLong = 0, checks = 0;
-  const funnel = new Map(), funnelRow = (ruleId, camId) => funnel.get(`${ruleId}|${camId}`) || funnel.set(`${ruleId}|${camId}`, { ruleId, camId, looks: 0, people: 0, cues: {}, matched: 0, held: 0, cooled: 0, alerts: 0, checks: 0, confirmed: 0, falseAlarms: 0, checksConfirmed: 0, checksFalse: 0 }).get(`${ruleId}|${camId}`);
+  const funnel = new Map(), funnelRow = (ruleId, camId) => funnel.get(`${ruleId}|${camId}`) || funnel.set(`${ruleId}|${camId}`, { ruleId, camId, looks: 0, people: 0, cues: {}, matched: 0, held: 0, unseen: 0, cooled: 0, alerts: 0, checks: 0, confirmed: 0, falseAlarms: 0, checksConfirmed: 0, checksFalse: 0 }).get(`${ruleId}|${camId}`);
   for (const a of db.alerts) {
     if (a.siteId !== site || a.time < from || (cams && !cams.has(a.camId))) continue;
     if (a.ruleId && a.verdict) { const f = funnelRow(a.ruleId, a.camId); f[a.check ? (a.verdict === 'suspicious' ? 'checksConfirmed' : 'checksFalse') : a.verdict === 'suspicious' ? 'confirmed' : 'falseAlarms']++; }

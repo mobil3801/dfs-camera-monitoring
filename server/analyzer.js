@@ -604,6 +604,28 @@ function checkDue(rule, camId, t) {
   const mine = db.alerts.filter(a => a.check && a.camId === camId && t - a.time < 3600e3);
   return mine.length < TO_CHECK_HOUR_MAX && !mine.some(a => a.ruleId === rule.id && t - a.time < TO_CHECK_GAP_MS);
 }
+// The detector veto (owner, 2026-12-20). A vision model sees people who are not there: at night it took a tree trunk
+// and a stand with garden hoses for "a person in dark clothing" in half its looks at an empty yard, and a rule whose
+// zone covers the yard alerted on each one it was sure enough of. So a match of a rule that can only be met with
+// someone in view (rules-catalog.js needs: 'person') is an alert only when the person check's detector finds a person
+// in the look's frame too: in the whole picture (objectsIn: the run the check already made), else enlarged where the
+// AI marked its people (the zoomed pass, VETO_ZOOMS of them at most, the largest first). Found nowhere, the match is
+// a check instead (alert.unseen; checkDue's limits): seen and marked, never lost, since the detector misses people
+// too (far, dark, half hidden). Resolves true when it looked and found no one; false when it found someone or could
+// not tell (the site has the person check off, the detector is not running, busy or failed): the alert then goes out
+// as without the veto.
+const VETO_ZOOMS = 2;
+const needsPerson = r => ruleGuide(r)?.needs === 'person';
+async function noPersonFound(jpeg, verdicts, objects, d) {
+  if (!d.personCheck || !detectorReady() || !verdicts.some(v => v.matched && needsPerson(v.rule))) return false;
+  const person = list => list.some(o => o.label === 'person');
+  try {
+    if (person(await objectsIn(jpeg))) return false;
+    const who = objects.filter(o => o.box && PERSON.test(o.label)).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3]).slice(0, VETO_ZOOMS);
+    for (const o of who) { const region = zoomRegion(o.box); if (region && person(await detect(jpeg, CHECK_SCORE, { region, want: ['person'] }))) return false; }
+    return true;
+  } catch { return false; }
+}
 const quietNotify = notify => ({ browser: false, webhook: false, telegram: notify ? !!notify.telegram : true });
 // Whether a camera's looks may get the motion strip now: the site has it on and an active rule about theft watches
 // it, or the look is the pocket cue's (cue) on a camera a cash rule watches ('pocket' asks whether it may at all).
@@ -842,21 +864,24 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once. A theft or cash rule's
   // match below its minimum confidence, from TO_CHECK_MIN, is a check instead (checkDue): a quiet alert to look at.
-  const alerts = [];
+  // So is a sure match of a rule about people in whose frame the detector finds no person (noPersonFound).
+  const alerts = [], nobody = await noPersonFound(jpeg, verdicts, objects, det);
   const site = db.sites.find(s => s.id === cam.siteId), began = incidentStart(cam.id, t, eventAt);
   let closeFrame = null; // the close-up, kept with an alert of the cash rule (the alert page shows it)
   for (const v of verdicts) {
     // The camera's own minimum confidence (camDetect) raises a rule's, never lowers it.
     const { rule } = v, min = Math.max(rule.minConfidence ?? 0.6, det.minConfidence), act = ruleActions(rule);
-    const quiet = v.confidence < min, outcome = !v.matched || act?.alert === false ? '' // alert: false = the rule only marks
+    const quiet = v.confidence < min, unseen = nobody && v.matched && !quiet && needsPerson(rule);
+    const outcome = !v.matched || act?.alert === false ? '' // alert: false = the rule only marks
+      : unseen ? (checkDue(rule, cam.id, t) ? 'checks' : '')
       : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : checkable(rule) && v.confidence >= TO_CHECK_MIN && checkDue(rule, cam.id, t) ? 'checks' : '';
     // The rule's detection funnel on this camera today (Reports): what the look saw and what came of it.
-    countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held) && 'matched', v.held && 'held', outcome].filter(Boolean));
+    countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held) && 'matched', v.held && 'held', unseen && 'unseen', outcome].filter(Boolean));
     if (v.matched) subOf(rule.id, cam.id).matches++; // the sub-agent's matches (aiStatus)
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
     if (close && trackOf(rule)) closeFrame ||= { frame: saveFrame(cam.id, t, close.jpeg), box: close.region };
     const check = outcome === 'checks', notify = check ? quietNotify(act?.notify) : act?.notify;
-    const a = makeAlert({ cam, t, frame, severity: check ? 'info' : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify, began, check, ...(close && trackOf(rule) && { closeUp: closeFrame }) });
+    const a = makeAlert({ cam, t, frame, severity: check ? 'info' : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify, began, check, unseen, ...(close && trackOf(rule) && { closeUp: closeFrame }) });
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, notify);
   }
