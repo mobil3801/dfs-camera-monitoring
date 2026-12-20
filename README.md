@@ -383,7 +383,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   person's hands (**Items in hand**, below). Its cues: someone in view for 2 minutes and then every 5
   (*dwell*), an outline that went from upright to lying within 4 s with its middle dropping, or that has been lying
   for 10 s (*fall*), and two people close together both moving fast (*scuffle*); falls and scuffles one a minute at
-  most per camera. A cue that one of the camera's active rules is about gets the camera a look at once, also when
+  most per camera. A cue that one of the camera's active rules is about, at a place that rule watches on the camera (its marked zones, when it is bound to them: see *Zones*), gets the camera a look at once, also when
   its picture is still (a person standing in one place makes no movement, and the camera would otherwise not be
   looked at again), at the cue's own frame (while it is at most 5 s old; the observation keeps the cue as its `cue`,
   so how often each cue led to a rule match can be counted), with the cue as the reason for the look: the built-in rules say which cues they are about
@@ -530,7 +530,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   and a verdict per active rule. A rule's text is followed as written: when it is saved, the AI reads it once in
   the background, so saving never waits on the model (`readRuleText` in `server/analyzer.js`, the chat model; the
   result reaches the browser as a `rule` event, and until then the rule is pending and its whole text is the condition) into what to detect, what to mark on the video, which
-  channels to notify, whether to alert at all, and whether it is a rule about vehicles (`plates`: about cars,
+  channels to notify, whether to alert at all, what its marked zones are to it (`zones`: `only`, it watches nothing
+  but what is inside them, also when its words say nothing about zones; `named`, its words use a zone as a place,
+  such as "zone 1 is the register" or "leaves the zone"; see *Zones*), and whether it is a rule about vehicles (`plates`: about cars,
   trucks or motorcycles, or asking to read or store their license plates; its ticked cameras then read plates, see
   below) (`rule.actions`, kept with the text it was read from and shown in
   the rule form as "The AI understood"). Channels named in a rule replace the notification settings for its
@@ -573,7 +575,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   Rules of the operator's own, and rules that need nobody in view (fire, a spill, a bag left behind), are not vetoed.
   **The detection funnel** (`countLook` in `server/openrouter.js`, kept with the AI usage per day, 60 days): per rule
   and camera, every look counts what it saw and what came of it: `looks`, `people` (the look saw someone), `cue:<kind>`
-  (the tracker's cue that asked for it), `matched`, `held` (a theft match the motion strip vetoed), `unseen` (a match the detector veto turned into a check), `cooled` (a match
+  (the tracker's cue that asked for it), `matched`, `held` (a theft match the motion strip vetoed), `outside` (a match whose evidence was all outside the zones its rule is bound to), `unseen` (a match the detector veto turned into a check), `cooled` (a match
   in the cooldown), `alerts` and `checks`. Reports shows it (*Detection funnel*) with how the alerts and the checks
   were marked, so where the detections are lost on a camera can be seen.
   `/api/status` gives per camera the AI call's `error`, and apart
@@ -592,8 +594,21 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   camera), drawn on the camera's current picture in the rule form (the picture the AI sees: its pipeline's last
   frame up to a minute old, else a quick grab from the AI's stream; every camera of the rule is fetched once when
   the form opens, so switching cameras is instant). The rule's words say what the zones are ("I marked the register
-  zone"), and the AI uses them that way; a rule whose words say nothing about zones is judged on that camera only by
-  what is inside them. **Numbering is optional** (owner, 2026-12-16), per camera: once a camera has zones the form
+  zone"), and the AI uses them that way; a rule whose words say nothing about zones, or say to watch only inside
+  them, is judged on that camera only by what is inside them. The reading of the rule's words says which
+  (`rule.actions.zones`; the rule form's "The AI understood" shows it as *Marked zones*), and the rule's text in the
+  prompt says it plainly (`zoneText`: "This rule watches only this zone on this camera").
+  **The server holds such a rule to its zones** (owner, 2026-12-20: each agent monitors and alerts strictly by its own
+  rule, cameras and marked zones; `boundZones` in `server/analyzer.js`), whatever the model answers: an object the
+  model ties to the rule that is wholly outside its zones on that camera is not the rule's (partly inside counts:
+  `touches` in `server/zones.js`), so it is neither drawn nor kept as evidence, and a match whose marked evidence is
+  all outside is no match and no alert (`readAnswer`: the observation's rule entry says `outside`, the detection
+  funnel counts it). A match the model gave no boxed evidence for stays the model's. The person tracker's cues follow
+  the same zones: a cue gets the camera a look only when its place is in what a rule about that cue watches there
+  (`cueWatched`: the whole picture, or the rule's zones with a body's room around the cue). Each camera has its own
+  zones in a rule, and a camera without any is watched whole. Not held this way: a rule whose words use a zone as a
+  place (`named`: what happens outside can be the very situation), a rule not read yet, and a cash rule, whose zones
+  are the register (cash taken from it is followed out of them). **Numbering is optional** (owner, 2026-12-16), per camera: once a camera has zones the form
   offers *Number the zones on this camera 1, 2, 3* (`rule.zoneNums`: the cameras whose zones are numbered; off by
   default). Ticked, the zones are numbered in the order they were drawn, the form shows each number in a box at the
   zone's top corner and lists them as chips (*Zone 2 ×* removes that zone; the ones after it move up a number), and
@@ -848,7 +863,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   handled, monitored and alerted separately by its agent and its sub-agents). What is for one rule goes only into a
   call that carries it: its zones, the bank note close-up and the cash paths (a cash rule), the motion strip (a theft
   rule), the POS transactions (a rule about the register), the plates (a rule about vehicles), and the tracker's or POS
-  feed's reason for the look when it is about the rule (`hintFor`). An agent given a model of its own adds a call a
+  feed's reason for the look when it is about the rule (`hintFor`; in a call that carries other rules too, the reason
+  names the rules it is about and says that it says nothing for or against the others). An agent given a model of its own adds a call a
   look on its cameras, with its rule alone. The answers make the look's one
   observation (`analyze`): the scene of a call whose rule matched (else the first call's), with the rule-tied objects
   and plates of the others put on it (`readAnswer`). A call that fails leaves its rules without a verdict, and only

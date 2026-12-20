@@ -1,7 +1,10 @@
 // Alert rule zones: per rule and camera, marked areas of the picture (rule.zones: { camId: [[[x, y], ...], ...] },
 // polygons with corners as fractions 0-1 of the picture, top-left origin; drawn in the rule form,
 // public/js/pages/rules.js). The rule's words can say what its zones are ("I marked the register zone"); a rule
-// whose words say nothing about its zones is judged only by what is inside them. Numbering is optional, per camera
+// whose words say nothing about its zones, or say to watch only inside them, is judged only by what is inside them
+// (the reading of its words says which: analyzer.js readRuleText zones, 'only' or 'named'), and the server holds it
+// to that too (analyzer.js boundZones: marks, matches and the trackers' cues outside them do not count; touches).
+// Numbering is optional, per camera
 // (rule.zoneNums: the cameras whose zones are numbered, the rule form's "Number the zones"): there the zones are
 // 1, 2, 3... in the order they were drawn, and the words can name them by number ("zone 1 is the register")
 // (owner, 2026-12-16). A camera without zones is judged on its whole picture. The analyzer outlines the zones (when
@@ -110,14 +113,28 @@ export function inZone([x, y], z) {
   return inside;
 }
 
+// Whether a box ([x, y, w, h], fractions of the picture) is inside a zone or partly inside it: a point of the box
+// (its corners, its middle and a 5 by 5 grid of it) lies in the zone, or a corner of the zone lies in the box.
+export function touches([x, y, w, h], z) {
+  for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) if (inZone([x + w * i / 4, y + h * j / 4], z)) return true;
+  return z.some(([px, py]) => px >= x && px <= x + w && py >= y && py <= y + h);
+}
+
 // What a rule's zones mean, as the model reads it ('' for a rule without zones on this camera): numbered zones each
-// by its number, and the rule's own words decide what the zones are for.
-export function zoneText(g) {
+// by its number. reading: what the rule's words make of its zones (analyzer.js readRuleText zones): 'only', the rule
+// watches nothing but what is inside them; 'named', its words use a zone as a place and decide what it is for;
+// without a reading (pending, failed) the model is given both and decides.
+export function zoneText(g, reading = '') {
   if (!g) return '';
   const n = g.zones.length, many = n > 1, num = g.numbered, corners = z => z.map(p => `(${p[0]}, ${p[1]})`).join(' ');
   const marked = num
     ? `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} on the picture, numbered ${g.zones.map((z, i) => i + 1).join(', ')} in ${g.name} boxes at ${many ? 'their' : 'its'} top corner${many ? 's' : ''} (corners as x, y fractions of the picture: ${g.zones.map((z, i) => `zone ${i + 1}: ${corners(z)}`).join('; ')})`
     : `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} on the picture (corners as x, y fractions of the picture: ${g.zones.map(corners).join('; ')})`;
   const named = num ? `by its number, such as "zone 1", or by what it is, such as "the register zone"` : `by what it is, such as "the register zone"`;
-  return `\n    Zones: the operator marked ${marked}. When the rule's words name or describe a zone (${named}${many ? '' : ': with one zone that is this zone'}), use the zone${many ? 's' : ''} exactly as the words say: that is where that thing or place is, and the rule's conditions about ${many ? 'them' : 'it'} hold there. When the words say nothing about zones, judge this rule only by what is inside ${many ? 'them' : 'it'}: what happens outside does not count, and no object outside is tied to it; a person or object partly inside counts.`;
+  const them = many ? 'them' : 'it', zs = `zone${many ? 's' : ''}`;
+  const asWords = `use the ${zs} exactly as the words say: that is where that thing or place is, and the rule's conditions about ${them} hold there.`;
+  const inside = `judge this rule only by what is inside ${them}: what happens outside does not count, however clear it is, and no object outside is tied to it; a person or object partly inside counts.`;
+  return `\n    Zones: the operator marked ${marked}. ` + (reading === 'only' ? `This rule watches only ${many ? 'these zones' : 'this zone'} on this camera: ${inside} The ${zs} of other rules are not this rule's.`
+    : reading === 'named' ? `The rule's words name or describe ${many ? 'the zones' : 'the zone'} (${named}${many ? '' : ': with one zone that is this zone'}): ${asWords}`
+    : `When the rule's words name or describe a zone (${named}${many ? '' : ': with one zone that is this zone'}), ${asWords} When the words say nothing about zones, ${inside}`);
 }

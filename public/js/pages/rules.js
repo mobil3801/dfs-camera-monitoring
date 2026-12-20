@@ -41,7 +41,7 @@ function understood(r) {
   const notify = !a.notify ? 'the notification settings' : Object.keys(CH).filter(k => a.notify[k]).map(k => CH[k]).join(', ') || 'nobody';
   const mark = a.mark === 'none' ? 'nothing' : a.mark === 'auto' ? 'what shows the event' : a.mark;
   const n = ticked(r), plates = !vehicleRule(r) ? '' : `<br><span class="muted">License plates:</span> ${!platesOn() ? 'not read: License plate reading is off for this site (<a href="#vehicles">Vehicles</a>)' : n ? `read on the ${n} camera${n === 1 ? '' : 's'} ticked below, while this rule is on` : 'not read yet. Tick the cameras below that this rule should watch: they read plates'}`;
-  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}${plates}</div>`;
+  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}${a.zones ? `<br><span class="muted">Marked zones:</span> ${a.zones === 'named' ? 'used as the words say' : 'only what is inside each camera\'s own zones counts (a camera without zones: its whole picture)'}` : ''}${plates}</div>`;
 }
 
 // ---------- zones ----------

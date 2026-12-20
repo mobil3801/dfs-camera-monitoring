@@ -62,8 +62,8 @@ const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, y
 // EMPTY_CAMS: on these it sees nobody (everywhere else one person).
 // A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates,
 // one about concealing goods when its words are. ANSWERS: on these cameras the stand-in answers the first rule (R1)
-// with this verdict ({ matched, confidence }); everywhere else no rule matches.
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {};
+// with this verdict ({ matched, confidence }); everywhere else no rule matches. OBJECTS: the objects it gives on a camera.
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {};
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -78,7 +78,7 @@ const ai = http.createServer((req, res) => {
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
       ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok' }
-      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : [], tags: ['test'], rules: ANSWERS[cam] ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...ANSWERS[cam] }] : [] });
+      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: ANSWERS[cam] ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...ANSWERS[cam] }] : [] });
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
   });
 });
@@ -658,5 +658,34 @@ test('a sure match of a rule about people is a quiet check when the person detec
   } finally {
     detector.someone = true; delete ANSWERS.Shelf;
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false, cameraIds: [] })).status, 200);
+  }
+});
+
+test('a rule bound to its marked zones: a match whose evidence is all outside them is no alert, one partly inside is', async () => {
+  const { touches } = await import('../server/zones.js'), left = [[0, 0], [0.3, 0], [0.3, 1], [0, 1]];
+  assert.deepEqual([touches([0.6, 0.3, 0.2, 0.5], left), touches([0.2, 0.3, 0.2, 0.5], left), touches([0, 0, 1, 1], [[0.4, 0.4], [0.5, 0.4], [0.5, 0.5]])], [false, true, true]);
+  const shelf = (await admin.get('/api/cameras' + q())).data.find(c => c.name === 'Shelf');
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Left shelf theft', prompt: 'A shopper conceals merchandise from the left shelf.', minConfidence: 0.65, cameraIds: [shelf.id], zones: { [shelf.id]: [left] } })).data;
+  assert.deepEqual(rule.zones?.[shelf.id], [left], JSON.stringify(rule));
+  for (let i = 0; i < 50 && (await admin.get('/api/rules' + q())).data.find(r => r.id === rule.id).actions?.pending; i++) await sleep(100);
+  assert.equal((await admin.get('/api/rules' + q())).data.find(r => r.id === rule.id).actions?.zones, 'only', 'the reading: only inside its zones');
+  ANSWERS.Shelf = { matched: true, confidence: 0.9 };
+  const look = async box => { OBJECTS.Shelf = [{ label: 'person', box, attributes: 'red jacket', rules: ['R1'] }]; await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+  try {
+    // The person the AI ties to the rule stands right of the zone: no match, no alert, no mark of the rule's.
+    const out = await look([0.6, 0.3, 0.2, 0.5]);
+    assert.match(calls.at(-1).text, /This rule watches only this zone on this camera/);
+    assert.deepEqual(out.alerts.filter(a => a.ruleId === rule.id), [], 'no alert from outside the zone');
+    assert.deepEqual(out.observation.rules.find(x => x.id === rule.id), { id: rule.id, matched: false, confidence: 0.9, outside: true });
+    assert.deepEqual(out.observation.objects[0].rules, []);
+    // Partly inside: the rule's alert, with its mark.
+    const within = await look([0.2, 0.3, 0.2, 0.5]);
+    assert.equal(within.alerts.filter(a => a.ruleId === rule.id).length, 1, JSON.stringify(within.alerts));
+    assert.deepEqual(within.observation.objects[0].rules, [rule.id]);
+    const f = (await admin.get('/api/reports' + q() + '&days=3')).data.funnel.find(x => x.ruleId === rule.id && x.camId === shelf.id);
+    assert.deepEqual([f?.matched, f?.outside, f?.alerts], [2, 1, 1], String(JSON.stringify(f)));
+  } finally {
+    delete ANSWERS.Shelf; delete OBJECTS.Shelf;
+    assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   }
 });

@@ -90,7 +90,7 @@ import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement, noteItems, cashText, cashInHand, cashStatus } from './track.js';
 import { cashWatch, cashActive, cashScores, noteDropped, watchText, watchStatus } from './cash-watch.js';
 import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
-import { zoneGroups, drawZones, zoneText, where } from './zones.js';
+import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
 import { centerIn, normBox, cornerBoxes } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
@@ -242,7 +242,7 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // mark on the video, which channels to notify, whether to alert at all, and whether it is a rule about vehicles
 // (plates: its ticked cameras read license plates, readsPlates). Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
-const READ_V = 4; // raise when the prompt below changes what a reading means: enabled rules are then read again
+const READ_V = 5; // raise when the prompt below changes what a reading means: enabled rules are then read again
 // The same text is read once (for an hour), however many rules or saves carry it.
 export const readRuleText = (text, siteId) => once('read:' + digest(siteId, text, READ_V, siteSettings(siteId).openrouter.chatModel), () => readText(text, siteId), READ_KEEP_MS)
   .then(a => ({ ...a, notify: a.notify && { ...a.notify } })); // each rule keeps its own copy
@@ -257,6 +257,7 @@ Reply with JSON only:
  "mark": "auto" when the rule says nothing about marking, "none" when it says not to mark or draw anything, else what to mark on the video in the operator's words (e.g. "only the hand and the cash"),
  "notify": null when the rule says nothing about notifications, else {"browser": true|false, "telegram": true|false, "webhook": true|false}, true only for the channels the operator asks for (phone, Telegram, message -> telegram; pop-up, desktop, browser, screen -> browser; webhook, API, server, integration -> webhook; all or everyone -> all true; do not notify, silent, quietly -> all false),
  "alert": false only when the operator wants no alerts at all from this rule (for example only mark it on the video); a rule that alerts in some cases only is true,
+ "zones": "named" only when the situation itself uses a marked zone as a place something leaves, enters, crosses, is taken out of, stays out of or happens outside of, or when the words say what a zone is (\"zone 1 is the register\", \"leaves the zone\", \"outside the marked area\"); "only" for every other rule, also one that says nothing about zones and one that says to watch, track or detect only inside its marked zones,
  "plates": true when the rule is about vehicles (cars, trucks, motorcycles: what they do or what happens to them) or asks to read, recognize, record or store their license (number) plates; false for every other rule, also one that only names a vehicle or a parking area as the place of something else,
  "understood": "one short sentence to the operator restating what the AI will do"}` }]
   });
@@ -264,13 +265,33 @@ Reply with JSON only:
   const n = j.notify && typeof j.notify === 'object' ? { browser: truthy(j.notify.browser), telegram: truthy(j.notify.telegram), webhook: truthy(j.notify.webhook) } : null;
   return {
     v: READ_V, text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
-    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300)
+    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), zones: /^named$/i.test(String(j.zones ?? '').trim()) ? 'named' : 'only', plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300)
   };
 }
 // The reading of a rule's current text, or null (none yet, still pending, failed, or the text changed since).
 export const ruleActions = rule => rule.actions && !rule.actions.error && !rule.actions.pending && rule.actions.text === rule.prompt ? rule.actions : null;
 // A good reading made by an older readRuleText prompt (READ_V): api.js reads the rule again, once.
 export const staleReading = rule => !!ruleActions(rule) && rule.actions.v !== READ_V;
+
+// The zones that bound a rule on a camera, or null: the zones the operator marked for it there, when its words watch
+// nothing but what is inside them (its reading's zones: 'only'). The server holds the rule to them, whatever the model
+// answers (owner, 2026-12-20: each agent monitors and alerts strictly by its own rule, cameras and marked zones):
+//  - an object the model ties to the rule that is wholly outside them is not the rule's (zones.js touches: partly
+//    inside counts), so it is neither drawn nor kept as its evidence, and a match whose evidence is all outside is no
+//    match and no alert (readAnswer: outside; the funnel counts it). A match with no boxed evidence stays the model's;
+//  - a cue of the person tracker asks for a look only where a rule about that cue watches (cueWatched).
+// Null for a rule without zones on the camera (the whole picture), one whose words use a zone as a place (reading
+// 'named': what happens outside can be the very situation), one not read yet, and a cash rule: its zones are the
+// register (tillZonesOf), and cash taken from it is followed out of them (track.js, cash-watch.js).
+const boundZones = (rule, camId) => ruleActions(rule)?.zones === 'only' && !pockets(rule) && rule.zones?.[camId]?.length ? rule.zones[camId] : null;
+// Whether a cue of the person tracker (kind, at: its place in the picture) is in what a rule about that cue watches
+// on the camera: the whole picture, or its bounding zones (the cue's place with a body's room around it: CUE_ROOM).
+const CUE_ROOM = 0.1;
+const cueWatched = (rules, camId, { kind, at }) => rules.some(r => {
+  if (!ruleCues(r).includes(kind)) return false;
+  const zones = boundZones(r, camId);
+  return !zones || !at || zones.some(z => touches([at[0] - CUE_ROOM, at[1] - CUE_ROOM, 2 * CUE_ROOM, 2 * CUE_ROOM], z));
+});
 
 // Whether a rule's tracked objects (rules-catalog.js `track`, e.g. cash) are marked and followed: not when its text
 // says to mark nothing, or names other things to mark.
@@ -356,7 +377,8 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // moved: where the picture changed since the last look ('' when all over, or unknown).
 // plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
 // closeUp: where the bank note close-up, the second picture, was cut from (cashCloseUp), or null when there is none.
-// hint: why the camera is looked at now, when a tracker asked for the look (the cash tracker, the person tracker).
+// hint: why the camera is looked at now, when a tracker asked for the look (the cash tracker, the person tracker),
+// with the rules it is about when the call carries others too (askAgents).
 // people: what the person tracker measured about the people in view (people.js peopleText) and where the cash the
 // cash tracker follows went (track.js cashText) and the hands that hold cash as the cash watch sees them
 // (cash-watch.js watchText), or ''.
@@ -379,8 +401,8 @@ Return JSON with exactly these keys:
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule",${strip && rules.some(conceals) ? HELD_KEY : ''} "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
 "box" is the object's bounding box as fractions of ${closeUp ? 'the first picture\'s' : 'image'} width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
-${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words; what one rule describes never counts for another. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
-` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && conceals(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)))}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
+${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words, its own zones and its own notes below; what one rule describes, marks or is told never counts for another, and a rule is never matched because another one is. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
+` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && conceals(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)), ruleActions(r)?.zones)}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
 // A rule's entry in the reply, found by "R<n>" (asked for), the rule id or its name (models sometimes echo those).
@@ -695,19 +717,21 @@ function callGroups(cam, rules) {
 // paths when a cash rule is among them (trackOf), the motion strip for a theft rule (stripFor), the POS transactions
 // for a rule about the register (posText), the plates for a rule about vehicles (readsPlates), the person tracker's
 // times (not when every rule is about something with nobody in view: fire, a spill), and the look's reason when it is
-// about one of them (hintFor). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
+// about one of them (hintFor: said with the rules it is about when the call carries others too). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
 // provider refuses it for a rate limit its agents rest (agentOf). Resolves the answer: { rules, r (the reply), usage,
 // model, plates, close, strip }.
 async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip }) {
   const groups = zoneGroups(rules, cam.id), plates = readsPlates(cam, rules);
   const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
   const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : ''].filter(Boolean).join('\n');
+  const about = rules.map((r, i) => hintFor(r, hint, cue) ? `R${i + 1}` : '').filter(Boolean);
+  const why = !about.length ? '' : about.length < rules.length ? `${hint} (this reason is about ${about.join(', ')} only: it says nothing for or against the other rules)` : hint;
   const mine = rules.map(r => subOf(r.id, cam.id)), began = Date.now();
   for (const s of mine) s.busy++;
   calling.set(cam.siteId, (calling.get(cam.siteId) || 0) + 1);
   try {
     const { text, usage, model: used } = await chat({
-      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, rules.some(r => hintFor(r, hint, cue)) ? hint : '', groups, moved, plates, closeUp?.region, told, shown, posText(cam, rules, t)) }],
+      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, why, groups, moved, plates, closeUp?.region, told, shown, posText(cam, rules, t)) }],
       images: [image, closeUp?.jpeg, shown?.jpeg].filter(Boolean), json: true, model: model || undefined,
       // No thinking: the alerts of this look are sent the moment its reply is in.
       think: false,
@@ -745,7 +769,9 @@ const hintFor = (rule, hint, cue) => !!hint && (cue === 'pos' ? aboutRegister(ru
 // rule) are marked whenever they are visible, whatever the verdict, under the rule's label, and followed between looks
 // (track.js: followed). held: a theft rule's match whose item the model still saw in a hand after the frame, in the
 // motion strip (inHandAfter): carried, not hidden, so it is no match and no alert (motionStrip); kept to count them.
-function readAnswer({ rules, r, plates, close, strip }) {
+// outside: a match of a rule bound to its zones on the camera (boundZones) whose evidence the model marked is all
+// outside them: no match and no alert; kept to count them. An object outside them is not tied to the rule.
+function readAnswer({ rules, r, plates, close, strip }, camId) {
   const verdicts = [];
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
@@ -780,6 +806,17 @@ function readAnswer({ rules, r, plates, close, strip }) {
   if (notes.length) {
     for (let i = objects.length - 1; i >= 0; i--) if (objects[i].box && cashTrack.match.test(objects[i].label) && centerIn(objects[i].box, close.region)) objects.splice(i, 1);
     for (const n of notes) { objects.push(n); if (cashRule) followed.add(n); }
+  }
+  for (const rule of rules) {
+    const zones = boundZones(rule, camId), v = zones && verdicts.find(x => x.rule === rule);
+    if (!zones) continue;
+    let tied = 0, inside = 0;
+    for (const o of objects) {
+      if (!o.box || !o.rules.includes(rule.id)) continue;
+      tied++;
+      if (zones.some(z => touches(o.box, z))) inside++; else o.rules = o.rules.filter(id => id !== rule.id);
+    }
+    if (v?.matched && tied && !inside) { v.matched = false; v.outside = true; }
   }
   return { verdicts, objects, followed, description: String(r.description || ''), people: Number(r.people) || 0, vehicles: Number(r.vehicles) || 0, tags: (Array.isArray(r.tags) ? r.tags : []).map(x => String(x).toLowerCase()).slice(0, 20) };
 }
@@ -823,7 +860,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   // rules tie to themselves (evidence, the cash they follow) and the plates they ask for, put on the scene's own object
   // where it has the same one (the same kind of thing, mostly in the same place). The counts are the highest any call
   // gave: someone one of them saw is there.
-  const read = answers.map(readAnswer), scene = read.find(x => x.verdicts.some(v => v.matched)) || read[0];
+  const read = answers.map(a => readAnswer(a, cam.id)), scene = read.find(x => x.verdicts.some(v => v.matched)) || read[0];
   const objects = [...scene.objects], followed = new Set(scene.followed), verdicts = read.flatMap(x => x.verdicts);
   for (const x of read) if (x !== scene) for (const o of x.objects) {
     if (!o.rules.length && !o.plate) continue;
@@ -852,7 +889,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     description: scene.description, people: Math.max(...read.map(x => x.people)), vehicles: Math.max(...read.map(x => x.vehicles)),
     objects, tags: [...new Set([scene, ...read].flatMap(x => x.tags))].slice(0, 20),
     tokens: answers.reduce((n, a) => n + (a.usage?.total_tokens || 0), 0),
-    rules: verdicts.filter(v => v.matched || v.held || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence, ...(v.held && { held: true }) }))
+    rules: verdicts.filter(v => v.matched || v.held || v.outside || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence, ...(v.held && { held: true }), ...(v.outside && { outside: true }) }))
   };
   observations.items.unshift(obs);
   // The site's cap: its oldest observations beyond it go (counted only once the whole store is past the cap).
@@ -876,7 +913,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
       : unseen ? (checkDue(rule, cam.id, t) ? 'checks' : '')
       : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : checkable(rule) && v.confidence >= TO_CHECK_MIN && checkDue(rule, cam.id, t) ? 'checks' : '';
     // The rule's detection funnel on this camera today (Reports): what the look saw and what came of it.
-    countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held) && 'matched', v.held && 'held', unseen && 'unseen', outcome].filter(Boolean));
+    countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held || v.outside) && 'matched', v.held && 'held', v.outside && 'outside', unseen && 'unseen', outcome].filter(Boolean));
     if (v.matched) subOf(rule.id, cam.id).matches++; // the sub-agent's matches (aiStatus)
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
     if (close && trackOf(rule)) closeFrame ||= { frame: saveFrame(cam.id, t, close.jpeg), box: close.region };
@@ -980,7 +1017,8 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
 // The person tracker's frame (stage 1c): at most one every TRACK_MS (HELD_TRACK_MS while someone holds an item it
 // follows, or cash the cash tracker follows: track.js cashInHand), while the camera may have someone in view (a motion event, people the tracker follows, or a last look
 // that saw someone not long ago), to the detector at a low priority (refused while it is busy: the next frame tries
-// again). A cue the plan has (a rule is about it) becomes the reason for a look at once (w.urgent), unless one is
+// again). A cue the plan has (a rule is about it), in what such a rule watches on the camera (cueWatched: not one
+// outside the marked zones a rule is bound to), becomes the reason for a look at once (w.urgent), unless one is
 // owed already, made at the cue's own frame (w.urgentShot: the moment the hand reached the body, the outline lay
 // down, the picture in which an item was first missing: one of w.trackShots). The people found and the items in
 // their hands go to the live tiles too (the 'people' event: public/js/video.js draws them), the items also to the
@@ -1006,7 +1044,7 @@ function trackPeople(cam, w, jpeg, at, d) {
     w.drawn = marks.length + items.length > 0;
     if (items.length || w.itemsDrawn) noteItems(cam.id, at, items);
     w.itemsDrawn = items.length > 0;
-    const cue = cues.find(c => plan.cues.has(c.kind));
+    const cue = cues.find(c => plan.cues.has(c.kind) && cueWatched(rules, cam.id, c));
     if (cue && !w.urgent) {
       const shot = (cue.t && w.trackShots.find(s => s.t === cue.t)) || { t: at, jpeg };
       w.urgent = cue.text; w.urgentShot = { t: shot.t, jpeg: shot.jpeg, cue: cue.kind }; w.cues++;
