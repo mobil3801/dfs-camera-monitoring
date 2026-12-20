@@ -76,6 +76,11 @@ test("a person's card shows the sighting that ended last, not the best picture; 
   const onlyB = personView(p, true, s => s.camId === 'cB');
   assert.deepEqual([onlyB.last.camId, onlyB.sightings.length], ['cB', 1]);
   assert.equal(personView(p, false, () => false).last, null, 'nothing they may see');
+  // The Faces page's period (api.js /faces from/to): a visit that overlaps it counts, the one that ended last shows.
+  const inPeriod = (from, to) => s => s.t <= to && s.last >= from;
+  assert.equal(personView(p, false, inPeriod(T0 + 5e3, T0 + 6e3)).last.camId, 'cA', 'both visits overlap 5-6 s; cA ended last');
+  assert.equal(personView(p, false, inPeriod(T0 + 21e3, Infinity)).last, null, 'not seen since: not listed');
+  assert.equal(personView(p, false, inPeriod(0, T0 - 1)).last, null, 'not seen before');
 });
 
 test(`sightings go after ${FACE_DAYS} days, and an unknown person goes with the last one`, () => {

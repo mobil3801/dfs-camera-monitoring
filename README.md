@@ -934,11 +934,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   *VIP customer* and *Official person* go on the watchlist with an info alert when seen; *Blacklisted*, *Banned*,
   *Shoplifter* and *Dangerous* with a critical one; *Employee* is staff and stays off it (no alert each time the
   clerk is seen; the person tracker names them staff). An alert's *Watchlist as Shoplifter* uses the same
-  `markAs`. The Watchlist page lists the watchlist people by group. The Faces page shows 200 people to a
-  page, most recently seen first, with the pager above and below the grid (`GET /api/faces?page=&limit=`, 300 to a
-  page when no limit is asked). A person's card (`faceCard`, also on the Watchlist page and an alert's people around
+  `markAs`. The Watchlist page lists the watchlist people by group. The Faces page shows the people seen in a period,
+  the last seen first, 300 to a page with the pager above and below the grid (`GET /api/faces?from=&to=&page=&limit=`,
+  300 to a page when no limit is asked). The period is *Last 24 hours* at first, or *Today*, *Yesterday*, *Custom*
+  (a day and time to a day and time, New York time, within the days sightings are kept) or *Any time*, the only one
+  that also lists people added from a photo and never seen. With a period a person is listed when one of their
+  sightings falls in it, and their card shows the last of those. A person's card (`faceCard`, also on the Watchlist page and an alert's people around
   it) shows the picture, time and camera of one sighting: the last one (`last` of `personView` in `server/faces.js`:
-  the sighting that ended last, of those the user may see), or on an alert the one nearest its moment. The cover, the
+  the sighting that ended last, of those the user may see and in the period), or on an alert the one nearest its moment. The cover, the
   best picture, can be days older; it shows on the person's page and among *Looks like*, and on a card only for
   someone added from a photo or whose sightings are gone.
   After an error (a failed model download, a crashed worker) it tries again every minute.
@@ -1107,8 +1110,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   charts, the clock at the foot of the sidebar, which names the zone: EST or EDT), alert notifications, incident reports,
   account emails' `Date`, the time the AI is told, and the server log's lines and daily files. Every day boundary
   is a New York day too: an alert rule's hours (*Only between*), Analytics' days, hours and weekdays, the AI usage
-  days, and the date filters of AI Search, Vehicles and AI usage (a day there runs from New York midnight to
-  midnight, 23 or 25 hours when the clocks change). Those date filters are one shared field (`dateField` in
+  days, and the date filters of AI Search, Vehicles, Faces and AI usage (a day there runs from New York midnight to
+  midnight, 23 or 25 hours when the clocks change; Faces' custom period adds a time of day, `dayTime`). Those date filters are one shared field (`dateField` in
   `public/js/core.js`): the browser's date picker holds the day, but the field shows it the way the site writes days
   ('Fri, Dec 18, 2026', `fmtDayLong`), not in the device's own order (mm/dd/yyyy or dd/mm/yyyy); a click opens the
   calendar and typing still works. An empty AI usage day filter shows the first or last day kept. Stored times stay milliseconds since 1970. The server makes

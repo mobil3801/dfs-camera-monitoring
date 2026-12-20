@@ -1,13 +1,24 @@
-// Faces: every person the face recognition has seen (server/faces.js), PER_PAGE to a page with the pager above and
-// below the grid (core.js pager, the server's shared.js paged), the face watchlist, uploaded reference photos, and the
-// face recognition settings. A watchlist person raises a critical alert when seen again. A person's page lists the
-// people who look most like them (possible duplicates) to merge with one click.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can } from '../core.js';
+// Faces: the people the face recognition saw in a period (server/faces.js; the last 24 hours at first), the last seen
+// first, PER_PAGE to a page with the pager above and below the grid (core.js pager, the server's shared.js paged), the
+// face watchlist, uploaded reference photos, and the face recognition settings. A watchlist person raises a critical
+// alert when seen again. A person's page lists the people who look most like them (possible duplicates) to merge with
+// one click.
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, dayOf, addDays, dayStart, dayEnd, dayTime, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can, dateField } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
-const PER_PAGE = 200;
-const F = { filter: 'all', q: '', page: 1 }; // page: from 1; a new filter or search starts again at 1
+const PER_PAGE = 300;
+// page: from 1; a new filter, period or search starts again at 1. from/fromT, to/toT: the Custom period (New York day
+// and time).
+const F = { filter: 'all', q: '', page: 1, period: '24h', from: dayOf(), fromT: '00:00', to: dayOf(), toT: '23:59' };
 const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown']];
+// Any time also lists the people added from a photo and never seen (no sighting falls in a period).
+const PERIODS = [['24h', 'Last 24 hours'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['custom', 'Custom'], ['any', 'Any time']];
+// The period's first and last moment (ms, 0 when open), worked out at each load: the last 24 hours move on.
+function periodRange(now = Date.now()) {
+  const today = dayOf(now), yesterday = addDays(today, -1);
+  return { '24h': [now - 864e5, 0], today: [dayStart(today), 0], yesterday: [dayStart(yesterday), dayEnd(yesterday)],
+    custom: [dayTime(F.from, F.fromT), dayTime(F.to, F.toT) + 59999], any: [0, 0] }[F.period];
+}
 const STATUS = { off: 'Off', downloading: 'Downloading face models (about 40 MB, once)…', starting: 'Starting…', ready: 'Running', error: 'Error' };
 let lists = [], lastStatus = null;
 // A person's group (their "list", free text). These are the one-click choices of a person's popup (markAs), each with
@@ -34,12 +45,19 @@ export default {
   title: 'Faces',
   async render(view, [id]) {
     setTop({ title: 'Faces', crumb: 'Investigate', actions: `<button class="btn primary" data-act="face-add">${ic('plus', 'sm')} Add photo to watchlist</button><button class="btn" data-act="face-settings">${ic('settings', 'sm')} Settings</button>` });
-    const r = await load();
+    const r = await load(), oldest = addDays(dayOf(), 1 - r.status.faceDays); // sightings are kept faceDays days
+    const day = (label, name) => dateField(label, `name="${name}" required min="${oldest}" max="${dayOf()}"`, F[name]);
+    const time = (label, name) => `<label class="f">${label}<input type="time" name="${name}" value="${esc(F[name])}" required></label>`;
     view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div>
+    <div class="toolbar"><div class="seg syscharts">${PERIODS.map(([k, l]) => `<button class="${F.period === k ? 'on' : ''}" data-act="face-period" data-v="${k}">${l}</button>`).join('')}</div></div>
+    <section class="card" id="fcustom" style="margin-bottom:12px" ${F.period === 'custom' ? '' : 'hidden'}><form data-form="face-period" class="formgrid">
+      ${day('From', 'from')}${time('From time', 'fromT')}${day('To', 'to')}${time('To time', 'toT')}</form></section>
     <div class="toolbar"><div class="seg">${FILTERS.map(([k, l]) => `<button class="${F.filter === k ? 'on' : ''}" data-act="face-filter" data-v="${k}">${l}</button>`).join('')}</div>
       <input type="search" id="fq" placeholder="Search name, group or note" value="${esc(F.q)}" aria-label="Search faces" style="max-width:260px"><div id="fpage" style="display:contents"></div></div>
     <div id="fgrid"></div>`;
     grid(r);
+    const form = $('form[data-form="face-period"]');
+    form.addEventListener('change', () => form.requestSubmit());
     $('#fq').addEventListener('input', debounce(async e => { F.q = e.target.value; F.page = 1; grid(await load()); }, 250));
     if (id) openPerson(id);
     // New people and sightings arrive live; redraw at most every few seconds.
@@ -51,7 +69,8 @@ export default {
 };
 
 async function load() {
-  const r = await api(`/faces?filter=${F.filter}&q=${encodeURIComponent(F.q)}&page=${F.page}&limit=${PER_PAGE}`);
+  const [from, to] = periodRange();
+  const r = await api(`/faces?filter=${F.filter}&q=${encodeURIComponent(F.q)}&from=${from}&to=${to}&page=${F.page}&limit=${PER_PAGE}`);
   lists = r.lists; lastStatus = r.status; F.page = r.page; // the server keeps the page within the pages there are (fewer people since)
   return r;
 }
@@ -73,7 +92,8 @@ function grid(r) {
   const pages = pager(r, 'face-page', r.total === 1 ? 'person' : 'people');
   $('#fpage').innerHTML = pages;
   el.innerHTML = r.items.length ? `<div class="facegrid">${r.items.map(p => faceCard(p)).join('')}</div>${r.pages > 1 ? pages : ''}`
-    : `<div class="card empty">${F.filter === 'watch' ? 'Nobody is on the watchlist yet. Open a face and turn on <b>Watchlist</b>, or add a photo.' : F.q ? 'No faces match this search.' : 'No faces yet. Turn on face recognition and faces seen on your cameras will appear here.'}</div>`;
+    : `<div class="card empty">${F.period !== 'any' ? `${F.q ? 'No faces match this search' : F.filter === 'watch' ? 'Nobody on the watchlist was seen' : 'No faces seen'} in this period. Pick another period, or <b>Any time</b>.`
+      : F.filter === 'watch' ? 'Nobody is on the watchlist yet. Open a face and turn on <b>Watchlist</b>, or add a photo.' : F.q ? 'No faces match this search.' : 'No faces yet. Turn on face recognition and faces seen on your cameras will appear here.'}</div>`;
 }
 
 // A person's card (also on the Watchlist page and an alert's people around it) with their group (in the alert's
@@ -136,6 +156,18 @@ async function saveFaces(faces) {
 }
 
 onAct('face-filter', t => { F.filter = t.dataset.v; F.page = 1; document.querySelectorAll('[data-act="face-filter"]').forEach(b => b.classList.toggle('on', b === t)); redraw(); });
+onAct('face-period', t => {
+  F.period = t.dataset.v; F.page = 1;
+  document.querySelectorAll('[data-act="face-period"]').forEach(b => b.classList.toggle('on', b === t));
+  $('#fcustom')?.toggleAttribute('hidden', F.period !== 'custom');
+  redraw();
+});
+onForm('face-period', async fd => {
+  const v = Object.fromEntries(['from', 'fromT', 'to', 'toT'].map(k => [k, String(fd.get(k) || '')]));
+  if (!v.from || !v.to || !v.fromT || !v.toT) return;
+  if (dayTime(v.from, v.fromT) > dayTime(v.to, v.toT)) return toast('The period ends before it starts', 'error');
+  Object.assign(F, v, { page: 1 }); await redraw();
+});
 // The pager below the grid brings its top back into view.
 onAct('face-page', async t => { const below = !!t.closest('#fgrid'); F.page = Number(t.dataset.p); await redraw(); if (below) $('.toolbar')?.scrollIntoView({ block: 'start' }); });
 onAct('face-open', t => openPerson(t.dataset.id));
@@ -170,7 +202,7 @@ onAct('face-add', () => modal('Add a photo to the watchlist', `<form data-form="
   <div class="row"><button class="btn primary">Add to watchlist</button></div></form>`));
 onForm('face-enroll', async fd => {
   const p = await api('/faces/enroll', { body: { image: await toJpeg(fd.get('photo')), name: fd.get('name'), list: fd.get('list'), note: fd.get('note'), severity: fd.get('severity') } });
-  closeModal(); toast(`${p.label} is on the watchlist`); F.filter = 'watch'; location.hash = '#faces/' + p.id;
+  closeModal(); toast(`${p.label} is on the watchlist`); Object.assign(F, { filter: 'watch', period: 'any', page: 1 }); location.hash = '#faces/' + p.id;
 });
 
 onAct('face-settings', () => {

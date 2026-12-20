@@ -813,18 +813,27 @@ api.post('/ask', async (req, res) => {
 // The people of the selected site; a person of another site is not found.
 // Someone without the whole site sees the people their cameras saw, with those sightings only, and changes nobody.
 const seesPerson = (req, p) => sc(req).site(p.siteId) || p.sightings.some(x => sc(req).rec(x));
-const personOut = (req, p, full = false) => personView(p, full, sc(req).site(p.siteId) ? null : x => sc(req).rec(x));
+// also: only these sightings besides (the Faces page's period).
+const personOut = (req, p, full = false, also = null) => {
+  const may = sc(req).site(p.siteId) ? null : x => sc(req).rec(x);
+  return personView(p, full, may && also ? x => may(x) && also(x) : may || also);
+};
 const sitePerson = (req, write = false) => { const p = findPerson(req.params.id); return p?.siteId === siteId(req) && (write ? sc(req).site(p.siteId) : seesPerson(req, p)) ? p : null; };
 // Every person the filters match, most recently seen first, a page at a time (?page, ?limit: 300 to a page unless
-// asked; the Faces page asks for 48), and the groups the site's people are in (lists: offered on a person's page).
+// asked, as the Faces page does), and the groups the site's people are in (lists: offered on a person's page).
+// ?from, ?to (ms, either or both): only the people with a sighting in that period, each with the last of those
+// (their card shows it) and in its order; people added from a photo and never seen are then left out.
 api.get('/faces', (req, res) => {
   const { filter = 'all', q = '' } = req.query, s = String(q).trim().toLowerCase(), site = siteId(req);
+  const from = Number(req.query.from) || 0, to = Number(req.query.to) || Infinity, period = from > 0 || to < Infinity;
+  const inPeriod = period ? x => x.t <= to && (x.last || x.t) >= from : null;
   const mine = faceDb.people.filter(p => p.siteId === site && seesPerson(req, p));
   const list = mine.filter(p => (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
     && (!s || [displayName(p), p.list, p.note].some(x => String(x || '').toLowerCase().includes(s))))
-    .sort((a, b) => (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt));
+    .map(p => personOut(req, p, false, inPeriod)).filter(v => !period || v.last)
+    .sort((a, b) => (b.last?.t || b.lastSeen || b.createdAt) - (a.last?.t || a.lastSeen || a.createdAt));
   const page = paged(list, req.query, 300, 5000);
-  res.json({ status: facesStatus(site), lists: [...new Set(mine.map(p => p.list).filter(Boolean))], ...page, items: page.items.map(p => personOut(req, p)) });
+  res.json({ status: facesStatus(site), lists: [...new Set(mine.map(p => p.list).filter(Boolean))], ...page });
 });
 // The people seen around an alert (faces.js facesAround), each with the sighting nearest its moment.
 api.get('/alerts/:id/faces', (req, res) => {

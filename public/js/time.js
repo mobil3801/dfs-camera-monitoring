@@ -36,11 +36,13 @@ export function clock(ms = Date.now()) {
 // Days are New York calendar days, written 'YYYY-MM-DD' (what <input type="date"> holds).
 export const dayOf = (ms = Date.now()) => clock(ms).date;
 export const addDays = (day, n) => { const [y, m, d] = day.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
-// The first and the last millisecond of a day. A day is 23 or 25 hours long when the clocks change.
-export function dayStart(day) {
-  const [y, m, d] = day.split('-').map(Number), utc = Date.UTC(y, m - 1, d);
+// The moment a New York clock reads a day and a time ('HH:MM', what <input type="time"> holds), and the first and the
+// last millisecond of a day. A day is 23 or 25 hours long when the clocks change.
+export function dayTime(day, hm = '00:00') {
+  const [y, m, d] = day.split('-').map(Number), [h, mi] = String(hm).split(':').map(Number), utc = Date.UTC(y, m - 1, d, h || 0, mi || 0);
   return utc - offsetOf(utc - offsetOf(utc) * 60e3) * 60e3;
 }
+export const dayStart = day => dayTime(day);
 export const dayEnd = day => dayStart(addDays(day, 1)) - 1;
 // The UTC day, week (from Monday) or month a moment falls in, by its first millisecond: the periods an outside
 // service counts in (OpenRouter's spend of today, this week, this month), so a page can say in New York time where

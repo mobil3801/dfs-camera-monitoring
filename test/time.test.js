@@ -9,7 +9,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-time-test-'));
 process.env.DATA_DIR = DATA;
-const { ZONE, clock, offsetOf, dayOf, addDays, dayStart, dayEnd, stamp, fileStamp, fmt, fmtT, fmtHM, fmtD, fmtFull, fmtDay, fmtWD, fmtHMZ, fmtSpan, utcStart } = await import('../public/js/time.js');
+const { ZONE, clock, offsetOf, dayOf, addDays, dayStart, dayEnd, dayTime, stamp, fileStamp, fmt, fmtT, fmtHM, fmtD, fmtFull, fmtDay, fmtWD, fmtHMZ, fmtSpan, utcStart } = await import('../public/js/time.js');
 const { scheduleActive } = await import('../server/analyzer.js');
 const { mailDate } = await import('../server/mail.js');
 
@@ -56,6 +56,14 @@ test('a day runs from New York midnight to midnight, also when it is 23 or 25 ho
   assert.equal(addDays('2026-12-31', 1), '2027-01-01');
   assert.equal(addDays('2026-03-01', -1), '2026-02-28');
   assert.equal(addDays('2026-11-01', 1), '2026-11-02'); // across the 25-hour day
+});
+
+test('a day and a time of day are the moment a New York clock reads them, also on the days the clocks change', () => {
+  assert.equal(dayTime('2026-12-20', '03:07'), utc(2026, 11, 20, 8, 7));
+  assert.equal(dayTime('2026-07-03', '23:59'), utc(2026, 6, 4, 3, 59));
+  assert.equal(dayTime('2026-03-08', '03:30'), utc(2026, 2, 8, 7, 30)); // just after spring forward (EDT)
+  assert.equal(dayTime('2026-03-08', '01:30'), utc(2026, 2, 8, 6, 30)); // just before it (EST)
+  assert.equal(dayTime('2026-12-14'), dayStart('2026-12-14'));
 });
 
 test('what people read', () => {
