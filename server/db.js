@@ -50,9 +50,9 @@ const SITE_DEFAULTS = {
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     cashZoom: true,           // bank note close-up: a look at a camera in the cash rule also gets the cash area at full resolution (analyzer.js cashCloseUp)
-    motionStrip: true,        // motion strip: a look with someone in view on a camera in a theft rule also gets four moments of the 1.5 s up to its frame, cut sharp around the people (analyzer.js motionStrip)
+    motionStrip: true,        // motion strip: a look with someone in view on a camera in a theft rule also gets six moments from 1.25 s before its frame to 1.25 s after it, cut sharp around the people (analyzer.js motionStrip)
     personCheck: true,        // on motion: a local detector checks a frame for people (and vehicles) before it goes to the AI, and a camera whose checks have proven themselves skips the looks with nobody in view (analyzer.js stage 1b)
-    personTrack: true,        // the person tracker: the same detector follows the people in view about once a second and measures how long they stay, stand still, fall or scuffle (people.js, analyzer.js stage 1c)
+    personTrack: true,        // the person tracker: the same detector follows the people in view about once a second and measures how long they stay, stand still, fall or scuffle; on theft-rule cameras also their hands and the items in them (people.js, analyzer.js stage 1c)
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000

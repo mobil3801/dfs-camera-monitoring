@@ -1,10 +1,11 @@
 // The person check's detector (server/detector-worker.js objectsOf): YOLOX-S's raw output read into objects, as the
 // worker thread does it after the model runs: the boxes of its three anchor grids, objectness times class score,
 // one box per object and class, as fractions of the picture; and the zoomed pass on the part of the picture that
-// moved (its region, the cut, and its objects back in the whole picture). The model itself is not loaded here.
+// moved (its region, the cut, and its objects back in the whole picture), and the hands pass's regions around the
+// posed people's hands. The model itself is not loaded here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, POSE_POINTS } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -64,4 +65,24 @@ test('the pose model\'s cut and answer: a square around the person, its points p
   assert.deepEqual(pose.kp[1], [0.43, 0.355, 0.88], 'the left shoulder, as fractions of the picture, with its visibility');
   assert.equal(pose.kp[0][2], 0.5, 'a point the model gives no visibility to: a half');
   assert.equal(poseOf(lm, 0.4, sq, 768, 432), null, 'not sure it saw a person: no pose');
+});
+
+test('the hands pass: a square around each posed person\'s hands, enlarged up to four times, for the two tallest', () => {
+  // A person 130 px tall in a 768 x 432 picture, both wrists seen at the hips: 160 px around them (640 / 4).
+  const kp = Object.keys(POSE_POINTS).map(() => [0.43, 0.45, 0.9]);
+  kp[5] = [0.41, 0.53, 0.9]; kp[6] = [0.45, 0.53, 0.9]; // the wrists (POSE_POINTS' order)
+  const person = (box, k = kp) => ({ label: 'person', score: 0.8, box, pose: { score: 0.9, kp: k } });
+  const [r, more] = handsRegions([person([0.4, 0.3, 0.06, 0.3]), { label: 'bottle', score: 0.5, box: [0.4, 0.5, 0.01, 0.04] }], 768, 432);
+  near(r, [0.326, 0.345, 0.208, 0.37], 'around the wrists');
+  assert.equal(more, undefined, 'one person, one region');
+  const hidden = kp.map((p, i) => i === 5 || i === 6 ? [p[0], p[1], 0.1] : p);
+  assert.deepEqual(handsRegions([person([0.4, 0.3, 0.06, 0.3], hidden)], 768, 432), [], 'no wrist seen: nothing to enlarge');
+  assert.deepEqual(handsRegions([{ label: 'person', score: 0.8, box: [0.4, 0.3, 0.06, 0.3] }], 768, 432), [], 'no pose: no hands');
+  // Near the camera, arms spread: the region would be most of the picture, enlarged too little to help.
+  const wide = kp.map((p, i) => i === 5 ? [0.2, 0.6, 0.9] : i === 6 ? [0.8, 0.6, 0.9] : p);
+  assert.deepEqual(handsRegions([person([0.1, 0, 0.8, 1], wide)], 768, 432), []);
+  // Three people: the two tallest, tallest first.
+  const regions = handsRegions([person([0.1, 0.3, 0.05, 0.2]), person([0.4, 0.3, 0.06, 0.3]), person([0.7, 0.3, 0.05, 0.25])], 768, 432);
+  assert.equal(regions.length, 2);
+  near(regions[0], [0.326, 0.345, 0.208, 0.37], 'the tallest first');
 });

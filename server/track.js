@@ -4,8 +4,9 @@
 // view and in alert clips. A mark that moves far from where the AI saw it, or is lost after moving, is reported to
 // the analyzer (onMovement), which looks again at once with that movement in the prompt: the AI, not the tracker,
 // decides whether it is suspicious and raises the alert (with its notifications).
-// Also keeps each camera's recent marks over time (AI marks and tracked ones, marksBetween), which clips.js stores
-// with an alert's video clip so the alert page draws them on the clip as it plays.
+// Also keeps each camera's recent marks over time (AI marks and tracked ones, and the items in people's hands the
+// person tracker follows: noteItems; marksBetween), which clips.js stores with an alert's video clip so the alert
+// page draws them on the clip as it plays.
 import { follow } from './stream.js';
 import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { broadcast } from './events.js';
@@ -24,9 +25,12 @@ const MOVE = 0.12;             // moved this far (share of the frame width) from
 const GONE_AFTER = 0.04;       // lost after moving at least this far: report it as gone
 const HISTORY_MS = 120e3;
 const AI_MARKS_MS = 60e3;        // an AI look's other marks stay in the clip timeline this long at most
+const JOIN_MS = 2000;            // a snapshot counts in a clip's merged timeline this long after it was made (as long as the
+                                 // clip player draws one: public/js/core.js MARK_HOLD_S)
 
 const cams = new Map();        // camId -> { tracks, unsub, lastAt, ai: { t, objects } (the last look's untracked marks) }
-const history = new Map();     // camId -> [{ t, objects }] (newest last)
+const history = new Map();     // camId -> [{ t, objects }] (newest last; a look's comes in late, with its frame's time)
+const itemHistory = new Map(); // camId -> [{ t, objects }]: the items in people's hands (noteItems), newest last
 let seq = 0, movementHandler = null;
 
 // The analyzer's callback for movements: fn(camId, { label, from:[x,y], to:[x,y] | null, ms }), centers as 0-1.
@@ -39,11 +43,25 @@ function noteMarks(camId, t, objects) {
   h.push({ t, objects: objects.map(o => ({ label: o.label, box: o.box.map(v => Math.round(v * 1000) / 1000), rules: o.rules })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
-// Marks from `from` to `to`, plus the last ones before `from` (what was on screen when the clip started).
+// The items in people's hands the person tracker follows (people.js itemMarks, after each of its pictures: analyzer.js
+// trackPeople), for alert clips: drawn red there (item), dashed once out of sight (dash).
+export function noteItems(camId, t, items) {
+  const h = itemHistory.get(camId) || itemHistory.set(camId, []).get(camId);
+  h.push({ t, objects: items.map(o => ({ label: o.label, box: o.box.map(v => Math.round(v * 1000) / 1000), item: true, ...(o.hidden && { dash: true }) })) });
+  while (h.length && h[0].t < t - HISTORY_MS) h.shift();
+}
+// Marks from `from` to `to` in time order, plus the last ones before `from` (what was on screen when the clip
+// started; an item snapshot only while it counts, JOIN_MS). With items too, one timeline: at each moment either
+// history has a snapshot, what each one has then (its snapshot of the last JOIN_MS), as the clip player shows one.
 export function marksBetween(camId, from, to) {
-  const h = history.get(camId) || [];
-  const before = h.filter(m => m.t < from).at(-1);
-  return [...(before ? [{ ...before, t: from }] : []), ...h.filter(m => m.t >= from && m.t <= to)];
+  const part = (h, maxAge) => {
+    const sorted = [...h].sort((a, b) => a.t - b.t), before = sorted.filter(m => m.t < from && from - m.t <= maxAge).at(-1);
+    return [...(before ? [{ ...before, t: from }] : []), ...sorted.filter(m => m.t >= from && m.t <= to)];
+  };
+  const looks = part(history.get(camId) || [], Infinity), items = part(itemHistory.get(camId) || [], JOIN_MS);
+  if (!items.length) return looks;
+  const at = (h, t) => { let m = null; for (const x of h) { if (x.t > t) break; m = x; } return m && t - m.t <= JOIN_MS ? m.objects : []; };
+  return [...new Set([...looks, ...items].map(m => m.t))].sort((a, b) => a - b).map(t => ({ t, objects: [...at(looks, t), ...at(items, t)] }));
 }
 
 // Grayscale picture W x H (box-averaged down, nearest up; boxes are fractions of the frame, so any aspect works).

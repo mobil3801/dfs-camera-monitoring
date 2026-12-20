@@ -21,7 +21,7 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
-let FFMPEG, tsItems, tsCut, grabOnce, clipPlan, clipBefore;
+let FFMPEG, tsItems, tsCut, grabOnce, clipPlan, clipBefore, clipMarks;
 
 // ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
 let matching = false;
@@ -85,12 +85,40 @@ before(async () => {
   await new Promise(r => ai.listen(AI_PORT, '127.0.0.1', r));
   await import('../server/index.js');
   ({ FFMPEG } = await import('../server/config.js'));
-  ({ tsItems, tsCut, clipPlan, clipBefore } = await import('../server/clips.js'));
+  ({ tsItems, tsCut, clipPlan, clipBefore, clipMarks } = await import('../server/clips.js'));
   ({ grabOnce } = await import('../server/stream.js'));
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); break; } catch { await sleep(100); } }
   if (GO2RTC) await startRtsp();
 });
 after(() => { console.log = realLog; console.warn = realWarn; rtsp?.kill(); setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 300); });
+
+test("a clip's marks go on the picture they were made on: compressed video is timed a second ahead of the AI's frames", async () => {
+  const { noteLook } = await import('../server/track.js');
+  const t = Date.now(), box = [0.4, 0.3, 0.2, 0.6];
+  noteLook('c_marks', null, t - 8000, []); // a look that marked nothing, before the clip
+  noteLook('c_marks', null, t, [{ label: 'person', box, rules: ['r1'] }]);
+  const at = marks => marks.find(m => m.objects.length)?.s;
+  assert.equal(at(clipMarks('c_marks', t - 5000, t + 5000)), 5, "JPEG frames: at the look's moment");
+  // Held video timed from t - 6 s shows the AI's moment t - 5 s first: the look's mark is 5 s in, not 6.
+  const held = clipMarks('c_marks', t - 6000, t + 4000, 1000);
+  assert.equal(at(held), 5, 'compressed video: a second earlier by its own times');
+  assert.deepEqual(held[0], { s: 0, objects: [] }, 'what was marked when the clip began is at its start');
+});
+
+test("the items in people's hands join a clip's marks: red, dashed out of sight, with the look's marks of the moment", async () => {
+  const { noteLook, noteItems } = await import('../server/track.js');
+  const t = Date.now(), person = { label: 'person', box: [0.4, 0.3, 0.2, 0.6], rules: ['r1'] }, item = { label: 'bottle · A', box: [0.45, 0.5, 0.02, 0.05] };
+  noteItems('c_items', t - 500, [item]);
+  noteLook('c_items', null, t, [person]); // the look's answer comes in later than the item pictures after it
+  noteItems('c_items', t + 500, [item]);
+  noteItems('c_items', t + 3000, [{ ...item, label: 'bottle in bag? · A', hidden: 'bag' }]);
+  const marks = clipMarks('c_items', t - 1000, t + 4000), at = s => marks.find(m => m.s === s)?.objects;
+  assert.deepEqual(marks.map(m => m.s), [0.5, 1, 1.5, 4], 'one timeline, in time order');
+  assert.deepEqual(at(0.5), [{ label: 'bottle · A', box: item.box, item: true }]);
+  assert.deepEqual(at(1).map(o => o.label), ['person', 'bottle · A'], "at the look: its marks and the item's of half a second before");
+  assert.deepEqual(at(1.5).map(o => o.label), ['person', 'bottle · A']);
+  assert.deepEqual(at(4), [{ label: 'bottle in bag? · A', box: item.box, item: true, dash: true }], "the look's marks no longer, 3 s after it");
+});
 
 test('compressed video is cut at a keyframe, to the seconds asked for', async () => {
   // Eight seconds of video as a camera sends it (a keyframe every second), in the pieces ffmpeg writes them, each
@@ -133,13 +161,22 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   const shot = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 320, region: [0.25, 0.25, 0.5, 0.5] });
   assert.ok(shot.jpeg.length > 500 && shot.jpeg[0] === 0xff && shot.jpeg[1] === 0xd8, 'a JPEG of the moment asked for');
   assert.equal(shot.info?.width, 320, "read from the video's own 320 px");
-  // The motion strip: four moments of two seconds of it, the same part, each 160 px wide, tiled two by two in one JPEG.
-  const strip = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: { frames: 4, seconds: 2, cols: 2 } });
+  // The motion strip: six moments of three seconds of it, the same part, each 160 px wide (120 px high), tiled three
+  // by two in one JPEG.
+  const STRIP = { frames: 6, seconds: 3, cols: 3 };
+  const strip = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: STRIP });
   assert.ok(strip.jpeg[0] === 0xff && strip.jpeg[1] === 0xd8, 'the strip is a JPEG');
-  // Its size, from the JPEG's frame header (SOF0/SOF2: height, then width): two 160 px pictures and the gaps between.
-  let i = 2, w = 0, h = 0;
-  while (i < strip.jpeg.length - 9) { const m = strip.jpeg[i + 1]; if (m === 0xc0 || m === 0xc2) { h = strip.jpeg.readUInt16BE(i + 5); w = strip.jpeg.readUInt16BE(i + 7); break; } i += 2 + strip.jpeg.readUInt16BE(i + 2); }
-  assert.ok(w >= 320 && w <= 340 && h > 160, `two pictures side by side, two rows (${w}x${h})`);
+  // Its size, from the JPEG's frame header (SOF0/SOF2: height, then width): three 160 px pictures and the gaps between.
+  const sizeOf = jpeg => {
+    for (let i = 2; i < jpeg.length - 9; i += 2 + jpeg.readUInt16BE(i + 2)) { const m = jpeg[i + 1]; if (m === 0xc0 || m === 0xc2) return [jpeg.readUInt16BE(i + 7), jpeg.readUInt16BE(i + 5)]; }
+    return [0, 0];
+  };
+  let [w, h] = sizeOf(strip.jpeg);
+  assert.ok(w >= 480 && w <= 500 && h >= 240 && h <= 256, `three pictures side by side, two rows (${w}x${h})`);
+  // The same strip of pictures the server already has (the AI's own frames, when it holds no video): each one moment.
+  const frames = await grabOnce({ type: 'jpegs', jpegs: Array(6).fill(shot.jpeg) }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: STRIP });
+  [w, h] = sizeOf(frames.jpeg);
+  assert.ok(w >= 480 && w <= 500 && h >= 240, `six pictures, three by two (${w}x${h})`);
 
   // The same seconds of the second run come from the second run; seconds between the runs have no video.
   const later = tsCut(items, from + 60000, to + 60000);

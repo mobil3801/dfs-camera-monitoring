@@ -195,24 +195,28 @@ export function retryRelay(root) { for (const el of root.querySelectorAll('.vid[
 const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
 // The people the server's person tracker follows (server/people.js peopleMarks: about once a second while a camera
-// may have someone in view): camId -> { at (received), people }. While fresh each is drawn where the tracker last
-// found them, dashed, with its letter and how long it has been in view (and stood still, or lies, or runs, or put a
-// hand to the body after reaching out), and its pose on a camera a theft rule watches (the pose model's). A person
-// mark of the last look whose middle is inside one of them is drawn as that one (its words lead the label, and it
-// moves with the person); the look's others stay (someone too small or hidden for the detector).
+// may have someone in view) and the items in their hands (itemMarks, on a camera a theft rule watches): camId ->
+// { at (received), people, items }. While fresh each person is drawn where the tracker last found them, dashed, with
+// its letter and how long it has been in view (and stood still, or lies, or runs, or put a hand to the body after
+// reaching out), and its pose on a camera a theft rule watches (the pose model's); each item red, from the moment it
+// is seen moving with a hand until it is put down or back, dashed on its person once out of sight at a bag or the
+// body ('bottle in bag? · B'). A person mark of the last look whose middle is inside one of them is drawn as that one
+// (its words lead the label, and it moves with the person); the look's others stay (someone too small or hidden for
+// the detector).
 const lastPeople = new Map();
 const PEOPLE_FRESH_MS = 4000;
 const mmss = s => s < 60 ? `${s}s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const peopleNote = p => p.tuck !== undefined ? ' · hand to body' : p.lying ? ' · lying' : p.fast ? ' · fast' : p.stillSec >= 30 ? ` · still ${mmss(p.stillSec)}` : '';
 function withPeople(marks, camId) {
   const pp = lastPeople.get(camId);
-  if (!pp?.people.length || Date.now() - pp.at >= PEOPLE_FRESH_MS) return marks;
+  if (!pp || !(pp.people.length || pp.items.length) || Date.now() - pp.at >= PEOPLE_FRESH_MS) return marks;
   const taken = new Set(), people = pp.people.map(p => {
     const ai = marks.find(m => m.box && !taken.has(m) && PERSON_LABEL.test(m.label) && centerIn(m.box, p.box));
     if (ai) taken.add(ai);
     return { box: p.box, dash: true, person: true, kp: p.kp, label: `${ai ? ai.label + ' · ' : ''}${p.id} ${mmss(p.inSec)}${peopleNote(p)}` };
   });
-  return [...marks.filter(m => !taken.has(m)), ...people];
+  const items = pp.items.map(i => ({ box: i.box, item: true, dash: !!i.hidden, label: i.label }));
+  return [...marks.filter(m => !taken.has(m)), ...people, ...items];
 }
 function marksOf(el, o, show) {
   const tr = lastTrack.get(el.dataset.cam), live = S.overlay && tr && Date.now() - tr.at < TRACK_FRESH_MS;
@@ -283,7 +287,7 @@ export function noteMotion(m) {
 }
 
 export function notePeople(m) {
-  lastPeople.set(m.camId, { at: Date.now(), people: m.people || [] });
+  lastPeople.set(m.camId, { at: Date.now(), people: m.people || [], items: m.items || [] });
   paintOverlays(m.camId);
 }
 

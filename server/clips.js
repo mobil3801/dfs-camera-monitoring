@@ -188,6 +188,18 @@ export function heldVideo(camId, t, stream = 'main', to = t + 1500) {
   const b = buffers.get(camId), cut = b?.ts && b.stream === stream ? tsCut(b.frames, t - HELD_LAG_MS, to - HELD_LAG_MS) : null;
   return cut && { type: 'ts', chunks: cut.chunks, ss: cut.ss };
 }
+// Which stream's compressed video the server holds of a camera ('main' or 'sub'), or null when it holds none (clips
+// off, a source that is no RTSP stream, or JPEG frames only): the stream to give heldVideo.
+export const heldStream = camId => { const b = buffers.get(camId); return b?.ts ? b.stream : null; };
+// The moment, as an AI frame's time, up to which that video is held (0 when none is): a cut that takes in the moments
+// after a frame just taken waits for it (the motion strip). It runs HELD_LAG_MS ahead of the AI's frames.
+export const heldUntil = camId => { const b = buffers.get(camId); return b?.ts && b.frames.length ? b.frames.at(-1).t + HELD_LAG_MS : 0; };
+// The marks of a recording's cut from t0 to t1 (its video's own times), each at its second in the cut. Compressed
+// video is timed HELD_LAG_MS ahead of the AI's frames, whose times the marks carry: a mark goes on the picture it
+// was made on, not a second after it (seen on MOBIL, GROCERY-03, 2026-12-18: the alert's box was drawn where the
+// customer had walked on to). JPEG frames are timed as the AI's are (lag 0).
+export const clipMarks = (camId, t0, t1, lag = 0) =>
+  marksBetween(camId, t0 + lag, t1 + lag).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - lag - t0) / 10) / 100, objects: m.objects }));
 // Keep a pre-roll buffer for every camera that can raise an alert; stop the others (one that is recording is kept
 // until its recording ends). Runs every 5 s.
 function reconcileBuffers() {
@@ -280,7 +292,7 @@ async function saveCut(camId, rec, from, to, name) {
   if (!cut) throw new Error(noVideo(camId, rec, from, to));
   const { t0, t1, gap } = cut;
   const file = await encode(cut, path.join(VIDEOS_DIR, camId, name), prof.width);
-  const marks = marksBetween(camId, t0, t1).slice(-MAX_MARKS).map(m => ({ s: Math.round((m.t - t0) / 10) / 100, objects: m.objects }));
+  const marks = clipMarks(camId, t0, t1, rec.ts ? HELD_LAG_MS : 0);
   const seconds = Math.round((t1 - t0) / 1000), want = Math.round((to - from) / 1000);
   const note = seconds < want - 2 ? ` of ${want} s: the camera's stream sent no more video` : gap > 3000 ? `, frozen for ${Math.round(gap / 1000)} s where the camera's stream stalled` : '';
   return { file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds, marks, note };

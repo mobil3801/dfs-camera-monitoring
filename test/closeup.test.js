@@ -4,7 +4,7 @@
 // Also which labels of the model's objects are cash marks (rules-catalog.js, the cash rule's track.match).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cashArea, meets, toFrame, closeUpText, stripText, BANKNOTES_KEY } from '../server/closeup.js';
+import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
 import { centerIn } from '../public/js/boxes.js';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
 
@@ -62,14 +62,25 @@ test('a cash mark is money: the labels models give bank notes are, a cash regist
 
 test('the prompt says what the motion strip is, where it was cut from, and that boxes stay in the first picture', () => {
   const text = stripText([0.2, 0.4, 0.5, 0.4], 'third');
-  assert.match(text, /^The third picture is a motion strip: four moments half a second apart/);
+  assert.match(text, /^The third picture is a motion strip: six moments half a second apart around the first picture's moment/);
+  assert.match(text, /top row .* before it, the bottom row .* after it/, 'which moments are before the frame and which after it');
   assert.match(text, /from x 0\.2, y 0\.4 to x 0\.7, y 0\.8/, 'the same words for the part as the close-up');
   assert.match(text, /pocket, a waistband/);
+  assert.match(text, /only when the bottom row shows it inside or gone/, 'how it ended decides, not where the hand went');
+  assert.match(text, /while it still holds the item hid nothing/);
   assert.match(text, /Every box you give is in the first picture/);
   assert.match(stripText(null), /^The second picture .* the whole picture/);
+});
+
+test('with the motion strip a theft rule says, before its verdict, whether the item is still in a hand afterwards', () => {
+  assert.match(HELD_KEY, /"inHandAfter": true\|false/);
+  assert.match(HELD_TEXT, /"inHandAfter", before "matched"/);
+  assert.match(HELD_TEXT, /still seen in a person's hand, outside any bag, pocket or clothing, in the motion strip's bottom row/);
 });
 
 test('shoplifting: an item no longer seen in a hand, or staff at work, does not count', () => {
   assert.match(RULE_GUIDES.shoplift.no, /no longer seen in a hand/);
   assert.match(RULE_GUIDES.shoplift.no, /behind the counter or register, or one the server recognized by face as staff/);
+  assert.match(RULE_GUIDES.shoplift.no, /still held in a hand next to, over or in front of an open bag/, 'an item carried by a bag is not hidden in it');
+  assert.match(RULE_GUIDES.shoplift.yes, /the hand coming away without it/);
 });

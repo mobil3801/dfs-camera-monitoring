@@ -150,9 +150,10 @@ const camAi = a => !a.usage ? '' : [
 const checkText = c => `Person check: ${c.state === 'on' ? 'on' : c.state === 'learning' ? 'learning' : 'waiting for the detector'}`
   + (c.samples ? ` · found ${c.found}% of ${c.samples} look${c.samples === 1 ? '' : 's'} with someone` : '') + (c.skipped ? ` · ${c.skipped} empty look${c.skipped === 1 ? '' : 's'} skipped` : '');
 
-// The person tracker on one camera: the people it follows in view now, the longest of them in view, and the looks
-// its cues (a long stay, a fall, a scuffle) asked for since the server started.
-const peopleLine = p => `People tracked: ${p.now ? `${p.now} in view${p.longestSec >= 60 ? ` · longest ${Math.round(p.longestSec / 60)} min` : ''}` : 'none in view'}${p.cues ? ` · ${p.cues} look${p.cues === 1 ? '' : 's'} asked for` : ''}`;
+// The person tracker on one camera: the people it follows in view now, the longest of them in view, the items in
+// their hands (theft-rule cameras) and the looks its cues (a long stay, a fall, a scuffle, a hand to the body, an
+// item out of sight) asked for since the server started.
+const peopleLine = p => `People tracked: ${p.now ? `${p.now} in view${p.longestSec >= 60 ? ` · longest ${Math.round(p.longestSec / 60)} min` : ''}` : 'none in view'}${p.items ? ` · ${p.items} item${p.items === 1 ? '' : 's'} in hand` : ''}${p.cues ? ` · ${p.cues} look${p.cues === 1 ? '' : 's'} asked for` : ''}`;
 
 function camForm(c = {}) {
   const t = c.sourceType || 'rtsp';

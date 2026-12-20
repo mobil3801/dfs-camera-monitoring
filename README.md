@@ -371,7 +371,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the time that passed, and about as large; one hidden for up to 8 s behind a shelf keeps their track) and measures
   how long they have been in view and stood still, how fast they move (in their own body lengths a second), whether
   their outline is upright or lying (not when the box is cut off by the edge of the picture), and how long their
-  feet stood in each zone of the camera's active rules. Its cues: someone in view for 2 minutes and then every 5
+  feet stood in each zone of the camera's active rules, and on a camera a theft rule watches the items in each
+  person's hands (**Items in hand**, below). Its cues: someone in view for 2 minutes and then every 5
   (*dwell*), an outline that went from upright to lying within 4 s with its middle dropping, or that has been lying
   for 10 s (*fall*), and two people close together both moving fast (*scuffle*); falls and scuffles one a minute at
   most per camera. A cue that one of the camera's active rules is about gets the camera a look at once, also when
@@ -379,7 +380,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   looked at again), at the cue's own frame (while it is at most 5 s old; the observation keeps the cue as its `cue`,
   so how often each cue led to a rule match can be counted), with the cue as the reason for the look: the built-in rules say which cues they are about
   (`cues` in `RULE_GUIDES`: *Intrusion and loitering* and *Unattended counter* a long stay, *Behavior detection*
-  falls and scuffles, *Shoplifting detection* the concealment gesture, below), and every rule's own words add theirs
+  falls and scuffles, *Shoplifting detection* the concealment gesture and an item gone out of sight, below), and every rule's own words add theirs
   (`cuesIn`: loiter, linger, "more than 5 minutes"; fall, collapsed; fight, assault; conceal, shoplift...). Every look also carries what the tracker measured about the people who have been
   in view 30 s or more, or lie, or run (`peopleText`: "person A: in view 4 min 10 s, standing still for 3 min, at
   the middle left; in zone 1 (yellow) for 3 min 50 s"), for rules about how long someone stays or waits; the prompt
@@ -387,12 +388,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   saw nobody casts doubt on the people the tracker followed when its frame was taken (`doubtPeople`: a poster, a
   mannequin or a coat the detector takes for a person): they ask for no more looks and are not named in the prompt.
   The tracker does not run on a camera whose active rules are all about something with nobody in view (fire, a
-  spill: `people: false`). `/api/status` has each camera's `people` (in view now, the longest stay in seconds, and
-  the looks its cues asked for since the server started) and the detector's `tracked` and `busy` pictures; the
-  camera list and the Monitoring card show them. The live tiles draw the people it follows (with the AI boxes
-  switch on): after each tracker picture the server sends the camera's `people` event (`peopleMarks`: everyone
-  found in the last 3 seconds, at their last place, the doubted left out; one more with none when the last of them
-  is gone), and each is drawn dashed with its letter and time in view, and how long it has stood still (from 30 s),
+  spill: `people: false`). `/api/status` has each camera's `people` (in view now, the longest stay in seconds, the
+  items in their hands now, and the looks its cues asked for since the server started) and the detector's `tracked`
+  and `busy` pictures; the camera list and the Monitoring card show them. The live tiles draw the people it follows
+  (with the AI boxes switch on): after each tracker picture the server sends the camera's `people` event
+  (`peopleMarks`: everyone found in the last 3 seconds, at their last place, the doubted left out; `itemMarks`: the
+  items in their hands; one more with none when the last of them is gone), and each person is drawn dashed with its letter and time in view, and how long it has stood still (from 30 s),
   or *lying*, or *fast*, or *hand to body* (the concealment gesture, below), with its pose where the pose model looks
   (`withPeople` in `public/js/video.js`). A person mark of the last look whose middle is inside
   a tracked box is drawn as that one, its words first, so it moves with the person; the look's other marks stay.
@@ -415,7 +416,51 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   ... (an item may have been hidden there, or they put away their own phone, wallet or keys...)". The prompt names
   the gesture for a minute (`peopleText`), and the live tiles draw each person's pose and *hand to body* for 10 s.
   The AI decides, by what it sees: the rule counts only a store item seen going there. When the pose model's
-  download fails the person check runs without it (the Monitoring card says why).
+  download fails the person check runs without it (the Monitoring card says why), and so does the item tracker.
+  **Items in hand** (`followItems` in `server/people.js`): on those cameras the tracker also follows the goods in
+  people's hands, from the moment they are picked up until they are put down or back, or go out of sight, and draws
+  each one in red. The detector knows 80 everyday objects; the item tracker counts the goods a hand carries
+  (`ITEMS`: bottle, cup, wine glass, bowl, fruit, a sandwich, a donut, a cake and other food, a book, scissors, a
+  toothbrush, a vase, a teddy bear, a ball...) and bags (`BAGS`: handbag, backpack, suitcase). A *cell phone* or a
+  *remote* (most often the shopper's own phone, or a wallet the detector takes for one) counts only when the hand
+  reached out just before (taken from a shelf), and is then called an *item*. **The hands pass**
+  (`handsRegions` in `server/detector-worker.js`): an item in a hand is a dozen pixels in the AI frame, too small
+  for the detector, so after the poses it looks once more at the hands of the two tallest posed people, a square
+  around both wrists with 15% of the person's height on each side, enlarged to its input (two to four times), and
+  keeps only those labels from it. It is made only while the detector has nothing else waiting (`detect` in
+  `server/detector.js`): it never delays the person check, and on a busy detector the tracker works from the whole
+  picture. In torso lengths of the person (the shoulders' middle to the hips'): an object within 0.35 of a wrist is
+  in that hand; it is **held** (drawn) once it has moved with the hand twice (the wrist moved a quarter of a torso
+  or more between two pictures and the object as far the same way, within half the wrist's move), so goods on a
+  shelf beside a hand, or one walked past, are never taken for it; a hand with three goods or more within half a
+  torso is at a shelf, and nothing starts there until it leaves with an item. While someone on the camera holds an
+  item (or may), the camera gets a tracker picture every half second instead of every second (`HELD_TRACK_MS` in
+  `server/analyzer.js`). A held item is followed where the hand takes it, and kept where the hand holds it when the
+  detector misses it (drawn for 4 s, followed for a minute). Seen where it was, in no hand, in two pictures in a row:
+  **put down** (on a shelf or the counter), no longer drawn. Not seen while its hand reaches out: **put back** (or
+  handed over), no longer drawn. Not seen with its hand at a bag (the bag's box and a fifth of a torso), the waist, a
+  pocket or the chest, within 2.5 s of when it was last seen in that hand, and still not seen in the next picture:
+  **out of sight** there. That is the *conceal* cue at once (one per item, one every 10 s per camera), and the look is
+  made at the first picture without it (the analyzer keeps the tracker's last four pictures), with the reason "the
+  server's item tracker followed a bottle in person B's right hand for 6 s (the hand had reached out just before it
+  held it: taken from a shelf); then the bottle was no longer seen, with the hand at a bag ... (it may have been
+  hidden there, or the detector lost sight of it while it is still in the hand or behind the body)". The motion strip
+  then shows the AI the second and a quarter after, and an item still in a hand there is no alert. The item stays
+  drawn on its person, dashed (*bottle in bag? · B*), where the hand was, for as long as they are in view; seen in
+  the hand again within 3 s it was only missed and is held again, later an item in that hand is a new one (a second
+  item taken is never the first one, hidden). The concealment gesture gives no cue when the hand that came to the
+  body holds an item the tracker sees in it then: it carries it in front of the body (its going out of sight there
+  would be the item's cue). Every look names what each person holds (`peopleText`: "holding a bottle in the right
+  hand for 8 s (taken from a shelf: the hand reached out just before)"; "a bottle the server's item tracker followed
+  in the right hand was last seen 3 s ago and not since the hand was at a bag (maybe hidden there)", for a minute),
+  and says what the detector can miss. Staff recognized by face (a group such as *Employee*, *Staff*, *Cashier*:
+  below) are not followed: handling goods is their work. The items are drawn red on the live tiles (`withPeople` in
+  `public/js/video.js`, `drawBoxes` in `public/js/core.js`) and in alert clips (`noteItems` in `server/track.js`);
+  `/api/status` has each camera's `people.items` and the detector's `hands` (the hands looked at enlarged) and
+  `handsMs`, and the camera list and the Monitoring card show them. It covers every camera in a rule about theft
+  (*Shoplifting detection*, or one whose words say conceal, shoplift, steal...) on every site, existing and future:
+  the rule's cue, not a setting, turns it on, with *Person tracking* on. `test/people.test.js` shows it on given
+  boxes and poses, `test/detector.test.js` the hands pass's regions.
   **Staff it recognizes**: on a camera face recognition also watches, a face it recognizes as someone the operator
   named (a name, a group such as *Employee*, the watchlist: `knownFace`, from `server/faces.js`) belongs to the person
   the tracker follows whose box holds it in its top half, within 1.5 s; the prompt names that person for as long as
@@ -589,20 +634,38 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   which is the most blurred: the hand going to the pocket is almost never in it. Seen on MOBIL (2026-12-18): 12,281
   looks at the 12 shoplifting cameras in 72 h, 9,342 of them with people, made 2 matches, both guesses from an item no
   longer seen in a hand, one of them on the night clerk. So on a camera an active rule about theft watches (the
-  *conceal* cue: *Shoplifting detection*, or a rule of the operator's own that says conceal, shoplift, steal...), a
-  look while someone is in view (or the person check's detector finds people in the frame) carries one more
-  picture: four moments half a second apart, the last at the frame's moment, cut around the people (the cash area's
-  way without zones; the whole picture when they fill most of it) from the camera's main video the server already
-  holds for alert clips (`heldVideo`), each half the frame width, tiled two by two by ffmpeg in one JPEG. The prompt
-  says what it is and where it was cut (`stripText` in `server/closeup.js`, the same words for the part as the
-  close-up's), and that boxes stay in the first picture; it is the second picture, or the third after a bank note
-  close-up. No extra AI call, but those looks carry one more picture (more input tokens); none without that video
-  (clips off or from the sub-stream, AI frames from snapshots), and a strip that fails or takes over 4 s leaves the
-  look without it. The observation says it had one (`strip: true`); `/api/status` has each camera's `strip` (made and
-  failed since the server started). The shoplifting guide counts only an item seen going into clothing or a bag, in
-  the frame or the strip: an item that is simply no longer seen in a hand (put down, put back, brought to the counter
-  to pay, out of view) and staff at work (behind the counter, or recognized by face as staff) do not count.
-  `test/clips.test.js` makes a strip from held video, `test/closeup.test.js` checks its words.
+  *conceal* cue, `conceals`: *Shoplifting detection*, or a rule of the operator's own that says conceal, shoplift,
+  steal...), a look while someone is in view (or the person check's detector finds people in the frame) carries one
+  more picture: six moments half a second apart, from 1.25 s before the frame to 1.25 s after it (the top row
+  before, the bottom row after), cut around the people with room for where they walk in those 2.5 s (a quarter of
+  each one's size on each side; the cash area's way without zones; the whole picture when they fill most of it), each 0.4 of the frame width (about the tokens four of half the width took), tiled three by
+  two by ffmpeg in one JPEG. **The moments after the frame decide** (MOBIL, GROCERY-03, 2026-12-18: a strip that ended
+  at the frame showed a customer lowering a bottle toward her open handbag, the model wrote "placed a bottled beverage
+  into their own handbag", and the next second, which the strip did not have, showed the bottle still in her hand):
+  the prompt (`stripText` in `server/closeup.js`, the same words for the part as the close-up's) says an item went
+  into a bag or clothing only when the bottom row shows it inside or gone and the hand coming away without it, and
+  each theft rule's entry also answers `inHandAfter`, before its verdict (`HELD_KEY`, `HELD_TEXT`): whether the item
+  is still in a hand after the frame. A theft match whose item is still in a hand is no match and no alert; the
+  observation keeps it as `held: true` on that rule, so they can be counted. **Every camera of such a rule, on every
+  site** gets the strip when the server has pictures of those moments: from the compressed video it holds for alert
+  clips (`heldVideo`, `heldStream`: the main stream or the sub-stream, whichever the clips are cut from; a new site
+  cuts them from the sub-stream), else from the AI stream's own last 12 s of frames (`keepRecent`, `frameMoments`:
+  clips off, or a source that is no RTSP stream; each moment the nearest frame no more than half a second off, at
+  least 3 different ones and one after the frame). The look's frame is often older than what the server already
+  holds (a look gets the frame of the strongest movement); else the strip waits for the moments after it, 2 s at
+  most (`heldUntil`: the held video runs a second ahead of the AI's frames, so it rarely waits). It is the second
+  picture, or the third after a bank note close-up, and boxes stay in the first picture. No extra AI call, but those
+  looks carry one more picture (more input tokens); none when the AI's pictures come too seldom (a recorder's
+  snapshots every 5 s with no held video), and a strip that fails or takes over 4 s leaves the look without it. The
+  observation says it had one (`strip: true`); `/api/status` has each camera's `strip` (made and failed since the
+  server started, and of those made, `held` from held video and `frames` from the AI's own frames). The shoplifting
+  guide counts only an item seen going into clothing or a bag, in the frame or the strip, with the hand coming away
+  without it: an item that is simply no longer seen in a hand (put down, put back, brought to the counter to pay, out
+  of view), an item still held next to, over or in front of an open bag or the body (carried, often to the counter),
+  and staff at work (behind the counter, or recognized by face as staff) do not count. The guide and the strip are
+  looked up per rule at every look (`RULE_GUIDES` by the rule's key, `conceals` by its words), so every site's
+  shoplifting rule, older ones and those of sites made later, gets them. `test/clips.test.js` makes a strip from held
+  video and from JPEG pictures, `test/closeup.test.js` checks its words.
 - **AI agents** (`settings.agents`, 20 fixed slots made in `server/db.js`): each agent is one model (empty = the
   default vision model) with *calls at once*. Two modes (`settings.agents.mode`):
   - **Automatic** (default, `autoPlan` in `server/analyzer.js`): agents 1, 2, 3… are added until they can analyze
@@ -786,7 +849,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   before the alert* before its frame. A recording reaches back as far as an alert clip can start plus the extended
   video's lead (`clipPlan` `back`). The held video is timed by when its packets arrive and the AI's frame by when it
   leaves the decoder, so the same picture is about 1 s earlier in the held video (measured on two LOTTO-FRONT alerts):
-  `heldVideo` moves its cuts (the plate and bank note close-ups, the motion strip) back by that. Compressed video carries its own timing; JPEG frames are laid on an even timeline at the stream's rate first (`evenFrames`:
+  `heldVideo` moves its cuts (the plate and bank note close-ups, the motion strip) back by that, and a clip cut from
+  compressed video puts its marks a second earlier by its own times (`clipMarks`), on the picture they were made on
+  (before 1.0.65 an alert's box was drawn a second late, where the person had walked on to). Compressed video carries its own timing; JPEG frames are laid on an even timeline at the stream's rate first (`evenFrames`:
   frames arrive in bursts or fewer than the rate from a busy DVR, so a gap repeats the frame before it and the
   video plays at the speed things happened). ffmpeg encodes each cut to H.264 MP4, at most 640 px wide from the sub-stream and 1280 px from the main stream (CRF 20, a keyframe every 2 s so seeking is instant; `videos/<camera>/<time>.mp4` and `<time>-full.mp4`
   on the local storage folder, written to a temporary file and renamed, never over a file). Another alert on the same camera while it records joins that recording: it gets its own alert clip and shares the extended video, which stretches to cover it
@@ -797,9 +862,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   Playback shows the same player for a decided alert (`clipView` / `clipMarks` in `public/js/core.js`, used by the
   alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; at most 31, the days an alert is kept: `clipDays`; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly,
   as are clip files no alert points to (a deleted alert's) after an hour. Each video keeps the camera's marks while it
-  recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, up to
-  600 snapshots, from `marksBetween` in `server/track.js`); the player draws them over the video as it plays, each
-  for at most 2 s.
+  recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, and the
+  items in people's hands the person tracker follows (in red, dashed once out of sight: `noteItems`), up to 600 snapshots, from `marksBetween` in
+  `server/track.js` (one timeline in time order: at each moment the look's marks and the items' of the last 2 s), placed by `clipMarks` in
+  `server/clips.js`); the player draws them over the video as it plays, each for at most 2 s.
 - **No around-the-clock recording**: the app saves alert video clips only (above); a DVR/NVR keeps its own recording.
   A `recordings/` folder left in the storage folder by an earlier version is not used, listed or cleaned up any more:
   delete it by hand when its files are no longer wanted.
@@ -930,7 +996,7 @@ is kept per site, and every page shows and changes the selected site only:
 | Page | What it does |
 | --- | --- |
 | Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
-| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras, and the items in their hands in red from when they are picked up until they are put down or back, dashed on the person once out of sight at a bag or the body), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
 | Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
@@ -966,10 +1032,11 @@ is kept per site, and every page shows and changes the selected site only:
   (`motionOnlyV`: 2); all of it can be set again afterwards. **Person check** (`personCheck`, on by default) has a
   detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). **Person
   tracking** (`personTrack`, on by default) has the same detector follow the people in view and measure how long
-  they stay, whether they fall or scuffle (see AI worker). **Bank note
+  they stay, whether they fall or scuffle, and on a theft rule's cameras the items in their hands, drawn red (see AI
+  worker). **Bank note
   close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
   resolution (see *Bank note close-up*). **Motion strip** (`motionStrip`, on by default) gives the looks at a theft
-  rule's cameras four moments of the 1.5 s up to the frame, cut around the people (see *Motion strip*). The card
+  rule's cameras six moments from 1.25 s before the frame to 1.25 s after it, cut around the people (see *Motion strip*). The card
   names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
@@ -1008,8 +1075,11 @@ is kept per site, and every page shows and changes the selected site only:
   `models/`. The person tracker adds a picture a second per camera that may have someone in view, at a low priority:
   however many cameras, the detector never uses more than its two cores, and the tracker's pictures are the ones
   left out when it is busy (the Monitoring card says how many). On cameras a theft rule watches the pose model adds
-  about 6-15 ms per person in those pictures (and a 5.6 MB model). Its looks at once (a long stay, a fall, a
-  scuffle, a hand to the body after reaching out) are AI calls, only on cameras whose rules are about them.
+  about 6-15 ms per person in those pictures (and a 5.6 MB model), and the hands pass one or two more runs of the
+  detector (about 100 ms each), only while it has nothing else waiting; while someone holds an item the camera's
+  tracker pictures come twice a second, still within the detector's two cores. Its looks at once (a long stay, a
+  fall, a scuffle, a hand to the body after reaching out, an item gone out of sight) are AI calls, only on cameras
+  whose rules are about them.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
@@ -1268,17 +1338,17 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, the person tracker's frames and the looks its cues ask for, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, the person tracker's frames and the looks its cues ask for, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, the motion strip on a theft rule's cameras and no alert for an item still in a hand after the frame, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
-  clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline, retention
-  track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips
-  people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose); its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out), the measured times for the look's prompt and the people the live tiles draw
-  closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words
+  clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline (on the picture they were made on), held video for the close-ups and the motion strip, retention
+  track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips (with the items in people's hands)
+  people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, an item gone out of sight), the measured times and the items held for the look's prompt, and the people and items the live tiles draw
+  closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
   purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
-  detector.js       The person check's detector (also the person tracker's, with the pose model): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority) and time limit
-  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles; onnxruntime-node), the zoomed pass on the part of the picture that moved, and the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras
+  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority; the hands pass only while nothing waits) and time limit
+  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, and the hands pass (their hands enlarged, for the items in them)
   models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check and its pose model)
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
@@ -1307,12 +1377,12 @@ test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
-  clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; and the cut at keyframes (npm test)
+  clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced (npm test)
-  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), and the pose model's square cut and its points back on the picture (npm test)
-  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest) (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), the pose model's square cut and its points back on the picture, and the hands pass's regions (npm test)
+  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the items in hand (held once they move with the hand, never goods on a shelf beside it, put down, put back, out of sight at the waist or a bag with the cue, missed for a picture only, the shopper's own phone, staff, no pose) (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
@@ -1322,7 +1392,7 @@ public/
   js/time.js        New York time, the project's one clock: the zone, days and their limits, every date and time format; imported by the pages and by the server
   js/boxes.js       Geometry of boxes (fractions of a picture) shared by the pages and the server: whether a box's middle lies in a region (the live tiles' person marks, the bank note close-up's cash marks)
   js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing, zoomed pictures of one object (`zoomImg`)
-  js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client, AI marks and the AI tag
+  js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client, AI marks (with the people the person tracker follows and the items in their hands, in red) and the AI tag
   js/app.js         Shell, router, SSE (with a watchdog for a dead stream), Ask AI drawer, when an update has to wait (`working`)
   js/update.js      Staying on the server's version: this page's build, the checks (stream, timer, back in use), the safe load of a new build
   js/auth.js        Sign-in screens (setup, sign in, register, forgot password, emailed links) and the My account dialog

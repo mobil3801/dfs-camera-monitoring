@@ -370,8 +370,9 @@ export const PERSON_LABEL = /person|man|woman/;
 // then right, as detector-worker.js POSE_POINTS): arms, shoulders, torso, hips, legs.
 const BONES = [[1, 2], [1, 3], [3, 5], [2, 4], [4, 6], [1, 7], [2, 8], [7, 8], [7, 9], [9, 11], [8, 10], [10, 12]];
 // Draw AI boxes from an observation on a canvas laid over a video/image element. A mark with dash (a person the
-// server's tracker follows) is drawn with a dashed line; one with person, in the people color whatever its label;
-// one with kp, with its pose (the points the pose model sees well: visibility of at least a half).
+// server's tracker follows, an item out of sight) is drawn with a dashed line; one with person, in the people color
+// whatever its label; one with item (an item in a person's hand: server/people.js itemMarks), red with a thicker
+// line; one with kp, with its pose (the points the pose model sees well: visibility of at least a half).
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
   canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
@@ -381,12 +382,13 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const s = Math.min(canvas.width / imgW, canvas.height / imgH), w = imgW * s, h = imgH * s, ox = (canvas.width - w) / 2, oy = (canvas.height - h) / 2;
   // Small marks that scale with the picture: 7 px labels on a grid tile, up to 10 px full screen; 1 px lines.
   const fs = Math.round(Math.min(10, Math.max(7, r.width / 60)) * dpr), pad = Math.round(2 * dpr);
-  x.font = `600 ${fs}px Inter, sans-serif`; x.lineWidth = dpr; x.textBaseline = 'alphabetic';
+  x.font = `600 ${fs}px Inter, sans-serif`; x.textBaseline = 'alphabetic';
   for (const o of objects) {
     if (!o.box) continue;
-    const [bx, by, bw, bh] = o.box; const col = o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
+    const [bx, by, bw, bh] = o.box; const col = o.item ? '#ef4444' : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
-    x.strokeStyle = col; x.setLineDash(o.dash ? [4 * dpr, 3 * dpr] : []); x.strokeRect(X, Y, bw * w, bh * h); x.setLineDash([]);
+    x.lineWidth = o.item ? 2 * dpr : dpr;
+    x.strokeStyle = col; x.setLineDash(o.dash ? [4 * dpr, 3 * dpr] : []); x.strokeRect(X, Y, bw * w, bh * h); x.setLineDash([]); x.lineWidth = dpr;
     if (o.kp) {
       x.beginPath();
       for (const [a, b] of BONES) { const p = o.kp[a], q = o.kp[b]; if (p?.[2] >= 0.5 && q?.[2] >= 0.5) { x.moveTo(ox + p[0] * w, oy + p[1] * h); x.lineTo(ox + q[0] * w, oy + q[1] * h); } }

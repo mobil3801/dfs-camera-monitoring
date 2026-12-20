@@ -12,13 +12,19 @@
 //               around them (poseSquare). MediaPipe BlazePose (OpenCV Zoo pose_estimation_mediapipe_2023mar,
 //               Apache-2.0, 5.6 MB, about 6 ms a person): 256x256 input, red-green-blue values of 0-1, the person
 //               upright in the middle; 33 body points, of which the tracker uses 13 (POSE_POINTS).
+//               hands: the labels of the items and bags the person tracker follows in people's hands (with pose; sent
+//               only while the detector has nothing else waiting: detector.js): after the poses, the model looks once
+//               more at the hands of the posed people (handsRegions), enlarged to its input (the hands pass): an item
+//               in a hand is a dozen pixels in the whole picture, too small for the model, and three to four times
+//               larger there. Only those labels are kept from it (a part of a body is no new person).
 //               {type:'close'}        finish the current picture, free the models and end the thread
-// Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs} | {id, error}
+// Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
-//               zoomed: found by the zoomed pass; width, height: the picture's, in pixels; pose: { score, kp }
-//               (poseOf), on a person whose pose the model found; poses: the people it looked at, poseMs: their time.
+//               zoomed: found by the zoomed pass or the hands pass; width, height: the picture's, in pixels; pose:
+//               { score, kp } (poseOf), on a person whose pose the model found; poses: the people it looked at,
+//               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time.
 // Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
-// poseSquare, poseOf and LABELS: the models are loaded in a worker alone.
+// poseSquare, poseOf, handsRegions and LABELS: the models are loaded in a worker alone.
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
 import { decode, letterbox, nms, iou } from './motion.js';
 
@@ -115,6 +121,30 @@ export function poseOf(landmarks, conf, sq, width, height) {
   const kp = POSE_IDX.map(i => [r((sq.x + landmarks[i * 5] * k) / width), r((sq.y + landmarks[i * 5 + 1] * k) / height), Math.round(sig(landmarks[i * 5 + 3]) * 100) / 100]);
   return { score: Math.round(conf * 100) / 100, kp };
 }
+// The hands pass's regions (as fractions of the picture) in a picture of width x height pixels: one around the hands
+// of each posed person (objects' people with a pose: the wrists the pose model sees, POSE_POINTS lWrist and rWrist,
+// from HAND_VIS), a square around both wrists with HAND_PAD of the person's height on each side (an item held reaches
+// past the wrist), at least SIZE / HANDS_ZOOM pixels a side (no more enlarged than that), kept inside the picture.
+// The tallest HANDS_MAX people's, each only when the model's input enlarges it HANDS_GAIN times or more (the hands
+// of someone near the camera are large enough in the whole picture already).
+const HAND_VIS = 0.3, HAND_PAD = 0.15, HANDS_MAX = 2, HANDS_GAIN = 1.6, HANDS_ZOOM = 4;
+const WRISTS = [Object.keys(POSE_POINTS).indexOf('lWrist'), Object.keys(POSE_POINTS).indexOf('rWrist')];
+export function handsRegions(objects, width, height) {
+  const out = [], r = v => Math.round(v * 1000) / 1000;
+  for (const o of objects.filter(x => x.label === 'person' && x.pose?.kp).sort((a, b) => b.box[3] - a.box[3])) {
+    const wr = WRISTS.map(i => o.pose.kp[i]).filter(p => p && p[2] >= HAND_VIS);
+    if (!wr.length) continue;
+    const pad = HAND_PAD * o.box[3] * height, xs = wr.map(p => p[0] * width), ys = wr.map(p => p[1] * height);
+    const side = Math.min(width, height, Math.max(SIZE / HANDS_ZOOM, Math.max(...xs) - Math.min(...xs) + 2 * pad, Math.max(...ys) - Math.min(...ys) + 2 * pad));
+    if (SIZE / side < HANDS_GAIN) continue;
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const x = Math.min(width - side, Math.max(0, cx - side / 2)), y = Math.min(height - side, Math.max(0, cy - side / 2));
+    out.push([r(x / width), r(y / height), r(side / width), r(side / height)]);
+    if (out.length >= HANDS_MAX) break;
+  }
+  return out;
+}
+
 // letterbox's planes (blue, green, red, 0-255) as the pose model's input: pixel by pixel, red-green-blue, 0-1.
 function toPoseInput(planes) {
   const n = POSE_SIZE * POSE_SIZE, t = new Float32Array(n * 3);
@@ -152,7 +182,12 @@ if (!isMainThread) {
       objects = addZoomed(objects, await run(part, m.minScore), part.region);
     }
     const posed = performance.now(), n = m.pose && poseSession ? await poses(img, objects) : 0;
-    return { id: m.id, objects, ms: Math.round(performance.now() - started), width: img.width, height: img.height, poses: n, poseMs: Math.round(performance.now() - posed) };
+    const handed = performance.now(), regions = n && m.hands?.length ? handsRegions(objects, img.width, img.height) : [];
+    if (regions.length) {
+      const keep = new Set(m.hands);
+      for (const region of regions) { const part = crop(img, region); objects = addZoomed(objects, (await run(part, m.minScore)).filter(o => keep.has(o.label)), part.region); }
+    }
+    return { id: m.id, objects, ms: Math.round(performance.now() - started), width: img.width, height: img.height, poses: n, poseMs: Math.round(handed - posed), hands: regions.length, handsMs: Math.round(performance.now() - handed) };
   }
   // One picture at a time. Stopping goes through 'close' (as in face-worker.js): killing the thread while the model
   // runs (worker.terminate()) crashes the whole process.

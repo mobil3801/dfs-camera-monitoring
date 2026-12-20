@@ -201,7 +201,7 @@ function inputArgs(src, keyOnly = false) {
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
     case 'ts': return [...TS_INPUT, '-ss', (src.ss || 0).toFixed(3)]; // the picture `ss` seconds into the video on stdin
-    case 'jpeg': return ['-f', 'image2pipe', '-use_wallclock_as_timestamps', '1', '-c:v', 'mjpeg', '-i', 'pipe:0']; // one JPEG on stdin (grabOnce)
+    case 'jpeg': return ['-f', 'image2pipe', '-use_wallclock_as_timestamps', '1', '-c:v', 'mjpeg', '-i', 'pipe:0']; // JPEGs on stdin (grabOnce: one, or a strip's)
     default: throw new Error('Unsupported input ' + src.type);
   }
 }
@@ -287,9 +287,11 @@ class JpegSplitter {
 // from memory: no connection to the camera.
 // strip: { frames, seconds, cols }: instead of one picture, `frames` pictures evenly over `seconds` of the video (from
 // its start), each the region `width` wide, laid out left to right and top to bottom, `cols` to a row, in one JPEG
-// (the motion strip, analyzer.js motionStrip). Not for snapshots.
+// (the motion strip, analyzer.js motionStrip). Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
+// the server already has, one per moment) is tiled the same way, each picture one moment.
 export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null, strip = null } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
+  if (src.type === 'jpegs') return ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, Buffer.concat(src.jpegs), region, strip);
   return ffmpegOnce(src, width, timeoutMs, src.type === 'ts' ? Buffer.concat(src.chunks) : null, region, strip);
 }
 // One picture from the first of these sources (liveSources) that gives one. When several were tried, the error
@@ -320,9 +322,9 @@ function endProcess(p) {
 function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null) {
   return new Promise((resolve, reject) => {
     const crop = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
-    // A strip's pictures: one every seconds/frames from the start, each exactly `width` wide, tiled (the last row is
-    // padded when the video ends sooner).
-    const size = strip ? `fps=${(strip.frames / strip.seconds).toFixed(4)},${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=4:color=white`
+    // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
+    // wide, tiled (the last row is padded when the video ends sooner).
+    const size = strip ? `${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=4:color=white`
       : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src, !!region).filter(a => a !== '-re'),
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];

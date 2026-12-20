@@ -10,7 +10,9 @@
 // The same thread holds the pose model (MediaPipe BlazePose, OpenCV Zoo, Apache-2.0, 5.6 MB, about 6 ms a person):
 // the tracker's pictures on a camera a theft rule watches ask for the people's poses too (detect's pose), for the
 // concealment gesture (people.js arms). When its download fails the person check runs without it, and tries again
-// at its next start.
+// at its next start. Those pictures also ask for the hands pass (detect's hands: the items in people's hands,
+// people.js followItems), made only while the detector has nothing else waiting: it never delays the check, and on
+// a busy detector the tracker follows the items the whole picture shows.
 import { Worker } from 'node:worker_threads';
 import { ZOO, ensureModel } from './models.js';
 
@@ -26,21 +28,23 @@ const LOW_QUEUE = 2;        // a low-priority picture (the tracker's) is refused
 const LATE_LIMIT = 3;        // this many pictures in a row not answered in time: the thread is ended and started anew
 // checks: pictures answered (the check's and the tracker's), tracked: the tracker's among them, busy: the tracker's
 // refused because the detector had enough to do; pose: the pose model ('off' until the thread starts, 'ready', or
-// why it is missing), poses: the people it looked at, poseMs: the time that took a picture (on average).
-const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0 };
+// why it is missing), poses: the people it looked at, poseMs: the time that took a picture (on average); hands: the
+// hands pass's regions looked at, handsMs: their time a picture that had any (on average).
+const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0, hands: 0, handsMs: 0 };
 let worker = null, starting = null, seq = 0, queued = 0, wantedAt = 0, late = 0, standIn = null;
 const waiting = new Map(); // id -> { resolve, reject, timer }
 
-// Tests: a stand-in for the model, fn(jpeg, { region, want, pose }) -> objects (or a promise of them); null puts the model back.
+// Tests: a stand-in for the model, fn(jpeg, { region, want, pose, hands }) -> objects (or a promise of them); null puts the model back.
 export function useDetector(fn) { standIn = fn; }
 export const detectorReady = () => !!standIn || state.status === 'ready';
 
 // The objects in a JPEG of at least minScore: [{ label, score, box: [x, y, w, h] as fractions, zoomed? }]
 // (detector-worker.js), with the picture's width / height as the list's `aspect` (the model's answers; a stand-in's
 // have none). region, want: the zoomed pass (detector-worker.js). low: the tracker's picture, refused at once while
-// LOW_QUEUE pictures are waiting. pose: the people's poses too (detector-worker.js), when the pose model is there.
-export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false } = {}) {
-  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose })).then(objects => { state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });
+// LOW_QUEUE pictures are waiting. pose: the people's poses too (detector-worker.js), when the pose model is there;
+// hands: with them, the labels the hands pass keeps (detector-worker.js), dropped while any picture is waiting.
+export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null } = {}) {
+  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands })).then(objects => { state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });
   if (state.status !== 'ready' || !worker) return Promise.reject(new Error('The person check is not running'));
   if (low && queued >= LOW_QUEUE) { state.busy++; return Promise.reject(new Error('The person check is busy')); }
   if (queued >= MAX_QUEUE) { state.failed++; return Promise.reject(new Error('The person check is busy')); }
@@ -50,8 +54,9 @@ export function detect(jpeg, minScore, { region = null, want = null, low = false
       waiting.delete(id); state.failed++; reject(new Error(`The person check did not answer within ${TIMEOUT_MS / 1000} s`));
       if (++late >= LATE_LIMIT) fail(`The person check stopped answering (${LATE_LIMIT} pictures in a row)`);
     }, TIMEOUT_MS);
+    const zoomHands = pose && hands?.length && !queued ? hands : null;
     waiting.set(id, { resolve, reject, timer, low }); queued++;
-    worker.postMessage({ id, jpeg: ab, minScore, region, want, pose }, [ab]);
+    worker.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands }, [ab]);
   });
 }
 function onMessage(m) {
@@ -62,6 +67,7 @@ function onMessage(m) {
   if (m.error) { state.failed++; job.reject(new Error(m.error)); return; }
   state.checks++; if (job.low) state.tracked++; state.avgMs = state.avgMs ? Math.round(state.avgMs * 0.9 + m.ms * 0.1) : m.ms;
   if (m.poses) { state.poses += m.poses; state.poseMs = state.poseMs ? Math.round(state.poseMs * 0.9 + m.poseMs * 0.1) : m.poseMs; }
+  if (m.hands) { state.hands += m.hands; state.handsMs = state.handsMs ? Math.round(state.handsMs * 0.9 + m.handsMs * 0.1) : m.handsMs; }
   job.resolve(Object.assign(m.objects, { aspect: m.width / m.height }));
 }
 
@@ -116,5 +122,6 @@ export function wantDetector(on) {
 // The detector for /api/status: status (off, downloading, starting, ready, error), its last error, and since the
 // server started the pictures checked, the checks that failed (busy, late, an error) and the time one takes (ms),
 // and the tracker's pictures among them (tracked) and those refused while the detector was busy (busy); the pose
-// model (pose: 'off', 'ready' or why it is missing), the people it looked at (poses) and its time a picture (poseMs).
-export const detectorStatus = () => ({ status: standIn ? 'ready' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs });
+// model (pose: 'off', 'ready' or why it is missing), the people it looked at (poses) and its time a picture (poseMs);
+// the hands pass's regions (hands) and their time a picture (handsMs).
+export const detectorStatus = () => ({ status: standIn ? 'ready' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs, hands: state.hands, handsMs: state.handsMs });
