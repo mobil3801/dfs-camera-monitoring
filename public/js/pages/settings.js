@@ -184,7 +184,13 @@ const poseLine = d => !d.pose || d.pose === 'off' ? '' : d.pose === 'ready' ? ` 
 function trackLine(d, mine) {
   const ps = mine.map(c => c.people).filter(Boolean); if (!d || !ps.length) return '';
   const now = ps.reduce((n, p) => n + p.now, 0), items = ps.reduce((n, p) => n + (p.items || 0), 0), cues = ps.reduce((n, p) => n + p.cues, 0);
-  return ` Person tracking: on ${ps.length} camera${ps.length === 1 ? '' : 's'}, ${now} ${now === 1 ? 'person' : 'people'} in view now${items ? ` with ${items} item${items === 1 ? '' : 's'} in hand` : ''}; ${cues} look${cues === 1 ? '' : 's'} asked for (a long stay, a fall, a scuffle, a hand to the body after reaching out, an item out of sight) and ${d.tracked || 0} pictures checked for it since the server started${d.busy ? ` (${d.busy} left out while the detector was busy)` : ''}.${poseLine(d)}`;
+  return ` Person tracking: on ${ps.length} camera${ps.length === 1 ? '' : 's'}, ${now} ${now === 1 ? 'person' : 'people'} in view now${items ? ` with ${items} item${items === 1 ? '' : 's'} in hand` : ''}; ${cues} look${cues === 1 ? '' : 's'} asked for (a long stay, a fall, a scuffle, a hand to the body after reaching out, an item out of sight) and ${d.tracked || 0} pictures checked for it since the server started${d.busy ? ` (${d.busy} left out while the detector was busy)` : ''}.${poseLine(d)}${foundLine(ps)}`;
+}
+// What the item tracker found on the theft-rule cameras since the server started (people.js itemCounts).
+function foundLine(ps) {
+  const f = ps.map(p => p.found).filter(Boolean); if (!f.length) return '';
+  const sum = k => f.reduce((n, x) => n + (x[k] || 0), 0);
+  return ` Items in hand: ${sum('goods')} goods found in its pictures, ${sum('inHand')} of them in a hand (${sum('shelf')} at a shelf, not followed); ${sum('followed')} followed, ${sum('held')} seen moving with the hand and drawn, ${sum('hidden')} gone out of sight.`;
 }
 
 // Live state of one agent from /status (analyzer.js aiStatus).

@@ -78,7 +78,7 @@ import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement, noteItems } from './track.js';
-import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, ITEMS, BAGS } from './people.js';
+import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
 import { zoneGroups, drawZones, zoneText, where } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
 import { centerIn } from '../public/js/boxes.js';
@@ -1138,8 +1138,8 @@ export function aiStatus(siteId) {
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
-      const cam = db.cameras.find(c => c.id === id), d = camDetect(cam);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: trackPlan(cam, d) ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues } : null, closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null }];
+      const cam = db.cameras.find(c => c.id === id), d = camDetect(cam), tp = trackPlan(cam, d);
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, agent: w.agent || '', errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null }];
     }))
   };
 }

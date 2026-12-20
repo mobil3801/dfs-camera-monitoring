@@ -90,7 +90,7 @@ const SIDES = ['left', 'right'];
 const HIDDEN_AT = { bag: 'at a bag', waist: 'at the waist or a pocket', chest: 'at the chest or the inside of a jacket' };
 const HIDDEN_MARK = { bag: 'in bag?', waist: 'in pocket?', chest: 'in jacket?' };
 
-const cams = new Map(); // camId -> { tracks, faces, fallAt, scuffleAt, concealAt, items, itemSeq, itemCueAt }
+const cams = new Map(); // camId -> { tracks, faces, fallAt, scuffleAt, concealAt, items, itemSeq, itemCueAt, found }
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // "45 s", "4 min 10 s", "1 h 5 min".
@@ -151,7 +151,7 @@ function speedOf(tr) {
 // Returns the cues [{ kind: 'dwell' | 'fall' | 'scuffle' | 'conceal', text, at: [x, y], t? }], an item's first (t:
 // the frame the cue is about, when not this one).
 export function follow(camId, people, t, aspect = 16 / 9, zoneSets = [], things = []) {
-  const cam = cams.get(camId) || cams.set(camId, { tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0, items: [], itemSeq: 0, itemCueAt: 0 }).get(camId);
+  const cam = cams.get(camId) || cams.set(camId, { tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0, items: [], itemSeq: 0, itemCueAt: 0, found: { goods: 0, inHand: 0, shelf: 0, followed: 0, held: 0, hidden: 0 } }).get(camId);
   cam.tracks = cam.tracks.filter(tr => t - tr.last <= LOST_MS);
   const found = people.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0).map(o => ({ ...place(o.box, aspect), kp: o.pose?.kp || null, aspect }));
   // Every pair that could be the same person, nearest first (in their own heights), each track and person once.
@@ -261,6 +261,8 @@ function followItems(cam, things, t, aspect) {
     const d = outside(g, h.at) / h.T;
     if (d <= HOLD_D && Math.max(g.x1 - g.x0, g.y1 - g.y0) <= ITEM_MAX * h.T && (!g.hand || d < g.hand.d)) g.hand = { ...h, d };
   }
+  const f = cam.found; f.goods += goods.length;
+  for (const g of goods) if (g.hand) { f.inHand++; if (g.hand.crowded) f.shelf++; }
   // The items followed, to the objects in their person's hands: nearest to where the hand took them first.
   const handOf = (tr, side) => hands.find(h => h.tr === tr && h.side === side);
   const pairs = [];
@@ -277,7 +279,9 @@ function followItems(cam, things, t, aspect) {
   for (const { it, g } of pairs.sort((a, b) => a.cost - b.cost)) {
     if (taken.has(it) || taken.has(g)) continue;
     taken.add(it); taken.add(g);
+    const was = it.state;
     seeItem(it, g, t);
+    if (was === 'new' && it.state === 'held') f.held++;
   }
   // An object in a hand that no item followed is a new one (not at a shelf; an OWN one only just taken).
   for (const g of goods) {
@@ -286,6 +290,7 @@ function followItems(cam, things, t, aspect) {
     const picked = !!h.tr.lastReach[h.side] && t - h.tr.lastReach[h.side] <= REACH_MS;
     if ((OWN.has(g.label) && !picked) || h.crowded) continue;
     cam.items.push({ id: ++cam.itemSeq, tr: h.tr, side: h.side, label: g.label, labels: { [g.label]: 1 }, box: g.box, c: g.c, w: h.at, rel: [g.c[0] - h.at[0], g.c[1] - h.at[1]], first: t, seen: t, state: 'new', follows: 0, missed: 0, downs: 0, missAt: null, picked, where: null, cued: false });
+    f.followed++;
     taken.add(g);
   }
   // The items not seen, of the people found now (one whose person the detector missed stays as it was).
@@ -325,6 +330,7 @@ function seeItem(it, g, t) {
 function hide(cam, it, t, cues) {
   const spot = it.missAt.spot;
   Object.assign(it, { state: 'hidden', where: spot, hiddenAt: t, onBody: it.missAt.onBody });
+  cam.found.hidden++;
   if (it.cued || t - cam.itemCueAt < ITEM_CUE_GAP_MS) return;
   it.cued = true; cam.itemCueAt = t;
   const name = itemName(it), at = [it.box[0] + it.box[2] / 2, it.box[1] + it.box[3] / 2];
@@ -441,6 +447,11 @@ export const hasPeople = (camId, now = Date.now()) => !!cams.get(camId)?.tracks.
 // For /api/status: the people in view now, the longest of them in view (seconds) and the items in their hands
 // (drawn: held, or hidden at a bag or the body), or null when the tracker has not followed anyone on the camera since
 // the server started.
+// What the item tracker found on the camera since it began following people there (followItems), to measure it on
+// real pictures: goods (ITEMS objects in its pictures), inHand (of them, within a hand's reach), shelf (of those, at a
+// crowded hand: not followed), followed (items it began to follow), held (of them, seen moving with the hand: drawn)
+// and hidden (gone out of sight at a bag or the body). null while the tracker does not run on the camera.
+export const itemCounts = camId => cams.has(camId) ? { ...cams.get(camId).found } : null;
 export function peopleStatus(camId, now = Date.now()) {
   const cam = cams.get(camId);
   if (!cam) return null;

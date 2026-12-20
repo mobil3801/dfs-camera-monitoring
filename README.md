@@ -457,7 +457,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   below) are not followed: handling goods is their work. The items are drawn red on the live tiles (`withPeople` in
   `public/js/video.js`, `drawBoxes` in `public/js/core.js`) and in alert clips (`noteItems` in `server/track.js`);
   `/api/status` has each camera's `people.items` and the detector's `hands` (the hands looked at enlarged) and
-  `handsMs`, and the camera list and the Monitoring card show them. It covers every camera in a rule about theft
+  `handsMs`, and the camera list and the Monitoring card show them; to measure it on the store's own pictures, each
+  theft-rule camera's `people.found` (`itemCounts`: since the tracker began on it, the goods in its pictures, those in
+  a hand, those of them at a shelf, the items it followed, those seen moving with the hand and drawn, and those gone
+  out of sight), which the Monitoring card adds up. It covers every camera in a rule about theft
   (*Shoplifting detection*, or one whose words say conceal, shoplift, steal...) on every site, existing and future:
   the rule's cue, not a setting, turns it on, with *Person tracking* on. `test/people.test.js` shows it on given
   boxes and poses, `test/detector.test.js` the hands pass's regions.

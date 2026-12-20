@@ -4,7 +4,7 @@
 // once they move with the hand, put down, put back, or out of sight at a bag or the body). No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, arms, peopleText, peopleMarks, itemMarks, holdsItems, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince } from '../server/people.js';
+import { follow, arms, peopleText, peopleMarks, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
@@ -168,6 +168,7 @@ test('an item taken from a shelf that moves with the hand is held: drawn red unt
   assert.deepEqual(itemMarks('i1', T0 + 8e3), [{ id: 1, label: 'bottle · A', box: [0.544, 0.51, 0.012, 0.04] }], 'where it is now, with whose hand');
   assert.equal(holdsItems('i1', T0 + 8e3), true, 'the analyzer follows the camera twice as often');
   assert.equal(peopleStatus('i1', T0 + 8e3).items, 1);
+  assert.deepEqual(itemCounts('i1'), { goods: 6, inHand: 6, shelf: 0, followed: 1, held: 1, hidden: 0 }, 'what it found, to measure it on real pictures');
   const text = peopleText('i1', [], T0 + 8e3);
   assert.match(text, /person A: in view 8 s, .*; holding a bottle in the right hand for 5 s \(taken from a shelf: the hand reached out just before\)/, 'named, though in view less than 30 s');
   assert.match(text, /items in a hand are its object detector's .* may still be in the hand/, 'the prompt says what the detector can miss');
@@ -194,6 +195,8 @@ test('goods on a shelf beside a hand are never held: nothing moves with the hand
   const shelf = dx => [bottle(dx), thing('bottle', [0.452 + dx, 0.5, 0.012, 0.04]), thing('cup', [0.438 + dx, 0.53, 0.012, 0.03])];
   for (let s = 0; s <= 8; s++) follow('i7', [walking(s * 0.02)], T0 + s * 1000, A, [], shelf(s * 0.02));
   assert.deepEqual(itemMarks('i7', T0 + 8e3), [], 'a hand among three goods is at a shelf, whatever moves');
+  assert.deepEqual(itemCounts('i7'), { goods: 27, inHand: 27, shelf: 27, followed: 0, held: 0, hidden: 0 });
+  assert.equal(itemCounts('nobody'), null, 'no tracker on the camera');
 });
 
 test('an item gone out of sight at the waist or a bag: the conceal cue at once, about the first picture without it', () => {
@@ -203,6 +206,7 @@ test('an item gone out of sight at the waist or a bag: the conceal cue at once, 
   assert.match(cues[0].text, /or the detector lost sight of it while it is still in the hand/, 'the cue says what else it may be');
   const [mark] = itemMarks('i8', T0 + 8e3);
   assert.deepEqual([mark.label, mark.hidden], ['bottle in pocket? · A', 'waist'], 'drawn on the person, dashed on the tiles');
+  assert.equal(itemCounts('i8').hidden, 1);
   assert.match(peopleText('i8', [], T0 + 8e3), /a bottle the server's item tracker followed in the right hand was last seen 2 s ago and not since the hand was at the waist or a pocket \(maybe hidden there\)/);
   // It stays with the person, where it went, as they walk on.
   run('i8', 9, 10, s => [walking((s - 3) * 0.02)]);
