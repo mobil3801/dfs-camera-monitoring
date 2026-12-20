@@ -122,7 +122,7 @@ async function facesAround(a) {
   const items = await around.get(a.id), el = $('#alfaces');
   if (!el || cur()?.id !== a.id || !items.length) return;
   el.innerHTML = `<h4 style="margin:18px 0 6px">People seen around it</h4><p class="muted small" style="margin:0 0 8px">Faces recognized on this site's cameras within 3 minutes of the alert, nearest in time first.</p>
-    <div class="sights">${items.map(p => `<div class="sight">${faceCard(p, '#faces/' + p.id)}<small class="muted">Seen ${fmtT(p.at.t)} · ${esc(camOf(p.at.camId)?.name || '')}</small>${can('watchlist.edit') && !p.watch ? `<button class="btn sm" data-act="al-face-watch" data-id="${p.id}">Watchlist as Shoplifter</button>` : ''}</div>`).join('')}</div>`;
+    <div class="sights">${items.map(p => `<div class="sight">${faceCard(p, '#faces/' + p.id, p.at)}${can('watchlist.edit') && !p.watch ? `<button class="btn sm" data-act="al-face-watch" data-id="${p.id}">Watchlist as Shoplifter</button>` : ''}</div>`).join('')}</div>`;
 }
 onAct('al-face-watch', async t => {
   if (!confirm('Put this person on the face watchlist as a Shoplifter? A critical alert is raised whenever face recognition sees them again.')) return;

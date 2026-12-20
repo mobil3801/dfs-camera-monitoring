@@ -813,7 +813,7 @@ api.post('/ask', async (req, res) => {
 // The people of the selected site; a person of another site is not found.
 // Someone without the whole site sees the people their cameras saw, with those sightings only, and changes nobody.
 const seesPerson = (req, p) => sc(req).site(p.siteId) || p.sightings.some(x => sc(req).rec(x));
-const personOut = (req, p, full = false) => { const v = personView(p, full); if (full && !sc(req).site(p.siteId)) v.sightings = v.sightings.filter(x => sc(req).rec(x)); return v; };
+const personOut = (req, p, full = false) => personView(p, full, sc(req).site(p.siteId) ? null : x => sc(req).rec(x));
 const sitePerson = (req, write = false) => { const p = findPerson(req.params.id); return p?.siteId === siteId(req) && (write ? sc(req).site(p.siteId) : seesPerson(req, p)) ? p : null; };
 // Every person the filters match, most recently seen first, a page at a time (?page, ?limit: 300 to a page unless
 // asked; the Faces page asks for 48), and the groups the site's people are in (lists: offered on a person's page).

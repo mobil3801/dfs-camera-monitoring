@@ -936,7 +936,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   clerk is seen; the person tracker names them staff). An alert's *Watchlist as Shoplifter* uses the same
   `markAs`. The Watchlist page lists the watchlist people by group. The Faces page shows 200 people to a
   page, most recently seen first, with the pager above and below the grid (`GET /api/faces?page=&limit=`, 300 to a
-  page when no limit is asked).
+  page when no limit is asked). A person's card (`faceCard`, also on the Watchlist page and an alert's people around
+  it) shows the picture, time and camera of one sighting: the last one (`last` of `personView` in `server/faces.js`:
+  the sighting that ended last, of those the user may see), or on an alert the one nearest its moment. The cover, the
+  best picture, can be days older; it shows on the person's page and among *Looks like*, and on a card only for
+  someone added from a photo or whose sightings are gone.
   After an error (a failed model download, a crashed worker) it tries again every minute.
   The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
   where faces are only about 15-30 px, set *Smallest face* to 20 (faces then

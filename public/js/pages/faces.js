@@ -78,14 +78,16 @@ function grid(r) {
 
 // A person's card (also on the Watchlist page and an alert's people around it) with their group (in the alert's
 // severity colour while on the watchlist); a click opens the person (href: a link to their page instead, from another
-// page; so never map(faceCard), whose index would become the link).
-export function faceCard(p, href = '') {
-  const cam = camOf(p.lastCamId);
+// page; so never map(faceCard), whose index would become the link). The picture, time and camera are of one sighting:
+// `at` (an alert's moment), else the last one; the best picture (cover) only for someone added from a photo or whose
+// sightings are gone.
+export function faceCard(p, href = '', at = p.last) {
+  const cam = camOf(at?.camId), photo = at?.thumb || p.cover, t = at ? at.last || at.t : p.lastSeen;
   return `<${href ? `a href="${href}"` : 'button'} class="fcard ${p.watch ? 'watch' : ''}" ${href ? '' : `data-act="face-open" data-id="${p.id}"`}>
-    ${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
+    ${photo ? `<img class="fcover" src="${frameUrl(photo)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
     <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : p.list ? `<span class="pill">${esc(p.list)}</span>` : ''}
-    <small class="muted">${p.lastSeen ? `${ago(p.lastSeen)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
-    <small class="muted">${fmt(p.lastSeen || p.createdAt)}</small></div></${href ? 'a' : 'button'}>`;
+    <small class="muted">${t ? `${ago(t)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
+    <small class="muted">${fmt(t || p.createdAt)}</small></div></${href ? 'a' : 'button'}>`;
 }
 
 export async function openPerson(id) {

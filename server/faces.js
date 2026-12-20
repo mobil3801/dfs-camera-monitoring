@@ -213,6 +213,9 @@ function newPerson(t, fields = {}) {
   return p;
 }
 export const displayName = p => p.name || `Person #${p.num}`;
+// The sighting that ended last. Not always sightings[0], the one that started last: a visit on one camera goes on while
+// one on another camera starts and ends.
+const latestSighting = p => p.sightings.reduce((a, s) => (!a || s.last > a.last ? s : a), null);
 // Nobody has said who this is: no name, group or note, not on the watchlist, not added from a photo. Only such entries
 // are deleted with their last sighting (cleanup).
 const unknown = p => !p.name && !p.list && !p.note && !p.watch && p.source !== 'photo';
@@ -350,11 +353,11 @@ function splitBySite() {
       const c = newPerson(p.createdAt, { ...structuredClone({ ...p, sightings: [] }), id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), num: ++faceDb.seq, siteId: id });
       c.sightings = own(id).map(s => ({ ...s, thumb: copyFile(s.thumb, c) }));
       c.cover = copyFile(p.cover, c); c.count = c.sightings.length;
-      c.firstSeen = c.sightings.at(-1)?.t || 0; c.lastSeen = c.sightings[0]?.last || 0; c.lastAlert = 0;
+      c.firstSeen = c.sightings.at(-1)?.t || 0; c.lastSeen = latestSighting(c)?.last || 0; c.lastAlert = 0;
       for (const s of own(id)) removeFile(s.thumb);
     }
     p.siteId = sites[0]; p.sightings = own(sites[0]);
-    if (sites.length > 1) { p.count = p.sightings.length; p.firstSeen = p.sightings.at(-1)?.t || 0; p.lastSeen = p.sightings[0]?.last || 0; }
+    if (sites.length > 1) { p.count = p.sightings.length; p.firstSeen = p.sightings.at(-1)?.t || 0; p.lastSeen = latestSighting(p)?.last || 0; }
   }
   saveFaces();
 }
@@ -448,11 +451,14 @@ export function restartFaces() {
 }
 
 // ---------- people (API) ----------
-export function personView(p, full = false) {
+// cover: the person's best picture (their page, look-alikes); last: when, where and how they were seen last (the
+// picture of that sighting), which a card shows together. sees: only the sightings someone may see (api.js personOut).
+export function personView(p, full = false, sees = null) {
+  const seen = sees ? { sightings: p.sightings.filter(sees) } : p, s = latestSighting(seen);
   const v = { id: p.id, siteId: p.siteId, num: p.num, name: p.name, label: displayName(p), list: p.list, note: p.note, watch: p.watch, severity: p.severity,
     createdAt: p.createdAt, firstSeen: p.firstSeen, lastSeen: p.lastSeen, count: p.count, cover: p.cover, photos: p.templates.length,
-    lastCamId: p.sightings[0]?.camId || '', source: p.source || 'camera' };
-  if (full) v.sightings = p.sightings.map(s => ({ t: s.t, last: s.last, n: s.n, camId: s.camId, siteId: s.siteId, thumb: s.thumb, sim: s.sim }));
+    lastCamId: s?.camId || '', last: s ? { t: s.last, camId: s.camId, thumb: s.thumb } : null, source: p.source || 'camera' };
+  if (full) v.sightings = seen.sightings.map(s => ({ t: s.t, last: s.last, n: s.n, camId: s.camId, siteId: s.siteId, thumb: s.thumb, sim: s.sim }));
   return v;
 }
 export const findPerson = id => faceDb.people.find(p => p.id === id);

@@ -1,7 +1,7 @@
 // Face recognition's bookkeeping (server/faces.js), without the models: signatures are given. The same face from one
 // frame to the next is one person even when it no longer matches (tracks), without becoming one of their signatures;
 // nothing is merged automatically, a person's look-alikes are listed instead; sightings go after FACE_DAYS, and an
-// unknown person with them. The people seen around an alert.
+// unknown person with them. The people seen around an alert. What a person's card shows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-faces-test-'));
 const { db, faceDb } = await import('../server/db.js');
-const { recognize, cleanup, similarPeople, facesAround } = await import('../server/faces.js');
+const { recognize, cleanup, similarPeople, facesAround, personView } = await import('../server/faces.js');
 const { dayOf, dayStart } = await import('../public/js/time.js');
 const { FACE_DAYS } = await import('../server/config.js');
 
@@ -61,6 +61,21 @@ test('a blurred face never starts a new person or becomes a signature; a sharp o
   assert.equal(p.templates.length, 1, 'not learned');
   assert.equal(p.cover, cover, 'the sharp picture stays the cover');
   assert.equal(p.sightings[0].n, 2, 'still counted as seen');
+});
+
+test("a person's card shows the sighting that ended last, not the best picture; a limited user only what they may see", () => {
+  reset();
+  frame('cA', T0, face(sig(50)));                // the best picture: a big face
+  frame('cB', T0 + 5e3, face(sig(50), [400, 200, 60, 60]));
+  frame('cA', T0 + 20e3, face(sig(50)));          // the visit on cA goes on after the one on cB began
+  const [p] = faceDb.people, v = personView(p);
+  assert.equal(p.sightings[0].camId, 'cB', 'the sighting that started last');
+  assert.deepEqual([v.last.camId, v.last.t, v.lastCamId], ['cA', T0 + 20e3, 'cA'], 'the one that ended last');
+  assert.equal(v.last.thumb, p.sightings.find(s => s.camId === 'cA').thumb);
+  assert.notEqual(v.last.thumb, v.cover);
+  const onlyB = personView(p, true, s => s.camId === 'cB');
+  assert.deepEqual([onlyB.last.camId, onlyB.sightings.length], ['cB', 1]);
+  assert.equal(personView(p, false, () => false).last, null, 'nothing they may see');
 });
 
 test(`sightings go after ${FACE_DAYS} days, and an unknown person goes with the last one`, () => {
