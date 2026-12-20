@@ -121,7 +121,7 @@ const SERVER_DEFAULTS = {
 // Copy the known keys of a settings section, typed like its defaults (a number that is 0 or not a number keeps the default).
 export function mergeSection(target, defaults, input, limits = {}) {
   for (const [k, v] of Object.entries(input)) {
-    if (!(k in defaults)) continue;
+    if (!(Object.hasOwn(defaults, k))) continue;
     const d = defaults[k];
     if (typeof d === 'number') {
       const n = Number(v), [lo, hi] = limits[k] || [-Infinity, Infinity];

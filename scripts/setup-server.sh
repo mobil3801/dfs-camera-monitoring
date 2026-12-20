@@ -146,6 +146,9 @@ done
 if [ "${state:-}" != healthy ]; then
   echo "The app did not come up. Its last lines:"; docker compose logs --tail 40 app; exit 1
 fi
+# Every build leaves the image it replaced as "previous"; the one before that has no name left and would stay on the
+# disk for good (each a few hundred MB). Images without a name go; latest, previous and undone stay.
+docker image prune -f >/dev/null 2>&1 || true
 
 # Automatic updates: every minute systemd runs this script with --auto (above). AUTO_UPDATE=0 in .env turns it off.
 if command -v systemctl >/dev/null 2>&1 && [ -d .git ]; then

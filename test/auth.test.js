@@ -179,16 +179,20 @@ test('camera-level access: other cameras, their alerts and events do not exist f
   assert.equal((await bob.put('/api/rules/' + db.rules[0].id, { enabled: false })).status, 200);
   // Administrators always see everything, whatever their record says.
   assert.equal((await admin.get('/api/alerts?siteId=')).data.items.length, 2);
-  // A user manager who sees one camera changes a user's access to that camera only: the rest stays as it is.
+  // A user manager who sees one camera changes only users who see no more than that: with a password reset of
+  // anyone else they could sign in as that user and see the other cameras.
   const carlCams = () => [...db.users.find(u => u.id === ids.carl).access.cameraIds].sort();
   await admin.put('/api/admin/users/' + ids.bob, { roleIds: [db.roles.find(r => r.name === 'User manager').id], access: { all: false, siteIds: [], cameraIds: [a.id] } });
   await admin.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [a.id, b.id] } });
-  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { name: 'Carl', access: { all: false, siteIds: [], cameraIds: [a.id] } })).status, 200);
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { name: 'Carl', access: { all: false, siteIds: [], cameraIds: [a.id] } })).status, 403);
+  assert.equal((await bob.post('/api/admin/users/' + ids.carl + '/reset-password', {})).status, 403);
+  assert.equal((await bob.post('/api/admin/users/' + ids.carl + '/suspend', {})).status, 403);
   assert.deepEqual(carlCams(), [a.id, b.id].sort());
-  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [] } })).status, 200);
-  assert.deepEqual(carlCams(), [b.id]);
+  await admin.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [a.id] } });
+  assert.equal((await bob.put('/api/admin/users/' + ids.carl, { name: 'Carl', access: { all: false, siteIds: [], cameraIds: [] } })).status, 200);
+  assert.deepEqual(carlCams(), []);
   assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [], cameraIds: [a.id] } })).status, 200);
-  assert.deepEqual(carlCams(), [a.id, b.id].sort());
+  assert.deepEqual(carlCams(), [a.id]);
   assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: true, siteIds: [], cameraIds: [] } })).status, 403);
   assert.equal((await bob.put('/api/admin/users/' + ids.carl, { access: { all: false, siteIds: [site], cameraIds: [] } })).status, 403);
   await admin.put('/api/admin/users/' + ids.bob, { roleIds: [ids.guard], access: { all: false, siteIds: [site], cameraIds: [] } });
@@ -368,6 +372,9 @@ test('input the pages never send is refused, and the server stays up', async () 
   // host keeps its "***" (the camera routes then ask for the password).
   const { hostOf } = await import('../server/shared.js');
   for (const a of ['rtsp://user:p@ss@10.0.0.5:554/s1', '10.0.0.5:554', '10.0.0.5', 'HTTP://10.0.0.5/x?y=a@b']) assert.equal(hostOf(a), '10.0.0.5');
+  // The host is the one fetch and ffmpeg connect to: an @ after the path, the query or the fragment began names none.
+  for (const a of ['https://evil.example#@api.openai.com/v1', 'https://evil.example?x=@api.openai.com', 'rtsp://evil.example/@10.0.0.5/s1']) assert.equal(hostOf(a), 'evil.example');
+  assert.equal(maskUrl('rtsp://admin:p@ss@10.0.0.5:554/s1'), 'rtsp://admin:***@10.0.0.5:554/s1'); // the whole password, up to its last @
   const moved = 'rtsp://admin:***@203.0.113.9:554/s1';
   assert.equal(unmaskUrl(moved, 'rtsp://admin:secret@10.0.0.5:554/s1'), moved);
   // What adding a case refuses, changing it refuses too; a request without a body is answered, not a server fault.
@@ -485,8 +492,13 @@ test('the alert workflow: On it, kept as evidence, cases of several alerts, each
   assert.equal((await admin.put('/api/alerts/w_front', { keep: false })).data.keep, undefined);
   // Resolve all is not an answer to each alert.
   db.alerts.unshift(mk('w_bulk', front, sent));
-  assert.equal((await admin.post('/api/alerts/resolve-all?siteId=' + site, {})).status, 200);
+  // With the list's filters it resolves the alerts they name only.
+  db.alerts.unshift(mk('w_other', back, sent));
+  assert.equal((await admin.post('/api/alerts/resolve-all?siteId=' + site, { camId: front.id })).status, 200);
   const bulk = await one('w_bulk');
+  assert.equal((await one('w_other')).status, 'open');
+  assert.equal((await admin.post('/api/alerts/resolve-all?siteId=' + site, {})).status, 200);
+  assert.equal((await one('w_other')).status, 'resolved');
   assert.deepEqual([bulk.status, bulk.actedAt, bulk.log.at(-1).msg, bulk.log.at(-1).user], ['resolved', undefined, 'Bulk resolved', 'owner']);
   // A batch: the ticked alerts are marked together, each as its own button does, the ones of the user's cameras
   // only; deleting them needs alerts.delete.

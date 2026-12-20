@@ -17,7 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, 
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { once, digest, sameHost, paged } from './shared.js';
+import { once, digest, sameHost, paged, clamp } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -216,7 +216,9 @@ api.post('/sites/:id/move', (req, res) => {
   if (from.id === to.id) return bad(res, 'Pick a different site');
   let n = 0;
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
-  if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; }
+  // A moved rule's agent keeps the AI model picked for it (settings.agents.models, by rule id, is the site's).
+  const models = siteSettings(from.id).agents.models, theirs = siteSettings(to.id).agents.models;
+  if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; if (models[r.id]) { theirs[r.id] = models[r.id]; delete models[r.id]; } }
   unlinkCameras(camIds, false); // the old site's face recognition forgets them; the moved rules keep them (and are their agents in the new site)
   for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, posLog.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
   reconcile();
@@ -238,9 +240,12 @@ api.delete('/sites/:id', (req, res) => {
 
 // ---------- recorders (DVR / NVR / multi-channel devices) ----------
 const REC_FIELDS = ['name', 'siteId', 'kind', 'brand', 'host', 'rtspPort', 'httpPort', 'onvifPort', 'username', 'channels', 'transport', 'mainTemplate', 'subTemplate', 'snapshotTemplate', 'httpTemplate', 'notes'];
+const REC_TEXT = ['name', 'kind', 'brand', 'host', 'username', 'transport', 'mainTemplate', 'subTemplate', 'snapshotTemplate', 'httpTemplate', 'notes'];
 function normRecorder(body, old = {}) {
   const r = { ...old, ...pick(body, REC_FIELDS) };
-  r.password = keepSecret(body.password, old.password) || '';
+  // Its words are text, whatever a request sends (a template that is not text would break every list of recorders).
+  for (const k of REC_TEXT) if (r[k] != null) r[k] = String(r[k]);
+  r.password = String(keepSecret(body.password, old.password) || '');
   r.channels = Math.max(1, Math.min(128, Number(r.channels) || 1));
   r.host = String(r.host || '').trim().replace(/^\w+:\/\//, '').replace(/\/.*$/, '').replace(/^.*@/, '');
   // "host:port" or "[v6]:port" typed in the host field: the port goes to the field it belongs to.
@@ -252,7 +257,8 @@ function normRecorder(body, old = {}) {
 // Why the recorder's saved password cannot stay with this change ('' = it can). The password belongs to the host it
 // was saved for (shared.js sameHost): kept (the field left blank), it is sent neither to another host nor through a
 // changed URL template that addresses anything but {host}. Typing the password again lifts both.
-const TEMPLATE_HOST = /^[a-z][a-z0-9+.-]*:\/\/(?:\{auth\}|\{user\}(?::\{pass\})?@)?\{host\}(?=[:/?#]|$)/i;
+// After {host} only a port may come before the path: "{host}:80@other.example" would name other.example.
+const TEMPLATE_HOST = /^[a-z][a-z0-9+.-]*:\/\/(?:\{auth\}|\{user\}(?::\{pass\})?@)?\{host\}(?::(?:\{port\}|\{http\}|\d{1,5}))?(?=[/?#]|$)/i;
 function recSecretProblem(body, old, next) {
   if (!old.password || !kept(body.password)) return '';
   if (!sameHost(old.host, next.host)) return 'The recorder\'s address changed: enter its password again.';
@@ -285,6 +291,7 @@ api.put('/recorders/:id', (req, res) => {
   if (!recOf(req, res)) return;
   const i = db.recorders.findIndex(r => r.id === req.params.id);
   const next = normRecorder(req.body, db.recorders[i]);
+  if (!next.name || !next.host || !BRANDS[next.brand]) return bad(res, 'Name, brand and host are required');
   if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404);
   const moved = recSecretProblem(req.body, db.recorders[i], next); if (moved) return bad(res, moved);
   if (cloudIdProblem(next.host, next.brand)) return bad(res, cloudIdProblem(next.host, next.brand));
@@ -494,6 +501,7 @@ api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Nu
 
 // ---------- cameras ----------
 const CAM_FIELDS = ['name', 'siteId', 'area', 'sourceType', 'recorderId', 'channel', 'url', 'subUrl', 'snapUrl', 'httpUrl', 'transport', 'enabled', 'notes'];
+const CAM_TEXT = ['name', 'area', 'sourceType', 'url', 'subUrl', 'snapUrl', 'httpUrl', 'transport', 'notes'];
 function newCamera(b) {
   return { id: uid('c_'), enabled: true, area: 'Inside', createdAt: Date.now(), ...b,
     ai: { intervalSec: siteSettings(b.siteId).analysis.defaultIntervalSec, stream: 'sub', context: '', ...(b.ai || {}) } };
@@ -501,6 +509,9 @@ function newCamera(b) {
 function applyCamera(cam, body) {
   const old = { url: cam.url, subUrl: cam.subUrl, snapUrl: cam.snapUrl, httpUrl: cam.httpUrl };
   Object.assign(cam, pick(body, CAM_FIELDS));
+  // Its words are text and its channel a number, whatever a request sends (the pages write them into their HTML).
+  for (const k of CAM_TEXT) if (cam[k] != null) cam[k] = String(cam[k]);
+  if (cam.channel != null && cam.channel !== '') cam.channel = clamp(cam.channel, 1, 1024);
   for (const k of ['url', 'subUrl', 'snapUrl', 'httpUrl']) cam[k] = unmaskUrl(cam[k], old[k]);
   if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['intervalSec', 'stream', 'context']) };
   // The staff area (people.js: where only staff stand), polygons as a rule's zones are (zones.js cleanZones).
@@ -519,7 +530,24 @@ const aiSourceProblem = cam => (cam.ai.stream === 'snapshot' && !snapshotUrl(cam
 const MASKED = /:\*\*\*@|password=\*\*\*/i;
 const keptPassword = cam => ([cam.url, cam.subUrl, cam.snapUrl, cam.httpUrl].some(u => MASKED.test(u || ''))
   ? 'A camera URL has *** where its password goes: type the password. A saved password is kept only for the address it was saved for.' : '');
-const camProblem = cam => keptPassword(cam) || aiSourceProblem(cam);
+// A camera's addresses are what their fields say: an RTSP stream (rtsp://, rtsps://), an HTTP stream or picture
+// (http://, https://). ffmpeg and the relay read many other kinds of address (a file, a command to run), and none of
+// them is a camera.
+const RTSP_URL = /^rtsps?:\/\//i, HTTP_URL = /^https?:\/\//i;
+function urlProblem(cam) {
+  const wrong = (k, re) => !!cam[k] && !re.test(cam[k]);
+  if (cam.sourceType === 'rtsp' && (wrong('url', RTSP_URL) || wrong('subUrl', RTSP_URL))) return 'An RTSP camera\'s stream URL starts with rtsp:// (or rtsps://).';
+  if ((cam.sourceType === 'mjpeg' || cam.sourceType === 'snapshot') && wrong('url', HTTP_URL)) return 'This camera\'s URL starts with http:// or https://.';
+  if (wrong('snapUrl', HTTP_URL) || wrong('httpUrl', HTTP_URL)) return 'A snapshot or HTTP stream URL starts with http:// or https://.';
+  return '';
+}
+// A file on the server as a camera is an administrator's to set: the server reads its path, so whoever sets it sees
+// any video or picture file the server can read. A camera that already is one keeps its path under anyone's edit.
+// old: the saved camera, when there is one.
+const fileProblem = (req, cam, old) => (cam.sourceType === 'file' && !req.auth.admin && !(old?.sourceType === 'file' && old.url === cam.url)
+  ? 'Only an administrator can make a file on the server a camera\'s source.' : '');
+const addressProblem = (req, cam, old) => fileProblem(req, cam, old) || keptPassword(cam) || urlProblem(cam);
+const camProblem = (req, cam, old) => addressProblem(req, cam, old) || aiSourceProblem(cam);
 // Makes a record equal to another one, keeping the object itself (other modules hold on to camera records).
 const replaceWith = (obj, src) => { for (const k of Object.keys(obj)) delete obj[k]; Object.assign(obj, src); };
 const CAM_SOURCE = c => JSON.stringify([c.sourceType, c.url, c.subUrl, c.snapUrl, c.httpUrl, c.recorderId, c.channel, c.transport, c.ai?.stream, c.ai?.detect?.frameWidth, c.enabled]);
@@ -531,13 +559,13 @@ api.post('/cameras', (req, res) => {
   if (!recorderOk(req, cam)) return bad(res, 'Not found', 404);
   if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
   try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
-  if (camProblem(cam)) return bad(res, camProblem(cam));
+  if (camProblem(req, cam)) return bad(res, camProblem(req, cam));
   db.cameras.push(cam); audit(`Camera added: ${cam.name}`); reconcile(); res.json(pubCamera(cam, req.auth));
 });
 api.put('/cameras/:id', (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
   const next = applyCamera(structuredClone(cam), req.body);
-  if (camProblem(next)) return bad(res, camProblem(next));
+  if (camProblem(req, next, cam)) return bad(res, camProblem(req, next, cam));
   if (next.recorderId !== cam.recorderId && !recorderOk(req, next)) return bad(res, 'Not found', 404);
   const before = CAM_SOURCE(cam);
   const moved = next.siteId !== cam.siteId, old = structuredClone(cam), links = moved && structuredClone({ rules: db.rules, siteSettings: db.siteSettings });
@@ -575,7 +603,8 @@ api.post('/cameras/test', async (req, res) => {
   if (old && !sc(req).cam(old.id)) return bad(res, 'Not found', 404);
   const cam = applyCamera(newCamera(old ? structuredClone(old) : {}), req.body);
   if (cam.recorderId !== old?.recorderId && !recorderOk(req, cam)) return bad(res, 'Not found', 404);
-  if (keptPassword(cam)) return res.json({ ok: false, error: keptPassword(cam), snapshot: null });
+  const wrong = addressProblem(req, cam, old);
+  if (wrong) return res.json({ ok: false, error: wrong, snapshot: null });
   // With AI frames from "Recorder snapshots" the snapshot is checked too (over a remote link it may be all that works).
   let snapshot = null;
   if (cam.ai.stream === 'snapshot') {
@@ -675,12 +704,17 @@ api.get('/alerts', (req, res) => {
   // status=open: the Alerts page; status=resolved with since (a time in ms): Playback's period; kept=1: the alerts
   // kept as evidence (alerts.js heldAlerts), of any age (Playback's "Kept as evidence"); ruleId=check: the checks
   // (analyzer.js TO_CHECK_MIN), plate / face: those watchlists' alerts. Newest first.
-  const { siteId: site, status, severity, ruleId, camId, since } = req.query, held = req.query.kept === '1' && heldAlerts();
-  const list = db.alerts.filter(a => sc(req).rec(a) && (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
-    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId) || (ruleId === 'check' && a.check))
-    && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)) && (!held || held.has(a.id)));
+  // id: that one alert (a link to an alert the list on screen does not hold).
+  const list = alertsFor(req, req.query);
   res.json({ total: list.length, items: alertsOut(list.slice(0, lim(req.query.limit, 200))) });
 });
+// The alerts a list's filters (q) name, among those the user may see.
+function alertsFor(req, q) {
+  const { siteId: site, status, severity, ruleId, camId, since, id } = q, held = q.kept === '1' && heldAlerts();
+  return db.alerts.filter(a => sc(req).rec(a) && (!id || a.id === id) && (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
+    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId) || (ruleId === 'check' && a.check))
+    && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)) && (!held || held.has(a.id)));
+}
 // A person's action on an alert, by the signed-in user (alerts.js acted).
 const acted = (req, a, msg, answer = true) => actedBy(a, msg, req.auth.user.username, answer);
 // An alert changed: saved, told to every open console (with the cases that hold it) and answered.
@@ -708,8 +742,10 @@ api.post('/alerts/:id/comments', (req, res) => {
   const said = text(req.body.text); if (!said) return bad(res, 'Empty comment');
   a.comments.push({ t: Date.now(), text: said, user: req.auth.user.username }); acted(req, a, 'Comment added'); alertDone(res, a);
 });
+// The site's open alerts, or of them the ones the Alerts page's filters list (severity, ruleId, camId: as in GET /alerts).
 api.post('/alerts/resolve-all', (req, res) => {
-  const done = db.alerts.filter(a => a.status === 'open' && a.siteId === siteId(req) && sc(req).rec(a));
+  const { severity, ruleId, camId } = req.body || {};
+  const done = alertsFor(req, { severity, ruleId, camId, status: 'open' }).filter(a => a.siteId === siteId(req));
   for (const a of done) { a.status = 'resolved'; acted(req, a, 'Bulk resolved', false); }
   audit(`Resolved ${done.length} alerts`);
   for (const a of alertsOut(done)) broadcast('alert-update', a); // every open console moves them to Playback, as after a single Resolve

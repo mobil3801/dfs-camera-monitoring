@@ -347,7 +347,7 @@ function recentObs(camId, n = 3, maxAgeMs = 600e3) {
 
 // Model replies vary: "true"/"yes", 85 instead of 0.85.
 const truthy = v => v === true || /^(true|yes|1)$/i.test(String(v ?? '').trim());
-const conf = v => { let n = Number(v) || 0; if (n > 1) n /= 100; return Math.max(0, Math.min(1, n)); };
+const conf = v => { let n = (typeof v === 'string' ? parseFloat(v.replace(',', '.')) : Number(v)) || 0; if (n > 1) n /= 100; return Math.max(0, Math.min(1, n)); }; // also "85%", "0,9"
 
 // A rule's hours ('Only between' in the rule form) are New York time.
 export function scheduleActive(rule, now = Date.now()) {
@@ -398,11 +398,11 @@ Return JSON with exactly these keys:
  "vehicles": <integer count of vehicles visible>,
  "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action"${plates ? ', "plate": "vehicles only: the license plate text, only when every character is sharp and certain. Never guess, complete or invent characters: "" when there is no plate or any character is unclear (small, far, blurred, glare, dark, partly hidden)"' : ''}${rules.length ? ', "rules": ["R1"]' : ''}}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],${closeUp ? '\n' + BANKNOTES_KEY : ''}
- "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule",${strip && rules.some(conceals) ? HELD_KEY : ''} "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
+ "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule",${strip && rules.some(asksHeld) ? HELD_KEY : ''} "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
 "box" is the object's bounding box as fractions of ${closeUp ? 'the first picture\'s' : 'image'} width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
 ${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words, its own zones and its own notes below; what one rule describes, marks or is told never counts for another, and a rule is never matched because another one is. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
-` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && conceals(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)), ruleActions(r)?.zones)}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
+` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && asksHeld(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)), ruleActions(r)?.zones)}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
 // A rule's entry in the reply, found by "R<n>" (asked for), the rule id or its name (models sometimes echo those).
@@ -602,6 +602,9 @@ const stripOf = camId => stripStats.get(camId) || stripStats.set(camId, { made: 
 // the cash), without the inHandAfter answer (cash still in a hand can be a sale's change).
 const conceals = r => ruleCues(r).includes('conceal');
 const pockets = r => ruleCues(r).includes('pocket');
+// The rules asked whether the item is still in a hand after the frame (inHandAfter, the "still held" veto): a theft
+// rule that is not also about cash (one whose words say both, "an employee pockets cash", is a cash rule here).
+const asksHeld = r => conceals(r) && !pockets(r);
 // The register zones of a camera: the cash rules' zones there (the register or the cash drawer the operator marked),
 // for the pocket cue (people.js follow's tillZones) and the cash path (track.js noteLook's registers).
 const tillZonesOf = (cam, rules) => rules.filter(pockets).flatMap(r => r.zones?.[cam.id] || []);
@@ -807,7 +810,7 @@ function readAnswer({ rules, r, plates, close, strip }, camId) {
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
     if (!rule || verdicts.some(v => v.rule === rule)) continue;
-    const matched = truthy(m.matched), held = matched && !!strip && conceals(rule) && truthy(m.inHandAfter);
+    const matched = truthy(m.matched), held = matched && !!strip && asksHeld(rule) && truthy(m.inHandAfter);
     verdicts.push({ rule, matched: matched && !held, ...(held && { held }), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || ''), summary: String(m.summary || '') });
   }
   const likely = new Set(verdicts.filter(v => v.matched).map(v => v.rule.id));
@@ -871,6 +874,9 @@ const kindOf = label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'v
 // tracker follows it dates the incident, so an alert's clip starts there (incidentStart, clips.js clipBefore).
 // Resolves { observation, alerts, failed }: failed, the sub-agents whose call failed ({ rule, error }), whose rules the
 // look has no verdict on. When every call failed it throws the first one's error, with failed on it.
+// The look's picture, stored for its observation and alerts. One that cannot be stored (a full disk) leaves them
+// without a picture ('') and never without the look: its AI answer is in, and paid for.
+const keepFrame = (camId, t, jpeg) => { try { return saveFrame(camId, t, jpeg); } catch (e) { console.error('[ai] a look\'s picture could not be stored:', e.message); return ''; } };
 export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam), hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
   const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
   // Each call's frame has its rules' zones outlined, and for a cash rule's call the hands and the cash the cash watch
@@ -887,7 +893,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
       return [];
     });
   if (!answers.length) throw Object.assign(failed[0].error, { failed });
-  const frame = saveFrame(cam.id, t, jpeg);
+  const frame = keepFrame(cam.id, t, jpeg);
   // The look's scene (description, tags and the objects in view) is the answer of a call with a rule that matched,
   // else the first one's (a look is one call while the agents share a model). From the others come only what their
   // rules tie to themselves (evidence, the cash they follow) and the plates they ask for, put on the scene's own object
@@ -959,11 +965,11 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     // may still be recording.
     if (outcome) noteIncident(cam.id, t, rule.name, objects.filter(o => o.box && o.rules.includes(rule.id) && PERSON.test(o.label)).map(o => o.box));
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
-    if (close && trackOf(rule)) closeFrame ||= { frame: saveFrame(cam.id, t, close.jpeg), box: close.region };
+    if (close && trackOf(rule)) closeFrame ||= { frame: keepFrame(cam.id, t, close.jpeg), box: close.region };
     const check = outcome === 'checks', notify = check ? quietNotify(act?.notify) : act?.notify;
     const a = makeAlert({ cam, t, frame, severity: check ? 'info' : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify, began, check, unseen, ...(close && trackOf(rule) && { closeUp: closeFrame }) });
     alerts.push(a);
-    notifyAlert(a, cam, site, jpeg, notify);
+    notifyAlert(a, cam, site, jpeg, notify).catch(e => console.warn('[notify]', e.message));
   }
   // The plate log and the license plate watchlist, on the zoomed readings, of a camera that reads plates. A camera's
   // own looks do not wait for the close-ups (they take seconds and the camera is due again): its plates are logged
@@ -977,7 +983,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     const last = db.alerts.find(a => a.kind === 'plate' && a.camId === cam.id && a.title.includes(hit.plate));
     if (last && t - last.time < 600e3) continue;
     const a = makeAlert({ cam, t, frame, severity: 'critical', title: `Watchlist plate ${hit.plate}`, summary: `${o.label}: ${o.attributes}${hit.note ? ' · ' + hit.note : ''}`, confidence: 0.8, ruleId: null, objects, kind: 'plate', began });
-    alerts.push(a); notifyAlert(a, cam, site, jpeg);
+    alerts.push(a); notifyAlert(a, cam, site, jpeg).catch(e => console.warn('[notify]', e.message));
    }
   };
   if (plates) { if (manual) await watch(); else watch().catch(e => console.warn('[ai] plates', cam.name, e.message)); }
@@ -1093,7 +1099,8 @@ function trackPeople(cam, w, jpeg, at, d) {
       const shot = (cue.t && w.trackShots.find(s => s.t === cue.t)) || { t: at, jpeg };
       w.urgent = cue.text; w.urgentShot = { t: shot.t, jpeg: shot.jpeg, cue: cue.kind }; w.cues++;
     }
-  }, () => {}).finally(() => { w.tracking = false; });
+  }, () => {}) // the detector refused or failed the picture: the next frame tries again
+    .catch(e => console.warn('[track]', cam.name, e.message)).finally(() => { w.tracking = false; });
 }
 
 // The cash watch's frame (settings.analysis.cashWatch, on by default; cash-watch.js): on a camera a cash rule that
@@ -1271,7 +1278,10 @@ function onFrame(cam, w, jpeg, g) {
     if (plan && !w.inView && detectorReady() && trusted(trustOf(cam.id))) {
       let c = w.check;
       if (c?.pending) return;
-      if (c && !c.failed && now - c.at > CHECK_STALE_MS) c = null; // an answer about an older frame: check again
+      // An answer about an older frame: check again. Not one a frame old, however far apart the camera's frames come
+      // (a recorder's snapshots, every 5 s; keyframes only): each frame's check would be too old at the next frame,
+      // and the camera would never get a look.
+      if (c && !c.failed && now - c.at > Math.max(CHECK_STALE_MS, gap * 1.5)) c = null;
       if (!c) { runCheck(w, peak || { t: now, jpeg }, plan, zoomRegion(w.box)); return; }
       w.check = null;
       if (!c.found && !c.failed && !c.audit) {
@@ -1300,7 +1310,10 @@ function onFrame(cam, w, jpeg, g) {
   // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
   // since are not.
   const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot?.jpeg && now - w.urgentShot.t <= CUE_SHOT_MS ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
-  const cue = !again && urgent ? w.urgentShot?.cue || '' : ''; // the cue that asked for this look: the person tracker's, or 'pos' (the POS feed's onException); the observation keeps it
+  // The cue whose reason this look is told (hint): the person tracker's, or 'pos' (the POS feed's onException); the
+  // observation keeps it. Also when the camera's own interval made the look before the cue's turn came (URGENT_GAP_MS):
+  // the reason goes to the rules that cue is about (hintFor), as it does at a look the cue asked for.
+  const cue = hint ? w.urgentShot?.cue || '' : '';
   // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
   // holds for as long as nothing moves, and the camera owes no still look after it.
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;

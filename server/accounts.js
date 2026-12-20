@@ -12,7 +12,7 @@ import { sendMail, mailReady, validEmail } from './mail.js';
 import {
   authSettings, hashPassword, verifyPassword, passwordProblem, policyText, legacySecret, checkLegacySecret, changed, findRole,
   userByLogin, isAdmin, hasAdmin, authOf, startSession, endSession, endSessions, sessionsOf, sidByShort, makeToken, readToken, dropTokens,
-  isLocal, requireAuth, bad, clientBlocked, clientFailed, clientCleared, lockOf, lockedFor, wrongPassword, waitText, secLog
+  isLocal, requireAuth, bad, clientBlocked, clientFailed, clientCleared, inTurn, lockOf, lockedFor, wrongPassword, waitText, secLog
 } from './auth.js';
 
 export const accounts = express.Router();
@@ -57,7 +57,7 @@ export async function accountMail(kind, user, req) {
   if (!base) return { sent: false, error: 'Set the console address in Settings → Security first.' };
   const link = `${base}/#${m.page}/${makeToken(kind, user.id, m.hours())}`;
   if (!mailReady(authSettings())) return { sent: false, link, error: 'Outgoing email is not set up.' };
-  try { await sendMail(authSettings(), { to: user.email, subject: m.subject, text: m.text(user, link) }); return { sent: true, link }; }
+  try { await sendMail(authSettings(), { to: user.email, subject: m.subject, text: m.text(user, link) }); return { sent: true }; } // the link itself is for its reader only: it goes back to the page only when no email could carry it
   catch (e) { console.warn(`[mail] ${kind} email to ${user.username} failed: ${e.message}`); return { sent: false, link, error: e.message }; }
 }
 
@@ -136,7 +136,9 @@ accounts.get('/session', (req, res) => {
   });
 });
 
-accounts.post('/login', async (req, res) => {
+// One sign-in at a time per client address (auth.js inTurn): the limits are read before the password check and
+// counted after it.
+accounts.post('/login', (req, res) => inTurn(req, async () => {
   const b = req.body || {}, name = str(b.username, 254), a = authSettings();
   const wait = clientBlocked(req);
   if (wait) return bad(res, `Too many wrong tries. Try again in ${waitText(wait)}.`, 429);
@@ -149,13 +151,13 @@ accounts.post('/login', async (req, res) => {
     return bad(res, locked ? lockMsg(lockedFor(rec)) : 'Wrong user name or password.', locked ? 429 : 401);
   }
   // The password is right from here on, so saying why the account cannot sign in tells a stranger nothing.
-  clientCleared(req);
   if (user.status !== 'active') { secLog('login-failed', 'Sign-in refused: account suspended', req, user.username); return bad(res, 'This account is suspended. Ask an administrator.', 403); }
+  clientCleared(req); // an account that may sign in: a suspended one's password clears nothing
   if (a.requireEmailVerification && !user.emailVerified && !isAdmin(user)) return res.status(403).json({ error: 'Confirm your email address first: open the link in the email we sent you.', verify: true });
   startSession(req, res, user, b.remember);
   secLog('login', `Signed in${b.remember && a.allowRemember ? ' (kept signed in)' : ''}`, req, user.username);
   res.json({ ok: true });
-});
+}));
 accounts.post('/logout', (req, res) => {
   const a = authOf(req);
   if (a) secLog('logout', 'Signed out', req, a.user.username);
@@ -241,7 +243,10 @@ me.put('/', async (req, res) => {
   const b = req.body || {}, user = req.auth.user;
   const email = b.email === undefined ? user.email : str(b.email, 254);
   if (email !== user.email) {
-    if (!await verifyPassword(String(b.current ?? ''), user.passwordHash)) return bad(res, 'Enter your current password to change the email address.', 403);
+    // The current password is guessed no more often here than at Change password.
+    const wait = clientBlocked(req);
+    if (wait) return bad(res, `Too many wrong tries. Try again in ${waitText(wait)}.`, 429);
+    if (!await verifyPassword(String(b.current ?? ''), user.passwordHash)) { clientFailed(req); return bad(res, 'Enter your current password to change the email address.', 403); }
     const problem = accountProblem({ username: user.username, email }, user);
     if (problem) return bad(res, problem);
     user.email = email; user.emailVerified = false; dropTokens(user.id);

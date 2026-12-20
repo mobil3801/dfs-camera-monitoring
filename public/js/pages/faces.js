@@ -59,10 +59,14 @@ export default {
     const form = $('form[data-form="face-period"]');
     form.addEventListener('change', () => form.requestSubmit());
     $('#fq').addEventListener('input', debounce(async e => { F.q = e.target.value; F.page = 1; grid(await load()); }, 250));
-    if (id) openPerson(id);
+    // A link's person opens in the popup; the link then names the page alone, so drawing the page again does not
+    // open the popup a second time (as the alert list does).
+    if (id) { openPerson(id); history.replaceState(null, '', '#faces'); }
     // New people and sightings arrive live; redraw at most every few seconds.
     const onFace = debounce(async () => { if (!$('#fgrid')) return; const n = await load(); grid(n); $('#fstatus').innerHTML = statusCard(n.status); }, 3000);
-    const onStatus = async () => { if ($('#fstatus')) $('#fstatus').innerHTML = statusCard((await load()).status); };
+    // The status card, once a minute (the page's status comes every 10 s, and the card's comes with the whole list).
+    let statusAt = Date.now();
+    const onStatus = async () => { if (!$('#fstatus') || Date.now() - statusAt < 60e3) return; statusAt = Date.now(); const n = await load(), el = $('#fstatus'); if (el) el.innerHTML = statusCard(n.status); };
     window.addEventListener('dfs:face', onFace); window.addEventListener('dfs:status', onStatus);
     return () => { window.removeEventListener('dfs:face', onFace); window.removeEventListener('dfs:status', onStatus); };
   }

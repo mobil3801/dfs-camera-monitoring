@@ -93,7 +93,7 @@ export const RULE_GUIDES = {
     history: true,
     needs: 'person',
     cues: ['pocket'],
-    track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b(?![ -]*(register|drawer|box|tray|till|machine|terminal|counter|desk)\b)/ }
+    track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|bank ?notes?|dollars?|currency)\b(?![ -]*(register|drawer|box|tray|till|machine|terminal|counter|desk)\b)/ }
   },
   intrusion: {
     yes: 'a person climbing a fence, wall or gate, entering through a window, forcing, prying or kicking a door or lock, or inside an area the operator notes say is restricted or closed; at night or in a closed store any person inside counts; the same person standing or pacing in the same spot across the recent frames, or for minutes by the server\'s measured times, without shopping, working, fueling or waiting in line',

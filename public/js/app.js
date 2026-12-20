@@ -1,7 +1,7 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
 // version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile, aiOff } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, report, debounce, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile, aiOff } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack, notePeople, noteMotion } from './video.js';
@@ -28,7 +28,7 @@ const NAV = [
   ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings'], ['admin', 'Admin Panel', 'shield']]]
 ];
 S.overlay = pref('overlay') ?? true;
-let cleanup = null, current = '';
+let cleanup = null, current = '', drawing = 0, shown = 0; // drawing: the newest render's number; shown: the newest one that finished
 
 // ---------- shell ----------
 function drawShell() {
@@ -67,7 +67,11 @@ export function setTop({ title, crumb = '', center = '', actions = '' }) {
 }
 
 // ---------- router ----------
+// A page loads what it shows and then writes it, so two renders can be under way at once (a page asked for while
+// another still loads; the same page drawn again). Only the newest one's page stays: an older one that finishes takes
+// its own listeners down again, and when it wrote over the newer page, that page is drawn once more.
 export async function render() {
+  const my = ++drawing;
   const hash = (location.hash || '#dashboard').slice(1);
   const [route, ...params] = hash.split('/');
   const page = ROUTES[route] || dashboard, open = !ROUTES[route] || canPage(route);
@@ -77,8 +81,11 @@ export async function render() {
   drawNav(); drawSite();
   setTop({ title: page.title, crumb: '' });
   const view = $('#view');
-  try { if (open) cleanup = await page.render(view, params.map(decodeURIComponent)); else view.innerHTML = `<div class="card empty">${ic('lock')}<p>Your account has no access to this page. Ask an administrator if you need it.</p></div>`; }
-  catch (e) { view.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; }
+  let done = null;
+  try { if (open) done = await page.render(view, params.map(decodeURIComponent)); else view.innerHTML = `<div class="card empty">${ic('lock')}<p>Your account has no access to this page. Ask an administrator if you need it.</p></div>`; }
+  catch (e) { if (my === drawing) view.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; }
+  if (my !== drawing) { if (typeof done === 'function') done(); if (shown > my) render(); return; }
+  cleanup = done; shown = my;
   sync();
 }
 window.addEventListener('hashchange', () => { if (!$('#app').hidden) { $('#view').scrollTop = 0; render(); } });
@@ -105,7 +112,8 @@ function startEvents() {
     window.dispatchEvent(new CustomEvent('dfs:alert', { detail: a }));
   });
   on('rule', d => window.dispatchEvent(new CustomEvent('dfs:rule', { detail: d })));
-  on('alert-update', d => window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: d })));
+  // An alert changed, here or on another console, a phone or Telegram: it may have been resolved or reopened.
+  on('alert-update', d => { window.dispatchEvent(new CustomEvent('dfs:alert-update', { detail: d })); recount(); });
   on('alert-test', d => alertToast({ ...d, camId: '' }));
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('plate', d => window.dispatchEvent(new CustomEvent('dfs:plate', { detail: d })));
@@ -124,14 +132,20 @@ function startEvents() {
 async function checkStream() {
   if (!es || Date.now() - beat < STALE_MS) return;
   startEvents();
-  try { await reload(); drawShell(); } catch { /* still offline: the next look tries again */ }
+  // Not under a form someone is filling in: its save is checked against the settings it was filled from (core.js
+  // saveSettings), and loading newer ones would let it overwrite another device's change.
+  try { if (editing()) await countOpen(); else { await reload(); drawShell(); } } catch { /* still offline: the next look tries again */ }
 }
+// The open alerts' count (bell, sidebar), asked from the server: what this page counted itself only ever goes up.
+export async function countOpen() { const r = await api('/alerts?status=open&limit=1'); S.counts.openAlerts = r.total; drawBell(); drawNav(); }
+const recount = debounce(() => countOpen().catch(() => { /* offline: the next change counts again */ }), 1500);
 // Is someone in the middle of something on this page? A dialog is open, a field has the cursor, or a form of the
 // page was changed and not saved yet (dirty: cleared when the page is drawn again or a settings save went through).
 let dirty = false;
 document.addEventListener('input', e => { if (e.target.closest?.('#view form, #modalroot')) dirty = true; }, true);
 window.addEventListener('dfs:saved', () => { dirty = false; });
-const editing = () => !document.hidden && (dirty || $('#modalroot').firstChild || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName));
+// An unsaved form counts in a background tab too (as in working below): its values must not be drawn over.
+const editing = () => dirty || (!document.hidden && (!!$('#modalroot').firstChild || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)));
 // Settings, cameras or rules were changed in another tab, browser or device (the server's 'config' event): this
 // page loads them and draws itself again, so every browser shows what the server runs with. Someone who is editing
 // finishes first: until then the page keeps the values it was filled from, and the server refuses a settings save
@@ -162,7 +176,7 @@ function alertToast(a) {
   if (a.notify?.browser !== false) alertSound(a.severity);
   // The desktop pop-up is silent: the alert sound above already plays at full volume, in the background too.
   if ((a.notify ? a.notify.browser : S.settings.notifications?.browser) && 'Notification' in window && Notification.permission === 'granted' && document.hidden)
-    new Notification(a.title, { body: `${cam?.name || ''}: ${a.summary || ''}`, tag: a.id, silent: true });
+    try { new Notification(a.title, { body: `${cam?.name || ''}: ${a.summary || ''}`, tag: a.id, silent: true }); } catch { /* Chrome on Android has no pop-ups from a page: the toast and the sound stay */ }
 }
 
 // Alert sound: the one sound every alert plays (also in a background tab), at full volume (a limiter keeps the
@@ -216,13 +230,25 @@ document.addEventListener('click', e => { if (e.target.closest('#nav a')) closeN
 onAct('side-collapse', () => { document.body.classList.toggle('side-mini'); pref('mini', document.body.classList.contains('side-mini')); });
 onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + (can('settings.view') ? `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>` : '')));
 // Another site: its own rules, settings, AI status and counts are loaded before the page is drawn again.
-export async function setSite(id) { S.site = id; await reload(); drawShell(); return render(); }
+export async function setSite(id) {
+  S.site = id; await reload(); drawShell();
+  // Ask AI talks about the site on screen: a talk about a camera of the other site ends.
+  if (chat.camId && camOf(chat.camId)?.siteId !== id) { chat = { camId: '', history: [] }; if ($('#drawer').firstChild) openAsk(); }
+  return render();
+}
 onAct('site-set', t => setSite(t.dataset.id));
 onAct('bell', async t => {
-  const { items } = await api(`/alerts?status=open&limit=8`);
-  popover(t, `<div class="row" style="padding:6px 8px"><b>Open alerts</b><span class="sp"></span>${items.length ? '<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div><div class="alist">${items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts</div>'}</div><a class="it" href="#alerts" style="justify-content:center">All alerts</a>`);
+  const { items, total } = await api(`/alerts?status=open&limit=8`);
+  popover(t, `<div class="row" style="padding:6px 8px"><b>Open alerts</b><span class="sp"></span>${items.length ? `<button class="btn sm" data-act="resolve-all" data-n="${total}">Resolve all</button>` : ''}</div><div class="alist">${items.map(a => alertItem(a)).join('') || '<div class="empty">No open alerts</div>'}</div><a class="it" href="#alerts" style="justify-content:center">All alerts</a>`);
 });
-onAct('resolve-all', async () => { const r = await api('/alerts/resolve-all', { body: {} }); S.counts.openAlerts = 0; drawBell(); drawNav(); toast(`${r.resolved} alerts resolved`); refresh(); });
+// Resolve all: the bell's button means the site's open alerts, the Alerts page's the ones its filters list
+// (data-severity, data-rule, data-cam). data-n: how many that is, for the question.
+onAct('resolve-all', async t => {
+  const d = t.dataset, n = Number(d.n) || 0;
+  if (!confirm(`Resolve ${n} open alert${n === 1 ? '' : 's'}? They move to Playback.`)) return;
+  const r = await api('/alerts/resolve-all', { body: { severity: d.severity, ruleId: d.rule, camId: d.cam } });
+  toast(`${r.resolved} alert${r.resolved === 1 ? '' : 's'} resolved`); await countOpen(); refresh();
+});
 onAct('search-open', () => { location.hash = '#search'; setTimeout(() => $('#sq')?.focus(), 50); });
 document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); location.hash = '#search'; setTimeout(() => $('#sq')?.focus(), 50); } });
 onAct('logout', async () => { await api('/logout', { body: {} }); location.reload(); });
@@ -284,15 +310,18 @@ window.addEventListener('dfs:me', async () => { await reload(); drawShell(); });
   if (theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.theme = 'dark';
   if (pref('mini')) document.body.classList.add('side-mini');
   if (!document.fullscreenEnabled) document.body.classList.add('no-fs'); // iPhone: no fullscreen for a page element, so no button for it
-  const sess = await api('/session');
+  // The page may load just while the server restarts (a new version) or the network is away: it asks again until
+  // the server answers, and says so, instead of staying blank.
+  const upTo = async fn => { for (let wait = 3000; ; wait = Math.min(wait * 1.5, 15000)) try { return await fn(); } catch (e) { if (/Login required/.test(e?.message)) throw e; toast(`${e?.message || 'The server did not answer.'} Trying again…`, 'error', wait); await new Promise(r => setTimeout(r, wait)); } };
+  const sess = await upTo(() => api('/session'));
   if (!sess.authed || hasAuthLink()) return showAuth(sess); // also the page of an emailed link (reset, invitation, verification)
-  await reload();
+  await upTo(reload);
   $('#app').hidden = false;
   drawShell();
   startEvents();
   setInterval(checkStream, 15000); onWake(checkStream);
   drawClock(); setInterval(drawClock, 5000); onWake(drawClock);
-  if (!location.hash) location.hash = S.cameras.length || !canPage('devices') ? '#dashboard' : '#devices';
+  if (!location.hash) history.replaceState(null, '', S.cameras.length || !canPage('devices') ? '#dashboard' : '#devices'); // no hashchange: the page is drawn once, below
   render().then(restoreScroll);
   // Keep online counts and AI status fresh, while the page is on screen (a hidden tab or a phone in a pocket asks
   // for nothing; back on screen it asks at once).

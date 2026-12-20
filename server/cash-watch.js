@@ -98,6 +98,12 @@ export function cashWatch(camId, jpeg, t, opts) {
 // that is nearest within reach (the nearest pairs first, so a hand passing a still one does not take its number), or
 // a new one; then what became of the cash, the state, and the marks. (The palm model also looked at a square around
 // each person the tracker follows: detector-worker.js personTiles, for the small hands of someone far from the camera.)
+// A new hand's number, 1 to 99 in turn: never one that a hand the watch still follows has (a still thing it takes
+// for a hand keeps its number for hours, and two hands with one number would be read as one).
+function nextNumber(c) {
+  for (let i = 0; i < 99; i++) { c.seq = c.seq % 99 + 1; if (!c.hands.some(x => x.n === c.seq)) break; }
+  return c.seq;
+}
 function update(camId, c, found, t, aspect) {
   if (aspect > 0) c.aspect = aspect;
   const zones = c.opts.zones || [], d = (a, b) => Math.hypot(a[0] - b[0], (a[1] - b[1]) / c.aspect); // in frame widths
@@ -109,7 +115,7 @@ function update(camId, c, found, t, aspect) {
   for (const f of found) {
     const at = mid(f.box).map(r3);
     let h = is.get(f);
-    if (!h) { c.hands.push(h = { n: c.seq = c.seq % 99 + 1, start: at, t0: t, moved: false, cash: null, scoredAt: 0, hot: false, sure: 0, zoneCashAt: 0, who: null }); c.counts.hands++; }
+    if (!h) { c.hands.push(h = { n: nextNumber(c), start: at, t0: t, moved: false, cash: null, scoredAt: 0, hot: false, sure: 0, zoneCashAt: 0, who: null }); c.counts.hands++; }
     Object.assign(h, { at, box: f.box.map(r3), palm: f.score, seenAt: t, zone: zoneOf(at, zones) });
     if (!h.moved && d(at, h.start) >= MOVED) h.moved = true;
     if (!h.onPerson && onPerson(at)) h.onPerson = true;

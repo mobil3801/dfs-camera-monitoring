@@ -9,11 +9,11 @@
 // the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
 // is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
 // plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField, siteCam, lastDays } from '../core.js';
 import { setTop } from '../app.js';
 
 const PER_PAGE = 50;
-const V = { q: '', camId: 'all', from: addDays(dayOf(), -6), to: dayOf(), page: 1, items: [] }; // page: from 1; a new filter starts again at 1
+const V = { q: '', camId: 'all', from: '', to: '', page: 1, items: [] }; // from, to: the last 7 days (lastDays); page: from 1; a new filter starts again at 1
 const oldest = () => addDays(dayOf(), 1 - S.plateDays); // the first day the plate log still holds
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
@@ -28,6 +28,7 @@ export default {
   title: 'Vehicles',
   async render(view) {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
+    lastDays(V); V.camId = siteCam(V.camId);
     view.innerHTML = `<section class="card" style="margin-bottom:14px"><div class="row" id="vplates">${plateSwitch()}</div></section>
     <div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. While License plate reading is on, plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, open it and choose <b>Add to watchlist</b>.</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">

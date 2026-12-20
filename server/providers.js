@@ -70,7 +70,9 @@ export async function sendOpenAI(url, headers, body) {
     const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
     const data = await res.json().catch(() => ({}));
     if (res.ok && !data.error) return data;
-    const msg = data.error?.message || (typeof data.error === 'string' ? data.error : '') || `HTTP ${res.status}`, status = res.status || data.error?.code;
+    const msg = data.error?.message || (typeof data.error === 'string' ? data.error : '') || `HTTP ${res.status}`;
+    // An error some servers send under HTTP 200 (OpenRouter passing on its provider's): the code is in the body.
+    const status = res.ok ? Number(data.error?.code) || 502 : res.status;
     if (tries < 4 && (status === 400 || status === 422)) {
       if (body.response_format && /response_format|json/i.test(msg)) { delete body.response_format; continue; }
       if (body.max_tokens && /max_tokens|max_completion_tokens/i.test(msg)) { body.max_completion_tokens = body.max_tokens; delete body.max_tokens; continue; }

@@ -215,8 +215,10 @@ function drawAgents() {
   $('#agcount').textContent = `${plural(list.length, 'agent')} · ${plural(n, 'sub-agent')}`;
   for (const r of list) {
     const st = S.ai.agents?.[r.id];
-    $('#agst-' + r.id).innerHTML = agentState(st);
-    $('#agsub-' + r.id).innerHTML = subCams(r).map(c => subLine(c, st?.cameras?.[c.id])).join('') || '<span class="muted">No camera ticked: tick cameras in the rule to give it sub-agents.</span>';
+    const state = $('#agst-' + r.id), subs = $('#agsub-' + r.id);
+    if (!state || !subs) continue; // a rule another console just enabled: its row comes with the page's next drawing
+    state.innerHTML = agentState(st);
+    subs.innerHTML = subCams(r).map(c => subLine(c, st?.cameras?.[c.id])).join('') || '<span class="muted">No camera ticked: tick cameras in the rule to give it sub-agents.</span>';
   }
 }
 // An agent's state: resting after a rate limit, outside its rule's hours, its sub-agents' looks added up.

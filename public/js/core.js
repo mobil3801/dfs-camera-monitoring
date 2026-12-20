@@ -1,6 +1,6 @@
 // Shared helpers, app state, API client, actions registry, modal/toast/popover. Every page imports from here.
 // Dates and times: New York time, from the one module the server uses too (fmt, fmtT, fmtD, dayOf, dayStart, ...).
-import { fmt, fmtHM, fmtDayLong } from './time.js';
+import { fmt, fmtHM, fmtDayLong, dayOf, addDays } from './time.js';
 export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -258,8 +258,13 @@ const acts = {}, chgs = {}, forms = {};
 export const onAct = (name, fn) => { acts[name] = fn; };
 export const onChange = (name, fn) => { chgs[name] = fn; };
 export const onForm = (name, fn) => { forms[name] = fn; };
-document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act] && allowed('act', t.dataset.act)) { e.preventDefault(); acts[t.dataset.act](t, e); } });
-document.addEventListener('change', e => { const t = e.target.closest('[data-chg]'); if (t && chgs[t.dataset.chg]) chgs[t.dataset.chg](t, e); });
+// A handler that fails (the server refused, or cannot be reached) says so on the page: a click that did nothing and
+// said nothing looks as if it had worked. Handlers that say their own failure (busy, a try of their own) never get
+// here; the session's end has its own screen (app.js dfs:login). A fault of the page itself is reported (report).
+const failed = err => { const m = err?.message || String(err); if (/Login required/.test(m)) return; toast(m, 'error'); if (!/Cannot reach the DFS server/.test(m)) report('error', m); };
+const run = (fn, t, e) => { try { fn(t, e)?.catch?.(failed); } catch (err) { failed(err); } };
+document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act] && allowed('act', t.dataset.act)) { e.preventDefault(); run(acts[t.dataset.act], t, e); } });
+document.addEventListener('change', e => { const t = e.target.closest('[data-chg]'); if (t && chgs[t.dataset.chg]) run(chgs[t.dataset.chg], t, e); });
 
 // A day field, the one way a page asks for a day. <input type="date"> holds the day (YYYY-MM-DD, a New York day) and
 // submits it with its form, but the browser writes it in the device's own order (mm/dd/yyyy, dd/mm/yyyy...); the
@@ -392,6 +397,12 @@ export const checkList = (name, items, selected = [], legend = '', empty = '') =
 // Camera checkboxes for "which cameras" choices among the selected site's cameras (none checked = every camera). hint(cam) adds a note after a name.
 export const camChecks = (name, selected = [], legend = 'Cameras (none checked = every camera)', hint = () => '') =>
   checkList(name, camsOfSite().map(c => [c.id, c.name, hint(c)]), selected, legend, 'No cameras yet.');
+// A page's camera filter, kept while the page is away: 'all' again when it names a camera of another site (the site
+// was switched: its list has no such camera, and the request would still ask for it).
+export const siteCam = id => (id === 'all' || camsOfSite().some(c => c.id === id) ? id : 'all');
+// A page's From and To days (st.from, st.to): the last 7 days, and so again on a new day (a console stays open for
+// days: its "To" would stay the day the page was loaded, and leave out everything since).
+export const lastDays = st => { const today = dayOf(); if (st.day !== today) Object.assign(st, { from: addDays(today, -6), to: today, day: today }); return st; };
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 // AI marks on camera pictures: only objects the AI tied to an alert rule that is on for that camera (the rule's

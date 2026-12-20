@@ -15,24 +15,19 @@ const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 
 // ---------- no privilege escalation ----------
 // An administrator may do everything here. Anyone else with user or role permissions works below their own level:
-// they cannot touch a user who has a permission they lack (so never an administrator), cannot hand out a role or a
-// permission they lack, cannot give access to cameras they cannot see, and cannot change their own roles.
+// they cannot touch a user who has a permission they lack (so never an administrator) or who sees a camera they
+// do not (a password reset would let them sign in as that user), cannot hand out a role or a permission they lack,
+// cannot give access to cameras they cannot see, and cannot change their own roles.
 const mayGrantPerms = (a, perms) => a.admin || perms.every(p => a.can(p));
 const mayGrantRoles = (a, roleIds) => a.admin || roleIds.every(id => id !== ADMIN_ROLE && mayGrantPerms(a, findRole(id)?.permissions || []));
-const mayTouch = (a, user) => a.admin || (!isAdmin(user) && mayGrantPerms(a, [...permsOf(user)]));
+const mayTouch = (a, user) => a.admin || (!isAdmin(user) && mayGrantPerms(a, [...permsOf(user)]) && mayGrantAccess(a, cleanAccess(accessOf(user))));
 const mayGrantAccess = (a, acc) => a.scope.all || (!acc.all && acc.siteIds.every(a.scope.site) && acc.cameraIds.every(a.scope.cam));
 // The console always keeps one administrator who can sign in.
 const lastAdmin = user => isAdmin(user) && user.status === 'active' && !db.users.some(u => u !== user && isAdmin(u) && u.status === 'active');
 const cleanAccess = b => ({ all: !!b?.all, siteIds: [...new Set((b?.siteIds || []).map(String))].filter(id => db.sites.some(s => s.id === id)),
   cameraIds: [...new Set((b?.cameraIds || []).map(String))].filter(id => db.cameras.some(c => c.id === id)) });
 const cleanRoles = ids => [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter(findRole);
-// A change of a user's camera access by a manager who does not see every camera. What the manager cannot see is
-// neither theirs to give nor to take away: their form lists only their own sites and cameras, so the user's access
-// to all others stays as it is (keepUnseen), and only what the change adds is checked (addedAccess).
 const accessOf = u => u.access || { all: true, siteIds: [], cameraIds: [] }; // a record without it sees everything (auth.js scopeOf)
-const keepUnseen = (a, acc, old) => (a.scope.all ? acc : cleanAccess({ all: acc.all,
-  siteIds: [...acc.siteIds, ...old.siteIds.filter(id => !a.scope.sees(id))], cameraIds: [...acc.cameraIds, ...old.cameraIds.filter(id => !a.scope.cam(id))] }));
-const addedAccess = (acc, old) => ({ all: acc.all && !old.all, siteIds: acc.siteIds.filter(id => !old.siteIds.includes(id)), cameraIds: acc.cameraIds.filter(id => !old.cameraIds.includes(id)) });
 const roleNames = ids => ids.map(id => findRole(id)?.name).filter(Boolean).join(', ') || 'no role';
 
 // ---------- views ----------
@@ -42,7 +37,7 @@ const roleView = r => ({ ...r, permissions: r.id === ADMIN_ROLE ? MODULES.flatMa
 const targetUser = (req, res) => {
   const u = findUser(req.params.id);
   if (!u) { bad(res, 'Not found', 404); return null; }
-  if (!mayTouch(req.auth, u)) { bad(res, 'This user has more access than you: only someone with at least their permissions can change the account.', 403); return null; }
+  if (!mayTouch(req.auth, u)) { bad(res, 'This user has more access than you: only someone with at least their permissions and cameras can change the account.', 403); return null; }
   return u;
 };
 
@@ -104,8 +99,7 @@ admin.put('/users/:id', need('users.edit'), (req, res) => {
   const f = { username: b.username === undefined ? u.username : str(b.username, 40), email: b.email === undefined ? u.email : str(b.email, 254) };
   const problem = accountProblem(f, u);
   if (problem) return bad(res, problem);
-  const had = accessOf(u);
-  const roleIds = b.roleIds === undefined ? u.roleIds : cleanRoles(b.roleIds), access = b.access === undefined ? u.access : keepUnseen(a, cleanAccess(b.access), had);
+  const roleIds = b.roleIds === undefined ? u.roleIds : cleanRoles(b.roleIds), access = b.access === undefined ? u.access : cleanAccess(b.access);
   const rolesChanged = [...roleIds].sort().join() !== [...u.roleIds].sort().join();
   if (rolesChanged) {
     if (u === a.user) return bad(res, 'You cannot change your own roles. Ask another administrator.', 403);
@@ -114,7 +108,7 @@ admin.put('/users/:id', need('users.edit'), (req, res) => {
   }
   if (JSON.stringify(access) !== JSON.stringify(u.access)) {
     if (u === a.user && !a.admin) return bad(res, 'You cannot change your own camera access.', 403);
-    if (!mayGrantAccess(a, addedAccess(access, had))) return bad(res, 'You cannot give access to cameras you cannot see yourself.', 403);
+    if (!mayGrantAccess(a, access)) return bad(res, 'You cannot give access to cameras you cannot see yourself.', 403);
   }
   if (rolesChanged) secLog('role', `Roles of ${u.username} changed: ${roleNames(u.roleIds)} → ${roleNames(roleIds)}`, req);
   if (f.email !== u.email) dropTokens(u.id); // links sent to the old address stop working

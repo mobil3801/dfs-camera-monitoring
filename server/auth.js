@@ -196,7 +196,7 @@ export function sameOrigin(req, res, next) {
 }
 
 // The page's own polling is not the user's activity: it must not keep an idle sign-in alive.
-const BACKGROUND = new Set(['/api/status', '/api/events', '/api/session', '/api/client-report', '/api/admin/system']);
+const BACKGROUND = new Set(['/api/status', '/api/events', '/api/session', '/api/client-report', '/api/admin/system', '/api/ai/usage']);
 // Signed-in requests only. Sets req.auth and, for the request's length, who audit() names (db.js actor).
 export function requireAuth(req, res, next) {
   const path = req.originalUrl.split('?')[0];
@@ -215,29 +215,31 @@ export const need = (...perms) => (req, res, next) => (req.auth.can(...perms) ? 
 // Per account: maxFailedAttempts wrong passwords in a row lock it for lockoutMin (authSettings). Names that are
 // no account are counted the same way, so a lock tells nobody whether an account exists.
 // Per client address, whatever the account: 5 free tries, then a pause that doubles (30 s, 1 min … 1 h) until a
-// correct sign-in; from the internet also 20 wrong tries per 10 minutes in total, so many addresses cannot share
-// the work. The address limits reset when the app restarts; an account's lock is stored.
+// correct sign-in. No limit is shared by all addresses: a stranger could fill it and keep everyone out. The
+// address limits reset when the app restarts; an account's lock is stored.
 const fails = new Map(); // client -> { n, until }
 const ghosts = new Map(); // login name that is no account -> { failed, lockedUntil }
-let remoteFails = [];
 export function clientBlocked(req) {
   const now = Date.now(), f = fails.get(clientOf(req));
-  if (f?.until > now) return Math.ceil((f.until - now) / 1000);
-  if (!isLocal(req)) {
-    remoteFails = remoteFails.filter(t => t > now - 10 * 60e3);
-    if (remoteFails.length >= 20) return Math.ceil((remoteFails[0] + 10 * 60e3 - now) / 1000);
-  }
-  return 0;
+  return f?.until > now ? Math.ceil((f.until - now) / 1000) : 0;
 }
 export function clientFailed(req) {
   const key = clientOf(req), f = fails.get(key) || { n: 0, until: 0 };
   f.n++;
   if (f.n >= 5) f.until = Date.now() + Math.min(3600e3, 30e3 * 2 ** (f.n - 5));
   fails.set(key, f);
-  if (!isLocal(req)) remoteFails.push(Date.now());
   if (fails.size > 5000) fails.delete(fails.keys().next().value);
 }
 export const clientCleared = req => fails.delete(clientOf(req));
+// One password check at a time per client address: the limits above are read before the (slow) check and counted
+// after it, so checks made side by side would all pass them. fn: the check, its limits included.
+const checking = new Map(); // client -> the end of its last check
+export function inTurn(req, fn) {
+  const key = clientOf(req), run = (checking.get(key) || Promise.resolve()).then(fn);
+  const tail = run.catch(() => {}).finally(() => { if (checking.get(key) === tail) checking.delete(key); });
+  checking.set(key, tail);
+  return run;
+}
 // The lock record of a login name: the user's own, or a stand-in for a name that is no account.
 export function lockOf(name, user) {
   if (user) return user;

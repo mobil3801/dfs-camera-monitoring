@@ -32,6 +32,8 @@ export function noteSent(a, chat, reply) {
   if (!msg || !db.alerts.includes(a)) return;
   a.tg = { chat: String(chat), msg };
   saveDb();
+  // A clip that was saved before Telegram answered (a late alert's is cut at once) follows its message now.
+  if (a.clip?.status === 'saved') sendClip(a);
 }
 
 // The alert's video clip, as a reply to its message (once). Called when the clip is saved (clips.js).
@@ -81,6 +83,8 @@ async function poll(token, bot) {
       const r = await call(token, 'getUpdates', { offset: bot.offset, timeout: POLL_SEC, allowed_updates: ['callback_query'] }, (POLL_SEC + 10) * 1000);
       if (r.status === 409 || r.status === 401 || r.status === 404) { if (!bot.warned) console.warn(`[telegram] presses of the alert buttons cannot be read (HTTP ${r.status}${r.status === 409 ? ': the bot has a webhook set elsewhere' : ''}); asked again every minute`); bot.warned = true; await sleep(CONFLICT_MS); continue; }
       const j = await r.json();
+      // Refused or failing (a flood limit, Telegram's own trouble): asked again after the pause it names, never at once.
+      if (!r.ok || !j.ok) { await sleep(Math.min(CONFLICT_MS, Number(j.parameters?.retry_after) * 1000 || RETRY_MS)); continue; }
       bot.warned = false;
       for (const u of j.result || []) { bot.offset = u.update_id + 1; if (u.callback_query) await onPress(token, u.callback_query).catch(e => console.warn('[telegram] button:', e.message)); }
     } catch { await sleep(RETRY_MS); }

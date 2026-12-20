@@ -42,6 +42,9 @@ const server = http.createServer(app);
 // [1 byte key length][key][jpeg] and JSON {type:'status', key, status, error}.
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 wss.on('connection', (ws, req) => {
+  // A frame the socket cannot read (too large, not masked: anyone can send one, signed in or not) is an 'error' on
+  // it; with nobody listening that would end the whole server.
+  ws.on('error', () => ws.terminate());
   // Live video is for signed-in users with live.view, each for the cameras in their scope (auth.js). The check is
   // repeated while the socket is open, so a session that ended or lost the permission stops getting frames.
   const auth = authOf(req), allowed = () => { const a = auth?.live(); return a?.can('live.view') ? a : null; };
@@ -78,6 +81,7 @@ wss.on('connection', (ws, req) => {
 // /live bridges one tile to the go2rtc relay (relay.js) for smooth H.264/H.265 playback.
 const live = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 live.on('connection', (ws, req) => {
+  ws.on('error', () => ws.terminate()); // as above (relay.js bridge listens too, once the tile is checked)
   const watch = setInterval(() => { if (!liveAllowed(req)) ws.close(4401, 'Login required'); }, 15000);
   ws.on('close', () => clearInterval(watch));
   bridge(ws, new URL(req.url, 'http://x'));
@@ -109,7 +113,11 @@ server.listen(PORT, HOST, () => {
   const of = (list, site) => list.filter(x => x.siteId === site.id).length;
   console.log(`[data] ${db.sites.map(s => `${s.name}: ${of(db.cameras, s)} cameras, ${of(db.rules, s)} rules, ${of(db.alerts, s)} alerts, ${of(faceDb.people, s)} enrolled people`).join('; ')}. User accounts: ${db.users.length}.`);
   announceSetup(); // says how the first administrator account is made, while there is none
-  purgeGoneSites(); // data of sites deleted before deleting took it along
+  // Data of sites deleted before deleting took it along. Not beside a database that is new (no account) while people
+  // are on file: db.json was lost or could not be read, its sites have new ids, and every record of the old ones
+  // would go, which a restored db.json still needs.
+  if (db.users.length || !faceDb.people.length) purgeGoneSites();
+  else console.warn('[data] The database is new but older data is on file: nothing of other sites was removed. Restore db.json, or delete the old data by hand.');
   startAlerts(); // first: the sweeps of the next two then take the files of the alerts that went
   startAnalyzer();
   startClips();

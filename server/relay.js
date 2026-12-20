@@ -31,7 +31,8 @@ export function relayName(cam, profile) {
   if (!cam || cam.enabled === false || !['sub', 'main'].includes(profile)) return null;
   try {
     const src = sourceFor(cam, profile);
-    return src.type === 'rtsp' && src.transport !== 'udp' ? `${cam.id}_${profile}` : null;
+    // Only a real RTSP address: go2rtc reads other kinds of source too (a command to run), and none is a camera's.
+    return src.type === 'rtsp' && src.transport !== 'udp' && /^rtsps?:\/\//i.test(src.url || '') ? `${cam.id}_${profile}` : null;
   } catch { return null; }
 }
 

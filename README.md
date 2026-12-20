@@ -358,7 +358,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   camera in `db.json` (`checks`) across restarts and updates, until what the check finds changes (`CHECK_V`, 2 since
   the zoomed pass: every camera then learns anew). One in 10 movements the check finds nobody in is
   looked at all the same (`AUDIT_EVERY`), and a person the AI then sees counts as 10 misses (it stands for the
-  ones that were skipped), so a camera where the check starts missing people goes back to learning by itself.
+  ones that were skipped), so a camera where the check starts missing people goes back to learning by itself. A check's answer is
+  used for 3 s (`CHECK_STALE_MS`), or for one and a half frame gaps where the camera's frames come further apart (a
+  recorder's snapshots every 5 s, keyframes only), so the next frame uses the answer instead of checking again.
   While the detector is not running (starting, downloading its model, failed: it is started again a minute later)
   and on any error or an answer later than 4 s, every look goes to the AI. The detector runs while a camera has the
   check and stops a minute after none does. `/api/status` has each camera's `check` (learning or on, its record,
@@ -875,7 +877,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   looked up per rule at every look (`RULE_GUIDES` by the rule's key, `conceals` by its words), so every site's
   shoplifting rule, older ones and those of sites made later, gets them. A look the pocket cue asked for (*Cash to a
   pocket*, above) on a camera of the cash rule carries the strip too (`stripWanted`), without the `inHandAfter` veto:
-  cash still in a hand after the frame can be a sale's change. Settings' switch says so. `test/clips.test.js` makes a strip from held
+  cash still in a hand after the frame can be a sale's change. A rule whose own words say both ("an employee pockets cash") is a cash rule here (`asksHeld`). Settings' switch says so. `test/clips.test.js` makes a strip from held
   video and from JPEG pictures, `test/closeup.test.js` checks its words.
 - **AI agents** (owner, 2026-12-20; `server/analyzer.js`): each enabled alert rule is an AI agent, named after the
   rule, and each camera ticked in it is one of its *sub-agents*, named after the camera. A sub-agent watches only its
@@ -896,7 +898,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   call that carries it: its zones, the bank note close-up and the cash paths (a cash rule), the motion strip (a theft
   rule), the POS transactions (a rule about the register), the plates (a rule about vehicles), and the tracker's or POS
   feed's reason for the look when it is about the rule (`hintFor`; in a call that carries other rules too, the reason
-  names the rules it is about and says that it says nothing for or against the others). An agent given a model of its own adds a call a
+  names the rules it is about and says that it says nothing for or against the others). The reason keeps its cue when the camera's own
+  interval makes the look before the cue's turn (`URGENT_GAP_MS`), so it still goes to the rules that cue is about. An agent given a model of its own adds a call a
   look on its cameras, with its rule alone. The answers make the look's one
   observation (`analyze`): the scene of a call whose rule matched (else the first call's), with the rule-tied objects
   and plates of the others put on it (`readAnswer`). A call that fails leaves its rules without a verdict, and only
@@ -1144,7 +1147,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   reviewed. An alert marked Not suspicious also tells the AI, for 7 days, that the same situation is normal for that
   rule on that camera (`alertMemory` in `server/analyzer.js`). The AI calls and cost per day and per alert go to
   administrators only. One answer per site, period, set of cameras and settings revision is kept 30 s (`once`), so
-  a change of the shifts or the POS settings is in the next one. *Export CSV* saves the tables the page shows.
+  a change of the shifts or the POS settings is in the next one. *Export CSV* saves the tables the page shows. The file is UTF-8 with a
+  byte-order mark (Excel then shows its dashes and times right), and a text that starts like a formula (`=`, `+`, `-`,
+  `@`) gets a `'` in front, so a spreadsheet shows it and never runs it.
   Checks (*To check*, above) are in none of the alert counts: the *Checks* tile counts them, and the detection funnel
   (`funnel`: per rule and camera, the looks' counts over the period's days, the alerts and checks marked Suspicious or
   Not suspicious) is the last table.
@@ -1233,7 +1238,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (the snapshot alone while it records or when there is none; served at `/clips/` with seeking), an **Extended video** button that switches the player to the extended video and back, and a download of the video shown;
   Playback shows the same player for a decided alert (`clipView` / `clipMarks` in `public/js/core.js`, used by the
   alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; at most 31, the days an alert is kept: `clipDays`; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly, except those of an alert kept as evidence (see *Alert handling*),
-  as are clip files no alert points to (a deleted alert's) after an hour. Each video keeps the camera's marks while it
+  as are clip files no alert points to (a deleted alert's) after an hour. Alerts of one look share their
+  clip's files: a file goes only when every alert that points to it is past its days, so an alert kept as evidence
+  keeps its video whatever becomes of the others. Each video keeps the camera's marks while it
   recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, with the
   hand that held the cash and what became of it, and the
   items in people's hands the person tracker follows (in red, dashed once out of sight: `noteItems`) and the cash watch's hands, cash and state (`noteWatch`), up to 900 snapshots, from `marksBetween` in
@@ -1326,7 +1333,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   already in use also stops the start with a plain message. If the browser loses the server (stopped or
   restarting), requests say "Cannot reach the DFS server" instead of the browser's bare "Failed to fetch". A request
   the server does not know (its code changed on disk but it was not restarted) says to restart the app instead of
-  showing a bare "HTTP 404".
+  showing a bare "HTTP 404". A button or a switch whose request fails says so in a toast (`run` in
+  `public/js/core.js`), and a rule's switch goes back to where it was; a page that loads while the server is away
+  asks again until it answers. Two drawings of a page under way at once (a page asked for while another still loads)
+  leave only the newest one's page and listeners (`render` in `public/js/app.js`). A browser that stops reading its
+  event stream is cut off once 4 MB wait for it (`STALLED_BYTES` in `server/events.js`) and connects again by itself.
 
 ## Sites are independent
 
@@ -1390,9 +1401,9 @@ is kept per site, and every page shows and changes the selected site only:
 | Page | What it does |
 | --- | --- |
 | Dashboard | A red note at the top while most of the site's AI looks fail (see *AI failure watch*), shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
-| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object, with their trail, the hand that holds them and what became of them: into the register, out of sight; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras, and the items in their hands in red from when they are picked up until they are put down or back, dashed on the person once out of sight at a bag or the body), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
+| Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order) (a tile set to no camera takes its camera off the grid until it is picked on a tile again), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object, with their trail, the hand that holds them and what became of them: into the register, out of sight; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras, and the items in their hands in red from when they are picked up until they are put down or back, dashed on the person once out of sight at a bag or the body), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*), or *Kept as evidence*: the decided alerts kept as evidence, of any age; Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
-| Alerts | The open alerts (`status=open`). A tick box on each row and *Select all*: the ticked alerts are marked Not suspicious or Suspicious together, or deleted together (delete, on a row too: `alerts.delete`, administrators). Filters (rules, watchlist plate, watchlist face, *To check*, camera, severity), the people seen around an alert, one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log with each person's name, **On it** (an *On it · name* pill in the list on every console), **Keep as evidence** with a reason and **Release evidence** (a *Kept* pill), **Add to case** (an open case or a new investigation; see *Alert handling*), and a red note above the list while most of the site's AI looks fail (see *AI failure watch*). The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
+| Alerts | The open alerts (`status=open`). A tick box on each row and *Select all*: the ticked alerts are marked Not suspicious or Suspicious together, or deleted together (delete, on a row too: `alerts.delete`, administrators). Filters (rules, watchlist plate, watchlist face, *To check*, camera, severity), the people seen around an alert, one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback; Resolve all asks first with the count, and with a filter set it resolves the alerts the filters name only, while the bell's resolves the site's open alerts), AI-written report, comments, activity log with each person's name, **On it** (an *On it · name* pill in the list on every console), **Keep as evidence** with a reason and **Release evidence** (a *Kept* pill), **Add to case** (an open case or a new investigation; see *Alert handling*), and a red note above the list while most of the site's AI looks fail (see *AI failure watch*). The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
 | Case Management | Reports, investigations, suspects, each with who opened it and any number of alerts as its evidence: a strip of their snapshots, each opening its alert, × takes one out (an alert is added from its own **Add to case**). An alert in a case is kept as evidence while it is in it (see *Alert handling*); suspicious alerts in no case become report suggestions |
 | Reports | How the alerts of the last 1, 7, 14 or 31 days were handled (see *Reports*): alerts, reviewed, confirmed, false alarms and their rate, checks, the detection funnel per rule and camera, open, on it, kept, the AI's delay and the time to the first answer, by rule, camera, shift and day; what needs attention; the POS exceptions with what the camera saw (see *POS feed*); for administrators the AI calls and cost per day and per alert; *Export CSV*. Over the cameras the user may see |
@@ -1535,7 +1546,17 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   key by leaving its field blank or masked; that holds only while the address is the same. A camera URL pointed
   at another host, a recorder given another host (or a changed URL template that addresses anything but `{host}`),
   another base URL for the OpenAI-compatible provider and another mail server all ask for the secret again, so
-  nobody who may change an address can have a saved secret sent to a server of their own.
+  nobody who may change an address can have a saved secret sent to a server of their own. The host is read as
+  `fetch` and ffmpeg read it (`hostOf`: the user and password end at the last `@` before the path, the query or the
+  fragment), and a template may put only a port between `{host}` and the path.
+- **A file on the server as a camera is an administrator's** (`fileProblem` in `server/api.js`): the server reads
+  the path, so only an administrator can save or test a camera with the source *Video file on this server*, and
+  only they are offered it; a camera that already is one keeps its path under anyone's edit.
+- **A camera's address is a camera's.** An RTSP camera's URLs start with `rtsp://` or `rtsps://`, a snapshot or HTTP
+  stream URL with `http://` or `https://` (`urlProblem` in `server/api.js`); the relay is given RTSP addresses only
+  (`relayName` in `server/relay.js`). ffmpeg and go2rtc read other kinds of address too (a file, a command to run),
+  and none of them is taken from a camera or recorder form. A recorder's and a camera's words are stored as text and
+  a channel as a number, whatever a request sends.
 - **Everyone signs in.** There is no open access, on the local network either. Each person has a user account;
   passwords are stored as salted scrypt hashes (`hashPassword` in `server/auth.js`), never in clear.
 - **First administrator.** While no administrator account exists the console shows *Create the administrator
@@ -1578,8 +1599,9 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - **No privilege escalation** (`server/admin.js`): nobody but an administrator can give the Administrator role,
   touch an administrator's account or change roles that hold more than they do; a user manager can only give
   roles, permissions and camera access they have themselves, and cannot change their own roles; the last active
-  administrator cannot be deleted, suspended or demoted. A user manager who sees only some cameras changes a
-  user's access to those only: what the user has outside them stays as it is.
+  administrator cannot be deleted, suspended or demoted. A user manager who sees only some cameras can change
+  (edit, suspend, reset the password of) only users who see no camera outside them: with a password reset of
+  anyone else they could sign in as that user.
 - **Sessions.** A random 32-byte token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` over https); the database
   keeps only its SHA-256. A session ends after the idle timeout (60 minutes by default; the page's own polling
   does not count as activity) or, with *Keep me signed in*, after 30 days. Suspending or deleting a user, a
@@ -1587,8 +1609,10 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   Requests that change something are refused when they name another website as their origin.
 - **Wrong passwords.** An account locks after 5 wrong tries for 15 minutes (both in Settings; an administrator can
   unlock it with *Reactivate*). Besides that each device waits 30 s after 5 wrong tries, then twice as long after
-  each further one (up to 1 h), and from the internet there are at most 20 wrong tries per 10 minutes in total;
-  these reset when the app restarts. Sign-in and *Forgot password* answer the same whether the account exists.
+  each further one (up to 1 h); these reset when the app restarts. No limit is shared by all devices (a stranger
+  could fill it and keep everyone out). One sign-in is checked at a time per device (`inTurn` in `server/auth.js`), so
+  tries sent side by side are counted one after the other; a wrong current password at *My account*'s email change
+  counts like one at *Change password*. Sign-in and *Forgot password* answer the same whether the account exists.
   The device is known by its address (`clientOf` in `server/auth.js`), also written to the audit log: the
   connection's own, or, when the request comes through a proxy on a private address (Caddy, a tunnel), the last
   `X-Forwarded-For` entry, the one that proxy added. A header sent straight to the app from anywhere else is
@@ -1699,7 +1723,8 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   `faces.json`, `observations.json`, `vehicles.json`, `pos.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
   (readable by root only; the newest 14 are kept). Images and clips are not in it: an update does not touch them.
 - **Going back after an update**: `bash scripts/setup-server.sh --rollback` runs the build that ran before the
-  last update (each update keeps it as the image `dfs-camera-app:previous`) and stops the automatic updates, which
+  last update (each update keeps it as the image `dfs-camera-app:previous`, and removes the older images that no
+  longer have a name: `docker image prune`) and stops the automatic updates, which
   would bring the newer build back within a minute. To put a database backup back as well:
   `docker compose stop app && tar -xzf <backup> -C <STORAGE_PATH> database && docker compose start app`. When a
   fixed version is on GitHub, `git pull && bash scripts/setup-server.sh` updates to it and turns the automatic

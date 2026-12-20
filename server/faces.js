@@ -205,6 +205,7 @@ function addTemplate(p, emb, t, pinned = false) {
     const i = p.templates.findIndex(x => !x.pinned); if (i < 0) break;
     p.templates.splice(i, 1);
   }
+  vecCache.delete(p.id); // the list changed, also when it is as long as before (one in, the oldest out)
 }
 function newPerson(t, fields = {}) {
   const p = { id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), num: ++faceDb.seq, name: '', list: '', note: '', watch: false, severity: 'critical',
@@ -523,10 +524,12 @@ export function mergePeople(src, dst) {
   dst.sightings = [...dst.sightings, ...src.sightings].sort((a, b) => b.t - a.t);
   for (const s of dst.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
   const pinned = [...dst.templates, ...src.templates].filter(x => x.pinned), rest = [...dst.templates, ...src.templates].filter(x => !x.pinned).sort((a, b) => a.t - b.t);
-  dst.templates = [...pinned, ...rest].slice(-Math.max(MAX_TEMPLATES, pinned.length));
+  // Every pinned one (an uploaded photo's) stays; the newest of the others fill what is left of MAX_TEMPLATES.
+  dst.templates = [...pinned, ...rest.slice(rest.length - Math.max(0, MAX_TEMPLATES - pinned.length))];
   if ((src.coverQ ?? -1) > (dst.coverQ ?? -1)) { removeFile(dst.cover); dst.cover = move(src.cover); dst.coverQ = src.coverQ; dst.coverT = src.coverT; } else removeFile(src.cover);
   dst.count += src.count;
-  dst.firstSeen = Math.min(...[dst.firstSeen, src.firstSeen].filter(Boolean), Infinity) || 0;
+  const firsts = [dst.firstSeen, src.firstSeen].filter(Boolean);
+  dst.firstSeen = firsts.length ? Math.min(...firsts) : 0; // neither seen on a camera yet: 0
   dst.lastSeen = Math.max(dst.lastSeen, src.lastSeen);
   for (const k of ['name', 'list', 'note']) if (!dst[k]) dst[k] = src[k];
   dst.watch = dst.watch || src.watch;

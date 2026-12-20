@@ -153,7 +153,7 @@ export function marksBetween(camId, from, to) {
     const sorted = [...h].sort((a, b) => a.t - b.t), before = sorted.filter(m => m.t < from && from - m.t <= maxAge).at(-1);
     return [...(before ? [{ ...before, t: from }] : []), ...sorted.filter(m => m.t >= from && m.t <= to)];
   };
-  const looks = part(history.get(camId) || [], Infinity), items = part(itemHistory.get(camId) || [], JOIN_MS);
+  const looks = part(history.get(camId) || [], AI_MARKS_MS), items = part(itemHistory.get(camId) || [], JOIN_MS);
   const held = [];
   looks.forEach((m, i) => {
     const still = m.objects.filter(o => o.still), end = Math.min(to, looks[i + 1]?.t ?? Infinity, m.t + STILL_MS);

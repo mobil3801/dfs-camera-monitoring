@@ -91,7 +91,9 @@ function warnings(s = samples.at(-1)) {
 // A browser's report (core.js report()): kind 'error' (a script error) or 'video' (live video trouble). Kept in
 // memory and written to the log, a line each.
 export function noteReport(user, body, ua) {
-  const r = { t: Date.now(), user, kind: body?.kind === 'video' ? 'video' : 'error', msg: String(body?.msg || '').slice(0, 300), page: String(body?.page || '').slice(0, 60), build: String(body?.build || '').slice(0, 12), ua: String(ua || '').slice(0, 160) };
+  // One line each in the log: a report's own line breaks (and other control characters) are spaces there.
+  const line = (v, max) => String(v || '').replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, max);
+  const r = { t: Date.now(), user, kind: body?.kind === 'video' ? 'video' : 'error', msg: line(body?.msg, 300), page: line(body?.page, 60), build: line(body?.build, 12), ua: line(ua, 160) };
   if (!r.msg) return;
   reports.unshift(r); reports.length = Math.min(reports.length, MAX_REPORTS);
   console.warn(`[browser] ${r.kind} ${r.user} ${r.page}: ${r.msg}`);

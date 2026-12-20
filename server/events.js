@@ -63,9 +63,14 @@ export function broadcast(type, data) {
   for (const c of clients) {
     const a = c.live();
     if (!a) { c.res.end(); continue; }
-    if (mayGet(a, type, data)) c.res.write(msg);
+    if (!mayGet(a, type, data)) continue;
+    // A browser that no longer reads its stream (a frozen tab, a dead link the proxy still holds): its events would
+    // pile up in memory without end. It is cut off, and connects again when it is back (app.js checkStream).
+    if (c.res.writableLength > STALLED_BYTES) { c.res.destroy(); continue; }
+    c.res.write(msg);
   }
 }
+const STALLED_BYTES = 4e6;
 
 // A camera's state, as its AI worker has it (analyzer.js), told to the browsers when it changes:
 // { camId, on, t, busy }. on: in a motion event since t, else idle since t (0: it had no event yet). busy: a look

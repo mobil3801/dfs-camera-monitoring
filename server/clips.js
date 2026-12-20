@@ -207,7 +207,7 @@ export const clipMarks = (camId, t0, t1, lag = 0) =>
 function reconcileBuffers() {
   const faces = new Set(faceCameraIds()), want = new Map(); // camId -> sourceOf
   for (const x of db.cameras) if (clipStreamOf(x) && x.enabled !== false && (aiWatched(x) || faces.has(x.id))) want.set(x.id, sourceOf(x));
-  for (const [id, b] of buffers) if (want.has(id) ? want.get(id) !== b.source : !recording.has(id)) { b.stop(); buffers.delete(id); }
+  for (const [id, b] of buffers) if (!recording.has(id) && want.get(id) !== b.source) { b.stop(); buffers.delete(id); } // not wanted, or wanted from another source
   for (const id of want.keys()) if (!buffers.has(id)) buffers.set(id, openBuffer(db.cameras.find(x => x.id === id)));
 }
 
@@ -381,11 +381,14 @@ export const clipFiles = clip => [clip?.file, clip?.extended?.file].filter(Boole
 export function cleanupClips() {
   const refs = new Set(), now = Date.now(), held = heldAlerts();
   let changed = false;
-  for (const a of db.alerts) {
-    if (a.clip?.status !== 'saved') continue;
-    const keepDays = clipDays(a.siteId);
-    if (a.time < now - keepDays * 864e5 && !held.has(a.id)) { for (const f of clipFiles(a.clip)) removeStored(path.join(VIDEOS_DIR, f)); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
-    else for (const f of clipFiles(a.clip)) refs.add(f);
+  // Alerts of one look share their clip's files (one moment of one camera): a file goes only when every alert that
+  // points to it is past its days, so an alert kept as evidence keeps its video whatever becomes of the others.
+  const saved = db.alerts.filter(a => a.clip?.status === 'saved'), past = a => a.time < now - clipDays(a.siteId) * 864e5 && !held.has(a.id);
+  for (const a of saved) if (!past(a)) for (const f of clipFiles(a.clip)) refs.add(f);
+  for (const a of saved) {
+    if (!past(a)) continue;
+    for (const f of clipFiles(a.clip)) if (!refs.has(f)) removeStored(path.join(VIDEOS_DIR, f));
+    a.clip = { status: 'deleted', error: `Deleted after ${clipDays(a.siteId)} days` }; changed = true;
   }
   if (changed) saveDb();
   let dirs; try { dirs = fs.readdirSync(VIDEOS_DIR, { withFileTypes: true }).filter(d => d.isDirectory()); } catch { return; }

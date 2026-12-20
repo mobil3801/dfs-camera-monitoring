@@ -92,7 +92,9 @@ function aiBlock(ai) {
 
 onAct('rep-days', t => { days = +t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
 // Every table of the report on screen, one after the other, as a CSV file (opens in Excel or Google Sheets).
-const cell = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+// A text that starts like a formula (=, +, -, @: a name from the POS feed, a title the AI wrote) gets a ' in front, so
+// a spreadsheet shows it and never runs it; a number stays a number.
+const cell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 onAct('rep-csv', () => {
   if (!data) return;
   const lines = [[`Reports of ${siteOf(S.site)?.name || ''}, since ${data.first}`]];
@@ -110,5 +112,5 @@ onAct('rep-csv', () => {
     lines.push([], ['AI cost by day', 'AI calls', 'Cost $', 'Alerts', 'Cost an alert $']);
     for (const x of data.ai) lines.push([x.day, x.calls, x.cost.toFixed(4), x.alerts, x.perAlert == null ? '' : x.perAlert.toFixed(4)]);
   }
-  saveFile(new Blob([lines.map(l => l.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }), `report-${(siteOf(S.site)?.name || 'site').replace(/[^\w-]+/g, '-')}-${fileStamp()}.csv`);
+  saveFile(new Blob(['\ufeff' + lines.map(l => l.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }), `report-${(siteOf(S.site)?.name || 'site').replace(/[^\w-]+/g, '-')}-${fileStamp()}.csv`);
 });

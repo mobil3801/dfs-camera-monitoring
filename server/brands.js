@@ -139,7 +139,8 @@ export function recorderUrl(rec, ch, stream = 'main') {
 }
 
 // Hide passwords in URLs before they reach logs or the browser, and put them back when a masked URL returns.
-const URL_PW = /\/\/([^:@/]+):([^@/]*)@/, QS_PW = /password=([^&]*)/i;
+// The password ends at the last @ before the path (a password may hold one, and ffmpeg reads it so).
+const URL_PW = /\/\/([^:@/]+):([^/?#]*)@/, QS_PW = /password=([^&]*)/i;
 export const maskUrl = u => String(u || '').replace(URL_PW, '//$1:***@').replace(QS_PW, 'password=***');
 export const unmaskUrl = (incoming, old) => {
   if (!incoming || !String(incoming).includes('***') || !old) return incoming;

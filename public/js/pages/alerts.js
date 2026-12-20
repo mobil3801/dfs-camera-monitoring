@@ -8,8 +8,8 @@
 // case: server alerts.js heldAlerts). Each row has a tick box (alerts.edit or alerts.delete): the ticked alerts are
 // marked Not suspicious or Suspicious together, or deleted together, from the bar over the list; a row's own delete
 // button and the batch's Delete are for who may delete alerts (alerts.delete: administrators).
-import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, modal, closeModal, camOptions, cap, copyText, can, keptAlert, aiTroubleNote } from '../core.js';
-import { setTop, drawBell, drawNav, setSite, refresh } from '../app.js';
+import { $, esc, ic, S, api, camOf, siteOf, siteCam, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, modal, closeModal, camOptions, cap, copyText, can, keptAlert, aiTroubleNote } from '../core.js';
+import { setTop, setSite, refresh, countOpen } from '../app.js';
 import { faceCard, markAs } from './faces.js';
 
 // Each page keeps its own filters and selection (sel: the alert opened last, marked in the list; picked: the ids ticked for a batch); AF is the one on screen. days: Playback's period, the last 7 days
@@ -44,6 +44,9 @@ export default { title: 'Alerts', render: (view, [id]) => alertList(view, id, 'a
 export async function alertList(view, id, page) {
   AF = VIEWS[page];
   if (id) AF.sel = id;
+  // The filters stay while the page is away; a camera or a rule of another site (the site was switched) is no filter here.
+  AF.camId = siteCam(AF.camId);
+  if (!['all', 'plate', 'face', 'check'].includes(AF.ruleId) && !S.rules.some(x => x.id === AF.ruleId)) AF.ruleId = 'all';
   setTop(decided() ? { title: 'Playback' } : { title: 'Alerts', actions: `<a class="btn" href="#rules">${ic('rules', 'sm')} Manage rules</a>` });
   const q = new URLSearchParams({ siteId: S.site, status: decided() ? 'resolved' : 'open', severity: AF.severity, ruleId: AF.ruleId, camId: AF.camId, limit: 300 });
   if (keptView()) q.set('kept', '1'); else if (decided()) q.set('since', Date.now() - AF.days * 864e5);
@@ -51,7 +54,7 @@ export async function alertList(view, id, page) {
   // A link to an alert of another site (siteId= : every site) opens that site; one to an alert the other page holds
   // (resolved: Playback, open: Alerts) opens it there; one to a decided alert older than the period shown joins the list.
   if (id && !list.find(a => a.id === id)) {
-    const all = await api('/alerts?siteId=&limit=2000&status=all'); const a = all.items.find(x => x.id === id);
+    const a = (await api('/alerts?siteId=&status=all&id=' + encodeURIComponent(id))).items[0];
     if (a && a.siteId !== S.site) { setSite(a.siteId); return; }
     if (a && pageOf(a) !== page) { location.replace(`#${pageOf(a)}/${a.id}`); return; }
     if (a) list.unshift(a);
@@ -64,7 +67,7 @@ export async function alertList(view, id, page) {
       <select data-chg="al-f" data-k="ruleId" aria-label="Type"><option value="all">All types</option>${S.rules.map(x => `<option value="${x.id}" ${AF.ruleId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="plate" ${AF.ruleId === 'plate' ? 'selected' : ''}>Watchlist plate</option><option value="face" ${AF.ruleId === 'face' ? 'selected' : ''}>Watchlist face</option><option value="check" ${AF.ruleId === 'check' ? 'selected' : ''}>To check</option></select>
       <select data-chg="al-f" data-k="camId" aria-label="Camera"><option value="all">All cameras</option>${camOptions(AF.camId)}</select>
       <select data-chg="al-f" data-k="severity" aria-label="Severity">${['all', 'critical', 'warning', 'info'].map(s => `<option value="${s}" ${AF.severity === s ? 'selected' : ''}>${s === 'all' ? 'All severities' : cap(s)}</option>`).join('')}</select>
-      <span class="sp"></span>${!decided() && list.length ?'<button class="btn sm" data-act="resolve-all">Resolve all</button>' : ''}</div>
+      <span class="sp"></span>${!decided() && list.length ? `<button class="btn sm" data-act="resolve-all" data-n="${r.total}" data-severity="${AF.severity}" data-rule="${esc(AF.ruleId)}" data-cam="${esc(AF.camId)}">Resolve all</button>` : ''}</div>
     <div class="batchbar" id="albatch" hidden></div>
     <div class="alist" id="alist">${list.map(row).join('') || EMPTY()}</div>`;
   drawBatch();
@@ -80,7 +83,7 @@ export async function alertList(view, id, page) {
     box.insertAdjacentHTML('afterbegin', row(a)); counted(1); drawBatch();
   };
   // A clip finishing (clips.js) or another console changing the alert.
-  const onUpdate = e => replace(e.detail);
+  const onUpdate = e => replace(e.detail, true);
   window.addEventListener('dfs:alert', onNew);
   window.addEventListener('dfs:alert-update', onUpdate);
   // Leaving the page (or drawing it again) closes its popup.
@@ -103,9 +106,20 @@ const cur = () => list.find(x => x.id === AF.sel);
 const evidenceText = a => [a.keep && `Kept by ${esc(a.keep.by)}${a.keep.why ? ` (${esc(a.keep.why)})` : ''}, ${ago(a.keep.t)}`,
   ...(a.cases || []).map(c => can('cases.view') ? `In case <a href="#cases">${esc(c.title)}</a>` : `In case ${esc(c.title)}`)].filter(Boolean).join(' · ');
 let fullId = null; // the alert whose extended video is playing instead of its alert clip (the clip-full button)
+const COMMENT = 'form[data-form="al-comment"] input';
+// The open alert changed without this console doing it (a clip finishing, another console): its popup is drawn again
+// once its clip is not playing, as a player that is drawn again starts over.
+let waits = null; // the playing clip a drawing waits for
+function redraw() {
+  const v = $('#adetail video.clip');
+  if (v && !v.paused && !v.ended) { if (waits !== v) { waits = v; v.addEventListener('pause', () => { waits = null; redraw(); }, { once: true }); } return; }
+  detail();
+}
 function detail() {
   const a = cur(), el = $('#adetail'); if (!a || !el) return;
   const cam = camOf(a.camId), rule = S.rules.find(r => r.id === a.ruleId);
+  // Drawn again under someone at work in it (the alert changed): the comment being typed and the Add to case form stay.
+  const note = el.querySelector(COMMENT), typed = note?.value || '', typing = !!note && document.activeElement === note, caseForm = el.querySelector('#alcase')?.firstElementChild;
   el.innerHTML = `<section class="card">
     <div class="hd">${sevPill(a.severity)}<h3>${esc(a.title)}</h3><span class="sp"></span><button class="iconbtn sm" data-act="al-del" title="Delete alert">${ic('trash', 'sm')}</button></div>
     ${a.clip?.status === 'saved' ? clipView(a.clip, a.frame, `${cam?.name || ''} · ${fmtT(a.time)}`, fullId === a.id) // one player: the snapshot is its thumbnail
@@ -124,6 +138,9 @@ function detail() {
     <h4 style="margin:18px 0 6px">Comments</h4>${a.comments.map(c => `<p style="margin:4px 0"><span class="muted small">${c.user ? `${esc(c.user)} · ` : ''}${ago(c.t)}</span><br>${esc(c.text)}</p>`).join('') || '<p class="muted small" style="margin:0 0 6px">No comments yet.</p>'}
     <form data-form="al-comment" class="row"><input name="text" placeholder="Add a comment" style="flex:1" required aria-label="Comment"><button class="btn">Post</button></form>
     <h4 style="margin:18px 0 6px">Activity</h4>${a.log.map(l => `<div class="muted small">${fmt(l.t)} · ${esc(l.msg)}${l.user ? ` · ${esc(l.user)}` : ''}</div>`).join('')}</section>`;
+  if (typed) el.querySelector(COMMENT).value = typed;
+  if (typing) el.querySelector(COMMENT).focus();
+  if (caseForm) el.querySelector('#alcase').append(caseForm);
   const img = $('#alimg');
   if (img) img.onload = () => drawBoxes($('#alov'), alertMarks(a), img.naturalWidth, img.naturalHeight);
   clipMarks(el, a.clip, fullId === a.id);
@@ -151,7 +168,8 @@ onAct('al-face-watch', async t => {
 // An alert changed (a verdict, Resolve/Reopen, On it, evidence, a case, a clip finishing, another console). When it
 // no longer belongs to the list shown (resolved or marked in Alerts: it is in Playback now; reopened in Playback:
 // back in Alerts; released in "Kept as evidence"), it leaves this list and its popup closes.
-const replace = a => {
+// quiet: not this console's own doing (redraw).
+const replace = (a, quiet = false) => {
   const i = list.findIndex(x => x.id === a.id); if (i < 0) return;
   const btn = document.querySelector(`#alist .aitem[data-id="${a.id}"]`);
   if (!belongs(a)) {
@@ -163,9 +181,8 @@ const replace = a => {
   }
   list[i] = a;
   if (btn) btn.outerHTML = alertItem(a, a.id === AF.sel);
-  if (a.id === AF.sel) detail();
+  if (a.id === AF.sel) (quiet ? redraw : detail)();
 };
-async function countOpen() { const r = await api('/alerts?status=open&limit=1'); S.counts.openAlerts = r.total; drawBell(); drawNav(); }
 
 // An alert of the list on screen opens in the popup; any other one (bell, dashboard) opens on the page that holds it.
 onAct('alert-open', t => { if (t.closest('#alist')) { AF.sel = t.dataset.id; document.querySelectorAll('.aitem.on').forEach(x => x.classList.remove('on')); t.classList.add('on'); openPop(); } else location.hash = '#alerts/' + t.dataset.id; });
@@ -206,7 +223,7 @@ onAct('al-copy', t => {
   const a = cur(), cam = camOf(a.camId);
   copyText(t, `${a.title} (${a.severity})\n${siteOf(a.siteId)?.name || ''}, ${cam?.name || ''}\n${fmt(a.time)}\n${a.summary}`);
 });
-onForm('al-comment', async fd => replace(await api(`/alerts/${AF.sel}/comments`, { body: { text: fd.get('text') } })));
+onForm('al-comment', async fd => { const a = await api(`/alerts/${AF.sel}/comments`, { body: { text: fd.get('text') } }); const note = $('#adetail ' + COMMENT); if (note) note.value = ''; replace(a); });
 // On it: every console shows who is handling the alert (the server keeps who and when: ack).
 onAct('al-ack', async t => replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { ack: !!t.dataset.v } })));
 // Evidence: kept by hand (with a reason) or released (alerts.delete: a released alert goes after the usual days).
@@ -229,7 +246,7 @@ onAct('al-case', async () => {
 onForm('al-case', async fd => {
   const id = fd.get('caseId'), body = id ? { addAlerts: [AF.sel] } : { type: 'investigation', title: fd.get('title'), alertIds: [AF.sel] };
   const c = await api(id ? '/cases/' + id : '/cases', id ? { method: 'PUT', body } : { body });
-  toast(`Added to ${c.title}`);
+  toast(`Added to ${c.title}`); $('#alcase')?.replaceChildren();
 });
 // An older alert's long AI finding is shown cut to three lines; a click shows all of it.
 onAct('unclamp', t => t.classList.remove('clamp'));

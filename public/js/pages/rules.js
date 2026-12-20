@@ -96,5 +96,9 @@ window.addEventListener('dfs:rule', ({ detail: r }) => {
   if (location.hash.startsWith('#rules')) again();
 });
 onChange('rule-mode', t => t.form.querySelectorAll('[data-hours]').forEach(l => { l.hidden = t.value !== 'hours'; }));
-onChange('rule-toggle', async t => { const r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); Object.assign(S.rules.find(x => x.id === r.id), r); again(); });
+onChange('rule-toggle', async t => {
+  // A switch the server did not take goes back to where it was: it must never show a rule as on that is off.
+  let r; try { r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); } catch (e) { t.checked = !t.checked; throw e; }
+  Object.assign(S.rules.find(x => x.id === r.id), r); again();
+});
 onAct('rule-del', async t => { if (!confirm('Delete this rule?')) return; await api('/rules/' + t.dataset.id, { method: 'DELETE' }); S.rules = S.rules.filter(r => r.id !== t.dataset.id); closeModal(); again(); });

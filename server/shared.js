@@ -36,9 +36,10 @@ export function digest(...parts) {
 }
 
 // The host an address names, lower case: "rtsp://user:pw@10.0.0.5:554/s1", "10.0.0.5:554" and "10.0.0.5" all give
-// "10.0.0.5" ('' when there is no address).
+// "10.0.0.5" ('' when there is no address). The user and password end at the last @ before the path, the query or the
+// fragment, as fetch and ffmpeg read an address: "https://other.example#@api.example.com" names other.example.
 export function hostOf(address) {
-  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/]*@)?(\[[^\]]*\]|[^:/?#]*)/i.exec(String(address ?? '').trim());
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#\\]*@)?(\[[^\]]*\]|[^:/?#\\]*)/i.exec(String(address ?? '').trim());
   return (m?.[1] || '').toLowerCase();
 }
 // A stored secret (a password, an API key) belongs to the host it was saved for. A form keeps it by sending its
