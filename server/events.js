@@ -57,8 +57,11 @@ function mayGet(a, type, data) {
 }
 
 // One result, made once on the server, to every browser that may see it: all of them get the same record.
+let workerEventSink = null;
+export const setWorkerEventSink = fn => { workerEventSink = fn; };
 export function broadcast(type, data) {
   if (EVENT_PERMS[type] === undefined) return;
+  workerEventSink?.(type, data);
   const msg = frame(type, data);
   for (const c of clients) {
     const a = c.live();
@@ -120,3 +123,4 @@ export async function notifyAlert(alert, cam, site, jpeg, only = null) {
   results.filter(r => !r.ok).forEach(r => console.warn('[notify] delivery failed:', r.channel, r.error));
   return results;
 }
+

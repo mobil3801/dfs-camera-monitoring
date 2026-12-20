@@ -33,6 +33,7 @@ const MODELS = {
   det: { file: 'face_detection_yunet_2023mar.onnx', url: `${ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx`, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
   rec: { file: 'face_recognition_sface_2021dec.onnx', url: `${ZOO}/face_recognition_sface/face_recognition_sface_2021dec.onnx`, sha256: '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79' }
 };
+export const preloadFaceModels = () => Promise.all(Object.values(MODELS).map(m => ensureModel(m)));
 const MAX_TEMPLATES = 12;   // signatures kept per person (different angles and light)
 const NEW_TEMPLATE_BELOW = 0.8; // a recognized face this different from what we have is worth keeping
 const MAX_SIGHTINGS = 300;
@@ -558,3 +559,4 @@ export async function enroll(jpeg, fields, person, siteId) {
   audit(person ? `Photo added to face: ${displayName(p)}` : `Face added to watchlist from a photo: ${displayName(p)}`);
   return p;
 }
+

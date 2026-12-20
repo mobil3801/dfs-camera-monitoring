@@ -10,7 +10,10 @@ import { sameHost, clamp, paged } from './shared.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
 import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
 
+import { siteServerAdmin } from './site-server-admin.js';
+
 export const admin = express.Router();
+admin.use('/site-servers', siteServerAdmin);
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 
 // ---------- no privilege escalation ----------
@@ -267,3 +270,4 @@ admin.post('/auth-settings/test-email', need('security.configure'), async (req, 
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
 admin.use((req, res) => denied(res)); // nothing else exists under /admin
+

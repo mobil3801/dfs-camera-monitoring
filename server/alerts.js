@@ -37,9 +37,7 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
   if (began > 0 && began < t) alert.began = began;
   if (closeUp) alert.closeUp = closeUp;
   if (notify) alert.notify = notify; // the rule's own channels (events.js notifyAlert, browser pop-up in app.js)
-  db.alerts.unshift(alert);
-  // Past MAX_ALERTS the oldest go, never one kept as evidence (heldAlerts).
-  if (db.alerts.length > MAX_ALERTS) { const held = heldAlerts(); let n = 0; db.alerts = db.alerts.filter(a => held.has(a.id) || ++n <= MAX_ALERTS); }
+  addAlertRow(alert);
   saveDb();
   broadcast('alert', alert);
   noteAlert(cam.id, t, title); // the alert's caption in its clips (track.js)
@@ -48,6 +46,10 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
 }
 
 const MAX_ALERTS = 5000; // alerts kept at most (those kept as evidence on top)
+export function addAlertRow(alert) {
+  db.alerts.unshift(alert);
+  if (db.alerts.length > MAX_ALERTS) { const held = heldAlerts(); let n = 0; db.alerts = db.alerts.filter(a => held.has(a.id) || ++n <= MAX_ALERTS); }
+}
 
 // ---------- a person's answer ----------
 // A person's action on an alert: in its activity with their name (who). The first one is when the alert was
@@ -114,3 +116,4 @@ export function startAlerts() {
   cleanupAlerts();
   setInterval(cleanupAlerts, 3600e3).unref();
 }
+

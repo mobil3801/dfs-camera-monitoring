@@ -1,6 +1,7 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, and the security and audit log (server/admin.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
 import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi } from '../core.js';
+import { renderSiteServers, stopSiteServers } from './site-servers.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
@@ -17,13 +18,14 @@ export default {
   title: 'Admin Panel',
   async render(view, [tab = '', arg]) {
     const tabs = TABS.filter(t => can(...t[2]));
+    if (S.me?.admin) tabs.push(['site-servers', 'Site servers', [], 'site']);
     if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
     setTop({ title: 'Admin Panel', crumb: tabs.find(t => t[0] === tab)[1] });
     view.innerHTML = `<div class="admtabs" role="navigation" aria-label="Admin Panel sections">${tabs.map(([k, l, , i]) => `<a href="#admin${k ? '/' + k : ''}" class="${k === tab ? 'on' : ''}">${ic(i, 'sm')}<span>${l}</span></a>`).join('')}
       ${can('security.view') ? `<a href="#settings/security">${ic('lock', 'sm')}<span>Sign-in settings</span></a>` : ''}</div><div id="adm"></div>`;
-    clearInterval(sysTimer);
-    await ({ '': dashboard, users, roles, permissions, logs, system })[tab]($('#adm'), arg);
-    return () => clearInterval(sysTimer); // leaving the page stops the System tab's refresh (app.js render)
+    clearInterval(sysTimer); stopSiteServers();
+    await ({ '': dashboard, users, roles, permissions, logs, system, 'site-servers': renderSiteServers })[tab]($('#adm'), arg);
+    return () => { clearInterval(sysTimer); stopSiteServers(); }; // leaving the page stops the System tab's refresh (app.js render)
   }
 };
 
@@ -281,3 +283,4 @@ async function logs(el) {
     ${logTable(r.items, 'No events match these filters.')}${pager(r, 'adm-page', r.total === 1 ? 'event' : 'events', 'logs')}</section>`;
 }
 onChange('adm-logs-f', () => { const f = $('#logfilter'); Object.assign(A.logs, { type: f.querySelector('[name=type]').value, q: f.querySelector('[name=q]').value.trim(), page: 1 }); refresh(); });
+

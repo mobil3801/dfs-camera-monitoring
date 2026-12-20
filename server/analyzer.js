@@ -74,6 +74,7 @@
 // AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
+import { edgeAssigned, edgeEntry, edgeOnline, edgeRuntime, workerLeaseValid } from './site-servers.js';
 import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
@@ -362,7 +363,7 @@ export function scheduleActive(rule, now = Date.now()) {
 // A camera with none is not analyzed (reconcile); only Analyze now looks at it, with no rule.
 export const rulesFor = cam => camRules(cam).filter(r => scheduleActive(r));
 // Whether the AI analyzes a camera now: it is enabled and an alert rule watches it.
-const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
+const monitored = cam => workerLeaseValid() && !edgeAssigned(cam.siteId) && cam.enabled !== false && rulesFor(cam).length > 0;
 // Whether license plates are read on this camera: only while its site's plate reading is on (analysis.plateReading,
 // the Vehicles page's switch: off reads plates on no camera of the site) and a rule about vehicles (its text's
 // reading says so: readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked: plates are
@@ -878,6 +879,7 @@ const kindOf = label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'v
 // without a picture ('') and never without the look: its AI answer is in, and paid for.
 const keepFrame = (camId, t, jpeg) => { try { return saveFrame(camId, t, jpeg); } catch (e) { console.error('[ai] a look\'s picture could not be stored:', e.message); return ''; } };
 export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam), hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
+  if (edgeAssigned(cam.siteId)) throw new Error('This site is monitored by its dedicated VPS');
   const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
   // Each call's frame has its rules' zones outlined, and for a cash rule's call the hands and the cash the cash watch
   // found at that moment (watchMarks); the stored frame stays clean. The bank note close-up (cashCloseUp) and the
@@ -892,6 +894,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
       failed.push(...(parts[i].rules.length ? parts[i].rules : [null]).map(rule => ({ rule, error })));
       return [];
     });
+  if (edgeAssigned(cam.siteId) || !workerLeaseValid()) throw new Error('Site monitoring ownership changed');
   if (!answers.length) throw Object.assign(failed[0].error, { failed });
   const frame = keepFrame(cam.id, t, jpeg);
   // The look's scene (description, tags and the objects in view) is the answer of a call with a rule that matched,
@@ -1411,6 +1414,7 @@ export function reconcile() {
 // After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
 // analyzed with the settings as they are now, and why each of the others is not. Call it after reconcile().
 export function applyReport(siteId) {
+  if (edgeAssigned(siteId)) return { running: 0, idle: db.cameras.filter(c => c.siteId === siteId && camRules(c).length).map(c => ({ id: c.id, name: c.name, reason: 'assigned to the dedicated site VPS' })) };
   const missing = aiMissing(siteId), idle = [];
   let running = 0;
   for (const c of db.cameras) {
@@ -1462,6 +1466,12 @@ function agentsOf(siteId, now = Date.now()) {
   }));
 }
 export function aiStatus(siteId) {
+  if (edgeAssigned(siteId)) {
+    const entry = edgeEntry(siteId), runtime = edgeRuntime(siteId), online = edgeOnline(entry) && entry.status === 'ready';
+    if (runtime && online) return { ...runtime, dedicatedVps: true };
+    const err = online ? 'Waiting for dedicated VPS camera status' : 'Dedicated site VPS unavailable — no cloud fallback';
+    return { engine: { workers: 0, viewers: clientCount(), ...sharedStats, upSec: 0, detector: detectorStatus() }, hasKey: online, missing: err, keyed: [], inFlight: 0, lastError: err, lastErrorAt: Date.now(), trouble: null, agents: agentsOf(siteId), cameras: {}, dedicatedVps: true };
+  }
   const stats = statsOf(siteId);
   const mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, now = Date.now();
   const checkOf = (cam, w) => {
@@ -1553,3 +1563,4 @@ export function startAnalyzer() {
   setInterval(cleanup, 3600e3);
   setTimeout(cleanup, 60e3);
 }
+

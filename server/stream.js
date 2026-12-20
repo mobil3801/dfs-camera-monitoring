@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { FFMPEG as ffmpegPath } from './config.js';
+import { edgeAssigned } from './site-servers.js';
+import { edgeFollow, edgeSnapshot, edgeCameraStatus } from './site-edge-live.js';
 import { db, siteSettings, camDetect, aiWatched } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, fitFrameAsync, GW, GH, TRACK_W, TRACK_H } from './motion.js';
@@ -669,6 +671,7 @@ export function follow(camId, profile, onFrame, onStatus, onVideo) {
   let unsub = null, closed = false, timer = null;
   const attach = () => {
     if (closed) return;
+    if (edgeAssigned(db.cameras.find(c => c.id === camId)?.siteId) && ['sub', 'main', 'ai'].includes(profile)) { unsub = edgeFollow(camId, profile, onFrame, onStatus); return; }
     let p;
     try { p = getPipeline(camId, profile); }
     catch (e) { onStatus?.({ key: pipelineKey(camId, profile), status: 'error', error: e.message }); return; }
@@ -701,6 +704,7 @@ export function restartProfile(profile, camIds, again = false) {
 // the recorder's snapshot when the AI uses snapshots: over a remote link that is often the only part that works).
 // stream 'ai': grab from the stream the AI reads (a sub stream connects and decodes much faster than the main one).
 export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main' } = {}) {
+  if (edgeAssigned(cam.siteId)) return edgeSnapshot(cam.id, stream === 'ai' ? 'ai' : 'main', maxAgeMs);
   let best = null;
   for (const p of pipelines.values()) if (p.camId === cam.id && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) { // a 'rec' pipeline has no pictures
     if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
@@ -715,6 +719,7 @@ export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream =
 }
 
 export function cameraStatus(camId) {
+  if (edgeAssigned(db.cameras.find(c => c.id === camId)?.siteId)) return edgeCameraStatus(camId);
   const list = [...pipelines.values()].filter(p => p.camId === camId);
   if (!list.length) return { status: 'idle' };
   const live = list.find(p => p.status === 'live');
@@ -739,3 +744,4 @@ export function stopAll() {
   for (const p of [...pipelines.values()]) p.stop();
   return Promise.race([Promise.all([...ending]), new Promise(r => setTimeout(r, END_GRACE_MS + 500))]);
 }
+

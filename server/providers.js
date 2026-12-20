@@ -5,6 +5,7 @@
 // Every sender takes the same request and returns { text, usage, model, finish } with OpenAI-style usage, so
 // openrouter.js tracks spend and reports errors the same way for all of them.
 import Anthropic from '@anthropic-ai/sdk';
+import { edgeWorker, localVisionUrl } from './site-servers.js';
 import { siteSettings } from './db.js';
 import { sameHost } from './shared.js';
 
@@ -31,6 +32,7 @@ export function splitModel(model) {
 // Only the OpenAI-compatible provider has a base URL of its own. Its saved key goes only to the host it was saved
 // for (shared.js sameHost): a test of another base URL needs the key typed, or runs without one.
 export function providerConfig(siteId, p, over = {}) {
+  if (edgeWorker && p === 'openai') return { apiKey: '', baseUrl: localVisionUrl + '/v1', label: 'Local vision' };
   const c = siteSettings(siteId).providers?.[p] || {}, own = p === 'openai';
   const typed = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : '';
   const baseUrl = String((own && over.baseUrl) || c.baseUrl || '').trim().replace(/\/$/, '');
@@ -206,3 +208,4 @@ export async function providerModels(siteId, p, over) {
   }
   return [];
 }
+

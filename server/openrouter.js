@@ -3,6 +3,8 @@
 // hundreds of models, through its OpenAI-compatible chat completions endpoint) or, for a model id "openai:…",
 // "google:…" or "anthropic:…", straight to that provider (providers.js). No provider is the default: a site uses only
 // the ones it has a key for, and the models picked in its settings. listModels() lists the models of those providers.
+import { edgeRequest } from './site-edge-live.js';
+import { edgeAssigned, edgeWorker, workerLeaseValid } from './site-servers.js';
 import { saveDb, siteSettings, siteUsage, siteModelChecks } from './db.js';
 import { APP_NAME } from './config.js';
 import { once, digest } from './shared.js';
@@ -129,7 +131,7 @@ const checkKey = (siteId, p) => { const c = providerConfig(siteId, p); return di
 // name in another error ("…-vision-preview has been decommissioned") says nothing about pictures.
 const REFUSED = /modality is not (enabled|supported)|only supported by certain models|(does not|doesn't|cannot) (support|accept|take) (images?|pictures?|vision)|(images?|vision|pictures?) (input )?(is|are) not supported|not a multimodal model|content.{0,12}must be a string/i;
 const refusedPicture = e => [400, 422].includes(e.status) && REFUSED.test(e.message);
-async function askPicture(siteId, model) {
+export async function askPicture(siteId, model) {
   const asked = chat({ siteId, model, images: [PICTURE], maxTokens: 20, think: false, messages: [{ role: 'user', content: 'What colour is this picture? Answer with one word.' }] });
   asked.catch(() => {}); // a call still running after CHECK_WAIT ends unwatched
   try {
@@ -230,6 +232,9 @@ export function chat(o = {}) {
   return once('chat:' + digest(o.siteId, o.model || '', o.messages, !!o.json, o.maxTokens ?? null, o.temperature ?? null, o.key || '', o.think !== false, ...(o.images || [])), () => send(o));
 }
 async function send({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
+  if (edgeAssigned(siteId)) return edgeRequest(siteId, 'chat', { camId, messages, images: images.map(b => b.toString('base64')), json, maxTokens, temperature, think });
+  if (!workerLeaseValid()) throw new Error('Dedicated site worker authorization expired');
+  if (edgeWorker) { model = 'openai:' + process.env.DFS_EDGE_MODEL; key = undefined; }
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
   if (!id) throw Object.assign(new Error('No AI model is picked for this site. Pick a default vision model in Settings → AI models.'), { status: 400 });
@@ -300,3 +305,4 @@ export async function testKey(siteId, key) {
 // The same for the site's saved key, read live for the usage page (askers at the same moment share one request);
 // null for a site without an OpenRouter key.
 export const keyInfo = siteId => openRouterKey(siteId) ? once(`key:${siteId}`, () => testKey(siteId)) : Promise.resolve(null);
+

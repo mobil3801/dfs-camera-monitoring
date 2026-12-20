@@ -24,6 +24,7 @@ const MODEL = { file: 'object_detection_yolox_2022nov.onnx', url: `${ZOO}/object
 const POSE_MODEL = { file: 'pose_estimation_mediapipe_2023mar.onnx', url: `${ZOO}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx`, sha256: '9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f' };
 const PALM_MODEL = { file: 'palm_detection_mediapipe_2023feb.onnx', url: `${ZOO}/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx`, sha256: '78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c' };
 const CLIP_MODEL = { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' };
+export const preloadDetectionModels = () => Promise.all([MODEL, POSE_MODEL, PALM_MODEL, CLIP_MODEL].map(m => ensureModel(m)));
 const THREADS = 2;          // the model's threads (intraOpNumThreads): the model alone took 115-146 ms a picture with 2, 211-226 ms with 1
 const TIMEOUT_MS = 4000;    // a picture not checked by then is not checked (the analyzer looks as it would without)
 const MAX_QUEUE = 6;        // pictures given to the thread and not answered yet; more are refused at once
@@ -161,3 +162,4 @@ export function wantDetector(on) {
 // the hands pass's regions (hands) and their time a picture (handsMs); the cash watch's models (cash: 'off',
 // 'downloading', 'ready' or why they are missing), its pictures (cashRuns) and the time one takes (cashMs).
 export const detectorStatus = () => ({ status: standIn ? 'ready' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs, hands: state.hands, handsMs: state.handsMs, cash: standIn ? 'ready' : state.cash, cashRuns: state.cashRuns, cashMs: state.cashMs });
+

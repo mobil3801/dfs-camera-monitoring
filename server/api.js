@@ -21,6 +21,9 @@ import { once, digest, sameHost, paged, clamp } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
+import { edgeRequest } from './site-edge-live.js';
+import { edgeAssigned } from './site-servers.js';
+import { siteEdgeApi } from './site-edge-api.js';
 import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
@@ -94,6 +97,7 @@ api.get('/version', (req, res) => res.json({ version: VERSION, build: BUILD }));
 // (Settings → POS), not with a user account.
 api.post('/pos/transactions', posIngest);
 
+api.use('/site-edge', siteEdgeApi);
 api.use(requireAuth);
 
 // ---------- who may call what ----------
@@ -214,6 +218,7 @@ api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to || !sc(req).site(from.id) || !sc(req).site(to.id)) return bad(res, 'Not found', 404);
   if (from.id === to.id) return bad(res, 'Pick a different site');
+  if (edgeAssigned(from.id) || edgeAssigned(to.id)) return bad(res, 'Revoke the dedicated site worker and resume central monitoring before moving sites.', 409);
   let n = 0;
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
   // A moved rule's agent keeps the AI model picked for it (settings.agents.models, by rule id, is the site's).
@@ -638,7 +643,10 @@ api.get('/cameras/:id/snapshot', async (req, res) => {
 api.post('/cameras/:id/analyze', async (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
   // failed: the sub-agents whose call failed (their rules have no verdict in this look), by rule.
-  try { const r = await analyzeNow(cam); res.json({ ...r, failed: (r.failed || []).map(x => ({ ruleId: x.rule?.id || null, name: x.rule?.name || '', error: x.error.message })) }); }
+  try {
+    if (edgeAssigned(cam.siteId)) return res.json(await edgeRequest(cam.siteId, 'analyze', { camId: cam.id }));
+    const r = await analyzeNow(cam); res.json({ ...r, failed: (r.failed || []).map(x => ({ ruleId: x.rule?.id || null, name: x.rule?.name || '', error: x.error.message })) });
+  }
   catch (e) { bad(res, e.message, 502); }
 });
 
@@ -665,6 +673,7 @@ const ruleProblem = r => (r.name.trim() && r.prompt.trim() ? '' : 'Name and what
 function readRule(r) {
   const text = r.prompt;
   r.actions = { text, pending: true };
+  if (edgeAssigned(r.siteId)) return; // the site worker reads this locally
   readRuleText(text, r.siteId).catch(e => ({ text, error: e.message })).then(actions => {
     const cur = find(db.rules, r.id); if (!cur || cur.prompt !== text) return;
     cur.actions = actions; saveDb(); broadcast('rule', cur);
@@ -1327,3 +1336,4 @@ function storedFiles(dirNow, perms) {
 }
 export const frames = storedFiles(() => FRAMES_DIR);
 export const clips = storedFiles(() => VIDEOS_DIR, ['recordings.view']);
+
