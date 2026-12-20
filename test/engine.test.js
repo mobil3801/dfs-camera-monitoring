@@ -633,3 +633,30 @@ test('a theft rule\'s match the AI is less sure of is a quiet check, never in th
   delete ANSWERS.Shelf;
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
 });
+
+test('a sure match of a rule about people is a quiet check when the person detector finds no person in the frame', async () => {
+  const shelf = (await admin.get('/api/cameras' + q())).data.find(c => c.name === 'Shelf');
+  const built = (await admin.get('/api/rules' + q())).data.find(r => r.key === 'intrusion');
+  const rule = (await admin.put(`/api/rules/${built.id}` + q(), { enabled: true, cameraIds: [shelf.id], schedule: { mode: 'always', start: '22:00', end: '06:00' } })).data;
+  assert.ok(rule.enabled && rule.cameraIds.includes(shelf.id), JSON.stringify(rule));
+  ANSWERS.Shelf = { matched: true, confidence: 0.9 };
+  const look = async () => { await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.alerts.filter(a => a.ruleId === rule.id); };
+  try {
+    // The AI is sure of a person, the detector finds none: a check, quiet, that says why.
+    detector.someone = false;
+    const [check] = await look();
+    assert.ok(check, 'a check');
+    assert.deepEqual([check.check, check.unseen, check.severity, check.notify.browser], [true, true, 'info', false]);
+    assert.match(check.log[0].msg, /person detector found no person/);
+    // The detector finds the person too: the alert, which the check does not hold back.
+    detector.someone = true;
+    const [sure] = await look();
+    assert.ok(sure && !sure.check && !sure.unseen && sure.severity === 'warning', JSON.stringify(sure));
+    // Two days: the one-day report the test before asked for is kept 30 s.
+    const f = (await admin.get('/api/reports' + q() + '&days=2')).data.funnel.find(x => x.ruleId === rule.id && x.camId === shelf.id);
+    assert.deepEqual([f?.matched, f?.unseen, f?.checks, f?.alerts], [2, 1, 1, 1], String(JSON.stringify(f)));
+  } finally {
+    detector.someone = true; delete ANSWERS.Shelf;
+    assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false, cameraIds: [] })).status, 200);
+  }
+});
