@@ -120,6 +120,26 @@ test('a reported mark that then goes into the register is told too, so its look 
   assert.ok(objectsOf(cam, t).some(o => o.id && o.note === 'at register' && !o.held), 'in the register in no hand: at register');
 });
 
+test('cash the AI marks a little elsewhere on each look, out of the register zone, did not move: no look, nothing in the prompt', () => {
+  const cam = 'c_remark', bill = [0.8, 0.35];
+  // A model's wide boxes (a quarter of the picture's width) around the same bill lying in the drawer, 7 % farther
+  // right each look: the last one's middle is outside the register zone, 14 % from the first.
+  const wide = x => ({ ...cashMark([x, bill[1]]), box: [x - 0.125, bill[1] - 0.1, 0.25, 0.2] });
+  let t = T0;
+  for (const x of [0.73, 0.8, 0.87]) {
+    noteLook(cam, jpegOf(frame(bill)), t, [wide(x)], [REGISTER]);
+    for (let i = 0; i < 5; i++) { t += 200; trackFrame(cam, null, frame(bill), t); }
+  }
+  const mark = objectsOf(cam, t).filter(o => o.id).at(-1);
+  assert.ok(Math.abs(mark.box[0] + mark.box[2] / 2 - 0.87) < 0.01, 'drawn where the AI marked it last');
+  assert.equal(cashText(cam, t), '', 'the AI\'s marks moved, not the cash: nothing to say');
+  // The drawer closes over it.
+  for (let i = 0; i < 5; i++) { t += 200; trackFrame(cam, null, frame(null), t); }
+  assert.deepEqual(reportsOf(cam), [], 'no look asked for');
+  assert.deepEqual(cashStatus(cam), { now: 0, paths: 1, left: 0, register: 0, hand: 0, gone: 1, reported: 0 });
+  assert.equal(cashText(cam, t), '', 'lost where the AI saw it: nothing about where it went');
+});
+
 test('on a camera without register zones, a mark that moves far is reported, and again when it goes out of sight', () => {
   const cam = 'c_nozone', from = [0.2, 0.5], to = [0.4, 0.5];
   let t = T0;

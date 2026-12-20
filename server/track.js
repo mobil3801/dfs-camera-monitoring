@@ -34,7 +34,7 @@ const REFRESH = 0.8;           // above this the template takes in some of the n
 const LOST_FRAMES = 4;         // frames in a row below ACCEPT: the mark is lost (hidden, put away, carried off)
 const MAX_TRACKS = 4;          // per camera
 const MAX_UNCONFIRMED_MS = 90e3; // a mark the AI has not seen again for this long is dropped
-const MOVE = 0.12;             // moved this far (share of the frame width) from where the AI saw it: report it
+const MOVE = 0.12;             // followed this far (share of the frame width) from where the AI saw it (travelled): report it
 const GONE_AFTER = 0.04;       // lost after moving at least this far: report it as gone
 const HISTORY_MS = 120e3;
 const AI_MARKS_MS = 60e3;        // an AI look's other marks stay in the clip timeline this long at most
@@ -143,14 +143,20 @@ function search(g, tp) {
 
 const center = b => [b[0] + b[2] / 2, b[1] + b[3] / 2];
 const dist = (a, b) => Math.hypot(a[0] - b[0], (a[1] - b[1]) * 9 / 16); // in frame widths
+// How far the tracker followed a mark (tr) or an ended path (p) from where the AI saw it, in frame widths: its box
+// from its from, which a new mark of it moves by as much as that mark moves its box (noteLook).
+const travelled = p => dist(center(p.box), p.from);
 // Which of the camera's register zones a point is inside (its index), or -1.
 const zoneOf = (p, zones) => zones.findIndex(z => inZone(p, z));
 const sameHand = (a, b) => !!a && !!b && a.id === b.id && a.side === b.side;
 const camOf = camId => cams.get(camId) || cams.set(camId, { tracks: [], ended: [], registers: [], unsub: null, lastAt: 0, ai: null, counts: { paths: 0, left: 0, register: 0, hand: 0, gone: 0, reported: 0 } }).get(camId);
 
 // Every AI look at a camera: `objects` ({ label, box, rules, track }) are its marks on the frame `jpeg` taken at t;
-// those with track: true are followed until the next look. A mark close to one already tracked keeps its id, its
-// path and the place it was first seen, so slow carrying still adds up. The other marks stay in the clip timeline
+// those with track: true are followed until the next look. A mark close to one already tracked keeps its id and its
+// path, and the box moves to the new mark. That is no movement of the cash (a model's boxes of the same cash vary
+// from look to look: google/gemma-3-27b-it's boxes of cash lying in the MOBIL drawer wandered 14 % of the frame
+// width over six looks, 2026-12-20): where it was first seen moves by as much, so only what the tracker followed
+// adds up, across looks too (travelled). The other marks stay in the clip timeline
 // until the next look (at most AI_MARKS_MS). registers: the camera's register zones (polygons: analyzer.js
 // tillZonesOf), where cash that goes out of sight went into the register.
 export function noteLook(camId, jpeg, t, objects, registers = []) {
@@ -165,7 +171,8 @@ export function noteLook(camId, jpeg, t, objects, registers = []) {
   const next = g ? marks.map(o => {
     const old = c.tracks.find(x => !claimed.has(x) && x.label === o.label && dist(center(x.box), center(o.box)) < 0.08 && t - x.t0 < 60e3);
     if (old) claimed.add(old); else c.counts.paths++;
-    const tr = { id: old?.id || ++seq, label: o.label, rules: o.rules, box: o.box.slice(), tp: template(g, o.box), from: old?.from || center(o.box), t0: old?.t0 || t, confirmedAt: t, lost: 0, moved: old?.moved || false, reported: old?.reported || false, path: old?.path || [], hand: old?.hand || null, handAt: old?.handAt || 0, handPt: old?.handPt || null, carried: 0 };
+    const shift = old && center(o.box).map((v, i) => v - center(old.box)[i]);
+    const tr = { id: old?.id || ++seq, label: o.label, rules: o.rules, box: o.box.slice(), tp: template(g, o.box), from: old ? old.from.map((v, i) => v + shift[i]) : center(o.box), t0: old?.t0 || t, confirmedAt: t, lost: 0, moved: old?.moved || false, reported: old?.reported || false, path: old?.path || [], hand: old?.hand || null, handAt: old?.handAt || 0, handPt: old?.handPt || null, carried: 0 };
     if (!old) addPoint(c, tr, t);
     return tr;
   }) : [];
@@ -226,7 +233,7 @@ function step(camId, c, tr, g, hs, now) {
   // Moved far from where the AI saw it: reported once, unless the camera has register zones and it never left one
   // (cash carried to the register, or about in it, is the normal way of cash) or is inside one now.
   const left = zoned && last.zone < 0 && tr.path.some(p => p.zone >= 0);
-  if (!tr.moved && last.zone < 0 && (!zoned || left) && dist(last.c, tr.from) >= MOVE) { tr.moved = true; if (left) c.counts.left++; report(camId, c, tr, null, now); }
+  if (!tr.moved && last.zone < 0 && (!zoned || left) && travelled(tr) >= MOVE) { tr.moved = true; if (left) c.counts.left++; report(camId, c, tr, null, now); }
 }
 
 // The hand that holds cash whose middle is at p: the nearest hand within its reach (KEEP_HAND times that for the hand
@@ -267,7 +274,7 @@ function endPath(camId, c, tr, now) {
   const p = { id: tr.id, label: tr.label, rules: tr.rules, box: tr.box, path: tr.path, from: tr.from, t0: tr.t0, hand: inHand, end, endedAt: now };
   c.ended = [...c.ended.filter(x => now - x.endedAt <= PATH_TEXT_MS), p].slice(-2 * TEXT_PATHS);
   c.counts[end]++;
-  if (end === 'register' ? tr.reported : dist(last.c, tr.from) >= GONE_AFTER) report(camId, c, tr, p, now);
+  if (end === 'register' ? tr.reported : travelled(tr) >= GONE_AFTER) report(camId, c, tr, p, now);
 }
 function report(camId, c, tr, ended, now) {
   if (!ended || ended.end !== 'register') { tr.reported = true; c.counts.reported++; }
@@ -312,13 +319,15 @@ function pathWords(p, now, zoned) {
 }
 
 // What the cash tracker followed on a camera lately, for every look's prompt there ('' when nothing to say): the
-// paths of the marks in a hand or moved (GONE_AFTER) and of those that went out of sight in the last PATH_TEXT_MS,
-// newest first (TEXT_PATHS at most), and what such paths can and cannot say.
+// paths of the marks it follows now and of those that went out of sight in the last PATH_TEXT_MS, of those in a
+// hand or followed GONE_AFTER or farther (travelled; a mark lost where the AI saw it says nothing about where the
+// cash went), newest first (TEXT_PATHS at most), and what such paths can and cannot say.
+const told = p => !!p.hand || travelled(p) >= GONE_AFTER;
 export function cashText(camId, now = Date.now()) {
   const c = cams.get(camId);
   if (!c) return '';
   const zoned = c.registers.length > 0;
-  const shown = [...c.tracks.filter(tr => tr.hand || dist(center(tr.box), tr.from) >= GONE_AFTER).map(p => ({ p, t: now })), ...c.ended.filter(p => now - p.endedAt <= PATH_TEXT_MS).map(p => ({ p, t: p.endedAt }))]
+  const shown = [...c.tracks.filter(told).map(p => ({ p, t: now })), ...c.ended.filter(p => now - p.endedAt <= PATH_TEXT_MS && told(p)).map(p => ({ p, t: p.endedAt }))]
     .sort((a, b) => b.t - a.t).slice(0, TEXT_PATHS);
   if (!shown.length) return '';
   const what = shown[0].p.label, What = what[0].toUpperCase() + what.slice(1);
