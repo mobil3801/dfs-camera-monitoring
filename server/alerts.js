@@ -21,16 +21,17 @@ export function saveFrame(camId, t, jpeg) {
 // began: when the incident began, as the analyzer judges it (analyzer.js incidentStart), before t; the alert clip
 // starts there (clips.js clipBefore). 0 or none: the clip starts as the clip settings say.
 // check: a quiet alert to look at, the AI less sure than the rule's minimum confidence (analyzer.js TO_CHECK_MIN), or
-// (unseen) sure of a person the server's own detector did not find in the frame (analyzer.js noPersonFound).
+// (unseen) sure of a person the server's own detector did not find in the frame (analyzer.js noPersonFound: true), or
+// of cash moving where the server's bank note model saw no bank notes (noCashSeen: 'cash').
 export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp, began = 0, check = false, unseen = false }) {
   const alert = {
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
     status: 'open', verdict: null, comments: [],
-    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : unseen ? "AI flagged it to check (the server's person detector found no person in the picture)" : check ? "AI flagged it to check (less sure than the rule's minimum confidence)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
+    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : unseen === 'cash' ? "AI flagged it to check (the server's bank note model saw no bank notes on this camera)" : unseen ? "AI flagged it to check (the server's person detector found no person in the picture)" : check ? "AI flagged it to check (less sure than the rule's minimum confidence)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
   };
   if (check) alert.check = true;
-  if (unseen) alert.unseen = true;
+  if (unseen) alert.unseen = unseen === 'cash' ? 'cash' : true;
   if (faceId) alert.faceId = faceId;
   if (began > 0 && began < t) alert.began = began;
   if (closeUp) alert.closeUp = closeUp;

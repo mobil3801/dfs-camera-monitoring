@@ -11,8 +11,9 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-cash-watch-test-'));
 process.env.DATA_DIR = DATA;
-const { cashWatch, cashActive, cashScores, watchText, watchStatus, STATES } = await import('../server/cash-watch.js');
-const { onMovement, marksBetween } = await import('../server/track.js');
+const { cashWatch, cashActive, cashScores, cashEvidence, watchText, watchStatus, STATES } = await import('../server/cash-watch.js');
+const { onMovement, marksBetween, watchAt } = await import('../server/track.js');
+const { follow } = await import('../server/people.js');
 const { useDetector } = await import('../server/detector.js');
 
 // The server modules keep timers of their own: the test ends the process itself.
@@ -28,7 +29,7 @@ let scene = { hands: [], cells: [] }, fail = false, scored = 0;
 useDetector((jpeg, { cash }) => {
   if (fail) throw new Error('no detector');
   const hands = scene.hands.map(h => {
-    const asked = (cash.score || []).some(p => Math.hypot(p[0] - h.at[0], p[1] - h.at[1]) < 0.15 && !scene.hands.some(o => o !== h && Math.hypot(p[0] - o.at[0], p[1] - o.at[1]) < Math.hypot(p[0] - h.at[0], p[1] - h.at[1]))); // the hand nearest to where one was a picture ago
+    const asked = cash.all || (cash.score || []).some(p => Math.hypot(p[0] - h.at[0], p[1] - h.at[1]) < 0.15 && !scene.hands.some(o => o !== h && Math.hypot(p[0] - o.at[0], p[1] - o.at[1]) < Math.hypot(p[0] - h.at[0], p[1] - h.at[1]))); // the hand nearest to where one was a picture ago
     if (asked) scored++;
     return { score: h.palm ?? 0.6, box: [h.at[0] - 0.02, h.at[1] - 0.03, 0.04, 0.06], ...(asked && { cash: h.cash ?? 0.05 }) };
   });
@@ -61,7 +62,8 @@ test('a hand is drawn and scored once it has moved, and holds cash from a half',
   t += STEP; await see(cam, t, [{ at: [0.5, 0.7], cash: 0.1 }], opts([]));
   assert.equal(marksAt(cam, t).find(o => o.hand).pct, 10);
   assert.equal(stateAt(cam, t), 'idle');
-  assert.equal(watchText(cam, t), '', 'nothing to tell the AI about a hand without cash');
+  assert.match(watchText(cam, t), /Now: hand 1, at the bottom center \(50%, 70%\), holds no bank notes the model can see \(what is in and around it is 10% like bank notes/, 'the AI is told what the hand does not hold');
+  assert.match(watchText(cam, t), /It has seen no bank notes in any hand here in the last half minute/);
   // It picks up bank notes: red, with the cash's box around it, and the state says cash is in view.
   for (let i = 0; i < 5; i++) { t += STEP; await see(cam, t, [{ at: [0.5, 0.7], cash: 0.95 }], opts([])); }
   const marks = marksAt(cam, t), hand = marks.find(o => o.hand), cash = marks.find(o => o.cash);
@@ -97,7 +99,7 @@ test('cash taken from a register zone that goes out of sight outside it: a look 
   assert.equal(mine.length, 1);
   assert.deepEqual({ id: mine[0].id, label: mine[0].label, end: mine[0].end }, { id: 'h1', label: 'cash', end: 'hand' });
   assert.match(mine[0].reason, /^the server's hand and cash detector .* saw hand 1 held bank notes inside a register zone .* and took them out of the register zones, where they went out of sight .* at the bottom center \(40%, 70%\), while the hand stayed in view .*; no hand nearby showed them afterwards$/);
-  assert.match(watchText(cam, t), /Now: no hand in view shows bank notes\. Before: hand 1 held bank notes inside a register zone/);
+  assert.match(watchText(cam, t), /Now: hand 1, at the bottom center \(40%, 70%\), outside the register zones, holds no bank notes the model can see [^.]*\. Before: hand 1 held bank notes inside a register zone/);
   const s = watchStatus(cam);
   assert.deepEqual({ held: s.held, lost: s.lost, reported: s.reported, handed: s.handed }, { held: 1, lost: 1, reported: 1, handed: 0 });
 });
@@ -127,4 +129,63 @@ test("the AI's cash marks are scored by the bank note model; without the model n
   fail = true;
   assert.equal(await cashScores(JPEG, [[0.1, 0.8, 0.05, 0.05]]), null);
   fail = false;
+});
+
+test('a hand that holds still is drawn when it is on a person the tracker follows', async () => {
+  const cam = 'c_still'; let t = T0;
+  const clerk = { label: 'person', score: 0.9, box: [0.55, 0.4, 0.3, 0.5] };
+  // A clerk with a phone in both hands: the palm model finds the hand, which never moves.
+  for (let i = 0; i < 4; i++) { t += STEP; follow(cam, [clerk], t); await see(cam, t, [{ at: [0.7, 0.6], cash: 0.03 }], opts([])); }
+  const hand = marksAt(cam, t).find(o => o.hand);
+  assert.ok(hand, 'drawn, though it has not moved');
+  assert.deepEqual([hand.label, hand.pct, hand.hot], ['hand 1', 3, undefined]);
+  assert.equal(marksAt(cam, t).some(o => o.cash), false, 'a phone is no cash: no cash box');
+  // What the palm model takes for a hand on the counter, on nobody, is still not one.
+  await see(cam, t += STEP, [{ at: [0.7, 0.6], cash: 0.03 }, { at: [0.1, 0.1] }], opts([]));
+  assert.deepEqual(marksAt(cam, t).filter(o => o.hand).map(o => o.label), ['hand 1']);
+  // The look's picture gets the hand as it stood then (analyzer.js watchMarks draws it for the AI).
+  assert.deepEqual(watchAt(cam, t).map(o => [o.label, o.pct]), [['hand 1', 3]]);
+  assert.deepEqual(watchAt(cam, t - 60e3), [], 'nothing from long before');
+});
+
+test('the cameras take turns: one refused a picture gets the next before a camera that just had one', async () => {
+  const a = 'c_turn_a', b = 'c_turn_b'; let t = T0 + 1e6;
+  await see(a, t += STEP, []); await see(b, t += STEP, []);
+  // The detector refuses camera A's picture (busy): its turn is still owed.
+  fail = true;
+  assert.equal(cashWatch(a, JPEG, t += STEP, opts()), true);
+  await new Promise(r => setImmediate(r));
+  fail = false;
+  assert.equal(cashWatch(b, JPEG, t += STEP, opts()), false, 'B had the last picture: A goes first');
+  await see(a, t += 10, []);
+  await see(b, t += 10, []);
+  assert.deepEqual([watchStatus(a).pictures, watchStatus(b).pictures], [2, 2]);
+});
+
+test('a cash alert needs bank notes the server saw: in a hand lately, or in the picture at its hands or around its people', async () => {
+  const cam = 'c_proof', t = T0 + 2e6, person = [0.5, 0.3, 0.3, 0.5];
+  // A clerk holding a phone: a hand that is no cash, and nothing like bank notes around the person.
+  scene = { hands: [{ at: [0.7, 0.6], cash: 0.03 }], cells: Array(12).fill(0.2) };
+  assert.equal(await cashEvidence(cam, JPEG, t, { people: [person] }), false, 'looked everywhere: none');
+  // Without the models, nothing is known: the alert goes out.
+  fail = true;
+  assert.equal(await cashEvidence(cam, JPEG, t, { people: [person] }), null);
+  fail = false;
+  // Bank notes in a hand of the picture, though that hand never moved.
+  scene = { hands: [{ at: [0.7, 0.6], cash: 0.9 }], cells: [] };
+  assert.equal(await cashEvidence('c_proof_hand', JPEG, t), true);
+  // No hand found (small, far), but a cut around the person looks like bank notes.
+  scene = { hands: [], cells: [0.1, 0.1, 0.45] };
+  assert.equal(await cashEvidence('c_proof_cut', JPEG, t, { people: [person] }), true);
+  // Seen once, it counts for a minute: cash already in a pocket at the look's moment.
+  scene = { hands: [], cells: [] };
+  assert.equal(await cashEvidence('c_proof_cut', JPEG, t + 50e3, { people: [] }), true);
+  assert.equal(await cashEvidence('c_proof_cut', JPEG, t + 70e3, { people: [] }), false);
+  // A mark of the AI's the bank note model is sure of counts too.
+  assert.equal(await cashEvidence('c_proof_mark', JPEG, t, { sure: true }), true);
+  // And cash the watch saw in a hand a moment before.
+  let u = t; const hot = 'c_proof_hot';
+  for (let i = 0; i < 5; i++) { u += STEP; await see(hot, u, [{ at: lerp(OUT, IN, i / 4), cash: 0.95 }]); }
+  scene = { hands: [], cells: [] };
+  assert.equal(await cashEvidence(hot, JPEG, u + 20e3), true);
 });

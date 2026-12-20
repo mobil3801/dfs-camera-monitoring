@@ -378,6 +378,14 @@ function stopIfIdle(camId, c, t) {
 // (clips.js clipMarks) play them where the hands were. The detector takes a moment over a picture: the snapshots made
 // meanwhile (tracked frames after t) carry the watch's marks of the picture before, and get these instead, so that a
 // clip never shows a hand jump back.
+// The cash watch's hands and cash as they stood at t (the latest snapshot up to WATCH_LAG_MS after it, while it counts
+// in a clip too: JOIN_MS), for the picture a look gives the AI (analyzer.js draws them on it).
+const WATCH_LAG_MS = 300;
+export function watchAt(camId, t) {
+  let m = null;
+  for (const e of history.get(camId) || []) if (e.t <= t + WATCH_LAG_MS && (!m || e.t > m.t)) m = e;
+  return m && t - m.t <= JOIN_MS ? m.objects.filter(o => o.box && (o.hand || o.cash)) : [];
+}
 export function noteWatch(camId, t, objects) {
   const c = camOf(camId), marks = objects.map(stored);
   for (const e of history.get(camId) || []) if (e.t > t) e.objects = [...e.objects.filter(o => !isWatch(o)), ...marks];

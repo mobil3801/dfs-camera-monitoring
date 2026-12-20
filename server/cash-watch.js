@@ -8,8 +8,9 @@
 // a hand looks like bank notes. From them, per camera:
 //  - hands: each hand has a number while it is followed (a hand lost and found again gets a new one), where it is,
 //    and its cash score, 0-1, smoothed over its readings. From HOLD it holds cash (until it falls under COLD); a hand
-//    is drawn, and scored, once it has moved (MOVED) or the palm model is sure of it (SURE): what that model takes
-//    for a hand on a still thing never moves.
+//    is drawn, and scored, once it has moved (MOVED), lies on a person the person tracker follows (people.js: a
+//    clerk's hands holding a phone still for a minute are hands), or the palm model is sure of it (SURE): what that
+//    model takes for a hand on a still thing never moves and is on nobody.
 //  - the state of the camera's cash (stateOf): inside or outside the register zones (the cash rule's zones there:
 //    analyzer.js tillZonesOf), just gone out of sight inside one ("into register") or elsewhere ("lost"), or idle.
 //  - what became of cash a hand held: gone out of sight inside a register zone is normal. Cash a hand held inside a
@@ -19,15 +20,20 @@
 //    whether it is suspicious. At most one report per camera every REPORT_GAP_MS.
 // The hands, the cash in them and the state go to the live tiles and the alert clips with the tracked marks (track.js
 // noteWatch: one 'track' event, one timeline), and in words into every look's prompt there (watchText).
-// It also checks the AI's own cash marks (cashScores: analyzer.js drops a mark that does not look like bank notes).
+// It also checks the AI's own cash marks (cashScores: analyzer.js drops a mark that does not look like bank notes),
+// and a cash rule's match before it becomes an alert (cashEvidence: whether the server saw bank notes there at all).
 // The work is paced: one picture per camera at a time and every GAP_MS at most, and over all cameras the detector's
-// thread spends at most SHARE of its time on it (a picture with bank note cuts takes longer, so fewer follow).
+// thread spends at most SHARE of its time on it (a picture with bank note cuts takes longer, so fewer follow). The
+// cameras take turns: the one that waited longest among those asking gets the next picture (on a busy server the
+// camera with the most frames took nearly all of them, and a hand found once every ten seconds is never followed).
 import { detect, cashReady } from './detector.js';
 import { inZone, where } from './zones.js';
-import { hands as poseHands, dur, SIDES } from './people.js';
+import { hands as poseHands, peopleMarks, dur, SIDES } from './people.js';
 import { noteWatch, signal, cashPlaces } from './track.js';
 
 const GAP_MS = 300;            // between a camera's pictures, at least
+const ASK_MS = 1000;           // a camera refused a picture this recently is still waiting for its turn
+const ON_PERSON = 0.1;         // a hand this far outside a tracked person's box (of the box's size) is still that person's
 const SHARE = 0.3;             // of the detector thread's time, over all cameras
 const CUTS = 2;                // hands scored per picture, at most
 const RESCORE_MS = 600, RESCORE_COLD_MS = 1000; // a hand's next score: while it may hold cash (from WARM), else
@@ -44,10 +50,16 @@ const HANDOVER_MS = 1500, HANDOVER_R = 0.15, REFIND_R = 0.06; // cash lost: anot
 const LOST_MS = 5000, STORED_MS = 3000; // how long the state says "lost" / "into register" after the cash went
 const REPORT_GAP_MS = 20e3;
 const TEXT_MS = 30e3, TEXT_EVENTS = 4, ACTIVE_MS = 4000;
+// The check of a cash alert (cashEvidence): bank notes seen on the camera within SEEN_MS of the look count; in the
+// look's own picture, a hand from HOLD, or a cut around the people from CELL_HOLD (a cut is not centered on the bank
+// notes as a hand's is: the frame with bills in a clerk's hand measured 0.90 at the hand and 0.61 in the best cut,
+// three false alerts' frames 0.03-0.06 and 0.12-0.21: MOBIL, 2026-12-20). PEOPLE of the largest people are cut, each
+// into about CELLS cuts at least CELL of the picture's width wide, CELL_BATCH to a detector job.
+const SEEN_MS = 60e3, CELL_HOLD = 0.4, PEOPLE = 2, CELL = 0.1, CELLS = 12, CELL_BATCH = 6;
 
 const cams = new Map(); // camId -> see camOf
 let freeAt = 0;         // the cash watch's next picture, by its share of the detector's time
-const camOf = camId => cams.get(camId) || cams.set(camId, { hands: [], seq: 0, busy: false, lastAt: 0, seenAt: 0, opts: { zones: [], rules: [], label: 'cash' }, aspect: 16 / 9, pending: [], events: [], last: null, state: 'idle', reportedAt: 0, counts: { pictures: 0, hands: 0, held: 0, register: 0, handed: 0, lost: 0, reported: 0, dropped: 0 } }).get(camId);
+const camOf = camId => cams.get(camId) || cams.set(camId, { hands: [], seq: 0, busy: false, lastAt: 0, waitAt: 0, sawAt: 0, seenAt: 0, opts: { zones: [], rules: [], label: 'cash' }, aspect: 16 / 9, pending: [], events: [], last: null, state: 'idle', reportedAt: 0, counts: { pictures: 0, hands: 0, held: 0, register: 0, handed: 0, lost: 0, reported: 0, dropped: 0 } }).get(camId);
 
 // What the state is called on the pictures and in the prompt.
 export const STATES = { inside: 'Cash inside zone', outside: 'Cash outside zone', view: 'Cash in view', lost: 'Cash lost', stored: 'Cash into register', idle: 'Idle' };
@@ -57,7 +69,8 @@ const mid = b => [b[0] + b[2] / 2, b[1] + b[3] / 2];
 const zoneOf = (p, zones) => zones.findIndex(z => inZone(p, z));
 const sameWho = (a, b) => !!a && !!b && a.id === b.id && a.side === b.side;
 const carrying = h => h.hot && (h.sure >= 2 || h.cash >= SURE_CASH);
-const shown = (h, t) => (h.moved || h.palm >= SURE || h.hot) && t - h.seenAt <= SHOW_MS;
+const real = h => h.moved || h.onPerson || h.palm >= SURE; // a hand, not something still the palm model takes for one
+const shown = (h, t) => (real(h) || h.hot) && t - h.seenAt <= SHOW_MS;
 
 // Whether the watch followed a hand on the camera lately: the analyzer keeps giving it frames while it does.
 export const cashActive = (camId, now = Date.now()) => now - (cams.get(camId)?.seenAt || 0) < ACTIVE_MS;
@@ -66,25 +79,30 @@ export const cashActive = (camId, now = Date.now()) => now - (cams.get(camId)?.s
 // the watch's share of the detector allow. opts: { zones: the register zones, rules: the cash rules' ids (the marks
 // are theirs), label: what they call cash }. Returns whether the picture was taken.
 export function cashWatch(camId, jpeg, t, opts) {
-  const c = camOf(camId);
-  if (c.busy || t - c.lastAt < GAP_MS || Date.now() < freeAt || !cashReady()) return false;
-  c.busy = true; c.lastAt = t; c.opts = opts;
-  const due = c.hands.filter(h => (h.moved || h.palm >= SURE) && t - h.scoredAt >= (h.cash >= WARM ? RESCORE_MS : RESCORE_COLD_MS))
+  const c = camOf(camId), now = Date.now(), was = c.lastAt;
+  if (c.busy || t - c.lastAt < GAP_MS || !cashReady()) return false;
+  // The watch's share of the detector's time, then the cameras' turns: refused, the camera waits (waitAt).
+  if (now < freeAt || [...cams.values()].some(o => o !== c && !o.busy && o.waitAt && now - o.waitAt < ASK_MS && o.lastAt < was)) { c.waitAt = now; return false; }
+  c.busy = true; c.lastAt = t; c.waitAt = 0; c.opts = opts;
+  const due = c.hands.filter(h => real(h) && t - h.scoredAt >= (h.cash >= WARM ? RESCORE_MS : RESCORE_COLD_MS))
     .sort((a, b) => a.scoredAt - b.scoredAt).slice(0, CUTS).map(h => h.at);
-  detect(jpeg, 0, { low: true, cash: { score: due } }).then(found => {
+  detect(jpeg, 0, { low: true, cash: { score: due, people: peopleMarks(camId, t).map(p => p.box) } }).then(found => {
     freeAt = Date.now() + (found.ms || 0) * (1 / SHARE - 1);
     if (found.cash) update(camId, c, found.cash.hands, t, found.aspect);
-  }, () => {}).finally(() => { c.busy = false; });
+  }, () => { c.lastAt = was; c.waitAt = Date.now(); }) // refused by a busy detector: the camera's turn is still owed
+    .finally(() => { c.busy = false; });
   return true;
 }
 
 // The hands the palm model found in a picture taken at t ([{ score, box, cash? }]): each becomes the hand followed
 // that is nearest within reach (the nearest pairs first, so a hand passing a still one does not take its number), or
-// a new one; then what became of the cash, the state, and the marks.
+// a new one; then what became of the cash, the state, and the marks. (The palm model also looked at a square around
+// each person the tracker follows: detector-worker.js personTiles, for the small hands of someone far from the camera.)
 function update(camId, c, found, t, aspect) {
   if (aspect > 0) c.aspect = aspect;
   const zones = c.opts.zones || [], d = (a, b) => Math.hypot(a[0] - b[0], (a[1] - b[1]) / c.aspect); // in frame widths
   const pose = poseHands(camId, t), is = new Map(), taken = new Set();
+  const people = peopleMarks(camId, t).map(p => p.box), onPerson = ([x, y]) => people.some(b => x >= b[0] - b[2] * ON_PERSON && x <= b[0] + b[2] * (1 + ON_PERSON) && y >= b[1] - b[3] * ON_PERSON && y <= b[1] + b[3] * (1 + ON_PERSON));
   c.counts.pictures++;
   const pairs = found.flatMap(f => c.hands.map(x => ({ f, x, dx: d(x.at, mid(f.box)) })).filter(p => p.dx < Math.max(REACH, REACH_SIZES * Math.max(f.box[2], f.box[3] / c.aspect))));
   for (const p of pairs.sort((a, b) => a.dx - b.dx)) if (!is.has(p.f) && !taken.has(p.x)) { is.set(p.f, p.x); taken.add(p.x); }
@@ -94,6 +112,7 @@ function update(camId, c, found, t, aspect) {
     if (!h) { c.hands.push(h = { n: c.seq = c.seq % 99 + 1, start: at, t0: t, moved: false, cash: null, scoredAt: 0, hot: false, sure: 0, zoneCashAt: 0, who: null }); c.counts.hands++; }
     Object.assign(h, { at, box: f.box.map(r3), palm: f.score, seenAt: t, zone: zoneOf(at, zones) });
     if (!h.moved && d(at, h.start) >= MOVED) h.moved = true;
+    if (!h.onPerson && onPerson(at)) h.onPerson = true;
     // The person tracker's hand this one is (people.js hands: the pose model's wrists), for its name.
     const p = pose.map(x => ({ x, dx: d(x.at, at) })).filter(o => o.dx <= o.x.r * 1.5).sort((a, b) => a.dx - b.dx)[0]?.x;
     if (p) h.who = { id: p.id, side: p.side };
@@ -108,7 +127,7 @@ function update(camId, c, found, t, aspect) {
     if (carrying(h) && h.zone >= 0) h.zoneCashAt = t;
   }
   for (const h of c.hands.filter(x => t - x.seenAt > GONE_MS)) { if (h.hot) lose(c, h, t, 'gone'); c.hands.splice(c.hands.indexOf(h), 1); }
-  if (c.hands.some(h => h.moved || h.palm >= SURE)) c.seenAt = t;
+  if (c.hands.some(real)) c.seenAt = t;
   settle(camId, c, t, d);
   publish(camId, c, t);
 }
@@ -163,6 +182,7 @@ function eventWords(e, t) {
 // what the last cash did, for a few seconds: 'stored' (out of sight inside a register zone) or 'lost'; else 'idle'.
 function stateOf(camId, c, t) {
   const zones = c.opts.zones || [], now = [...c.hands.filter(h => h.hot && shown(h, t)).map(h => h.at), ...cashPlaces(camId)];
+  if (c.hands.some(h => h.hot && shown(h, t))) c.sawAt = t; // bank notes the server's own model saw (cashEvidence)
   if (now.length) { c.cashAt = t; return !zones.length ? 'view' : now.some(p => zoneOf(p, zones) >= 0) ? 'inside' : 'outside'; }
   const e = c.last;
   if (e && e.end === 'register' && t - e.t <= STORED_MS) return 'stored';
@@ -188,16 +208,19 @@ function publish(camId, c, t) {
   noteWatch(camId, t, objects);
 }
 
-// What the watch saw on a camera lately, for every look's prompt there ('' when it has nothing to say: no hand
-// holds cash now and none did in the last TEXT_MS): the hands in view that hold cash, the state, and what became of
-// the cash hands held.
+// What the watch saw on a camera lately, for every look's prompt there ('' when it has nothing to say: it has scored
+// no hand in view and none held cash in the last TEXT_MS): the hands in view that hold cash, those whose hold it
+// scored as no bank notes (a phone in a clerk's hands was reported as cash taken to the waist, look after look), and
+// what became of the cash hands held.
 export function watchText(camId, now = Date.now()) {
   const c = cams.get(camId);
   if (!c) return '';
-  const zoned = (c.opts.zones || []).length > 0, held = c.hands.filter(h => h.hot && shown(h, now)), events = c.events.filter(e => now - e.t <= TEXT_MS);
-  if (!held.length && !events.length) return '';
-  const hands = held.map(h => `${handName(h.n, h.who)} holds bank notes (${Math.round(h.cash * 100)}% like bank notes to the server's model) at the ${where(h.at)}${zoned ? (h.zone >= 0 ? ', inside a register zone' : ', outside the register zones') : ''}`);
-  return `Hands and bank notes the server's own detector sees on this camera (a palm detector and a bank note model on the server look at its pictures a few times a second; places and times are measured${zoned ? ", and the register zones are the cash rule's zones the operator marked: the register or the cash drawer" : ''}). ${hands.length ? `Now: ${hands.join('; ')}. ` : 'Now: no hand in view shows bank notes. '}${events.length ? `Before: ${events.map(e => eventWords(e, now)).join('. ')}. ` : ''}Bank notes in a closed or turned hand are out of this detector's sight, and a hand's number changes when it is lost and found again. These measurements say where hands and bank notes were, not why: they are no evidence by themselves.`;
+  const zoned = (c.opts.zones || []).length > 0, seen = c.hands.filter(h => shown(h, now) && h.cash !== null), held = seen.filter(h => h.hot), events = c.events.filter(e => now - e.t <= TEXT_MS);
+  if (!seen.length && !events.length) return '';
+  const place = h => `at the ${where(h.at)}${zoned ? (h.zone >= 0 ? ', inside a register zone' : ', outside the register zones') : ''}`;
+  const hands = [...held.map(h => `${handName(h.n, h.who)} holds bank notes (${Math.round(h.cash * 100)}% like bank notes to the server's model) ${place(h)}`),
+    ...seen.filter(h => !h.hot).map(h => `${handName(h.n, h.who)}, ${place(h)}, holds no bank notes the model can see (what is in and around it is ${Math.round(h.cash * 100)}% like bank notes: something else, or nothing)`)];
+  return `Hands and bank notes the server's own detector sees on this camera (a palm detector and a bank note model on the server look at its pictures a few times a second; places and times are measured${zoned ? ", and the register zones are the cash rule's zones the operator marked: the register or the cash drawer" : ''}). ${hands.length ? `Now: ${hands.join('; ')}. ` : 'Now: no hand in view shows bank notes. '}${seen.length && !held.length && !events.length ? 'It has seen no bank notes in any hand here in the last half minute: cash "moved" or "taken" by one of these hands would have shown in it. ' : ''}${events.length ? `Before: ${events.map(e => eventWords(e, now)).join('. ')}. ` : ''}Bank notes in a closed or turned hand are out of this detector's sight, and a hand's number changes when it is lost and found again. These measurements say where hands and bank notes were, not why: they are no evidence by themselves.`;
 }
 
 // How much each box of a picture looks like bank notes to the server's model, 0-1 ([x, y, w, h] boxes, 0-1; the
@@ -208,6 +231,38 @@ export async function cashScores(jpeg, boxes) {
   try { return (await detect(jpeg, 0, { cash: { cells: boxes } })).cash?.cells || null; } catch { return null; }
 }
 export const noteDropped = (camId, n) => { camOf(camId).counts.dropped += n; };
+
+// About CELLS cuts over a person's box ([x, y, w, h], 0-1), each at least CELL of the picture's width wide, spread
+// evenly so that they cover it (a cell is cut a little larger than its box: detector-worker.js CELL_CUT).
+function cellsOver([x, y, w, h], aspect) {
+  const s = Math.max(CELL, Math.sqrt(w * h / aspect / CELLS)), sh = s * aspect, nx = Math.max(1, Math.ceil(w / s)), ny = Math.max(1, Math.ceil(h / sh)), out = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out.push([x + (nx > 1 ? (w - s) * i / (nx - 1) : (w - s) / 2), y + (ny > 1 ? (h - sh) * j / (ny - 1) : (h - sh) / 2), s, sh].map(r3));
+  return out;
+}
+// Whether the server itself saw bank notes on a camera around a look at t, before a cash rule's match there becomes an
+// alert (analyzer.js noCashSeen): a vision model reports cash that is not there (a phone in a clerk's hands as "cash
+// moved to the waist", a counter with nobody at it as "cash taken from the register": seventeen such alerts in forty
+// minutes of one night). Seen means any of: within SEEN_MS of the look a hand held some (stateOf) or a cash mark of
+// the AI's was one to the bank note model (sure: the caller's, from cashScores; remembered: noteSeen; a mark it
+// merely let pass, analyzer.js CASH_MARK_MIN, is none); in the look's own picture, a hand that holds some
+// (every hand the palm model finds there, moved or not), or a cut around the people in it (people: their boxes, the
+// AI's and the tracker's) that looks like bank notes. Resolves true (seen), false (looked everywhere, none), or null
+// when that cannot be told (the models are not there, the detector is busy or failed): the alert then goes out.
+export const noteSeen = (camId, t) => { const c = camOf(camId); c.sawAt = Math.max(c.sawAt, t); };
+export async function cashEvidence(camId, jpeg, t, { people = [], sure = false } = {}) {
+  if (!cashReady()) return null;
+  const c = camOf(camId);
+  if (sure) noteSeen(camId, t);
+  if (c.sawAt && Math.abs(t - c.sawAt) <= SEEN_MS) return true;
+  try {
+    const first = (await detect(jpeg, 0, { cash: { all: true, people } })).cash;
+    if (!first) return null;
+    if (first.hands.some(h => h.cash >= HOLD)) { noteSeen(camId, t); return true; }
+    const cells = [...people].sort((a, b) => b[2] * b[3] - a[2] * a[3]).slice(0, PEOPLE).flatMap(b => cellsOver(b, c.aspect));
+    for (let i = 0; i < cells.length; i += CELL_BATCH) if ((await detect(jpeg, 0, { cash: { cells: cells.slice(i, i + CELL_BATCH) } })).cash?.cells.some(v => v >= CELL_HOLD)) { noteSeen(camId, t); return true; }
+    return false;
+  } catch { return null; }
+}
 
 // A camera's cash watch since the server started (analyzer.js aiStatus), or null where it never ran: its state and
 // the hands it follows now, and its pictures, the hands it followed (hands), those that held cash (held), cash gone

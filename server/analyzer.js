@@ -87,8 +87,8 @@ import { heldVideo, heldStream, heldUntil } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
-import { noteLook, onMovement, noteItems, cashText, cashInHand, cashStatus } from './track.js';
-import { cashWatch, cashActive, cashScores, noteDropped, watchText, watchStatus } from './cash-watch.js';
+import { noteLook, onMovement, noteItems, cashText, cashInHand, cashStatus, watchAt } from './track.js';
+import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
 import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
 import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
@@ -380,8 +380,8 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // hint: why the camera is looked at now, when a tracker asked for the look (the cash tracker, the person tracker),
 // with the rules it is about when the call carries others too (askAgents).
 // people: what the person tracker measured about the people in view (people.js peopleText) and where the cash the
-// cash tracker follows went (track.js cashText) and the hands that hold cash as the cash watch sees them
-// (cash-watch.js watchText), or ''.
+// cash tracker follows went (track.js cashText) and the hands as the cash watch sees them, with what its boxes on the
+// picture mean when it drew any (cash-watch.js watchText, BOXED), or ''.
 // strip: the motion strip (motionStrip): { region } (a null region: the whole picture), or null when there is none.
 // With it, each theft rule (conceals) asks whether the item is still in a hand after the frame (HELD_TEXT, inHandAfter).
 function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null, people = '', strip = null, pos = '') {
@@ -648,6 +648,41 @@ async function noPersonFound(jpeg, verdicts, objects, d) {
     return true;
   } catch { return false; }
 }
+// The bank note veto (owner, 2026-12-20: "why so many false alerts"). A vision model reports cash that is not there:
+// a clerk with a phone in both hands was "cash moved from the register towards the waist", a clerk waving a hand
+// "concealed an item near the waist", a counter with nobody at it "cash taken from the register": seventeen alerts of
+// the cash rule in forty minutes of one night on three cameras, while the server's own bank note model saw no bank
+// notes on any of them. So a sure match of a rule that follows cash (trackOf) is an alert only when the server saw
+// bank notes there too (cash-watch.js cashEvidence: in a hand or in a mark of the AI's within the last minute, or in
+// the look's own picture, at its hands and around its people). Seen nowhere, the match is a check instead
+// (alert.unseen 'cash'; checkDue's limits), as with a person the detector does not find (noPersonFound): seen and
+// marked, since bank notes can be too small, folded or covered for the model. Resolves true when it looked and saw
+// none; false when it saw some or could not tell (the site has the cash watch off, its models are not there, the
+// detector is busy or failed): the alert then goes out as without the veto.
+// sure: a cash mark of this look that the bank note model scored from CASH_SURE (analyze).
+const CASH_SURE = 0.5;
+async function noCashSeen(cam, jpeg, t, verdicts, objects, sure) {
+  if (siteSettings(cam.siteId).analysis.cashWatch === false || !verdicts.some(v => v.matched && trackOf(v.rule))) return false;
+  const people = [...objects.filter(o => o.box && PERSON.test(o.label)).map(o => o.box), ...peopleMarks(cam.id, t).map(p => p.box)];
+  return (await cashEvidence(cam.id, jpeg, t, { people, sure })) === false;
+}
+// The cash watch's hands and cash at a look's moment (track.js watchAt), as marks on the picture a cash rule's call
+// gets (zones.js outlineZones): a box around each hand with "HAND 3 4%" (its number, and how much what it holds
+// looks like bank notes, once scored), blue; around a hand that holds cash, the cash's box instead, green, with
+// "HAND 3 CASH 90%". The model then sees which hand the prompt's measurements (watchText) are about, and that the
+// thing in a hand was looked at (BOXED says what the boxes are). None while the site has the cash watch off or it
+// sees no hand: the picture is then the frame as it was.
+const AI_HAND = [80, 150, 255], AI_CASH = [60, 220, 110], AI_HAND_BOX = 1.5;
+const BOXED = "On the first picture the server has drawn what its own hand and bank note detectors found at that moment: a blue box labeled HAND with the hand's number around each hand it found, followed, once it has scored what that hand holds, by how much that looks like bank notes (a low percentage: no bank notes, whatever else the hand holds: a phone, a receipt, a card, nothing); and a green box labeled HAND, the number, CASH and a percentage around a hand that holds bank notes. The boxes and labels are measurements drawn on the picture, not part of the scene. A hand without a box was not found by the detector: nothing is known about it.";
+function watchMarks(cam, t) {
+  if (siteSettings(cam.siteId).analysis.cashWatch === false) return [];
+  const seen = watchAt(cam.id, t), num = o => o.id.slice(1), cash = new Set(seen.filter(o => o.cash).map(num));
+  return seen.filter(o => o.cash || !cash.has(num(o))).map(o => {
+    if (o.cash) return { box: o.box, rgb: AI_CASH, text: `HAND ${num(o)} CASH ${o.note || ''}`.trim() };
+    const [x, y, w, h] = o.box, bw = w * AI_HAND_BOX, bh = h * AI_HAND_BOX;
+    return { box: [Math.max(0, x + w / 2 - bw / 2), Math.max(0, y + h / 2 - bh / 2), bw, bh], rgb: AI_HAND, text: `HAND ${num(o)}${o.pct === undefined ? '' : ` ${o.pct}%`}` };
+  });
+}
 const quietNotify = notify => ({ browser: false, webhook: false, telegram: notify ? !!notify.telegram : true });
 // Whether a camera's looks may get the motion strip now: the site has it on and an active rule about theft watches
 // it, or the look is the pocket cue's (cue) on a camera a cash rule watches ('pocket' asks whether it may at all).
@@ -720,10 +755,10 @@ function callGroups(cam, rules) {
 // about one of them (hintFor: said with the rules it is about when the call carries others too). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
 // provider refuses it for a rate limit its agents rest (agentOf). Resolves the answer: { rules, r (the reply), usage,
 // model, plates, close, strip }.
-async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip }) {
+async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip, boxed }) {
   const groups = zoneGroups(rules, cam.id), plates = readsPlates(cam, rules);
   const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
-  const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : ''].filter(Boolean).join('\n');
+  const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : '', cash && boxed ? BOXED : ''].filter(Boolean).join('\n');
   const about = rules.map((r, i) => hintFor(r, hint, cue) ? `R${i + 1}` : '').filter(Boolean);
   const why = !about.length ? '' : about.length < rules.length ? `${hint} (this reason is about ${about.join(', ')} only: it says nothing for or against the other rules)` : hint;
   const mine = rules.map(r => subOf(r.id, cam.id)), began = Date.now();
@@ -842,11 +877,13 @@ const kindOf = label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'v
 // look has no verdict on. When every call failed it throws the first one's error, with failed on it.
 export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam), hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
   const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
-  // Each call's frame has its rules' zones outlined; the stored frame stays clean. The bank note close-up
-  // (cashCloseUp) and the motion strip (motionStrip) are cut meanwhile, once for the look.
-  const [close, strip, ...images] = await Promise.all([cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue), ...parts.map(p => drawZones(jpeg, zoneGroups(p.rules, cam.id)))]);
+  // Each call's frame has its rules' zones outlined, and for a cash rule's call the hands and the cash the cash watch
+  // found at that moment (watchMarks); the stored frame stays clean. The bank note close-up (cashCloseUp) and the
+  // motion strip (motionStrip) are cut meanwhile, once for the look.
+  const seen = rules.some(r => trackOf(r)) ? watchMarks(cam, t) : [], boxesOf = p => p.rules.some(r => trackOf(r)) ? seen : [];
+  const [close, strip, ...images] = await Promise.all([cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue), ...parts.map(p => drawZones(jpeg, zoneGroups(p.rules, cam.id), boxesOf(p)))]);
   const history = recentObs(cam.id), failed = [];
-  const answers = (await Promise.allSettled(parts.map((p, i) => askAgents(cam, p, { image: images[i], jpeg, t, hint, cue, moved, history, close, strip }))))
+  const answers = (await Promise.allSettled(parts.map((p, i) => askAgents(cam, p, { image: images[i], jpeg, t, hint, cue, moved, history, close, strip, boxed: boxesOf(p).length > 0 }))))
     .flatMap((x, i) => {
       if (x.status === 'fulfilled') return [x.value];
       const error = x.reason instanceof Error ? x.reason : new Error(String(x.reason));
@@ -880,6 +917,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     const no = marked.filter((o, i) => !(like[i] >= CASH_MARK_MIN));
     for (const o of no) { objects.splice(objects.indexOf(o), 1); followed.delete(o); }
     if (no.length) noteDropped(cam.id, no.length);
+    if (like.some(v => v >= CASH_SURE)) noteSeen(cam.id, t); // bank notes to the model: they count for a minute (noCashSeen)
   }
   // Plates: asked by the call of a rule about vehicles (readsPlates), and zoomed with that call's model.
   const plateCall = answers.find(a => a.plates), plates = !!plateCall;
@@ -901,14 +939,16 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once. A theft or cash rule's
   // match below its minimum confidence, from TO_CHECK_MIN, is a check instead (checkDue): a quiet alert to look at.
-  // So is a sure match of a rule about people in whose frame the detector finds no person (noPersonFound).
+  // So is a sure match of a rule about people in whose frame the detector finds no person (noPersonFound), and one
+  // of a rule that follows cash where the server's bank note model saw no bank notes (noCashSeen).
   const alerts = [], nobody = await noPersonFound(jpeg, verdicts, objects, det);
+  const noCash = await noCashSeen(cam, jpeg, t, verdicts, objects, !!like && marked.some((o, i) => like[i] >= CASH_SURE));
   const site = db.sites.find(s => s.id === cam.siteId), began = incidentStart(cam.id, t, eventAt);
   let closeFrame = null; // the close-up, kept with an alert of the cash rule (the alert page shows it)
   for (const v of verdicts) {
     // The camera's own minimum confidence (camDetect) raises a rule's, never lowers it.
     const { rule } = v, min = Math.max(rule.minConfidence ?? 0.6, det.minConfidence), act = ruleActions(rule);
-    const quiet = v.confidence < min, unseen = nobody && v.matched && !quiet && needsPerson(rule);
+    const quiet = v.confidence < min, unseen = v.matched && !quiet && (nobody && needsPerson(rule) ? true : noCash && trackOf(rule) ? 'cash' : false);
     const outcome = !v.matched || act?.alert === false ? '' // alert: false = the rule only marks
       : unseen ? (checkDue(rule, cam.id, t) ? 'checks' : '')
       : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : checkable(rule) && v.confidence >= TO_CHECK_MIN && checkDue(rule, cam.id, t) ? 'checks' : '';

@@ -19,10 +19,12 @@
 //               larger there. Only those labels are kept from it (a part of a body is no new person).
 //               people: the people's boxes, already found (a sharper cut of them: analyzer.js sharpPoses): the model
 //               does not look for objects; those people are the objects, and the poses and the hands pass are made.
-//               cash: { score, cells }: the cash watch's picture (cash-watch.js; nothing above is done for it): the
-//               hands in it, found by the palm model on square tiles of the picture (palmTiles), and for those at
+//               cash: { score, cells, all, people }: the cash watch's picture (cash-watch.js; nothing above is done for
+//               it): the hands in it, found by the palm model on square tiles of the picture (palmTiles) and on a
+//               square around each of `people` ([[x, y, w, h]], 0-1: personTiles), and for those at
 //               the places of `score` ([[x, y]], 0-1: the hands whose turn it is) how much the cut around the hand
-//               looks like bank notes (cashOf), and the same for each of `cells` ([[x, y, w, h]], 0-1: a box, such
+//               looks like bank notes (cashOf; `all`: for every hand found, as the check of a cash alert asks:
+//               cash-watch.js cashEvidence), and the same for each of `cells` ([[x, y, w, h]], 0-1: a box, such
 //               as a mark of the AI's; its cut is a square around its middle). MediaPipe palm detection (OpenCV Zoo palm_detection_mediapipe_2023feb, Apache-2.0, 3.9 MB,
 //               about 6 ms a tile): 192x192 input, red-green-blue 0-1. CLIP ViT-B/16's picture half (OpenAI, MIT;
 //               the 8-bit ONNX of Xenova/clip-vit-base-patch16, 87 MB, about 70 ms a cut): 224x224 input, compared
@@ -181,6 +183,23 @@ export function palmTiles(width, height) {
   const side = Math.min(width, height), long = Math.max(width, height), n = Math.ceil(long / side);
   return Array.from({ length: n }, (_, i) => { const at = n > 1 ? Math.round(i * (long - side) / (n - 1)) : 0; return width >= height ? { x: at, y: 0, side } : { x: 0, y: at, side }; });
 }
+// The squares around the people in view the palm model looks at too ([[x, y, w, h]] boxes, 0-1: the people the person
+// tracker follows, the largest PT_PEOPLE of them): a clerk seen from a ceiling camera across the room has hands of
+// 20 px in a 768 px frame, 9 px in the model's input from the picture's own tiles, which it does not find; in a
+// square around the person (their box and PT_PAD, PT_MIN px at least) they are twice as large there, and found
+// (0.79 against nothing: MOBIL, COUNTER-GAS&REG, 2026-12-20). A person so large that their square is no smaller than
+// PT_GAIN of the picture's own tiles gets none: nothing would be larger in it.
+const PT_PEOPLE = 2, PT_PAD = 1.15, PT_MIN = 96, PT_GAIN = 0.7;
+export function personTiles(people, width, height) {
+  const base = Math.min(width, height), out = [];
+  for (const [x, y, w, h] of [...(people || [])].sort((a, b) => b[2] * b[3] - a[2] * a[3]).slice(0, PT_PEOPLE)) {
+    const side = Math.round(Math.min(base, Math.max(PT_MIN, Math.max(w * width, h * height) * PT_PAD)));
+    if (side > base * PT_GAIN) continue;
+    const at = (mid, full) => Math.max(0, Math.min(full - side, Math.round(mid * full - side / 2)));
+    out.push({ x: at(x + w / 2, width), y: at(y + h / 2, height), side });
+  }
+  return out;
+}
 // The hands in the palm model's answer for one tile (boxes: anchors x 18 numbers, the box's middle and size in input
 // pixels relative to its anchor, then 7 points; scores: one per anchor, before a sigmoid) of at least minScore, as
 // { score, x, y, w, h } in the picture's pixels (tile: its square there).
@@ -209,6 +228,12 @@ export function cashOf(vector, words) {
 // least CASH_CUT_MIN pixels. The palm model's hands count from PALM_SCORE.
 const CLIP_SIZE = 224, CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073], CLIP_STD = [0.26862954, 0.26130258, 0.27577711];
 // A cell's cut: CELL_CUT times the box's longer side.
+// A hand's cut is at least CASH_CUT_W of the picture's width as well: bills in a hand are as long as the hand and stick
+// out of it, and a cut that is too tight shows a hand and a strip of paper (the same hand with bills, 768 px frame:
+// 0.20 in a 48 px cut, 0.36-0.56 in 60 px, 0.80-0.83 in 77 px, 0.84-0.92 in 95 px; a phone, a knee and a pack of
+// cigarettes stay under 0.13 at every size). The palm model's box of a hand is smaller from a zoomed tile
+// (personTiles) than from the picture's own, so the cut must not hang on it alone.
+const CASH_CUT_W = 0.11;
 const CASH_CUT = 2.5, CASH_CUT_MIN = 48, CELL_CUT = 1.4, PALM_SCORE = 0.5, PALMS_MAX = 6, SCORE_REACH = 0.12, SCORE_SIZES = 3;
 // letterbox's planes of a 224x224 input as CLIP takes it: red, green and blue planes, each value less the plane's
 // mean and divided by its spread.
@@ -250,7 +275,7 @@ if (!isMainThread) {
   })().catch(e => { cashModels = null; throw e; });
   async function cashPass(img, q) {
     const { palm, clip, words } = await loadCash(), W = img.width, H = img.height, found = [];
-    for (const tile of palmTiles(W, H)) {
+    for (const tile of [...palmTiles(W, H), ...personTiles(q.people, W, H)]) {
       const out = await palm.run({ [palm.inputNames[0]]: new ort.Tensor('float32', toPixels(letterbox(cut(img, tile.x, tile.y, tile.side, tile.side), PALM_SIZE).data, PALM_SIZE), [1, PALM_SIZE, PALM_SIZE, 3]) });
       const a = out[palm.outputNames[0]], b = out[palm.outputNames[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
       found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, PALM_SCORE));
@@ -262,11 +287,13 @@ if (!isMainThread) {
     // moved SCORE_REACH of the picture's width since, or SCORE_SIZES times its own size).
     // The nearest pairs first, as cash-watch.js matches them.
     const pairs = (q.score || []).flatMap(p => hands.map(h => ({ p, h, d: Math.hypot(p[0] * W - h.px.x - h.px.w / 2, p[1] * H - h.px.y - h.px.h / 2) })).filter(x => x.d <= Math.max(SCORE_SIZES * Math.max(x.h.px.w, x.h.px.h), SCORE_REACH * W))), done = new Set();
+    const around = h => cutAround(img, h.px.x + h.px.w / 2, h.px.y + h.px.h / 2, Math.max(CASH_CUT_MIN, CASH_CUT_W * W, CASH_CUT * Math.max(h.px.w, h.px.h)));
     for (const { p, h } of pairs.sort((a, b) => a.d - b.d)) {
       if (done.has(p) || h.cash !== undefined) continue;
       done.add(p);
-      h.cash = await looksLike(cutAround(img, h.px.x + h.px.w / 2, h.px.y + h.px.h / 2, Math.max(CASH_CUT_MIN, CASH_CUT * Math.max(h.px.w, h.px.h))));
+      h.cash = await looksLike(around(h));
     }
+    if (q.all) for (const h of hands) if (h.cash === undefined) h.cash = await looksLike(around(h));
     const cells = [];
     for (const [x, y, w, h] of q.cells || []) cells.push(await looksLike(cutAround(img, (x + w / 2) * W, (y + h / 2) * H, Math.max(CASH_CUT_MIN, CELL_CUT * Math.max(w * W, h * H)))));
     return { hands: hands.map(({ px, ...h }) => h), cells };

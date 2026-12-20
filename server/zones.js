@@ -47,8 +47,13 @@ export function zoneGroups(rules, camId) {
 // Where a zone's number is shown: at its top corner (the rule form's editor, rules.js, shows it there too).
 const labelAt = z => z.reduce((a, p) => p[1] < a[1] ? p : a);
 
-// Digits 0-9 as 3x5 pixel glyphs (rows top to bottom), for the zone numbers on the model's frame.
+// Digits 0-9 as 3x5 pixel glyphs (rows top to bottom), for the zone numbers on the model's frame; and the letters of
+// the words on the boxes drawn there (HAND, CASH: outlineZones marks) with the percent sign. A character without a
+// glyph is a gap.
 const GLYPHS = {
+  A: ['010', '101', '111', '101', '101'], C: ['011', '100', '100', '100', '011'], D: ['110', '101', '101', '101', '110'],
+  H: ['101', '101', '111', '101', '101'], N: ['110', '101', '101', '101', '101'], S: ['011', '100', '010', '001', '110'],
+  '%': ['101', '001', '010', '100', '101'],
   0: ['111', '101', '101', '101', '111'], 1: ['010', '110', '010', '010', '111'], 2: ['111', '001', '111', '100', '111'],
   3: ['111', '001', '111', '001', '111'], 4: ['101', '101', '111', '001', '001'], 5: ['111', '100', '111', '001', '111'],
   6: ['111', '100', '111', '101', '111'], 7: ['111', '001', '010', '010', '010'], 8: ['111', '101', '111', '101', '111'],
@@ -62,11 +67,28 @@ function fill(img, x0, y0, w, h, rgb) {
 // A zone's number: black digits in a box of the zone's color with a black edge, at the zone's top corner, kept
 // inside the picture.
 function label(img, z, n, rgb) {
-  const s = Math.max(3, Math.round(img.width / 200)), digits = String(n).split(''), pad = s;
-  const w = digits.length * 4 * s - s + 2 * pad, h = 5 * s + 2 * pad, [px, py] = labelAt(z);
-  const x0 = Math.round(Math.min(img.width - w - 1, Math.max(1, px * img.width - w / 2))), y0 = Math.round(Math.min(img.height - h - 1, Math.max(1, py * img.height - h / 2)));
+  const s = Math.max(3, Math.round(img.width / 200)), [w, h] = plateSize(String(n), s), [px, py] = labelAt(z);
+  plate(img, String(n), px * img.width - w / 2, py * img.height - h / 2, s, rgb);
+}
+// Words as a plate: black glyphs, s pixels a dot, in a box of the color with a black edge, its top left corner at
+// (x, y), kept inside the picture. plateSize: how large that box is.
+const plateSize = (text, s) => [text.length * 4 * s - s + 2 * s, 5 * s + 2 * s];
+function plate(img, text, x, y, s, rgb) {
+  const [w, h] = plateSize(text, s), x0 = Math.round(Math.min(img.width - w - 1, Math.max(1, x))), y0 = Math.round(Math.min(img.height - h - 1, Math.max(1, y)));
   fill(img, x0 - 1, y0 - 1, w + 2, h + 2, [0, 0, 0]); fill(img, x0, y0, w, h, rgb);
-  digits.forEach((d, i) => GLYPHS[d].forEach((row, r) => [...row].forEach((bit, c) => { if (bit === '1') fill(img, x0 + pad + (i * 4 + c) * s, y0 + pad + r * s, s, s, [0, 0, 0]); })));
+  [...text].forEach((ch, i) => GLYPHS[ch]?.forEach((row, r) => [...row].forEach((bit, c) => { if (bit === '1') fill(img, x0 + s + (i * 4 + c) * s, y0 + s + r * s, s, s, [0, 0, 0]); })));
+}
+// A mark: a box ([x, y, w, h], fractions of the picture) outlined in its color on a black edge, with its words on a
+// plate over its top left corner (under the box where there is no room over it). Small: the things marked are (a hand
+// is 20 to 80 px of the frame), and the plate must not hide what is beside them.
+function mark(img, { box, rgb, text }) {
+  const t = Math.max(1, Math.round(img.width / 500)), s = Math.max(1, Math.round(img.width / 400));
+  const x0 = box[0] * img.width, y0 = box[1] * img.height, x1 = (box[0] + box[2]) * img.width, y1 = (box[1] + box[3]) * img.height;
+  const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  for (const [w, c] of [[t + 2, [0, 0, 0]], [t, rgb]]) corners.forEach((p, i) => line(img, p, corners[(i + 1) % 4], w, c));
+  if (!text) return;
+  const h = plateSize(text, s)[1], over = y0 - h - t - 2;
+  plate(img, text, x0 - t, over >= 1 ? over : y1 + t + 2, s, rgb);
 }
 
 function line(img, [x0, y0], [x1, y1], t, rgb) {
@@ -77,15 +99,18 @@ function line(img, [x0, y0], [x1, y1], t, rgb) {
 }
 
 // The frame with every group's zones outlined in its color (on a black edge, so it shows on any background), each
-// with its number when the group's zones are numbered.
-// Without zones, or when the frame cannot be decoded, the frame itself. Runs in image-worker.js (drawZones).
-export function outlineZones(jpeg, groups) {
-  if (!groups.length) return jpeg;
+// with its number when the group's zones are numbered; and with the marks drawn on it ([{ box, rgb, text }]: what the
+// server's own detectors found in the frame, such as the cash watch's hands and cash: analyzer.js watchMarks), in the
+// same pass over the picture.
+// Without zones and marks, or when the frame cannot be decoded, the frame itself. Runs in image-worker.js (drawZones).
+export function outlineZones(jpeg, groups, marks = []) {
+  if (!groups.length && !marks.length) return jpeg;
   try {
     const img = decode(jpeg), t = Math.max(2, Math.round(img.width / 320));
     const edges = (rgb, w) => { for (const g of groups) for (const z of g.zones) z.forEach((p, i) => { const q = z[(i + 1) % z.length]; line(img, [p[0] * img.width, p[1] * img.height], [q[0] * img.width, q[1] * img.height], w, rgb || g.rgb); }); };
     edges([0, 0, 0], t + 2); edges(null, t);
     for (const g of groups) if (g.numbered) g.zones.forEach((z, i) => label(img, z, i + 1, g.rgb));
+    for (const m of marks) mark(img, m);
     return encode(img.data, img.width, img.height, 88);
   } catch { return jpeg; }
 }
@@ -93,11 +118,11 @@ export function outlineZones(jpeg, groups) {
 // outlineZones off the main thread (motion.js imageWork): decoding and encoding a 1280 px JPEG in JavaScript takes
 // about half a second, and every AI look at a camera with zones needs one, which kept the whole server (pages, API)
 // waiting. Should the worker fail, the outline is drawn here.
-export async function drawZones(jpeg, groups) {
-  if (!groups.length) return jpeg;
+export async function drawZones(jpeg, groups, marks = []) {
+  if (!groups.length && !marks.length) return jpeg;
   const plain = groups.map(g => ({ zones: g.zones, rgb: g.rgb, numbered: g.numbered }));
-  const out = await imageWork({ jpeg, groups: plain });
-  return out?.jpeg ? Buffer.from(out.jpeg) : outlineZones(jpeg, plain);
+  const out = await imageWork({ jpeg, groups: plain, marks });
+  return out?.jpeg ? Buffer.from(out.jpeg) : outlineZones(jpeg, plain, marks);
 }
 
 // Where a point ([x, y], fractions of the picture) is, in words for the model: "middle left (20%, 50%)" (the cash

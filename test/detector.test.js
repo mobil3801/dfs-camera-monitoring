@@ -6,7 +6,7 @@
 // the bank note model's picture vector compared with the lines of words. The models themselves are not loaded here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, palmsOf, cashOf, cutAround } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, cutAround } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -93,6 +93,13 @@ test('the cash watch: the palm model looks at square tiles, and its answer is re
   assert.deepEqual(palmTiles(1280, 720), [{ x: 0, y: 0, side: 720 }, { x: 560, y: 0, side: 720 }]);
   assert.deepEqual(palmTiles(640, 640), [{ x: 0, y: 0, side: 640 }]);
   assert.deepEqual(palmTiles(720, 1280), [{ x: 0, y: 0, side: 720 }, { x: 0, y: 560, side: 720 }]);
+  // A square around a small person far from the camera (their box and 15 %), kept inside the picture; none around
+  // someone whose square would be no smaller than the picture's own tiles; the two largest people only.
+  assert.deepEqual(personTiles([[0.6, 0.47, 0.24, 0.35]], 768, 432), [{ x: 447, y: 173, side: 212 }]);
+  assert.deepEqual(personTiles([[0.95, 0.9, 0.05, 0.1]], 768, 432), [{ x: 672, y: 336, side: 96 }], 'at least 96 px, inside the picture');
+  assert.deepEqual(personTiles([[0.2, 0.1, 0.4, 0.8]], 768, 432), [], 'a large person: nothing gained');
+  assert.equal(personTiles([[0.1, 0.1, 0.1, 0.2], [0.3, 0.1, 0.12, 0.2], [0.6, 0.1, 0.05, 0.1]], 768, 432).length, 2);
+  assert.deepEqual(personTiles(undefined, 768, 432), []);
   // The model's anchors: 24 x 24 cells with 2 each, then 12 x 12 with 6. One hand at the first grid's cell (5, 10),
   // 12 pixels right of its middle, 40 x 48 model pixels; one on the second grid's cell (3, 2); one too unsure.
   const N = 24 * 24 * 2 + 12 * 12 * 6, boxes = new Float32Array(N * 18), scores = new Float32Array(N).fill(-8);

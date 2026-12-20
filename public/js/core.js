@@ -433,7 +433,7 @@ export function withTrails(objects, history, s) {
 // over it its number and, once scored, how much it looks like it holds cash ("hand 3 62%"), blue, red once it does
 // (hot; its label is then under the dot); the cash in a hand (cash), a green box with its trail; the state of the camera's cash (state, its words in
 // note), a caption at the top of the picture in the state's color.
-const HAND_COLOR = '#3b82f6', HOT_COLOR = '#ef4444', CASH_COLOR = '#22c55e';
+const HAND_COLOR = '#3b82f6', HOT_COLOR = '#ef4444', CASH_COLOR = '#22c55e', HAND_BOX = 1.5;
 const STATE_COLORS = { inside: CASH_COLOR, view: CASH_COLOR, stored: CASH_COLOR, outside: '#fbbf24', lost: HOT_COLOR, idle: '#9ca3af' };
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
@@ -461,11 +461,14 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
     if (o.state) { const lab = `‹ ${o.note || o.state} ›`; tag(lab, ox + (w - x.measureText(lab).width) / 2 - pad, oy + Math.round(4 * dpr), STATE_COLORS[o.state] || STATE_COLORS.idle); continue; }
     if (!o.box) continue;
     if (o.hand) {
-      const col = o.hot ? HOT_COLOR : HAND_COLOR, cx = ox + (o.box[0] + o.box[2] / 2) * w, cy = oy + (o.box[1] + o.box[3] / 2) * h, k = 3.5 * dpr;
+      // A hand: its box (the palm's, HAND_BOX times as large: around the whole hand, not across it), a dot at its
+      // middle, where it went, and its label over the box (under it while it holds cash: the cash's label is over).
+      const col = o.hot ? HOT_COLOR : HAND_COLOR, cx = ox + (o.box[0] + o.box[2] / 2) * w, cy = oy + (o.box[1] + o.box[3] / 2) * h, k = 2 * dpr;
+      const bw = o.box[2] * w * HAND_BOX, bh = o.box[3] * h * HAND_BOX, lab = o.pct === undefined ? o.label : `${o.label} ${o.pct}%`;
       if (o.trail) trail(o.trail, col);
-      x.fillStyle = col; x.beginPath(); x.arc(cx, cy, k, 0, 2 * Math.PI); x.fill(); x.strokeStyle = '#fff'; x.lineWidth = dpr; x.stroke();
-      const lab = o.pct === undefined ? o.label : `${o.label} ${o.pct}%`;
-      tag(lab, cx - x.measureText(lab).width / 2 - pad, o.hot ? cy + k + pad : cy - k - fs - pad * 2, col); // under the dot while it holds cash: the cash's label is over its box
+      x.strokeStyle = col; x.lineWidth = 1.5 * dpr; x.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh); x.lineWidth = dpr;
+      x.fillStyle = col; x.beginPath(); x.arc(cx, cy, k, 0, 2 * Math.PI); x.fill();
+      tag(lab, cx - bw / 2, o.hot ? cy + bh / 2 + pad : cy - bh / 2 - fs - pad * 2, col);
       continue;
     }
     const [bx, by, bw, bh] = o.box; const col = o.cash ? CASH_COLOR : o.item || o.held ? '#ef4444' : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';

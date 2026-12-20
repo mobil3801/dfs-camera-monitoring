@@ -30,7 +30,7 @@ const tables = d => [
 // person tracker's reasons for a look (people.js), by kind.
 const CUE_NAMES = { conceal: 'concealment', pocket: 'cash to pocket', run: 'grab and run', dwell: 'long stay', fall: 'fall', scuffle: 'scuffle', pos: 'POS' };
 const cueText = c => Object.entries(c).map(([k, n]) => `${n} ${CUE_NAMES[k] || k}`).join(', ') || '—';
-const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held], ['Outside the zones', f => f.outside], ['No person found', f => f.unseen],
+const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held], ['Outside the zones', f => f.outside], ['Not seen by the server', f => f.unseen],
   ['In cooldown', f => f.cooled], ['Alerts', f => f.alerts], ['Checks', f => f.checks], ['Alerts confirmed', f => f.confirmed], ['Alerts false', f => f.falseAlarms], ['Checks confirmed', f => f.checksConfirmed], ['Checks false', f => f.checksFalse]];
 
 export default {

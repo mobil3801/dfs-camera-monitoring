@@ -72,7 +72,7 @@ export const detectorReady = () => !!standIn || state.status === 'ready';
 // hands: with them, the labels the hands pass keeps (detector-worker.js), dropped while any picture is waiting.
 // people: the people's boxes in this picture, already found (a sharper cut of them: analyzer.js sharpPoses): the
 // model does not look for objects, only the poses and the hands pass are made. The list also carries the picture's
-// width and height in pixels. cash: the cash watch's picture instead ({ score, cells }: detector-worker.js;
+// width and height in pixels. cash: the cash watch's picture instead ({ score, cells, all, people }: detector-worker.js;
 // after cashReady()): the list is empty and carries `cash`: { hands, cells }, and `ms`, the time it took.
 export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null, cash = null } = {}) {
   if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people, cash })).then(objects => { if (objects.cash) return Object.assign([], { cash: objects.cash, ms: 0 }); state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });

@@ -135,3 +135,21 @@ test('overlapping detections: the surest stays; one of another class stays when 
   assert.deepEqual(nms([b, d, a, c], 0.45), [a, d]);
   assert.deepEqual(nms([b, d, a, c], 0.45, (p, q) => p.cls === q.cls), [a, c, d]);
 });
+
+test("the server's own marks are drawn on the model's frame: a box in its color with its words on a plate", () => {
+  const W = 800, H = 450, frame = encode(new Uint8Array(W * H * 4).fill(128), W, H, 90);
+  assert.equal(outlineZones(frame, [], []), frame, 'nothing to draw: the frame itself');
+  const img = decode(outlineZones(frame, [], [{ box: [0.5, 0.5, 0.1, 0.2], rgb: [60, 220, 110], text: 'HAND 3 CASH 90%' }]));
+  const at = (x, y) => [...img.data.slice((Math.round(y) * W + Math.round(x)) * 4, (Math.round(y) * W + Math.round(x)) * 4 + 3)];
+  const green = c => c[1] > 150 && c[0] < 130 && c[2] < 170, gray = c => c.every(v => Math.abs(v - 128) < 16);
+  assert.ok(green(at(0.55 * W, 0.5 * H)), `the box's top edge is green (${at(0.55 * W, 0.5 * H)})`);
+  assert.ok(green(at(0.5 * W, 0.6 * H)), `and its left edge (${at(0.5 * W, 0.6 * H)})`);
+  assert.ok(gray(at(0.55 * W, 0.6 * H)), `the picture inside the box is untouched (${at(0.55 * W, 0.6 * H)})`);
+  // The plate: over the box's top left corner, 2 px a dot at this width, 15 characters wide; green with black glyphs.
+  const s = 2, y0 = 0.5 * H - 7 * s - 2 - 2, x0 = 0.5 * W - 2, row = (r, n = 15 * 4 * s) => Array.from({ length: n }, (_, i) => at(x0 + s + i, y0 + s + r * s + 1));
+  assert.ok(green(at(x0 + 1, y0 + 1)), `the plate is green (${at(x0 + 1, y0 + 1)})`);
+  assert.ok(row(2).some(c => c.every(v => v < 90)), 'with black letters on it');
+  // "H": its middle row is full, the row above has a gap between its two strokes.
+  const dark = c => c.every(v => v < 100), h = r => [0, 1, 2].map(c => dark(at(x0 + s + c * s + 1, y0 + s + r * s + 1)));
+  assert.deepEqual([h(1), h(2)], [[true, false, true], [true, true, true]]);
+});

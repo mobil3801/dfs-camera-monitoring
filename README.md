@@ -575,7 +575,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   Rules of the operator's own, and rules that need nobody in view (fire, a spill, a bag left behind), are not vetoed.
   **The detection funnel** (`countLook` in `server/openrouter.js`, kept with the AI usage per day, 60 days): per rule
   and camera, every look counts what it saw and what came of it: `looks`, `people` (the look saw someone), `cue:<kind>`
-  (the tracker's cue that asked for it), `matched`, `held` (a theft match the motion strip vetoed), `outside` (a match whose evidence was all outside the zones its rule is bound to), `unseen` (a match the detector veto turned into a check), `cooled` (a match
+  (the tracker's cue that asked for it), `matched`, `held` (a theft match the motion strip vetoed), `outside` (a match whose evidence was all outside the zones its rule is bound to), `unseen` (a match the detector veto or the bank note veto turned into a check: *Not seen by the server*), `cooled` (a match
   in the cooldown), `alerts` and `checks`. Reports shows it (*Detection funnel*) with how the alerts and the checks
   were marked, so where the detections are lost on a camera can be seen.
   `/api/status` gives per camera the AI call's `error`, and apart
@@ -725,18 +725,25 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   no hand was marked at all. Two small models in the detector's worker thread now look at the camera's own AI frames
   (`watchCash` in `server/analyzer.js`, while the camera may have someone in view; no new connection to the camera):
   MediaPipe palm detection (OpenCV Zoo, Apache-2.0, 3.9 MB) finds every hand, on square tiles of the picture so a
-  hand is large enough for it (`palmTiles`), and the picture half of CLIP ViT-B/16 (OpenAI, MIT; the 8-bit ONNX of
+  hand is large enough for it (`palmTiles`) and on a square around each of the two largest people the person tracker
+  follows (`personTiles`: a clerk across the room under a ceiling camera has hands of 20 px in a 768 px frame, which
+  the picture's own tiles do not show the model large enough; in the square around the clerk it found them at 0.67
+  to 0.79), and the picture half of CLIP ViT-B/16 (OpenAI, MIT; the 8-bit ONNX of
   `Xenova/clip-vit-base-patch16` on Hugging Face, pinned to one revision, 87 MB) says how much the cut around a hand
   looks like bank notes: its picture vector against 17 lines of words, three of them cash (paper money, dollar bills
   in a hand, a stack of banknotes) and the rest what else is at a counter (an empty hand, a phone, a paper receipt, a
   credit card, a touchscreen, a lottery ticket...), whose vectors `scripts/cash-words.mjs` made once with the model's
   text half (`server/cash-words.json`; the server loads neither the text model nor a tokenizer). Measured on that
   clip's frames: bills in the clerk's hand 80-95 %, the open drawer's bills 90-93 %, a hand on the phone 5-14 %, the
-  touchscreen 0-1 %, the black thing 3 %, receipts and notes on the counter 6-11 %. Both models are downloaded when
+  touchscreen 0-1 %, the black thing 3 %, receipts and notes on the counter 6-11 %. The cut around a hand is 2.5
+  times the palm's box and at least 11 % of the picture's width: bills stick out of a hand, and a tight cut shows a
+  hand and a strip of paper (the same hand with bills: 20 % in a 48 px cut of a 768 px frame, 80-92 % in 77 to 95
+  px; a phone, a knee and a pack of cigarettes stay under 13 % at every size). Both models are downloaded when
   a camera first needs them and checked by SHA-256 like the others. Per camera the watch keeps:
   the hands (each with a number while it is followed, a new one when it is lost and found again; drawn, and scored,
-  once it has moved 2.5 % of the frame width or the palm model is sure of it, since what that model takes for a hand
-  on a still thing never moves), each hand's cash score smoothed over its readings (it holds cash from 50 %, until
+  once it has moved 2.5 % of the frame width, lies on a person the person tracker follows (within their box and a
+  tenth: a clerk's hands holding a phone still for a minute are hands) or the palm model is sure of it, since what
+  that model takes for a hand on a still thing never moves and is on nobody), each hand's cash score smoothed over its readings (it holds cash from 50 %, until
   under 30 %; scored every 0.6 s while it may hold cash, else every second, two hands a picture at most); the state
   of the camera's cash: *Cash inside zone* or *Cash outside zone* (the cash rule's zones on the camera, the register
   zones; *Cash in view* on a camera without zones; the AI's marks the tracker follows count as cash in sight too),
@@ -750,14 +757,36 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (person A's right hand) held bank notes inside a register zone 6 s ago and took them out of the register zones,
   where they went out of sight 2 s ago at the bottom left (18%, 91%), while the hand stayed in view ...; no hand
   nearby showed them afterwards". A hand is named after the person tracker's person when a pose's hand is there.
-  Every look at the camera also has the hands that hold cash now and what became of the cash of the last 30 s in its
-  prompt (`watchText`, after the cash paths), with what it cannot say (bank notes in a closed hand are out of its
-  sight; where, not why; no evidence by themselves). The AI decides and alerts as before. **The AI's own cash marks
-  are checked** on the look's frame by the same model (`cashScores`): a mark under 25 % is dropped before the
+  Every look at the camera also has in its prompt (`watchText`, after the cash paths) the hands that hold cash now,
+  the hands whose hold the model scored as no bank notes ("hand 4, at the middle right (79%, 59%), holds no bank
+  notes the model can see (what is in and around it is 5% like bank notes: something else, or nothing)") and what
+  became of the cash of the last 30 s, with what it cannot say (bank notes in a closed hand are out of its sight;
+  where, not why; no evidence by themselves). **The picture the AI gets shows them too** (`watchMarks` in
+  `server/analyzer.js`, drawn by `outlineZones` in `server/zones.js` in the same pass as the rule's zones, in the
+  image worker; the stored frame stays clean): a blue box "HAND 3 4%" around each hand the watch followed at the
+  look's moment (`watchAt` in `server/track.js`), a green box "HAND 3 CASH 90%" around a hand that holds cash, and
+  a sentence in the prompt that says what the boxes are (`BOXED`). The same number of pictures goes to the AI as
+  before. **A cash alert needs bank notes the server saw** (`noCashSeen` in `server/analyzer.js`, `cashEvidence` in
+  `server/cash-watch.js`): the vision model reported cash that was not there (a clerk with a phone in both hands as
+  "cash moved from the register towards the waist", a clerk waving a hand as "concealed an item near the waist", a
+  counter with only a knee in view as "cash taken from the register": seventeen alerts of the cash rule in forty
+  minutes of one night on MOBIL's three counter cameras, 2026-12-20). So a sure match of a rule that follows cash is
+  an alert only when the server's bank note model saw bank notes on that camera too: in a hand, or in a mark of the
+  AI's that scored from 50 %, within a minute of the look; or in the look's own picture, at any hand the palm model
+  finds there (moved or not, also in the squares around the people) or in about twelve cuts over each of the two
+  largest people in it (the AI's person marks and the tracker's; from 40 %: a cut is not centered on the bills as a
+  hand's is). Measured on the frames of three of those alerts: hands 3-11 %, cuts 12-21 %, no bank notes seen; on a
+  frame with bills in the clerk's hand: 70-90 % at the hand, 61 % in the best cut. Seen nowhere, the match is a
+  check instead (`alert.unseen: 'cash'`, the activity's first line "the server's bank note model saw no bank notes
+  on this camera", the alert page says so, the same limits as any check), because bank notes can be too small,
+  folded or covered for the model: seen and marked, not dropped. While the site's cash watch is off, its models are
+  not there, or the detector is busy or fails, the alert goes out as before. The check takes about one to two and a
+  half seconds of the detector's thread (measured on a development PC), only for a match with no bank notes seen
+  lately. **The AI's own cash marks are checked** on the look's frame by the same model (`cashScores`): a mark under 25 % is dropped before the
   observation is stored, so it is neither drawn nor followed (the verdicts stay the AI's). The live tiles and the
   alert clips draw the watch's marks with the tracked ones (one `track` event, one clip timeline: `noteWatch` in
-  `server/track.js`, `drawBoxes` in `public/js/core.js`): each hand a dot with its trail and "hand 3 62%" over it,
-  blue, red once it holds cash; a green box "cash · 94%" with its trail around a hand that holds cash; the state as
+  `server/track.js`, `drawBoxes` in `public/js/core.js`): each hand a box with a dot at its middle, its trail and
+  "hand 3 62%" over it, blue, red once it holds cash; a green box "cash · 94%" with its trail around a hand that holds cash; the state as
   a caption at the top ("‹ Cash inside zone ›" green, outside amber, lost red, idle gray). An alert's clip and its
   extended video both keep them: the watch's marks are in the camera's mark timeline at their picture's time
   (`marksBetween` in `server/track.js`, kept 3 minutes, a snapshot that says nothing new within a second left out),
@@ -766,7 +795,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   tile leaves out the last look's own cash marks: only cash found now is drawn. The work is paced: one picture per
   camera at a time and at most one every 0.3 s, and over all cameras at most 30 % of the detector thread's time
   (a picture with bank note cuts takes longer, so fewer follow), at the tracker's low priority (left out while the
-  detector is busy). Measured on a development PC: about 50-90 ms a picture for the hands, about 70 ms more per hand
+  detector is busy). The cameras take turns: a camera refused a picture (the watch's share is used up, or the
+  detector is busy) gets the next one before a camera that just had one (live on MOBIL the camera with the most
+  frames took most of them, COUNTER-GAS&REG got one every ten seconds, and a hand seen that seldom is a new hand
+  each time, never followed and never drawn). Measured on a development PC: about 50-90 ms a picture for the hands, about 70 ms more per hand
   scored. `/api/status` has `ai.cameras[id].watch` (`watchStatus`: the state, the hands followed now, and since
   the server started its pictures, hands, hands that held cash, cash into the register, handed over, lost, looks
   asked for and AI marks dropped) and the detector's `cash`, `cashRuns` and `cashMs`. It cannot see bank notes in a
@@ -1386,7 +1418,7 @@ is kept per site, and every page shows and changes the selected site only:
   worker). **Bank note
   close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
   resolution (see *Bank note close-up*). **Motion strip** (`motionStrip`, on by default) gives the looks at a theft
-  rule's cameras six moments from 1.25 s before the frame to 1.25 s after it, cut around the people, and the cash rule's looks at a hand to a pocket (see *Motion strip*). **Cash watch** (`cashWatch`, on by default) finds the hands and the bank notes in them on the server on the cash rule's cameras, draws them and tells the AI (see *The cash watch*). **Sharper poses** (`sharpPose`, on by default) cuts small people from the main video for the pose model (see *Sharper poses*). The card
+  rule's cameras six moments from 1.25 s before the frame to 1.25 s after it, cut around the people, and the cash rule's looks at a hand to a pocket (see *Motion strip*). **Cash watch** (`cashWatch`, on by default) finds the hands and the bank notes in them on the server on the cash rule's cameras, draws them (also on the AI's picture), tells the AI, and turns a cash alert the server saw no bank notes for into a quiet check (see *The cash watch*). **Sharper poses** (`sharpPose`, on by default) cuts small people from the main video for the pose model (see *Sharper poses*). The card
   names the cameras that have detection settings of their own.
 - **Detection settings per camera** (**DVR / NVR & Cameras → Edit → Detection settings for this camera**,
   `camera.ai.detect`): monitoring mode, motion threshold, motion sensitivity, heartbeat (0 = none), minimum confidence (no rule alerts on this
@@ -1706,7 +1738,7 @@ server/
   telegram.js       Telegram's alert buttons (Suspicious, Not suspicious, On it): their presses read by long polling per bot token, the alert clip sent as a reply
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline (on the picture they were made on), held video for the close-ups and the motion strip, retention
   track.js          Tracked marks (cash): follow AI marks between looks and the hands that hold them (the cash path), where each went (into the register, out of sight in a hand or elsewhere) in words for the looks' prompts and as the reason for a look at once, the marks the live tiles draw (with the cash watch's), marks timeline for clips (with the items in people's hands)
-  cash-watch.js     The cash watch: on a cash rule's cameras the hands and the bank notes in them, found on the server a few times a second (palm detector and bank note model in the detector's thread), each hand's cash score, the state of the camera's cash (inside or outside the register zones, into the register, lost), a look at once when cash taken from a register zone goes out of sight outside it, its words for the looks' prompts, and the check of the AI's own cash marks
+  cash-watch.js     The cash watch: on a cash rule's cameras the hands and the bank notes in them, found on the server a few times a second (palm detector and bank note model in the detector's thread), each hand's cash score, the state of the camera's cash (inside or outside the register zones, into the register, lost), a look at once when cash taken from a register zone goes out of sight outside it, its words for the looks' prompts, the check of the AI's own cash marks, and whether the server saw bank notes at all before a cash rule's match becomes an alert
   cash-words.json   The lines of words the bank note model compares a cut with, each with its vector (made by scripts/cash-words.mjs)
   people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
@@ -1729,8 +1761,8 @@ server/
   mail.js           Small SMTP client for account emails (reset, verification, invitation)
   instance.js       One server per data folder (data/server.pid), shared process-name lookup
   rules-catalog.js  Default alert rules and their visual criteria, tracked objects, whether they need someone in view and which person tracker cues they are about (RULE_GUIDES)
-  zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, the rule's zone text; where a point is in words, whether it is in a zone
-  image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
+  zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, with the server's own marks drawn on it as labeled boxes (the cash watch's hands and cash), the rule's zone text; where a point is in words, whether it is in a zone
+  image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines and the server's marks on a frame (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
   storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
   db.js, config.js  JSON stores and defaults; paths, storage layout
 scripts/
@@ -1748,11 +1780,11 @@ test/
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
-  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced (npm test)
-  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), the pose model's square cut and its points back on the picture, the hands pass's regions, and the cash watch's models (the palm model's tiles and its answer read into hands, a cut's bank note score from the lines of words) (npm test)
+  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), the pose model's square cut and its points back on the picture, the hands pass's regions, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words) (npm test)
   people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the items in hand (held once they move with the hand, never goods on a shelf beside it, put down, put back, out of sight at the waist or a bag with the cue, missed for a picture only, the shopper's own phone, staff, no pose), the staff area, the pocket cue (staff, from the register zone, both cues without zones), grab and run, the hands the cash tracker goes by (npm test)
   track.test.js     The cash path on made-up pictures: a bank note followed into the hand that holds it, carried to the register (no look), taken out of the register and out of sight with the hand at the waist (a look as it left, another as it went, with its path in words), back into the register after a look was asked for (told, so it can be called off), marked a little elsewhere on each look while it lies still (no movement), on a camera without register zones; what the prompt says and the marks the tiles and clips draw (npm test)
-  cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says, and the check of the AI's cash marks (npm test)
+  cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test)
   closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words and the motion strip's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a theft rule's less sure match a quiet check that holds back no sure alert, both in the Reports funnel, and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto) (npm test)
