@@ -24,7 +24,7 @@ import { encode, GW, GH } from '../server/motion.js';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-engine-test-'));
 const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
-Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, OPENROUTER_API_KEY: 'test-key' });
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}` });
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
 // The person check's detector (server/detector.js): a stand-in, so no model is downloaded. It finds a person in
@@ -146,8 +146,9 @@ after(() => { console.log = realLog; setTimeout(() => { fs.rmSync(DATA, { recurs
 test('setup: two cameras in an alert rule, one in none, continuous looks every 5 s', async () => {
   assert.equal((await admin.post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await admin.get('/api/bootstrap')).data.siteId;
-  // Continuous mode: every camera is looked at every interval, so the number of calls to expect is known.
-  const saved = await admin.put('/api/settings' + q(), { analysis: { defaultIntervalSec: INTERVAL, motionGate: false, plateZoom: false } });
+  // The site's own AI key and vision model (there is no default provider or model). Continuous mode: every camera is
+  // looked at every interval, so the number of calls to expect is known.
+  const saved = await admin.put('/api/settings' + q(), { openrouter: { apiKey: 'test-key', model: 'test/vision' }, analysis: { defaultIntervalSec: INTERVAL, motionGate: false, plateZoom: false } });
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   cams = [];
   for (const name of ['Front', 'Back']) cams.push((await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data);

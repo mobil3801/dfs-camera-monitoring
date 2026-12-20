@@ -1,9 +1,9 @@
 # DFS Camera Monitoring
 
 An AI security camera monitoring console for one or more sites. It connects to DVRs, NVRs and IP cameras
-(RTSP, ONVIF, brand URL templates, HTTP MJPEG/FLV/snapshot), shows live grids in the browser, and uses any
-vision model on [OpenRouter](https://openrouter.ai), or straight from an OpenAI-compatible server, Google Gemini
-or Anthropic Claude with their own keys, to describe scenes, raise alerts from plain-language
+(RTSP, ONVIF, brand URL templates, HTTP MJPEG/FLV/snapshot), shows live grids in the browser, and uses the vision
+model you pick from any AI provider you add a key for ([OpenRouter](https://openrouter.ai), an OpenAI-compatible
+server, Google Gemini or Anthropic Claude; none is the default) to describe scenes, raise alerts from plain-language
 rules, search past footage by description, and answer questions about the cameras. Face recognition runs
 locally on the server: it lists everyone the cameras see and alerts on a face watchlist. A person detector on the
 server, also local, keeps the AI from paying for movements in an empty view and follows the people in view: how
@@ -46,8 +46,10 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    camera is on; DVR / NVR & Cameras still lists them). For a recorder reached over the internet (port forward,
    DDNS), also enter its **HTTP (web) port** and forward it too: the AI then follows the cameras over HTTP whenever
    RTSP cannot be reached (see *AI over remote DVR/NVR links* below).
-2. **Settings → AI models**: paste your OpenRouter API key, pick the **default vision model** from the dropdown (it
-   asks whether the AI agents should use it too), **Test key and default model**, save. The **AI agents** are in
+2. **Settings → AI models**: under **AI providers**, paste the API key of the provider you want (OpenRouter,
+   OpenAI-compatible, Google Gemini or Anthropic Claude; a new site has no provider and no model) and save. Then pick
+   the **default vision model** from the dropdown, which lists only the models of the providers that have a key (it
+   asks whether the AI agents should use it too), **Test the default model**, save. The **AI agents** are in
    automatic mode: the system uses as many as your cameras need and splits the cameras between them (see *AI agents*
    below).
 3. **Alerts** (Manage Alerts): open a rule with **Configure**, tick the cameras it should watch and turn it on, or
@@ -61,7 +63,6 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | `PORT` | `8080` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address (use `127.0.0.1` to keep it local) |
 | `DATA_DIR` | `./data` | The app folder (start lock, go2rtc files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
-| `OPENROUTER_API_KEY` | | Used by every site that has no key saved in its Settings |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Asked for once, as proof of ownership, when the first administrator account is created (see *Security*); not used after that |
 | `FFMPEG_PATH` | the `ffmpeg-static` package's binary | The ffmpeg every module runs (`FFMPEG` in `server/config.js`); the Docker image sets Debian's `/usr/bin/ffmpeg` |
@@ -76,7 +77,7 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
                                 the AI's ffmpeg also passes the camera's own video on, not decoded ──► pre-roll of the alert clips
 DVR / NVR web port ──RTSP over HTTP, HTTP live stream (MJPEG/FLV) or snapshots 1 a second, while RTSP cannot be reached──► AI worker
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI frames from "Recorder snapshots": slow links)
-AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► OpenRouter vision model ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
+AI worker ──frame + active rules──► free AI agent (1 of up to 20) ──► its vision model, through that provider's key ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
 ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
@@ -686,12 +687,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
   A due frame goes to a free agent for its camera: its lead agent (automatic) or an agent that ticks it (manual)
   first, then the least busy, then the fastest (`pickAgent`). An agent that gets a rate-limit error rests 60 s and the camera's
-  next frame goes to another agent, so agents on different free models spread OpenRouter's per-model limits.
+  next frame goes to another agent, so agents on different models spread the providers' per-model limits.
   `/api/status` reports each agent's runs, average call time, errors and rest; each observation records its agent.
   The settings page shows the agents' capacity (frames a minute) against what the AI cameras ask for (in manual mode
   also the AI cameras no agent covers). The default vision model and each agent's model are dropdowns of
-  the live model list of every provider with a saved key (direct providers first, then OpenRouter: vision free,
-  vision paid with prices, text-only). **Copy to…** gives one
+  the live model list of every provider with a saved key, grouped the same way for every provider, in the order
+  of **AI providers** (vision, split into free and paid where both are listed, then text-only). A saved model that
+  is not in the lists stays selectable and says why: its provider has no key here, or the list does not have it.
+  **Copy to…** gives one
   agent's model to the agents ticked in a dialog; picking a new default vision model opens the same dialog to set
   the agents to *Default*. Upgrading from a single model turns agent 1 on with the
   old *Max AI calls at the same time* as its calls at once.
@@ -713,13 +716,25 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   (`listModels`) for every dropdown and for **Browse models**: only the models the site's keys can use, each
   provider's list read live with its key. OpenRouter's is `GET /models/user` with the site's OpenRouter key, which
   leaves out what the key's account does not allow (its guardrails, provider preferences and privacy settings);
-  with no key at all the list is empty and says so. Each model shows its price per 1M input / output tokens, plus
+  with no key at all the list is empty and says so. No provider is the default: a site starts with no key and no
+  model (`settings.openrouter.model` empty), lists only the models of the providers it has a key for (OpenRouter's
+  public list is read only for the direct providers' list prices), and its AI runs only once its default vision
+  model is one of a provider with a key (`aiMissing` in `server/openrouter.js`; there is no server-wide key). Until
+  then `/api/status` gives the reason (`ai.missing`: no AI provider has an API key, no default vision model is
+  picked, or the default vision model's provider has no API key), which the Dashboard, Ask AI, AI Search and the
+  cameras' reasons after a settings save show. A provider whose list cannot be read is left out, named over the
+  model browser (`failed`) and read again next time instead of being kept for the hour. A save of the AI settings
+  drops the list on the server and in the page, so the models of a key just added show at once; **Browse models**
+  reads every list again from its provider and filters by provider too. Each model shows its price per 1M input / output tokens, plus
   its price per call where it has one (music models such as Lyria: never "free"), its context and reply limit; a
   router's price varies with the model it picks. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
   provider with its own key (`settings.providers`, `server/providers.js`); any other id is an OpenRouter model.
   Every key is entered in one section, **Settings → AI models → AI providers**, closed until it is clicked and
-  naming the providers that have a key: OpenRouter, OpenAI-compatible, Google Gemini and Anthropic Claude, the last
-  three each with a **Test** button that lists its models.
+  naming the providers set up: Anthropic Claude, Google Gemini, OpenAI-compatible and OpenRouter, A to Z and alike
+  (`ALL_PROVIDERS` in `server/providers.js`), each with a **Test** button that lists the models its key may use.
+  OpenRouter's key is kept with the model settings (`settings.openrouter.apiKey`), and its block also has the
+  HTTP-Referer OpenRouter is sent. **Test the default model** asks the default vision model one question through
+  its provider's key (and reports OpenRouter's key when the model is OpenRouter's).
   - **OpenRouter**: chat completions with `image_url` data URLs, cost from OpenRouter, live model list with vision
     filter and prices. Every call goes to the model asked for at its cheapest host (`provider: {sort: "price"}` in
     `sendOpenRouter`): OpenRouter tries the hosts that run that one model from the lowest price up, the next when a
@@ -1071,8 +1086,7 @@ is kept per site, and every page shows and changes the selected site only:
 - **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
   subfolders, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
   the security and audit log, the face worker threads (the largest *Worker threads* of any site), and the server lock
-  `CLIP_DAYS` (see *Run on a rented server*). `OPENROUTER_API_KEY` is the fallback key of every site
-  that has not saved its own.
+  `CLIP_DAYS` (see *Run on a rented server*). There is no server-wide AI key: every site saves its own provider keys.
 - **Upgrade.** A database from before sites were independent is converted when the app starts (`migrateToSites` in
   `server/db.js`, `splitBySite` in `server/faces.js`), losing nothing: every existing site gets the settings as they
   were and its own copy of each rule and watchlist plate (limited to its own cameras; a rule that only named cameras
@@ -1456,9 +1470,9 @@ server/
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, and the hands pass (their hands enlarged, for the items in them)
   models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check and its pose model)
-  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, merged model list, usage tracking per day, camera and model, the key's account at OpenRouter
+  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, the model list of the providers the site has a key for, what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
-  providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
+  providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows and the items in their hands (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail among them), problems reported by browsers (Admin Panel > System)
@@ -1493,7 +1507,7 @@ test/
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
-  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
+  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: a new site with no provider and no model (nothing listed, its AI says why it is off until it has a key and a vision model of a provider with a key), the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
 public/
   index.html, css/app.css
   js/pos.js         The POS transaction types and how an amount is written: the one list the server (pos.js) and the pages use

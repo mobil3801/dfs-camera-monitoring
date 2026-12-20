@@ -1,7 +1,7 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
 // version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile, aiOff } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack, notePeople, noteMotion } from './video.js';
@@ -251,7 +251,7 @@ function openAsk(camId) {
   if (camId !== undefined) { if (camId !== chat.camId) chat.history = []; chat.camId = camId; }
   const cam = camOf(chat.camId);
   $('#drawer').innerHTML = `<div class="drawer" role="dialog" aria-label="Ask AI"><div class="hd"><span class="askdot" style="width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--accent),#a855f7,var(--accent))"></span><h3>Ask AI</h3><button class="iconbtn sm" data-act="ask-close" aria-label="Close">${ic('x', 'sm')}</button></div>
-  <div class="body" id="askbody">${!S.ai.hasKey ? `<div class="note">${can('ai.configure') ? 'Add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a> to use the assistant.' : 'The assistant needs an AI provider key. Ask an administrator to add one.'}</div>` : ''}
+  <div class="body" id="askbody">${!S.ai.hasKey ? `<div class="note">${aiOff()} ${can('ai.configure') ? 'Set it up in <a href="#settings/ai">Settings → AI models</a> to use the assistant.' : 'Ask an administrator to set it up to use the assistant.'}</div>` : ''}
   ${cam ? `<img class="snap" src="/api/cameras/${cam.id}/snapshot?w=640&t=${Date.now()}" alt="Current frame from ${esc(cam.name)}">` : ''}
   ${chat.history.map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join('') || `<div class="muted small">${cam ? `Ask about what camera <b>${esc(cam.name)}</b> sees right now, e.g. "How many people are at the counter?"` : 'Ask about recent activity across this site, e.g. "Were there any vehicles at the pumps in the last hour?" or "Summarize today\'s alerts".'}</div>`}</div>
   <form data-form="ask"><select name="cam" data-chg="ask-cam" aria-label="Scope"><option value="">All cameras · ${esc(siteOf(S.site)?.name || '')}</option>${camOptions(chat.camId)}</select><div class="row"><input name="q" placeholder="Ask anything about your cameras" style="flex:1" required aria-label="Question" autocomplete="off"><button class="btn primary" aria-label="Send">${ic('send', 'sm')}</button></div></form></div>`;

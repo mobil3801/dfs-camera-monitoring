@@ -14,7 +14,7 @@ import http from 'node:http';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-usage-test-'));
 const PORT = 26000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
-Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, OPENROUTER_API_KEY: 'test-key' });
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}` });
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
@@ -73,6 +73,17 @@ after(() => { console.log = realLog; console.warn = realWarn; setTimeout(() => {
 test('before any call: the provider\'s key report as it came, and no rows', async () => {
   assert.equal((await call('POST', '/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await call('GET', '/api/bootstrap')).data.siteId;
+  // No provider is the default: a new site lists no model, and its AI says why it is off, until it has a key and a
+  // vision model of a provider with a key.
+  const missing = async () => (await call('GET', `/api/bootstrap?siteId=${site}`)).data.ai.missing;
+  assert.deepEqual((await call('GET', `/api/openrouter/models?siteId=${site}`)).data, { models: [], failed: [] });
+  assert.equal(await missing(), 'no AI provider has an API key');
+  assert.equal((await call('PUT', `/api/settings?siteId=${site}`, { openrouter: { apiKey: 'test-key' } })).status, 200);
+  assert.equal(await missing(), 'no default vision model is picked');
+  assert.equal((await call('PUT', `/api/settings?siteId=${site}`, { openrouter: { model: 'google:gemini-x' } })).status, 200);
+  assert.equal(await missing(), 'the default vision model\'s provider (Google Gemini) has no API key');
+  assert.equal((await call('PUT', `/api/settings?siteId=${site}`, { openrouter: { model: 'test/vision' } })).status, 200);
+  assert.equal(await missing(), '');
   const u = await usage();
   assert.deepEqual(u.key, KEY);
   assert.equal(u.keyError, '');
@@ -125,9 +136,10 @@ test('when the provider refuses the key: its error, no account numbers, the rows
 });
 
 test('the model list is what the site\'s key may use, a price per call included', async () => {
-  const list = (await call('GET', `/api/openrouter/models?siteId=${site}&refresh=1`)).data;
+  const { models, failed } = (await call('GET', `/api/openrouter/models?siteId=${site}&refresh=1`)).data;
   assert.equal(modelsAuth, 'Bearer test-key', 'read with the site\'s key');
-  assert.deepEqual(list.map(m => [m.id, m.vision, m.requestPrice]), [['vendor/eye', true, 0], ['vendor/song', true, 0.04]], 'only the key\'s models, the music model with its price per call');
+  assert.deepEqual(models.map(m => [m.id, m.vision, m.requestPrice]), [['vendor/eye', true, 0], ['vendor/song', true, 0.04]], 'only the key\'s models, the music model with its price per call');
+  assert.deepEqual(failed, []);
 });
 
 test('every call asks for the cheapest host of its model first', async () => {

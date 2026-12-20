@@ -13,6 +13,11 @@ export const PROVIDERS = {
   google: { label: 'Google Gemini', keyUrl: 'https://aistudio.google.com/apikey' },
   anthropic: { label: 'Anthropic Claude', keyUrl: 'https://platform.claude.com/settings/keys' }
 };
+// Every provider a site can set up, OpenRouter with the direct ones, as Settings lists them (A to Z). None is the
+// default: a site starts with no key and no model, and uses only the providers it has a key for.
+export const ALL_PROVIDERS = Object.fromEntries(Object.entries({ ...PROVIDERS, openrouter: { label: 'OpenRouter', keyUrl: 'https://openrouter.ai/keys' } })
+  .sort(([, a], [, b]) => a.label.localeCompare(b.label)));
+export const providerLabel = p => ALL_PROVIDERS[p]?.label || p;
 const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const TIMEOUT = 90000;
 
@@ -32,8 +37,12 @@ export function providerConfig(siteId, p, over = {}) {
   const keep = !own || sameHost(openaiBase(c), baseUrl || openaiBase(c));
   return { ...c, apiKey: typed || (keep ? c.apiKey || '' : ''), baseUrl };
 }
-// Configured = can be called: a key (an OpenAI-compatible server beside this one, such as Ollama, may need only an address).
-export const providerReady = (siteId, p) => { const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey; };
+// Configured = can be called: a key (an OpenAI-compatible server beside this one, such as Ollama, may need only an
+// address). OpenRouter's key is kept with the site's model settings (db.js openrouter.apiKey).
+export const providerReady = (siteId, p) => {
+  if (p === 'openrouter') return !!siteSettings(siteId).openrouter.apiKey;
+  const c = providerConfig(siteId, p); return p === 'openai' ? !!(c.apiKey || c.baseUrl && !/api\.openai\.com/.test(c.baseUrl)) : !!c.apiKey;
+};
 export const readyProviders = siteId => Object.keys(PROVIDERS).filter(p => providerReady(siteId, p));
 
 const fail = (msg, status) => Object.assign(new Error(msg), { status });

@@ -22,9 +22,11 @@ export const uid = (p = '') => p + crypto.randomUUID().replace(/-/g, '').slice(0
 // Settings each site has its own copy of (db.siteSettings, read through siteSettings() below): a site is an
 // independent project with its own AI keys, models and agents, analysis, faces, clips and notifications.
 const SITE_DEFAULTS = {
+  // The site's model settings, for every provider, and OpenRouter's key (apiKey, referer). No provider and no model
+  // is the default: the site picks its vision model from the providers it has a key for (openrouter.js aiMissing).
   openrouter: {
     apiKey: '',
-    model: 'google/gemini-3.1-flash-lite', // vision model used for camera analysis
+    model: '',                             // vision model used for camera analysis: an OpenRouter id or "<provider>:<model>"; '' = none picked yet
     chatModel: '',                         // optional text model for search re-ranking / summaries ('' = same as model)
     maxTokens: 900,
     temperature: 0.1,
@@ -33,7 +35,7 @@ const SITE_DEFAULTS = {
     thinkingTokens: 512,                   // …and the most tokens one call may spend on it
     referer: 'http://localhost'
   },
-  // Direct AI providers (providers.js), used by models named "<provider>:<model>"; OpenRouter is openrouter above.
+  // Direct AI providers (providers.js), used by models named "<provider>:<model>"; OpenRouter's key is openrouter.apiKey above.
   providers: {
     openai: { apiKey: '', baseUrl: 'https://api.openai.com/v1', label: '' }, // any OpenAI-compatible server
     google: { apiKey: '' },

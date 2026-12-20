@@ -13,8 +13,8 @@ import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
-import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey } from './openrouter.js';
-import { PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
+import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels } from './openrouter.js';
+import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost, paged } from './shared.js';
@@ -72,9 +72,7 @@ const pubCamera = (c, a) => ({ ...(a.can('cameras.view')
 // One site's settings as the browser gets them (a: who asks), plus the server's locks.
 function pubSettings(id, a) {
   const s = structuredClone(siteSettings(id));
-  const k = s.openrouter.apiKey || process.env.OPENROUTER_API_KEY || '';
-  s.openrouter.keyFromEnv = !s.openrouter.apiKey && !!process.env.OPENROUTER_API_KEY;
-  s.openrouter.apiKey = k ? '********' + k.slice(-4) : '';
+  s.openrouter.apiKey = s.openrouter.apiKey ? '********' + s.openrouter.apiKey.slice(-4) : '';
   for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
   s.pos.token = s.pos.token ? '********' + s.pos.token.slice(-4) : ''; // shown whole once, in the answer of the save that made it (PUT /settings posToken)
@@ -181,7 +179,7 @@ api.get('/bootstrap', (req, res) => {
     version: VERSION, alertDays: ALERT_DAYS, plateDays: PLATE_DAYS, faceDays: FACE_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
     // Without ai.view: only what the video pages need to draw the AI's marks (core.js ruleMarks).
     rules: db.rules.filter(r => r.siteId === id).map(r => (a.can('ai.view') ? r : pick(r, ['id', 'siteId', 'name', 'enabled', 'cameraIds', 'severity']))),
-    ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: PROVIDERS,
+    ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: ALL_PROVIDERS,
     counts: { openAlerts: a.can('alerts.view') ? db.alerts.filter(x => x.siteId === id && x.status === 'open' && s.rec(x)).length : 0 }, relay: relayStatus()
   });
 });
@@ -1169,9 +1167,14 @@ api.put('/settings', (req, res) => {
   reconcile();
   res.json({ ...pubSettings(site?.id || '', req.auth), applied: site ? applyReport(site.id) : null, ...(posToken && { posToken }) });
 });
-// Check a direct provider's key (and base URL) from the form before saving: lists its models.
+// Check a provider's key (and base URL) from the form before saving: lists its models with it.
 api.post('/ai/providers/:p/test', async (req, res) => {
-  if (!PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
+  if (!ALL_PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
+  if (req.params.p === 'openrouter') {
+    const typed = text(req.body.apiKey), key = typed && !typed.startsWith('********') ? typed : undefined;
+    try { const list = await openRouterModels(siteId(req), key); return res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length }); }
+    catch (e) { return res.json({ ok: false, error: e.message }); }
+  }
   const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl }, has = !!providerConfig(siteId(req), req.params.p, over).apiKey;
   // A saved key (sent back masked) is used only for the address it was saved for (providers.js providerConfig).
   if (!has && String(req.body.apiKey ?? '').startsWith('********')) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });

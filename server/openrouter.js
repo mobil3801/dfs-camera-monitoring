@@ -1,18 +1,21 @@
-// AI client for the whole app, with the keys and models of one site (siteId, db.js siteSettings): chat() sends every AI call, to OpenRouter (one key, hundreds of models, through its
-// OpenAI-compatible chat completions endpoint) or, for a model id "openai:…", "google:…" or "anthropic:…", straight
-// to that provider (providers.js). listModels() lists the models of every provider the site has a key for.
+// AI client for the whole app, with the keys and models of one site (siteId, db.js siteSettings): chat() sends every
+// AI call to the provider of the model it is for, with the site's key for that provider: OpenRouter (one key,
+// hundreds of models, through its OpenAI-compatible chat completions endpoint) or, for a model id "openai:…",
+// "google:…" or "anthropic:…", straight to that provider (providers.js). No provider is the default: a site uses only
+// the ones it has a key for, and the models picked in its settings. listModels() lists the models of those providers.
 import { saveDb, siteSettings, siteUsage } from './db.js';
 import { APP_NAME } from './config.js';
 import { once, digest } from './shared.js';
 import { dayOf } from '../public/js/time.js';
-import { PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, readyProviders, listVendor } from './providers.js';
+import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 const modelCache = new Map(); // siteId -> { at, list }: each site lists the models of its own providers
 
+// key: an unsaved key from the settings form (tests); none = the site's own. The server has no key of its own.
 function headers(siteId, key) {
-  const k = key || siteSettings(siteId).openrouter.apiKey || process.env.OPENROUTER_API_KEY;
-  if (!k) throw Object.assign(new Error('the API key is not set. Add it in Settings → AI models, or pick a model of another AI provider.'), { status: 401 });
+  const k = key || siteSettings(siteId).openrouter.apiKey;
+  if (!k) throw Object.assign(new Error('this site has no OpenRouter API key. Add it in Settings → AI models → AI providers, or pick a model of a provider that has one.'), { status: 401 });
   return {
     Authorization: `Bearer ${k}`,
     'Content-Type': 'application/json',
@@ -21,39 +24,50 @@ function headers(siteId, key) {
   };
 }
 
-const openRouterKey = siteId => !!(siteSettings(siteId).openrouter.apiKey || process.env.OPENROUTER_API_KEY);
-// Any AI provider set up for the site: OpenRouter or a direct one.
-export const hasKey = siteId => openRouterKey(siteId) || readyProviders(siteId).length > 0;
+const openRouterKey = siteId => providerReady(siteId, 'openrouter');
+// The providers the site can call (a key, or an address for a local OpenAI-compatible server), in Settings' order.
+export const keyedProviders = siteId => Object.keys(ALL_PROVIDERS).filter(p => providerReady(siteId, p));
+// What keeps the site's AI from being called, '' when nothing does. No provider or model is the default, so a site
+// needs a provider's API key and a default vision model picked from that provider's models (Settings → AI models).
+// The analysis runs only when this is '' (analyzer.js reconcile), and the pages say it when it is not.
+export function aiMissing(siteId) {
+  if (!keyedProviders(siteId).length) return 'no AI provider has an API key';
+  const model = siteSettings(siteId).openrouter.model, { provider } = splitModel(model);
+  if (!model) return 'no default vision model is picked';
+  return providerReady(siteId, provider) ? '' : `the default vision model's provider (${providerLabel(provider)}) has no API key`;
+}
+export const hasKey = siteId => !aiMissing(siteId); // the site's AI can be called
 
 // Every model the site's keys can use, and only those: the models its OpenRouter key may use, plus the models each
 // set-up provider lists for its own key. OpenRouter's public list is read only as the price list for the direct
-// providers' models (withListInfo). A provider that fails is left out (and logged) instead of failing the list.
+// providers' models (withListInfo): its models are not listed for a site without an OpenRouter key.
+// { models, failed }: a provider whose list could not be read is left out and named in failed ({ provider, error }),
+// and such a list is read again next time instead of being kept for an hour.
 export function listModels(siteId, force = false) {
   const cached = modelCache.get(siteId);
-  if (!force && cached && Date.now() - cached.at < 3600e3 && cached.list.length) return Promise.resolve(cached.list);
+  if (!force && cached && Date.now() - cached.at < 3600e3) return Promise.resolve(cached.list);
   return once(`models:${siteId}`, () => fetchModels(siteId)); // several settings pages opening at once fetch one list
 }
 async function fetchModels(siteId) {
-  const ready = readyProviders(siteId), keyed = openRouterKey(siteId);
+  const ready = readyProviders(siteId), keyed = openRouterKey(siteId), failed = [];
   const [own, ref, ...direct] = await Promise.allSettled([keyed ? openRouterModels(siteId) : [], ready.length ? openRouterModels() : [], ...ready.map(p => providerModels(siteId, p))]);
-  const list = own.status === 'fulfilled' ? [...own.value] : [], prices = ref.status === 'fulfilled' ? ref.value : [];
-  if (own.status === 'rejected') console.warn('[ai] model list OpenRouter', own.reason?.message);
+  const models = own.status === 'fulfilled' ? [...own.value] : [], prices = ref.status === 'fulfilled' ? ref.value : [];
+  const fail = (p, e) => { console.warn('[ai] model list', providerLabel(p), e?.message); failed.push({ provider: providerLabel(p), error: e?.message || String(e) }); };
+  if (own.status === 'rejected') fail('openrouter', own.reason);
   if (ref.status === 'rejected') console.warn('[ai] model list OpenRouter (list prices)', ref.reason?.message);
-  direct.forEach((r, i) => {
-    if (r.status === 'rejected') console.warn('[ai] model list', PROVIDERS[ready[i]]?.label, r.reason?.message);
-    else list.push(...withListInfo(r.value, prices, listVendor(siteId, ready[i])));
-  });
-  if (!list.length && own.status === 'rejected') throw own.reason;
-  list.sort((a, b) => a.name.localeCompare(b.name));
-  modelCache.set(siteId, { at: Date.now(), list });
+  direct.forEach((r, i) => { if (r.status === 'rejected') fail(ready[i], r.reason); else models.push(...withListInfo(r.value, prices, listVendor(siteId, ready[i]))); });
+  models.sort((a, b) => a.name.localeCompare(b.name));
+  const list = { models, failed };
+  if (!failed.length) modelCache.set(siteId, { at: Date.now(), list }); else modelCache.delete(siteId);
   return list;
 }
 // After a provider's settings change, the next list is fetched again.
 export const resetModels = siteId => modelCache.delete(siteId);
 // OpenRouter's models. With a site: the ones its key may use (GET /models/user, with the account's guardrails,
-// provider preferences and privacy settings applied: a model the key cannot call is not listed). Without: the public list.
-async function openRouterModels(siteId) {
-  const res = await fetch(`${BASE}/models${siteId ? '/user' : ''}`, { ...(siteId && { headers: headers(siteId) }), signal: AbortSignal.timeout(20000) });
+// provider preferences and privacy settings applied: a model the key cannot call is not listed); key: an unsaved key
+// from the settings form, to test it. Without a site: the public list.
+export async function openRouterModels(siteId, key) {
+  const res = await fetch(`${BASE}/models${siteId ? '/user' : ''}`, { ...(siteId && { headers: headers(siteId, key) }), signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`OpenRouter models: HTTP ${res.status}`);
   const { data } = await res.json();
   return data.map(m => ({
@@ -148,8 +162,9 @@ export function chat(o = {}) {
 async function send({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
+  if (!id) throw Object.assign(new Error('No AI model is picked for this site. Pick a default vision model in Settings → AI models.'), { status: 400 });
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
-  const label = provider === 'openrouter' ? 'OpenRouter' : PROVIDERS[provider].label;
+  const label = providerLabel(provider);
   const asked = provider === 'openrouter' ? id : `${provider}:${id}`;
   // One call to the provider, counted as it went.
   const ask = async req => {

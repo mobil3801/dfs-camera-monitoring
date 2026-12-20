@@ -301,6 +301,9 @@ export function saveFile(blob, name) {
   const a = document.createElement('a'), url = URL.createObjectURL(blob);
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60e3);
 }
+// Why the site's AI is off, as a sentence for the pages; '' while it is set up. No provider is the default: a site
+// needs a provider's key and a default vision model of a provider with a key (server: openrouter.js aiMissing, S.ai.missing).
+export const aiOff = () => S.ai.hasKey ? '' : `AI is not set up for this site: ${esc(S.ai.missing || 'no AI provider has an API key')}.`;
 // When most AI looks of the site fail (server: analyzer.js aiTrouble, S.ai.trouble): the note on the pages that show
 // alerts (Dashboard, Alerts), redrawn with each status (app.js dfs:status). Empty while all is well.
 export function aiTroubleNote() {

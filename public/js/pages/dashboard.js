@@ -1,5 +1,5 @@
 // Dashboard: the AI-failure note (core.js aiTroubleNote), shortcuts, live view widget, recent open alerts, 7-day detections.
-import { ic, S, api, camsOfSite, aiWatched, alertItem, areaChart, can, canPage, fmtDay, aiTroubleNote } from '../core.js';
+import { ic, S, api, camsOfSite, aiWatched, alertItem, areaChart, can, canPage, fmtDay, aiTroubleNote, aiOff } from '../core.js';
 import { gridToolbar, renderGrid } from './grid.js';
 import { noCoverage } from './analytics.js';
 
@@ -12,8 +12,8 @@ export default {
     // Each widget is drawn for the users who may open its page (core.js PAGE_PERMS), and only its data is asked for.
     const [al, an] = await Promise.all([canPage('alerts') ? api(`/alerts?siteId=${S.site}&status=open&limit=8`) : null, canPage('analytics') ? api(`/analytics?siteId=${S.site}&days=7`) : null]);
     const shortcuts = SHORTCUTS.filter(([k]) => canPage(k));
-    const setup = !can('cameras.create', 'ai.configure') ? '' : !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a>, then tick the cameras you want watched in the <a href="#rules">alert rules</a>.</div>`
-      : !S.ai.hasKey ? `<div class="note" style="margin-bottom:14px">AI analysis is off until you add an AI provider key in <a href="#settings/ai">Settings → AI models</a>.</div>` : '';
+    const setup = !can('cameras.create', 'ai.configure') ? '' : !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add the API key of an AI provider (OpenRouter, OpenAI-compatible, Google or Anthropic) and pick one of its vision models in <a href="#settings/ai">Settings → AI models</a>, then tick the cameras you want watched in the <a href="#rules">alert rules</a>.</div>`
+      : !S.ai.hasKey ? `<div class="note" style="margin-bottom:14px">${aiOff()} AI analysis is off until it is set up in <a href="#settings/ai">Settings → AI models</a>.</div>` : '';
     const aiOn = cams.filter(aiWatched).length;
     view.innerHTML = `${aiTroubleNote()}${setup}
     <section class="card" style="margin-bottom:14px"><div class="hd"><h3>${ic('zap', 'sm')} Shortcuts <span class="pill">${shortcuts.length}</span></h3></div>

@@ -67,7 +67,7 @@ import path from 'node:path';
 import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, camDetect, camRules } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
-import { chat, parseJson, hasKey, camUsageToday } from './openrouter.js';
+import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday } from './openrouter.js';
 import { grid, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
@@ -1076,7 +1076,8 @@ function pickAgent(cam, now) {
 const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
 
 // Start/stop workers so they match the current settings: a camera runs while an alert rule watches it (monitored: a
-// rule's hours start and end it) and its site has an AI key. Called on a timer and after changes.
+// rule's hours start and end it) and its site's AI is set up: a provider's key and a default vision model of a
+// provider with a key (openrouter.js aiMissing). Called on a timer and after changes.
 export function reconcile() {
   const on = new Map(db.sites.map(s => [s.id, hasKey(s.id)]));
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
@@ -1113,18 +1114,19 @@ export function reconcile() {
 // After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
 // analyzed with the settings as they are now, and why each of the others is not. Call it after reconcile().
 export function applyReport(siteId) {
-  const cfg = siteSettings(siteId), key = hasKey(siteId), manual = cfg.agents.mode !== 'auto', on = cfg.agents.slots.filter(s => s.enabled), idle = [];
+  const cfg = siteSettings(siteId), missing = aiMissing(siteId), manual = cfg.agents.mode !== 'auto', on = cfg.agents.slots.filter(s => s.enabled), idle = [];
   let running = 0;
   for (const c of db.cameras) {
     if (c.siteId !== siteId || !camRules(c).length) continue;
-    const reason = c.enabled === false ? 'the camera is disabled' : !rulesFor(c).length ? 'its alert rules are outside their hours' : !key ? 'no AI key is set'
+    const reason = c.enabled === false ? 'the camera is disabled' : !rulesFor(c).length ? 'its alert rules are outside their hours' : missing ? missing
       : manual && !on.length ? 'no agent is on' : manual && !on.some(s => covers(s, c)) ? 'no agent that is on watches it' : !workers.has(c.id) ? 'its AI worker did not start' : '';
     if (reason) idle.push({ id: c.id, name: c.name, reason }); else running++;
   }
   return { running, idle };
 }
 
-// One site's AI status: its switch and key, its agents and plan, and the workers of its cameras. A camera's error is
+// One site's AI status: its switch and key (hasKey: its AI can be called; missing: what keeps it from being called,
+// openrouter.js aiMissing; keyed: the providers it has a key for), its agents and plan, and the workers of its cameras. A camera's error is
 // its last AI call's; its stream's trouble is apart: streamError (cleared when the stream is live again) and
 // via, the HTTP source it reads because RTSP cannot be reached (stream.js aiVia; '' on RTSP), and
 // lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
@@ -1154,7 +1156,7 @@ export function aiStatus(siteId) {
   };
   return {
     engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000), detector: detectorStatus() },
-    hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
+    hasKey: hasKey(siteId), missing: aiMissing(siteId), keyed: keyedProviders(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
     lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, trouble: aiTrouble(siteId),
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
