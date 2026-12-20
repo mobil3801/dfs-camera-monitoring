@@ -19,6 +19,7 @@ import { startClips } from './clips.js';
 import { startAlerts } from './alerts.js';
 import { startTelegram } from './telegram.js';
 import { startMetrics, gauge } from './metrics.js';
+import { edgeLiveUpgrade } from './site-edge-live.js';
 import { startPos } from './pos.js';
 
 startLogging(); // console output also goes to <storage>/logs
@@ -36,6 +37,7 @@ app.use(web); // the console's own files, each under the running build's address
 app.use((err, req, res, next) => { const code = err.status >= 400 && err.status < 500 ? err.status : 500; if (code === 500) console.error(err); res.status(code).json({ error: err.message }); });
 
 const server = http.createServer(app);
+edgeLiveUpgrade(server);
 
 // One WebSocket per browser carries every tile's JPEG frames (avoids the 6-connections-per-host limit
 // that breaks MJPEG grids). Client -> {op:'sub', items:[{camId, profile}]}; server -> binary
@@ -95,6 +97,7 @@ gauge('jpegSockets', () => wss.clients.size); gauge('relayTiles', () => live.cli
 // Both WebSocket endpoints share the HTTP server, so upgrades are routed by path and checked for login here.
 server.on('upgrade', (req, socket, head) => {
   const { pathname } = new URL(req.url, 'http://x');
+  if (pathname === '/site-edge-live') return; // handled by the authenticated worker endpoint
   const target = pathname === '/ws' ? wss : pathname === '/live' && relayStatus().ready ? live : null;
   if (!target) return socket.destroy();
   if (target === live && !liveAllowed(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
@@ -131,3 +134,4 @@ server.listen(PORT, HOST, () => {
 const shutdown = async () => { stopRelay(); await stopAll(); flushAll(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+

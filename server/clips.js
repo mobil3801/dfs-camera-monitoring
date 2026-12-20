@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
+import { edgeAssigned } from './site-servers.js';
 import { db, saveDb, siteSettings, aiWatched } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
@@ -206,7 +207,7 @@ export const clipMarks = (camId, t0, t1, lag = 0) =>
 // until its recording ends). Runs every 5 s.
 function reconcileBuffers() {
   const faces = new Set(faceCameraIds()), want = new Map(); // camId -> sourceOf
-  for (const x of db.cameras) if (clipStreamOf(x) && x.enabled !== false && (aiWatched(x) || faces.has(x.id))) want.set(x.id, sourceOf(x));
+  for (const x of db.cameras) if (clipStreamOf(x) && x.enabled !== false && ((!edgeAssigned(x.siteId) && aiWatched(x)) || faces.has(x.id))) want.set(x.id, sourceOf(x));
   for (const [id, b] of buffers) if (!recording.has(id) && want.get(id) !== b.source) { b.stop(); buffers.delete(id); } // not wanted, or wanted from another source
   for (const id of want.keys()) if (!buffers.has(id)) buffers.set(id, openBuffer(db.cameras.find(x => x.id === id)));
 }
@@ -411,3 +412,4 @@ export function startClips() {
   setInterval(cleanupClips, 3600e3).unref();
   setTimeout(cleanupClips, 120e3).unref();
 }
+

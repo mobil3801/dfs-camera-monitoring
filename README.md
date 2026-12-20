@@ -21,6 +21,60 @@ The layout follows the Lookout/Spacture-style console: left rail (Monitor / Inve
 dashboard, live view, playback of decided alerts, alerts with snapshot and verdict, AI search, case
 management, reports, watchlist, faces, vehicles, analytics, alert rules and settings.
 
+## Dedicated VPS for each site (local alert-rule inference)
+
+Administrators can open **Admin Panel → Site servers**, choose an existing site, enter a Linux VPS's
+address and root SSH credentials, and supply its independently verified SSH host public key. The host key is the
+public server key, not the login key (for example, obtain the key from the server provider's trusted console).
+Use a central HTTPS console URL, a local Ollama vision-capable model tag, and an unencrypted SSH private key
+authorized on that VPS. The private key is used in temporary mode-0600 files and is not stored in the database.
+Test the connection first, then select **Install all local detection services**. The installation uses the same
+application build as the controller, not a second implementation of detection.
+
+The rented VPS must run Linux, support Docker and Compose (the installer attempts to install available Docker
+packages on APT-based Linux), have sufficient disk, RAM and CPU/GPU capacity for the chosen model and camera load,
+and reach the configured DVR/NVR camera streams over a private network, VPN or existing accessible addresses.
+It must have outbound HTTPS access to the controller and model/container repositories. The central controller
+must be reachable over HTTPS, and its host needs outbound SSH access to the dedicated VPS.
+A GPU is strongly recommended for multiple busy cameras. An existing NVIDIA Docker runtime is used when
+available; otherwise the worker uses CPU. Other GPU runtime setup, VPN configuration and VPS purchasing are not
+performed by the installer. Model downloads and Docker builds may take considerable time.
+
+The worker installs FFmpeg, the existing hash-verified YOLOX, pose, palm, cash and face model files, and starts a
+private Ollama service on loopback. The local vision model must pass a real picture check before the worker is
+assigned monitoring ownership. All alert-rule inference goes through the local model, including per-rule agents,
+motion / human / hand / cash processing, configured camera-specific zones, and license-plate looks. The
+central engine stops analyzing that site's rules; it never automatically falls back to a paid cloud provider.
+Local Ollama cloud services are disabled (see [Ollama local-only mode](https://docs.ollama.com/faq)).
+This supports evaluation of all the existing and custom plain-language rules through the selected local model,
+not guaranteed detection accuracy; calibrate and validate the model on each site's real CCTV footage before
+relying on alerts.
+
+The worker pulls that site's DVR/CAMERA configuration, rule prompts, schedules and zones from the central
+database using a site-scoped bearer token over HTTPS. No cloud model keys, user credentials, notification tokens
+or other sites are sent. Alerts and available snapshots are sent back, deduplicated and stored by the controller;
+notifications continue through the central console. Recorded clips (up to 64 MB per file) remain on the site's
+VPS and are copied to the central alert storage. Analyzed observations and available snapshots sync in batches
+for the central event history, including available plate close-ups. Real-time marks and live JPEG video are
+relayed through one authenticated outbound WebSocket, with live video sent only when requested. An assigned
+site's manual AI calls also go to its worker. There is no public inbound Ollama or worker port.
+
+A worker contacts the controller every five seconds; the Site servers page shows connection and camera status.
+An offline site never silently resumes paid AI. After up to ten minutes without successful authorization, its
+worker stops accepting detections until authorization returns. Restarting the worker requires fresh enrollment
+authorization before resuming detection; its existing data is retained in site-specific Docker volumes. To move
+a site back to central monitoring, revoke its worker, wait for the ten-minute authorization lease to expire,
+then choose Resume central. This avoids overlapping rule engines. The original central provider and per-rule model
+settings are preserved for that operation; while delegated, all rule agents use the dedicated VPS's selected
+local vision model instead. Central provider settings do not change the dedicated worker's model.
+
+Current scope: separate face enrollment/recognition is retained by the controller (face model files are installed,
+but biometric identity stores are not migrated). Recorder discovery and setup connection tests are still central;
+use explicit DVR/NVR camera settings for addresses reachable only by the dedicated worker. Live video for an assigned
+site uses JPEG rather than the MSE relay. Delayed plate close-ups or clips above the transfer limit may remain local.
+Only one site is installed per dedicated VPS. The installer has no automatic OS/driver/VPN setup beyond the specified
+APT/Docker prerequisites. Do not use a production site as the first installation or performance test.
+
 ## Quick start
 
 The live system runs on a rented Linux server (*Run on a rented server (Docker)* below); nothing runs on a PC.
@@ -1841,3 +1895,4 @@ public/
   js/auth.js        Sign-in screens (setup, sign in, register, forgot password, emailed links) and the My account dialog
   js/pages/*.js     One module per page (grid.js is the shared camera grid)
 ```
+

@@ -175,7 +175,7 @@ const main = new Store('db.json', {
   users: [], roles: [], sessions: {}, tokens: [],
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},
   // Per site, what each model whose provider's list does not say it answered the picture check (openrouter.js checkPictures).
-  modelChecks: {},
+  modelChecks: {}, siteServers: {}, edgeReceived: {},
   // The person check's record per camera (analyzer.js trustOf): how often it found what the AI's looks found.
   checks: {}
 });
@@ -434,3 +434,4 @@ export function audit(msg, user, { type = 'activity', ip } = {}) {
 
 export function flushAll(strict = false) { for (const st of [main, obs, vstore, fstore, pstore]) st.flush(strict); }
 process.on('exit', () => flushAll());
+

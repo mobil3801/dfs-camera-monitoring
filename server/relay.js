@@ -9,6 +9,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { WebSocket } from 'ws';
+import { edgeAssigned } from './site-servers.js';
 import { db } from './db.js';
 import { ROOT, DATA_DIR } from './config.js';
 import { sourceFor } from './stream.js';
@@ -28,7 +29,7 @@ function findBinary() {
 
 // The relay name of a camera stream, or null when the stream cannot go through go2rtc (no RTSP, UDP transport).
 export function relayName(cam, profile) {
-  if (!cam || cam.enabled === false || !['sub', 'main'].includes(profile)) return null;
+  if (!cam || edgeAssigned(cam.siteId) || cam.enabled === false || !['sub', 'main'].includes(profile)) return null;
   try {
     const src = sourceFor(cam, profile);
     // Only a real RTSP address: go2rtc reads other kinds of source too (a command to run), and none is a camera's.
@@ -180,3 +181,4 @@ export function bridge(client, url) {
   client.on('close', () => up.terminate());
   client.on('error', () => up.terminate());
 }
+

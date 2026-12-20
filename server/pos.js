@@ -100,15 +100,19 @@ export function posIngest(req, res) {
     posLog.items = [...taken, ...posLog.items].sort((x, y) => y.t - x.t);
     if (posLog.items.length > MAX_ITEMS) posLog.items.length = MAX_ITEMS;
     savePos();
-    const p = siteSettings(site.id).pos;
-    for (const tx of taken) {
-      if (!isException(tx, p) || now - tx.t > LOOK_FRESH_MS) continue;
-      for (const camId of registerCams(site.id, tx.register)) lookFor(camId, `the store's POS system just recorded: ${said(tx)}`);
-    }
+    notifyPosExceptions(site.id, taken, now);
   }
   res.json({ ok: true, taken: taken.length, duplicates, refused: refused.slice(0, 20) });
 }
 
+// Shared by the POS ingest route and a dedicated site's configuration feed.
+export function notifyPosExceptions(siteId, transactions, now = Date.now()) {
+  const p = siteSettings(siteId).pos;
+  for (const tx of transactions) {
+    if (!isException(tx, p) || now - tx.t > LOOK_FRESH_MS) continue;
+    for (const camId of registerCams(siteId, tx.register)) lookFor(camId, `the store's POS system just recorded: ${said(tx)}`);
+  }
+}
 // The rules a register's transactions say something about: the cash rule, and every rule whose words are about the
 // register (cash, the drawer, the till, sales, refunds, voids).
 const REGISTER_WORDS = /\b(cash|money|register|drawer|till|sales?|refunds?|voids?|pos|cashiers?|transactions?)\b/i;
@@ -176,3 +180,4 @@ export function startPos() {
   cleanupPos();
   setInterval(cleanupPos, 3600e3).unref();
 }
+
