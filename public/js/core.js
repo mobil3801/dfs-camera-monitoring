@@ -116,7 +116,7 @@ const CONTROL_PERMS = {
     'rec-new': ['cameras.create'], 'rec-edit': ['cameras.edit'], 'rec-test': CAM_SETUP, 'rec-auto': CAM_SETUP, 'rec-scan': CAM_SETUP, 'rec-del': ['cameras.delete'],
     'cam-new': ['cameras.create'], 'cam-demo': ['cameras.create'], 'cam-edit': ['cameras.edit'], 'cam-test': CAM_SETUP, 'cam-del': ['cameras.delete'],
     'onvif-scan': ['cameras.create'], 'onvif-add': ['cameras.create'],
-    'face-add': ['watchlist.create'], 'face-del': ['watchlist.delete'], 'face-sight-del': ['watchlist.delete'], 'face-merge': ['watchlist.edit'], 'face-settings': ['watchlist.configure'],
+    'face-add': ['watchlist.create'], 'face-del': ['watchlist.delete'], 'face-sight-del': ['watchlist.delete'], 'face-merge': ['watchlist.edit'], 'face-group': ['watchlist.edit'], 'face-settings': ['watchlist.configure'],
     'veh-watch': ['watchlist.create'], 'veh-unwatch': ['watchlist.delete'],
     'rule-new': ['ai.create'], 'rule-del': ['ai.delete'], 'cam-analyze': ['ai.edit'], 'ask-open': ['ai.view'], 'ask-cam': ['ai.view'],
     'or-test': ['ai.configure'], 'pv-test': ['ai.configure'], 'models-load': ['ai.configure'], 'notif-test': ['notifications.configure'], 'pos-token': ['ai.configure'], 'pos-reg-add': ['ai.configure'], 'shift-add': ['alerts.configure'],

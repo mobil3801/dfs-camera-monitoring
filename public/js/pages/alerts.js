@@ -8,7 +8,7 @@
 // case: server alerts.js heldAlerts).
 import { $, esc, ic, S, api, camOf, siteOf, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, modal, closeModal, camOptions, cap, copyText, can, keptAlert, aiTroubleNote } from '../core.js';
 import { setTop, drawBell, drawNav, setSite, refresh } from '../app.js';
-import { faceCard } from './faces.js';
+import { faceCard, markAs } from './faces.js';
 
 // Each page keeps its own filters and selection (sel: the alert opened last, marked in the list); AF is the one on screen. days: Playback's period, the last 7 days
 // until another is chosen; its longest is everything the server keeps; KEPT: the decided alerts kept as evidence, of any age.
@@ -126,7 +126,7 @@ async function facesAround(a) {
 }
 onAct('al-face-watch', async t => {
   if (!confirm('Put this person on the face watchlist as a Shoplifter? A critical alert is raised whenever face recognition sees them again.')) return;
-  await api('/faces/' + t.dataset.id, { method: 'PUT', body: { watch: true, list: 'Shoplifter' } });
+  await markAs(t.dataset.id, 'Shoplifter');
   around.delete(AF.sel); toast('On the watchlist as a Shoplifter'); detail();
 });
 

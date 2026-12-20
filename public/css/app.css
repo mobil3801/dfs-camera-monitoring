@@ -277,6 +277,7 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .res img{border-radius:0}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .chip{border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:3px 11px;cursor:pointer;font-size:13px}
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .chip:hover{border-color:var(--accent);color:var(--accent)}
 .heat{display:grid;grid-template-columns:38px repeat(24,1fr);gap:2px;font:10px var(--mono);color:var(--muted);align-items:center}
 .heat i{height:18px;border-radius:3px;background:var(--accent)}

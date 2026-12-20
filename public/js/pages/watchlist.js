@@ -32,5 +32,5 @@ function groups(items) {
   }
   const list = [...by.values()].sort((a, b) => (a.name === NO_GROUP) - (b.name === NO_GROUP) || a.name.localeCompare(b.name));
   return list.map(g => `<div class="wgroup"><h4>${esc(g.name)} <span class="muted small">${g.people.length}</span></h4>
-    <div class="facegrid">${g.people.map(faceCard).join('')}</div></div>`).join('');
+    <div class="facegrid">${g.people.map(p => faceCard(p)).join('')}</div></div>`).join('');
 }

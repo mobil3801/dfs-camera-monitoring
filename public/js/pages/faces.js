@@ -2,7 +2,7 @@
 // below the grid (core.js pager, the server's shared.js paged), the face watchlist, uploaded reference photos, and the
 // face recognition settings. A watchlist person raises a critical alert when seen again. A person's page lists the
 // people who look most like them (possible duplicates) to merge with one click.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager } from '../core.js';
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const PER_PAGE = 200;
@@ -10,11 +10,25 @@ const F = { filter: 'all', q: '', page: 1 }; // page: from 1; a new filter or se
 const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown']];
 const STATUS = { off: 'Off', downloading: 'Downloading face models (about 40 MB, once)…', starting: 'Starting…', ready: 'Running', error: 'Error' };
 let lists = [], lastStatus = null;
-// A watchlist person's group (their "list", free text): these are offered first, then the groups the site already uses
-// (one of each, whatever its letter case).
-// The Watchlist page shows the watchlist people grouped by it (watchlist.js).
-const GROUPS = ['Employee', 'Blacklisted', 'Banned', 'Shoplifter'];
-const groupInput = (id, value = '') => `<input name="list" list="${id}" value="${esc(value)}" placeholder="e.g. Employee, Blacklisted" maxlength="40"><datalist id="${id}">${[...GROUPS, ...lists].filter((l, i, all) => all.findIndex(x => x.toLowerCase() === l.toLowerCase()) === i).map(l => `<option value="${esc(l)}">`).join('')}</datalist>`;
+// A person's group (their "list", free text). These are the one-click choices of a person's popup (markAs), each with
+// how the watchlist treats it, and are offered first in its Group field, then the groups the site already uses (one of
+// each, whatever its letter case). Employee is staff (the person tracker names them so, server people.js) and stays
+// off the watchlist: the clerk seen every 5 minutes would be an alert all day. The others go on it at their severity.
+// The Watchlist page shows the watchlist people grouped by it (watchlist.js); an alert's people around it take
+// Shoplifter (alerts.js).
+export const GROUPS = [
+  { name: 'Employee', watch: false }, { name: 'VIP customer', watch: true, severity: 'info' }, { name: 'Official person', watch: true, severity: 'info' },
+  { name: 'Blacklisted', watch: true, severity: 'critical' }, { name: 'Banned', watch: true, severity: 'critical' },
+  { name: 'Shoplifter', watch: true, severity: 'critical' }, { name: 'Dangerous', watch: true, severity: 'critical' }];
+const groupOf = name => GROUPS.find(g => g.name.toLowerCase() === String(name || '').trim().toLowerCase());
+const groupEffect = g => g.watch ? `on the watchlist, a${g.severity === 'info' ? 'n' : ''} ${g.severity} alert when seen` : 'known as staff, no alerts';
+// Puts a person in one of GROUPS (on or off the watchlist as it says); returns that group.
+export async function markAs(id, name) {
+  const g = groupOf(name);
+  await api('/faces/' + id, { method: 'PUT', body: { list: g.name, watch: g.watch, ...(g.watch && { severity: g.severity }) } });
+  return g;
+}
+const groupInput = (id, value = '') => `<input name="list" list="${id}" value="${esc(value)}" placeholder="e.g. Employee, Blacklisted" maxlength="40"><datalist id="${id}">${[...GROUPS.map(g => g.name), ...lists].filter((l, i, all) => all.findIndex(x => x.toLowerCase() === l.toLowerCase()) === i).map(l => `<option value="${esc(l)}">`).join('')}</datalist>`;
 
 export default {
   title: 'Faces',
@@ -58,17 +72,18 @@ function grid(r) {
   const el = $('#fgrid'); if (!el) return;
   const pages = pager(r, 'face-page', r.total === 1 ? 'person' : 'people');
   $('#fpage').innerHTML = pages;
-  el.innerHTML = r.items.length ? `<div class="facegrid">${r.items.map(faceCard).join('')}</div>${r.pages > 1 ? pages : ''}`
+  el.innerHTML = r.items.length ? `<div class="facegrid">${r.items.map(p => faceCard(p)).join('')}</div>${r.pages > 1 ? pages : ''}`
     : `<div class="card empty">${F.filter === 'watch' ? 'Nobody is on the watchlist yet. Open a face and turn on <b>Watchlist</b>, or add a photo.' : F.q ? 'No faces match this search.' : 'No faces yet. Turn on face recognition and faces seen on your cameras will appear here.'}</div>`;
 }
 
-// A person's card (also on the Watchlist page and an alert's people around it); a click opens the person (href: a
-// link to their page instead, from another page).
+// A person's card (also on the Watchlist page and an alert's people around it) with their group (in the alert's
+// severity colour while on the watchlist); a click opens the person (href: a link to their page instead, from another
+// page; so never map(faceCard), whose index would become the link).
 export function faceCard(p, href = '') {
   const cam = camOf(p.lastCamId);
   return `<${href ? `a href="${href}"` : 'button'} class="fcard ${p.watch ? 'watch' : ''}" ${href ? '' : `data-act="face-open" data-id="${p.id}"`}>
     ${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
-    <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : ''}
+    <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : p.list ? `<span class="pill">${esc(p.list)}</span>` : ''}
     <small class="muted">${p.lastSeen ? `${ago(p.lastSeen)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
     <small class="muted">${fmt(p.lastSeen || p.createdAt)}</small></div></${href ? 'a' : 'button'}>`;
 }
@@ -81,6 +96,8 @@ export async function openPerson(id) {
       <small class="muted">${p.photos} face signature${p.photos === 1 ? '' : 's'} · first seen ${p.firstSeen ? fmt(p.firstSeen) : 'never'}</small>
       <label class="btn" style="justify-content:center">${ic('plus', 'sm')} Add reference photo<input type="file" accept="image/*" data-chg="face-photo" data-id="${p.id}" hidden></label></div>
     <form data-form="face" data-id="${p.id}" class="stack">
+      ${can('watchlist.edit') ? `<div class="stack" style="gap:6px"><span class="muted small">Mark as (one click saves)</span>
+        <div class="chips">${GROUPS.map(g => `<button type="button" class="chip ${groupOf(p.list) === g ? 'on' : ''}" data-act="face-group" data-id="${p.id}" data-v="${esc(g.name)}" title="${esc(cap(groupEffect(g)))}">${esc(g.name)}</button>`).join('')}</div></div>` : ''}
       <div class="formgrid"><label class="f">Name<input name="name" value="${esc(p.name)}" placeholder="Person #${p.num}" maxlength="80"></label>
         <label class="f">Group${groupInput('flists', p.list)}</label></div>
       <label class="f">Note<input name="note" value="${esc(p.note)}" placeholder="Why this person matters" maxlength="300"></label>
@@ -125,6 +142,7 @@ onForm('face', async (fd, f) => {
   await api('/faces/' + f.dataset.id, { method: 'PUT', body: { name: fd.get('name'), list: fd.get('list'), note: fd.get('note'), severity: fd.get('severity'), watch: fd.get('watch') === 'on' } });
   closeModal(); toast('Saved'); redraw();
 });
+onAct('face-group', async t => { const g = await markAs(t.dataset.id, t.dataset.v); closeModal(); toast(`${g.name}: ${groupEffect(g)}`); redraw(); });
 onAct('face-del', async t => { if (!confirm('Delete this person, their face signatures and all their sightings?')) return; await api('/faces/' + t.dataset.id, { method: 'DELETE' }); closeModal(); redraw(); });
 // Merge into a person of the Looks like list (data-into), or into the one whose number was typed.
 onAct('face-merge', async t => {
