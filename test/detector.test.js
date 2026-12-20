@@ -5,8 +5,10 @@
 // posed people's hands; and the cash watch's two models: the palm model's tiles and its answer read into hands, and
 // the bank note model's picture vector compared with the lines of words. The models themselves are not loaded here.
 import test from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, cutAround } from '../server/detector-worker.js';
+import { RULE_GUIDES } from '../server/rules-catalog.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -126,4 +128,26 @@ test('the cash watch: how much a cut looks like bank notes is the share of the c
   const part = cutAround(img, 1, 1, 8);
   assert.deepEqual([part.width, part.height], [8, 8]);
   assert.deepEqual([part.data[0], part.data[(3 * 8 + 3) * 4], part.data[(7 * 8 + 7) * 4]], [0, 200, 200]);
+});
+
+test('the scene pictures: the parts looked at, how much a part looks like a scene, and the words they are compared with', () => {
+  // The whole picture and its quarters; or a cut around each of the three largest people, with room for what they hold.
+  assert.deepEqual(sceneCuts('tiles'), [[0, 0, 1, 1], [0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]]);
+  const cuts = sceneCuts('people', [[0.1, 0.1, 0.05, 0.1], [0.4, 0.2, 0.2, 0.6], [0.7, 0.3, 0.1, 0.3], [0.9, 0.5, 0.1, 0.5]]);
+  assert.equal(cuts.length, 3, 'the three largest');
+  assert.deepEqual(cuts[0].map(v => Math.round(v * 100) / 100), [0.36, 0.08, 0.28, 0.84], 'the largest first, a fifth of its size around it');
+  assert.ok(cuts.every(([x, y, w, h]) => x >= 0 && y >= 0 && x + w <= 1.0001 && y + h <= 1.0001), 'inside the picture');
+  assert.deepEqual(sceneCuts('people', []), []);
+  // The share of the scene's own lines, and the one it looks most like.
+  const words = [{ hit: true, text: 'flames', e: [1, 0, 0] }, { hit: true, text: 'smoke', e: [0, 1, 0] }, { text: 'a lamp', e: [0, 0, 1] }];
+  assert.deepEqual(sceneOf([0, 2, 0], words), { score: 1, like: 'smoke' });
+  assert.deepEqual(sceneOf([0, 0, 5], words), { score: 0, like: 'flames' });
+  // The words the server ships (scripts/clip-words.mjs): every scene the catalog names is there, with unit vectors.
+  const file = JSON.parse(fs.readFileSync(new URL('../server/scene-words.json', import.meta.url), 'utf8'));
+  for (const g of Object.values(RULE_GUIDES)) if (g.scene) {
+    const s = file.scenes[g.scene];
+    assert.ok(s && ['tiles', 'people'].includes(s.cuts), `the scene "${g.scene}" has its words`);
+    assert.ok(s.words.some(w => w.hit) && s.words.some(w => !w.hit), 'lines that are the scene, and look-alikes');
+    for (const w of s.words) { assert.equal(w.e.length, file.size); assert.ok(Math.abs(Math.hypot(...w.e) - 1) < 0.01, `"${w.text}" is a unit vector`); }
+  }
 });

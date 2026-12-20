@@ -1,0 +1,138 @@
+// The alert rules the server decides by itself, with no AI call, on a site whose AI looks on cues
+// (settings.analysis.lookMode 'cues'; analyzer.js trackPeople calls these at every picture of the person tracker). A
+// rule is decided here only when the catalog says a detector can (rules-catalog.js `local`) and the reading of the
+// rule's own words says the rule is that situation (analyzer.js localOf): the operator's text stays what the rule means.
+// Everything here works on what the server already measures: the people the person tracker follows (people.js
+// peopleFacts) and the objects its detector found in the same picture (detector.js: bags, vehicles). Nothing is drawn
+// from a picture here and nothing is called. The functions keep their state in an object of the caller's
+// (localState: one per camera), so they can be run on recorded tracks (test/local-rules.test.js).
+//  - count: so many people in view at once (in the rule's zones, when it has some on the camera), for HOLD_MS.
+//  - presence: a person in a zone marked for the rule on the camera, staff apart (by face or the camera's staff area).
+//  - unattended: a person who is not staff has stood still for the rule's wait while the camera's staff area (the
+//    camera form's "Staff area") has had nobody in it for as long.
+//  - left: a bag, a backpack or a suitcase that came into view after the camera's first pictures and has stood in one
+//    place with no person near it for the rule's time.
+//  - the fall is the tracker's own cue (people.js: upright to lying, or lying for 10 s): fallMatch words it.
+// A match is told once when it begins, and again while it lasts only every REPEAT_MS; the rule's own cooldown still
+// applies (analyzer.js localAlert). Its minimum confidence does not: that measures the AI's answers, and how sure a
+// match here is, is the detector's own score of what it saw (of the people it is about, their average), held to SURE.
+// Also here, for the looks on cues: a vehicle that arrives and stays (vehicleCue), and what stands in view (seen).
+import { inZone, touches } from './zones.js';
+import { overlap } from '../public/js/boxes.js';
+
+// A person the deciders count: one the detector is at least SURE of, followed for SEEN_MS, who has moved from where
+// they were first found (a poster, a mannequin or a coat on a hook the detector takes for a person never has).
+export const SURE = 0.4;
+const SEEN_MS = 2500, HOLD_MS = 5000, PRESENCE_MS = 2000, REPEAT_MS = 30 * 60e3;
+export const WAIT_MS = 30e3, LEFT_MS = 60e3; // the waits a rule's own words replace (its reading's seconds), never under MIN_WAIT_MS
+const MIN_WAIT_MS = 10e3;
+// Things that stand (bags, vehicles): one seen again where it stood (SAME of its box) is the same one, whatever the
+// detector calls it this time and however unsure it is (FAINT: a parked car it finds in one picture and half finds in
+// the next is one car); a new one counts from SURE. It is forgotten once GONE of the tracker's pictures in a row did
+// not show it (the pictures stop while the camera is idle: what stood there then still stands there for the server).
+// One in view in the camera's first FIRST_MS of pictures was there before: furniture or a parked car, not one that came.
+const SAME = 0.5, GONE = 10, MAX_THINGS = 40, FIRST_MS = 5000, NEAR = 0.5, VEHICLE_MS = 2000, VEHICLE_GAP_MS = 30e3, FRESH_MS = 3000;
+
+export const localState = () => ({ t0: 0, on: {}, staffAt: 0, bags: [], vehicles: [], vehicleAt: 0 });
+
+const real = p => p.moved && p.score >= SURE && p.inMs >= SEEN_MS;
+const inZones = (feet, zones) => !zones?.length || zones.some(z => inZone(feet, z));
+const sure = list => Math.round(Math.min(0.95, list.reduce((n, x) => n + x.score, 0) / list.length) * 100) / 100;
+const secs = ms => { const s = Math.round(ms / 1000); return s < 90 ? `${s} seconds` : `${Math.round(s / 60)} minutes`; };
+const people = n => n === 1 ? 'A person is' : `${n} people are`;
+// The wait a rule gives in its own words (seconds), else the default.
+const waitOf = (seconds, fallback) => seconds > 0 ? Math.max(MIN_WAIT_MS, seconds * 1000) : fallback;
+
+// Told once when a condition begins to hold (after `hold` ms of holding), and again every REPEAT_MS while it lasts.
+function begins(st, key, holds, t, hold = 0) {
+  const s = st.on[key] ||= { since: 0, toldAt: 0 };
+  if (!holds) { s.since = 0; s.toldAt = 0; return false; }
+  s.since ||= t;
+  if (t - s.since < hold || (s.toldAt && t - s.toldAt < REPEAT_MS)) return false;
+  s.toldAt = t;
+  return true;
+}
+
+// The things of one kind standing in view (list: the state's own), brought up to this picture: each object found
+// ({ label, score, box }) is the one it overlaps where that one first stood, else a new one. Returns the ones seen
+// in this picture: { label, score, box, first (its first box), since, last, fixture (in view from the camera's first
+// pictures), told }. objects: all the detector found of the kind, the faint ones too.
+export function seen(st, list, objects, t) {
+  st.t0 ||= t;
+  const now = [];
+  for (const o of [...objects].sort((a, b) => b.score - a.score)) {
+    let x = list.find(y => y.last !== t && overlap(y.first, o.box) >= SAME);
+    if (!x) { if (o.score < SURE) continue; x = { label: o.label, first: o.box, since: t, fixture: t - st.t0 < FIRST_MS, told: false, aloneSince: 0 }; list.push(x); }
+    Object.assign(x, { box: o.box, score: Math.max(o.score, x.score || 0), last: t, missed: 0 });
+    now.push(x);
+  }
+  for (let i = list.length - 1; i >= 0; i--) if (list[i].last !== t && ++list[i].missed >= GONE) list.splice(i, 1);
+  if (list.length > MAX_THINGS) list.splice(0, list.length - MAX_THINGS);
+  return now;
+}
+
+// One rule decided on one picture of the person tracker. loc: { by, number, seconds, zones } (analyzer.js localOf:
+// zones, the rule's own on the camera); facts: { t, people (people.js peopleFacts), bags (the detector's bags in the
+// picture), staffZones (the camera's staff area) }. Returns null, or the match to raise:
+// { confidence, summary, boxes (the people it is about, for the alert's clips), objects (for the alert's marks) }.
+export function decideLocal(st, key, loc, { t, people: all = [], bags = [], staffZones = [] }) {
+  st.t0 ||= t;
+  const person = p => ({ label: 'person', attributes: '', box: p.box, rules: [key] });
+  if (loc.by === 'count') {
+    const who = all.filter(p => real(p) && inZones(p.feet, loc.zones));
+    if (!(loc.number > 0) || !begins(st, key, who.length >= loc.number, t, HOLD_MS)) return null;
+    return { confidence: sure(who), summary: `${who.length} people are in view at the same time${loc.zones?.length ? ' in the marked zone' : ''} (the rule alerts from ${loc.number}).`, boxes: who.map(p => p.box), objects: who.map(person) };
+  }
+  if (loc.by === 'presence') {
+    const who = loc.zones?.length ? all.filter(p => real(p) && !p.staff && inZones(p.feet, loc.zones)) : [];
+    if (!begins(st, key, who.length > 0, t, PRESENCE_MS)) return null;
+    return { confidence: sure(who), summary: `${people(who.length)} in the marked zone.`, boxes: who.map(p => p.box), objects: who.map(person) };
+  }
+  if (loc.by === 'unattended') {
+    // The staff area has someone in it (anyone the detector found there, also one too new to count as a person
+    // elsewhere: a clerk who has just stepped behind the counter ends the wait).
+    if (!staffZones.length) return null;
+    if (!st.staffAt || all.some(p => inZones(p.feet, staffZones))) st.staffAt = t;
+    const wait = waitOf(loc.seconds, WAIT_MS), who = all.filter(p => real(p) && !p.staff && !inZones(p.feet, staffZones) && inZones(p.feet, loc.zones) && p.stillMs >= wait);
+    if (!begins(st, key, who.length > 0 && t - st.staffAt >= wait, t)) return null;
+    return { confidence: sure(who), summary: `${who.length === 1 ? 'A customer has' : `${who.length} customers have`} waited ${secs(Math.max(...who.map(p => p.stillMs)))} and nobody has been in the staff area for ${secs(t - st.staffAt)}.`, boxes: who.map(p => p.box), objects: who.map(person) };
+  }
+  if (loc.by === 'left') {
+    // Near: within NEAR of a person's own size of them (anyone the tracker follows, sure of them or not).
+    const wait = waitOf(loc.seconds, LEFT_MS), near = b => all.some(p => { const [x, y, w, h] = p.box, r = Math.max(w, h) * NEAR; return overlap([x - r, y - r, w + 2 * r, h + 2 * r], b) > 0; });
+    let match = null;
+    for (const b of seen(st, st.bags, bags, t)) {
+      // Alone since: from the first picture with nobody near it (a bag on someone's shoulder never is).
+      if (near(b.box) || overlap(b.first, b.box) < SAME) { b.aloneSince = 0; continue; }
+      b.aloneSince ||= t;
+      if (b.fixture || b.told || t - b.aloneSince < wait || (loc.zones?.length && !loc.zones.some(z => touches(b.box, z)))) continue;
+      b.told = true;
+      match ||= { confidence: Math.round(Math.min(0.95, b.score) * 100) / 100, summary: `A ${b.label} has stood for ${secs(t - b.aloneSince)} with no person near it.`, boxes: [], objects: [{ label: b.label, attributes: 'left alone', box: b.box, rules: [key] }] };
+    }
+    return match;
+  }
+  return null;
+}
+
+// The person tracker's fall cue (people.js) as a rule's match: about the person nearest the cue's place.
+export function fallMatch(key, cue, all = []) {
+  const who = all.filter(p => p.score >= SURE).sort((a, b) => Math.hypot(a.box[0] + a.box[2] / 2 - cue.at[0], a.box[1] + a.box[3] / 2 - cue.at[1]) - Math.hypot(b.box[0] + b.box[2] / 2 - cue.at[0], b.box[1] + b.box[3] / 2 - cue.at[1]))[0];
+  if (!who) return null;
+  return { confidence: Math.round(Math.min(0.95, who.score) * 100) / 100, summary: /lying for/.test(cue.text) ? 'A person has been lying on the floor for 10 seconds or more.' : 'A person went from standing to lying on the floor.', boxes: [who.box], objects: [{ label: 'person', attributes: 'lying', box: who.box, rules: [key] }] };
+}
+
+// A vehicle that has come and stays: one the detector is sure of, not in view from the camera's first pictures, that
+// has stood in one place for VEHICLE_MS (one driving past never has). The cue for a look, once per vehicle and one per
+// camera every VEHICLE_GAP_MS at most: { kind: 'vehicle', at, text }, or null. vehicles: the detector's vehicles in
+// the picture; says: where a point is, in the model's words (zones.js where).
+export function vehicleCue(st, vehicles, t, says = () => '') {
+  const now = seen(st, st.vehicles, vehicles, t);
+  if (t - st.vehicleAt < VEHICLE_GAP_MS) return null;
+  const v = now.find(x => !x.fixture && !x.told && t - x.since >= VEHICLE_MS && overlap(x.first, x.box) >= SAME);
+  if (!v) return null;
+  v.told = true; st.vehicleAt = t;
+  const at = [v.box[0] + v.box[2] / 2, v.box[1] + v.box[3] / 2];
+  return { kind: 'vehicle', at, text: `the server's object detector saw a ${v.label} arrive and stop ${secs(t - v.since)} ago, at the ${says(at)} of the picture` };
+}
+// The vehicles standing in view now (seen within FRESH_MS), for the camera's records (analyzer.js localRecord).
+export const vehiclesNow = (st, t) => st.vehicles.filter(v => t - v.last <= FRESH_MS);

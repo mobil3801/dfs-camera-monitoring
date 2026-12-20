@@ -6,7 +6,7 @@
 // model's square, and overlapping detections reduced to the surest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MotionGate, GW, GH, decode, encode, gridOf, fitFrame, fitFrameAsync, letterbox, iou, nms } from '../server/motion.js';
+import { MotionGate, GW, GH, decode, encode, gridOf, gridChange, fitFrame, fitFrameAsync, letterbox, iou, nms } from '../server/motion.js';
 import { drawZones, outlineZones, zoneText } from '../server/zones.js';
 
 const N = GW * GH, T0 = 1e9;
@@ -152,4 +152,15 @@ test("the server's own marks are drawn on the model's frame: a box in its color 
   // "H": its middle row is full, the row above has a gap between its two strokes.
   const dark = c => c.every(v => v < 100), h = r => [0, 1, 2].map(c => dark(at(x0 + s + c * s + 1, y0 + s + r * s + 1)));
   assert.deepEqual([h(1), h(2)], [[true, false, true], [true, true, true]]);
+});
+
+test('two still pictures compared: what changed in the scene counts, the people left out do not', () => {
+  const rand = random(7), base = scene(rand);
+  const same = frame(base, rand), spill = frame(base, rand, { box: [30, 24, 6, 4] }), person = frame(base, rand, { box: [10, 8, 5, 14] });
+  assert.equal(gridChange(base, same), 0, 'the same scene, with its picture noise');
+  assert.ok(gridChange(base, spill) >= 0.9, `something new on the floor: ${gridChange(base, spill)}% of the picture`);
+  assert.ok(gridChange(base, person) >= 2, 'a person standing there is a change too');
+  assert.equal(gridChange(base, person, 1, [[10 / GW, 8 / GH, 5 / GW, 14 / GH]]), 0, '...but not once their box is left out');
+  assert.ok(gridChange(base, frame(base, rand, { box: [30, 24, 6, 4] }), 1, [[10 / GW, 8 / GH, 5 / GW, 14 / GH]]) >= 0.9, 'what changed elsewhere still counts');
+  assert.equal(gridChange(base, frame(base, rand, { shift: 8 })), 0, 'the whole picture a little brighter');
 });

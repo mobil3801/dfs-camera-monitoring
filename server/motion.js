@@ -109,6 +109,20 @@ export class MotionGate {
     return { score: moving * 100 / n, box: moving ? [x0 / GW, y0 / GH, (x1 - x0 + 1) / GW, (y1 - y0 + 1) / GH] : null, blank: false };
   }
 }
+// How much of a still picture differs from an earlier still one (ref, cur: their grids), in percent of the picture,
+// as the gate above counts it (a gate whose background is the earlier one). skip: boxes ([x, y, w, h], fractions) left
+// out of it, such as the people in view then and now, who are no change of the scene (the analyzer's look at a
+// picture at rest: analyzer.js restChanged).
+export function gridChange(ref, cur, sens = 1, skip = []) {
+  const c = Uint8Array.from(cur);
+  for (const [x, y, w, h] of skip) {
+    const x1 = Math.min(GW, Math.ceil((x + w) * GW)), y1 = Math.min(GH, Math.ceil((y + h) * GH));
+    for (let gy = Math.max(0, Math.floor(y * GH)); gy < y1; gy++) for (let gx = Math.max(0, Math.floor(x * GW)); gx < x1; gx++) c[gy * GW + gx] = ref[gy * GW + gx];
+  }
+  const gate = new MotionGate();
+  gate.update(ref);
+  return gate.update(c, sens).score;
+}
 // A frame with no usable picture: one even surface (a covered lens, a black frame: every cell within a few
 // brightness steps of the mean), or a broken one, where the decoder filled a large part with a single flat color
 // after a damaged video packet (a third of the cells with exactly the same mid brightness; real surfaces never are,

@@ -27,10 +27,11 @@ const tables = d => [
   ['By shift', d.byShift, (r, i, list) => shiftName(r, i, list)], ['By day', d.byDay, r => fmtDay(r.day)]
 ];
 // The detection funnel's columns (server reports.js funnel), on screen and in the CSV: [title, value]. Cues: the
-// person tracker's reasons for a look (people.js), by kind.
-const CUE_NAMES = { conceal: 'concealment', pocket: 'cash to pocket', run: 'grab and run', dwell: 'long stay', fall: 'fall', scuffle: 'scuffle', pos: 'POS' };
+// server's reasons for a look, by kind: the person tracker's (people.js) and, where the AI looks on cues, someone or a
+// vehicle arriving, a knife or bat the detector found and a part of the picture that looks like what a rule describes.
+const CUE_NAMES = { conceal: 'concealment', pocket: 'cash to pocket', run: 'grab and run', dwell: 'long stay', fall: 'fall', scuffle: 'scuffle', pos: 'POS', arrive: 'someone came in', vehicle: 'vehicle arrived', object: 'knife or bat', scene: 'looks like it' };
 const cueText = c => Object.entries(c).map(([k, n]) => `${n} ${CUE_NAMES[k] || k}`).join(', ') || '—';
-const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held], ['Outside the zones', f => f.outside], ['Not seen by the server', f => f.unseen],
+const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Decided on the server', f => f.local], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held], ['Outside the zones', f => f.outside], ['Not seen by the server', f => f.unseen],
   ['In cooldown', f => f.cooled], ['Alerts', f => f.alerts], ['Checks', f => f.checks], ['Alerts confirmed', f => f.confirmed], ['Alerts false', f => f.falseAlarms], ['Checks confirmed', f => f.checksConfirmed], ['Checks false', f => f.checksFalse]];
 
 export default {
@@ -78,7 +79,7 @@ function posBlock(p) {
 // The detection funnel (server reports.js funnel), one row per rule and camera.
 function funnelBlock(rows) {
   return `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} Detection funnel</h3></div>
-    <p class="muted small" style="margin:0 0 8px">What the AI's looks found, per rule and camera: how many saw someone, how many the person tracker asked for (a hand to the body, cash to a pocket, someone running off with an item...), how many matched the rule, how many matches the motion strip vetoed because the item was still in a hand, how many matches of a rule about people the server's own person detector found no person for (sent as checks), and what became alerts or checks (a match the AI was less sure of than the rule's minimum confidence: a quiet alert in <i>To check</i>), with how they were marked. Counted from the release that added it.</p>
+    <p class="muted small" style="margin:0 0 8px">What the AI's looks found, per rule and camera: how many saw someone, how many a cue of the server asked for (a hand to the body, cash to a pocket, someone running off with an item, someone or a vehicle arriving...), how often the server decided the rule by itself with no AI call (a count of people, a person in a marked zone, a customer waiting, a bag left, a fall: <i>Decided on the server</i>, and its alerts are in <i>Alerts</i>), how many looks matched the rule, how many matches the motion strip vetoed because the item was still in a hand, how many matches of a rule about people the server's own person detector found no person for (sent as checks), and what became alerts or checks (a match the AI was less sure of than the rule's minimum confidence: a quiet alert in <i>To check</i>), with how they were marked. Counted from the release that added it.</p>
     <div class="tablewrap"><table><thead><tr><th>Rule</th><th>Camera</th>${FUNNEL.map(([h]) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${(rows || []).map(f => `<tr><td>${esc(f.name)}</td><td>${esc(f.camName)}</td>${FUNNEL.map(([, v]) => `<td class="mono">${esc(String(v(f)))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${FUNNEL.length + 2}" class="empty">No looks counted in this period.</td></tr>`}</tbody></table></div></section>`;
 }
 

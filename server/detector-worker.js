@@ -28,20 +28,29 @@
 //               as a mark of the AI's; its cut is a square around its middle). MediaPipe palm detection (OpenCV Zoo palm_detection_mediapipe_2023feb, Apache-2.0, 3.9 MB,
 //               about 6 ms a tile): 192x192 input, red-green-blue 0-1. CLIP ViT-B/16's picture half (OpenAI, MIT;
 //               the 8-bit ONNX of Xenova/clip-vit-base-patch16, 87 MB, about 70 ms a cut): 224x224 input, compared
-//               with the lines of cash-words.json (scripts/cash-words.mjs made their vectors with its text half).
+//               with the lines of cash-words.json (scripts/clip-words.mjs made their vectors with its text half).
+//               scene: { names, people }: a scene picture instead (analyzer.js watchScene; nothing above is done for
+//               it): the same picture model compares parts of the picture (sceneCuts: the whole picture and its four
+//               quarters, or a cut around each of `people`, as the scene says) with the lines of each scene of
+//               `names` in scene-words.json (flames, a spill, a blocked doorway, a weapon in a hand...), and tells how
+//               much each part looks like one of the lines that are the scene (sceneOf). Each part's vector is made
+//               once, whatever the number of scenes.
 //               {type:'cashModels', palm, clip}  the two models' files (detector.js, once they are downloaded);
 //               they are loaded at the first cash picture
 //               {type:'close'}        finish the current picture, free the models and end the thread
 // Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
 //               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash? }], cells: [0-1, ...] }, ms, width, height}
 //               (cash: how much like bank notes, 0-1, on the hands that were looked at; cells: the same per cell)
+//               for a scene picture: {id, objects: [], scene: { <name>: [{ box, tile, score, like }] }, ms, width, height}
+//               (per part: its box, which tile it is (0 the whole picture, 1-4 its quarters, -1 a cut around a
+//               person), how much it looks like the scene, 0-1, and the line it looks most like)
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
 //               zoomed: found by the zoomed pass or the hands pass; width, height: the picture's, in pixels; pose:
 //               { score, kp } (poseOf), on a person whose pose the model found; poses: the people it looked at,
 //               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time.
 // Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
-// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, cutAround and LABELS: the models are loaded in a
-// worker alone.
+// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround and LABELS: the models
+// are loaded in a worker alone.
 import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
 import { decode, letterbox, nms, iou } from './motion.js';
@@ -215,14 +224,32 @@ export function palmsOf(boxes, scores, tile, minScore) {
 }
 // The square cut of a picture around (cx, cy) with the given side, all in pixels (black where it reaches past it).
 export const cutAround = (img, cx, cy, side) => { const s = Math.max(8, Math.round(side)); return cut(img, Math.round(cx - s / 2), Math.round(cy - s / 2), s, s); };
-// How much a cut looks like bank notes, 0-1: its picture vector (CLIP's, any length) against each line of words
-// ([{ cash?, e }], unit vectors: cash-words.json), as CLIP scores them (100 x the cosine, then a softmax over the
-// lines); the share of the lines that are cash.
-export function cashOf(vector, words) {
+// How much a cut looks like the lines of words that carry a flag, 0-1: its picture vector (CLIP's, any length)
+// against each line ([{ <flag>?, text, e }], unit vectors), as CLIP scores them (100 x the cosine, then a softmax over
+// the lines): { share: the share of the flagged lines, like: the flagged line it looks most like }.
+function likeness(vector, words, flag) {
   const n = Math.hypot(...vector) || 1;
   const z = words.map(w => { let d = 0; for (let i = 0; i < vector.length; i++) d += vector[i] * w.e[i]; return 100 * d / n; });
   const top = Math.max(...z), p = z.map(v => Math.exp(v - top)), sum = p.reduce((a, b) => a + b, 0);
-  return Math.round(words.reduce((a, w, i) => a + (w.cash ? p[i] : 0), 0) / sum * 100) / 100;
+  let best = -1;
+  words.forEach((w, i) => { if (w[flag] && (best < 0 || p[i] > p[best])) best = i; });
+  return { share: Math.round(words.reduce((a, w, i) => a + (w[flag] ? p[i] : 0), 0) / sum * 100) / 100, like: best < 0 ? '' : words[best].text || '' };
+}
+// How much a cut looks like bank notes, 0-1 (cash-words.json: the lines with cash).
+export const cashOf = (vector, words) => likeness(vector, words, 'cash').share;
+// How much a part of a picture looks like a scene, { score: 0-1, like: the line it looks most like }
+// (scene-words.json: the scene's lines with hit).
+export const sceneOf = (vector, words) => { const { share, like } = likeness(vector, words, 'hit'); return { score: share, like }; };
+// The parts of a picture a scene is looked for in ([x, y, w, h], fractions): 'tiles', the whole picture and its four
+// quarters (flames or a spill fill a part of a wide picture); 'people', a cut around each of the SCENE_PEOPLE largest
+// people (their box and SCENE_PAD of it on each side: what a person holds).
+const SCENE_PEOPLE = 3, SCENE_PAD = 0.2;
+export function sceneCuts(kind, people = []) {
+  if (kind !== 'people') return [[0, 0, 1, 1], [0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]];
+  return [...people].sort((a, b) => b[2] * b[3] - a[2] * a[3]).slice(0, SCENE_PEOPLE).map(([x, y, w, h]) => {
+    const x0 = Math.max(0, x - w * SCENE_PAD), y0 = Math.max(0, y - h * SCENE_PAD);
+    return [x0, y0, Math.min(1, x + w * (1 + SCENE_PAD)) - x0, Math.min(1, y + h * (1 + SCENE_PAD)) - y0];
+  });
 }
 // A hand's cut for cashOf: CASH_CUT times the palm's box (the fingers and what they hold reach past the palm), at
 // least CASH_CUT_MIN pixels. The palm model's hands count from PALM_SCORE.
@@ -271,8 +298,21 @@ if (!isMainThread) {
   const loadCash = () => cashModels ||= (async () => {
     if (!cashFiles) throw new Error('The cash watch has no models yet');
     const words = JSON.parse(fs.readFileSync(new URL('./cash-words.json', import.meta.url), 'utf8')).words;
-    return { palm: await ort.InferenceSession.create(cashFiles.palm, opts), clip: await ort.InferenceSession.create(cashFiles.clip, opts), words };
+    const scenes = JSON.parse(fs.readFileSync(new URL('./scene-words.json', import.meta.url), 'utf8')).scenes;
+    return { palm: await ort.InferenceSession.create(cashFiles.palm, opts), clip: await ort.InferenceSession.create(cashFiles.clip, opts), words, scenes };
   })().catch(e => { cashModels = null; throw e; });
+  // A part of a picture as the picture model's vector.
+  const vectorOf = async (clip, part) => (await clip.run({ pixel_values: new ort.Tensor('float32', toClipInput(letterbox(part, CLIP_SIZE).data), [1, 3, CLIP_SIZE, CLIP_SIZE]) })).image_embeds.data;
+  async function scenePass(img, q) {
+    const { clip, scenes } = await loadCash(), vectors = {}, out = {};
+    for (const name of q.names || []) {
+      const s = scenes[name]; if (!s) continue;
+      const cuts = sceneCuts(s.cuts, q.people || []);
+      vectors[s.cuts] ||= await cuts.reduce(async (list, box) => [...await list, await vectorOf(clip, crop(img, box))], Promise.resolve([]));
+      out[name] = cuts.map((box, i) => ({ box: box.map(v => Math.round(v * 1000) / 1000), tile: s.cuts === 'people' ? -1 : i, ...sceneOf(vectors[s.cuts][i], s.words) }));
+    }
+    return out;
+  }
   async function cashPass(img, q) {
     const { palm, clip, words } = await loadCash(), W = img.width, H = img.height, found = [];
     for (const tile of [...palmTiles(W, H), ...personTiles(q.people, W, H)]) {
@@ -280,7 +320,7 @@ if (!isMainThread) {
       const a = out[palm.outputNames[0]], b = out[palm.outputNames[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
       found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, PALM_SCORE));
     }
-    const looksLike = async part => cashOf((await clip.run({ pixel_values: new ort.Tensor('float32', toClipInput(letterbox(part, CLIP_SIZE).data), [1, 3, CLIP_SIZE, CLIP_SIZE]) })).image_embeds.data, words);
+    const looksLike = async part => cashOf(await vectorOf(clip, part), words);
     const r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
     const hands = nms(found, PALM_NMS).slice(0, PALMS_MAX).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r((f.x + f.w) / W) - r(f.x / W), r((f.y + f.h) / H) - r(f.y / H)].map(v => Math.round(v * 1000) / 1000), px: f }));
     // The hands to look at: the nearest one to each place asked for (where the hand was a picture ago: it may have
@@ -301,6 +341,7 @@ if (!isMainThread) {
   async function handle(m) {
     const started = performance.now(), img = decode(Buffer.from(m.jpeg));
     if (m.cash) return { id: m.id, objects: [], cash: await cashPass(img, m.cash), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
+    if (m.scene) return { id: m.id, objects: [], scene: await scenePass(img, m.scene), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
     let objects = m.people ? m.people.map(box => ({ label: 'person', score: 1, box })) : await run(img, m.minScore);
     if (!m.people && m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
       const part = crop(img, m.region);

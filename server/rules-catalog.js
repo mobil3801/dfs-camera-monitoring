@@ -1,5 +1,6 @@
-// Default AI alert rules, seeded on first run. Each rule is a plain-language condition the
-// vision model evaluates on every analyzed frame. Users can edit them or add their own.
+// Default AI alert rules, seeded on first run. Each rule is a plain-language condition: the server decides it by
+// itself where a detector can (local), and the vision model judges the others at its looks, which on a site that looks
+// on cues are made only when something on the server asks for one (analyzer.js). Users can edit them or add their own.
 // RULE_GUIDES holds the detailed visual criteria of each built-in rule (by its key): what counts, what does not,
 // and whether the recent history matters. The analyzer adds them to the prompt at run time (ruleGuide), so
 // installs seeded with older rules get improvements too, and a user's own prompt wording stays theirs.
@@ -72,7 +73,26 @@ export const RULES_ADDED = { pumps: 2, exit: 2 };
 //          run for it,
 //          still: true when what the rule marks stays where it is (flames, a spill, a bag left behind, a blocked
 //          exit): an alert's clips hold its mark from the look that made it to the camera's next look (track.js
-//          marksBetween), not only for that moment }
+//          marksBetween), not only for that moment.
+//          What gets the rule an AI look on a site that looks on cues (settings.analysis.lookMode 'cues': analyzer.js
+//          lookKinds), besides its `cues` above:
+//          arrive: true: a look when someone comes into view (people.js arrive), for a rule no measured cue covers,
+//          vehicle: true: a look when a vehicle arrives and stays (local-rules.js vehicleCue),
+//          objects: the detector's labels that ask for a look when one is in view (a knife, a bat),
+//          scene: the name of the rule's lines in scene-words.json (scripts/clip-words.mjs): the server's picture
+//          model compares parts of the camera's picture with them, and a part that looks like one asks for a look,
+//          atRest: true: the still picture after a movement is looked at, when it has changed since the last one
+//          the AI saw (a spill, a blocked door, a bag left, a customer left waiting: things that are there once
+//          the movement is over). A rule of the operator's own (no guide) has arrive (vehicle instead when it is
+//          about vehicles) and atRest.
+//          local: { by, asks, rest }: what of the rule the server decides by itself there, with no AI call
+//          (local-rules.js): by 'count' (a number of people in view), 'presence' (a person in a zone marked for the
+//          rule on the camera, staff apart), 'unattended' (a customer waiting, nobody in the camera's staff area),
+//          'left' (a bag standing alone) or 'fall' (the person tracker's fall cue); asks: that situation in plain
+//          words, for the reading of the rule's own text, which says whether the rule is all that, partly that or
+//          not that at all, and gives its number (analyzer.js readRuleText local, localOf): only a rule whose words
+//          are that situation is decided on the server; rest: true when the detector can never cover all of the
+//          rule (a package it does not know, a fight), so the AI always judges the rule too }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart, and the hand coming away without it; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
@@ -85,7 +105,9 @@ export const RULE_GUIDES = {
     yes: 'a product package opened, torn or unsealed in the aisle; a person eating food or drinking from a store bottle or can away from the register and seating area',
     no: 'a person eating or drinking in a seating area or after paying (receipt, bag, at the exit); staff on a break; a person holding a closed product',
     history: true,
-    needs: 'person'
+    needs: 'person',
+    scene: 'grazing',
+    atRest: true
   },
   cash: {
     yes: 'banknotes seen going from the drawer, the counter or a hand into a pocket, clothing, a personal bag or another hiding place instead of a customer\'s hand or the drawer; cash a customer just paid being put aside or pocketed instead of into the drawer; cash taken out of the drawer and carried away from the register while no sale is happening',
@@ -100,65 +122,86 @@ export const RULE_GUIDES = {
     no: 'staff in uniform doing normal work; customers shopping or walking through during open hours; a person passing by in a single frame; people waiting in line; a driver at a fuel pump or by their own car',
     history: true,
     needs: 'person',
-    cues: ['dwell']
+    cues: ['dwell'],
+    arrive: true,
+    local: { by: 'presence', asks: 'a person being inside the rule\'s marked zone, whoever they are and whatever they do there' }
   },
   behavior: {
     yes: 'a person lying or sitting on the floor in an unnatural posture, collapsed or just falling; people punching, kicking, shoving, grabbing or wrestling each other; a person attacking or threatening another',
     no: 'a person kneeling or crouching to reach a low shelf, tie a shoe or stock goods; children playing; people hugging, greeting or standing close; someone sitting on a chair or bench',
     history: false,
     needs: 'person',
-    cues: ['fall', 'scuffle']
+    cues: ['fall', 'scuffle'],
+    local: { by: 'fall', rest: true, asks: 'a person who has fallen down or lies on the ground' }
   },
   weapon: {
     yes: 'a clearly visible handgun, rifle or shotgun; a knife, machete or blade held in a hand or pointed at someone; a bat, crowbar or club raised in a threatening way',
     no: 'phones, wallets, keys, umbrellas, tools used normally, price guns, scanners, card terminals or a dark object you cannot identify; a box cutter used by staff to open boxes; knives on display or in packaging; toys clearly sold as toys',
     history: false,
-    needs: 'person'
+    needs: 'person',
+    arrive: true,
+    objects: ['knife', 'baseball bat'],
+    scene: 'weapon'
   },
   fire: {
     yes: 'open flames, a burning object, glowing embers, or grey/black smoke rising or filling part of the room or sky',
     no: 'sunlight, reflections, red or orange lights, signs or clothing; steam from food, coffee or a vent; cigarette smoke from one person; vehicle exhaust; fog, dust, haze or image noise; flames inside a gas stove or grill that is in normal use',
     history: false,
     people: false,
-    still: true
+    still: true,
+    scene: 'fire',
+    atRest: true
   },
   abandoned: {
     yes: 'a bag, backpack, suitcase or package on the floor, a seat or a counter with no person within about 2 m and no one paying attention to it, still there in the recent frames while its owner is gone',
     no: 'merchandise or boxes on shelves or pallets; a bag right next to its owner or a person in a seat or line; shopping carts; store fixtures; trash bins',
     history: true,
-    still: true
+    still: true,
+    atRest: true,
+    local: { by: 'left', rest: true, asks: 'a bag, a backpack or a suitcase standing with no person near it (seconds: how long it must stand alone, when the rule says)' }
   },
   pumps: {
     yes: 'a person at a fuel pump or a vehicle being fueled with a lit cigarette, a lighter or match flame, or another open flame; fuel spraying, dripping or pooling on the ground at a pump or under a vehicle (a wet, shiny patch, often with a rainbow sheen, spreading from the nozzle, the hose or the tank); a fuel hose pulled off, torn or stretched taut; a vehicle driving away with the nozzle still in its tank',
     no: 'a person holding a phone, a card, a receipt or keys at the pump; vehicle exhaust, steam or breath in cold air; rain puddles, ground wet after rain or washing, and old stains or oil marks that look the same in the recent frames; a nozzle hung back in its holder; staff refilling, cleaning or servicing a pump; a driver standing by their own car while it is fueled',
     history: true,
-    people: false
+    people: false,
+    vehicle: true,
+    scene: 'pumps',
+    atRest: true
   },
   exit: {
     yes: 'an exit or emergency door, or the walkway right in front of it, blocked or narrowed by boxes, stock, pallets, carts, a mop bucket, trash or a display, so that a person could not walk straight through; an emergency exit door propped or wedged open, or held open with an object, and still so in the recent frames',
     no: 'a person walking through or standing for a moment in the doorway; a cart, a hand truck or a delivery passing through; a door opened by people coming in or going out; a closed door; goods stacked beside the exit that leave the way free; a door that the operator notes say stands open in opening hours',
     history: true,
     people: false,
-    still: true
+    still: true,
+    scene: 'exit',
+    atRest: true
   },
   crowd: {
     yes: 'count every visible person, including partly hidden people; the condition is met only when the count is above the limit in the rule',
     no: 'mannequins, posters, people in pictures or on screens, reflections in glass or mirrors',
     history: false,
-    needs: 'person'
+    needs: 'person',
+    arrive: true,
+    local: { by: 'count', asks: 'a number of people in view at the same time (number: the smallest count of people at which the rule alerts: 9 for "more than 8", 8 for "8 or more")' }
   },
   unattended: {
     yes: 'one or more customers standing at the counter or register facing it and waiting, while no employee is behind the counter or at the register',
     no: 'an employee is behind or beside the counter, even if bent down or partly hidden; no customer is waiting; a customer is just walking past the counter',
     history: false,
-    cues: ['dwell']
+    cues: ['dwell'],
+    atRest: true,
+    local: { by: 'unattended', asks: 'a customer waiting while no employee is at the counter (seconds: how long the customer must have waited, when the rule says)' }
   },
   spill: {
     yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product loose on the floor of a walkway',
     no: 'normal floor gloss, light reflections or polished tiles; floor markings, mats, shadows; a mop bucket with a wet-floor sign already in place; boxes, crates, stock, pallets, carts, displays or other goods standing on the floor, and general clutter (unless the rule\'s own words ask for it)',
     history: false,
     people: false,
-    still: true
+    still: true,
+    scene: 'spill',
+    atRest: true
   }
 };
 

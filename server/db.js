@@ -48,6 +48,7 @@ const SITE_DEFAULTS = {
     motionGateV: 2,           // which motion gate motionThreshold was set for (the upgrade below)
     heartbeatSec: 0,          // on motion: an idle camera is analyzed this often anyway; 0 = never (AI calls only in a motion event)
     motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
+    lookMode: 'cues',         // on motion: 'cues' = the AI looks only when something on the server asks for it (a tracker's cue, someone or a vehicle arriving, a part of the picture that looks like what a rule describes, the cash watch, the POS feed, the still picture after a movement), and the rules a detector can decide are decided on the server with no AI call (local-rules.js); 'motion' = every interval for as long as a movement goes on (analyzer.js cueMode)
     plateReading: true,       // license plate reading on the cameras ticked in a vehicle rule; off = on none (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // read each vehicle's plate from a zoomed cut of the full-size picture (analyzer.js zoomPlates)
     cashZoom: true,           // bank note close-up: a look at a camera in the cash rule also gets the cash area at full resolution (analyzer.js cashCloseUp)
@@ -228,6 +229,8 @@ export const siteSettings = siteId => data.siteSettings[siteId] || complete({});
 // only the ones that are set, within their limits. mode: 'motion' | 'continuous';
 // sensitivity: 'low' | 'normal' | 'high'; heartbeatSec: 0 = no heartbeat on this camera.
 export const SENSITIVITIES = ['low', 'normal', 'high'];
+// Monitoring's "The AI looks" (analysis.lookMode).
+export const LOOK_MODES = ['cues', 'motion'];
 // A heartbeat as stored: 0 (off) or 30 s and up.
 export const cleanHeartbeat = v => { const n = Math.round(Number(v)) || 0; return n <= 0 ? 0 : Math.min(86400, Math.max(30, n)); };
 const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], minConfidence: [0.3, 0.95], frameWidth: [320, 1920] };
@@ -254,11 +257,13 @@ export function cleanDetect(d) {
 // the camera's AI stream). minConfidence: 0 = each rule's own only, else no rule alerts on this camera below it.
 // personCheck: the site's person check (on motion only; whether it applies to the camera's rules: analyzer.js).
 // personTrack: the site's person tracker (whether it runs for the camera's rules: analyzer.js trackPlan).
+// lookMode: the site's (LOOK_MODES; whether the camera's looks are made on cues only now: analyzer.js cueMode).
 export function camDetect(cam) {
   const a = siteSettings(cam.siteId).analysis, d = cam.ai?.detect || {};
   return {
     intervalSec: (a.cameraIntervals && cam.ai?.intervalSec) || a.defaultIntervalSec || 20,
     motionGate: d.mode ? d.mode === 'motion' : !!a.motionGate,
+    lookMode: a.lookMode === 'motion' ? 'motion' : 'cues',
     personCheck: a.personCheck !== false,
     personTrack: a.personTrack !== false,
     motionThreshold: d.motionThreshold ?? a.motionThreshold ?? SITE_DEFAULTS.analysis.motionThreshold,

@@ -5,7 +5,7 @@
 // with the hand, put down, put back, or out of sight at a bag or the body). No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, arms, peopleText, peopleMarks, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince, hands } from '../server/people.js';
+import { follow, arms, peopleText, peopleMarks, peopleFacts, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince, hands } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
@@ -35,6 +35,40 @@ test('one person followed frame after frame: in view and standing still, measure
   run('c1', 100, 101, () => [standing()]);
   assert.deepEqual(peopleStatus('c1', T0 + 101e3), { now: 1, longestSec: 1, items: 0 }, 'a new track after the gap');
   assert.equal(peopleText('c1', [], T0 + 101e3), '', 'someone just come in is not named in the prompt');
+});
+
+test('someone who comes into view: the arrive cue, once each, where a rule asks for it; and what the tracker measured of each person', () => {
+  forgetPeople('ca');
+  const walking = s => [person([0.1 + s * 0.05, 0.3, 0.06, 0.3])], arrive = c => c.filter(x => x.kind === 'arrive');
+  const frames = (from, to, at, opts) => { const cues = []; for (let s = from; s <= to; s++) cues.push(...follow('ca', at(s), T0 + s * 1000, A, [], [], opts)); return cues; };
+  // Not asked for: no cue. Asked for anywhere in the picture: once, when they have been followed a moment and moved.
+  assert.deepEqual(arrive(run('ca', 0, 10, walking)), []);
+  forgetPeople('ca');
+  let cues = arrive(frames(0, 10, walking, { arrive: [] }));
+  assert.equal(cues.length, 1);
+  assert.match(cues[0].text, /saw a person come into view \d s ago, now at the /);
+  assert.deepEqual(cues[0].at, [0.1 + 2 * 0.05 + 0.03, 0.6], 'at their feet, two seconds in');
+  // What the tracker measured, for the rules the server decides (local-rules.js).
+  const [p] = peopleFacts('ca', T0 + 10e3);
+  assert.deepEqual([p.id, p.score, p.inMs, p.moved, p.staff, p.lying], ['A', 0.8, 10e3, true, false, false]);
+  assert.deepEqual(p.feet, [0.1 + 10 * 0.05 + 0.03, 0.6]);
+  // A figure that never moves (a poster the detector takes for a person) is no arrival, and has not moved.
+  forgetPeople('ca');
+  assert.deepEqual(arrive(frames(0, 30, () => [standing()], { arrive: [] })), []);
+  assert.equal(peopleFacts('ca', T0 + 30e3)[0].moved, false);
+  // A second person within half a minute of the first gets their cue when the gap is over, if still there.
+  forgetPeople('ca');
+  const two = s => [person([0.05 + s * 0.01, 0.3, 0.06, 0.3]), ...(s >= 8 ? [person([0.55 + (s - 8) * 0.01, 0.5, 0.06, 0.3])] : [])];
+  assert.equal(arrive(frames(0, 30, two, { arrive: [] })).length, 1, 'one cue a camera in half a minute');
+  forgetPeople('ca');
+  assert.equal(arrive(frames(0, 45, two, { arrive: [] })).length, 2, 'the second person\'s once it is over');
+  // In the zones given: only someone who stands in one.
+  forgetPeople('ca');
+  const right = [[0.5, 0], [1, 0], [1, 1], [0.5, 1]];
+  cues = arrive(frames(0, 12, walking, { arrive: [right] }));
+  assert.equal(cues.length, 1);
+  assert.ok(inZone(cues[0].at, right), 'when they reach the zone');
+  forgetPeople('ca');
 });
 
 test('two people walking apart keep their own letters; a short gap (hidden behind a shelf) keeps the track', () => {

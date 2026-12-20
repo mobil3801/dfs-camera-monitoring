@@ -31,9 +31,10 @@ Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.
 delete process.env.APP_PASSWORD;
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
 // The person check's detector (server/detector.js): a stand-in, so no model is downloaded. It finds a person in
-// every frame while someone is true, nobody while it is false. Imported once DATA_DIR is set (config.js reads it).
-const detector = { someone: true };
-(await import('../server/detector.js')).useDetector(() => detector.someone ? [{ label: 'person', score: 0.9, box: [0.3, 0.3, 0.2, 0.5] }] : []);
+// every frame while someone is true, nobody while it is false; while objects is set, what that gives (the looks on
+// cues: people who walk). Imported once DATA_DIR is set (config.js reads it).
+const detector = { someone: true, objects: null };
+(await import('../server/detector.js')).useDetector(() => detector.objects ? detector.objects() : detector.someone ? [{ label: 'person', score: 0.9, box: [0.3, 0.3, 0.2, 0.5] }] : []);
 const realLog = console.log; console.log = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -52,7 +53,7 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 }, shelf: { moving: false, n: 0 } };
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 }, shelf: { moving: false, n: 0 }, hall: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, whether
@@ -77,7 +78,7 @@ const ai = http.createServer((req, res) => {
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
-      ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok' }
+      ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok', ...(text.includes('"local":') && { local: (n => ({ covers: n ? 'all' : 'no', number: n ? +n[1] : null, seconds: null }))(/Rule: "[^"]*?(\d+) or more people/.exec(text)) }) }
       : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: ANSWERS[cam] ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...ANSWERS[cam] }] : [] });
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
   });
@@ -154,8 +155,10 @@ test('setup: two cameras in an alert rule, one in none, continuous looks every 5
   assert.equal((await admin.post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
   site = (await admin.get('/api/bootstrap')).data.siteId;
   // The site's own AI key and vision model (there is no default provider or model). Continuous mode: every camera is
-  // looked at every interval, so the number of calls to expect is known.
-  const saved = await admin.put('/api/settings' + q(), { openrouter: { apiKey: 'test-key', model: 'test/vision' }, analysis: { defaultIntervalSec: INTERVAL, motionGate: false, plateZoom: false } });
+  // looked at every interval, so the number of calls to expect is known. The AI looks at every interval of a movement
+  // (lookMode 'motion') on the cameras on motion; the last test turns the looks on cues on.
+  const saved = await admin.put('/api/settings' + q(), { openrouter: { apiKey: 'test-key', model: 'test/vision' }, analysis: { defaultIntervalSec: INTERVAL, motionGate: false, plateZoom: false, lookMode: 'motion' } });
+  assert.equal(saved.data.analysis?.lookMode ?? (await admin.get('/api/settings' + q())).data.analysis.lookMode, 'motion');
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   cams = [];
   for (const name of ['Front', 'Back']) cams.push((await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data);
@@ -687,5 +690,68 @@ test('a rule bound to its marked zones: a match whose evidence is all outside th
   } finally {
     delete ANSWERS.Shelf; delete OBJECTS.Shelf;
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
+  }
+});
+
+test('looks on cues: a movement alone is no AI call; the server decides a count of people by itself; someone who comes in gets one look', async () => {
+  const hall = (await admin.post('/api/cameras' + q(), { name: 'Hall', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/hall.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  assert.ok(hall.id, JSON.stringify(hall));
+  const state = async () => (await status()).ai.cameras[hall.id];
+  const built = (await admin.get('/api/rules' + q())).data.find(r => r.key === 'crowd');
+  // Two people who walk, as the server's detector finds them (a place per second, there and back).
+  const began = Date.now(), walkers = () => { const s = (Date.now() - began) / 1000 % 40, x = 0.1 + 0.03 * (s < 20 ? s : 40 - s); return [0.25, 0.55].map(y => ({ label: 'person', score: 0.9, box: [x, y, 0.06, 0.3] })); };
+  try {
+    assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookMode: 'cues' } })).status, 200);
+    // The crowding rule, in words that are just a count of people: the reading says the server can decide all of it.
+    const crowd = (await admin.put(`/api/rules/${built.id}` + q(), { enabled: true, cameraIds: [hall.id], prompt: 'Alert when 2 or more people are in view.', schedule: { mode: 'always', start: '22:00', end: '06:00' } })).data;
+    assert.equal(crowd.id, built.id, JSON.stringify(crowd));
+    const read = async () => (await admin.get('/api/rules' + q())).data.find(r => r.id === crowd.id).actions;
+    for (let i = 0; i < 50 && (await read())?.pending !== false && !(await read())?.local; i++) await sleep(100);
+    assert.deepEqual([(await read()).local?.covers, (await read()).local?.number], ['all', 2], JSON.stringify(await read()));
+    for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
+    let st = await status();
+    assert.equal(st.ai.cameras[hall.id].onCues, true, 'the camera\'s looks are on cues');
+    assert.equal(st.ai.agents[crowd.id]?.how, 'local', JSON.stringify(st.ai.agents[crowd.id]));
+    // They walk in: the movement is an event, the server counts them and raises the rule's alert. Not one AI call.
+    detector.objects = walkers; scenes.hall.moving = true;
+    const alertsOf = async () => ((d => d.items || d)((await admin.get('/api/alerts' + q())).data)).filter(a => a.ruleId === crowd.id && a.camId === hall.id);
+    for (let i = 0; i < 150 && !(await alertsOf()).length; i++) await sleep(200);
+    const [alert, ...more] = await alertsOf();
+    assert.ok(alert && !more.length, 'one alert of the rule');
+    assert.deepEqual([alert.local, alert.summary, alert.confidence], [true, '2 people are in view at the same time (the rule alerts from 2).', 0.9]);
+    assert.match(alert.log[0].msg, /Detected on the server by its own detectors \(no AI call\)/);
+    st = await state();
+    assert.ok(st.eventAt && st.unlooked === 1, `the movement is the camera's event, and began with no look (${JSON.stringify([st.eventAt, st.unlooked])})`);
+    assert.equal(callsOf('Hall'), 0, 'no AI call');
+    // The camera's record of it: an observation from the server's own detectors.
+    const records = admin.events.filter(e => e.type === 'observation' && e.data.camId === hall.id).map(e => e.data);
+    assert.ok(records.length && records.every(o => o.local && o.model === 'local' && !o.tokens), JSON.stringify(records));
+    assert.ok(records.some(o => o.people === 2 && o.objects.length === 2 && o.tags.includes('person')), JSON.stringify(records.map(o => o.people)));
+    const f = (await admin.get('/api/reports' + q() + '&days=1')).data.funnel.find(x => x.ruleId === crowd.id && x.camId === hall.id);
+    assert.deepEqual([f?.local, f?.alerts, f?.looks], [1, 1, 0], String(JSON.stringify(f)));
+    // A rule the AI judges is ticked on the camera too: it is asked once, about the person who came in, and only
+    // about that rule; the movement going on gets no more looks.
+    const from = Date.now();
+    await watch(hall.id);
+    for (let i = 0; i < 100 && !callsOf('Hall', from); i++) await sleep(100);
+    const look = calls.find(c => c.cam === 'Hall' && c.t >= from);
+    assert.ok(look, 'a look for the person who came in');
+    assert.match(look.text, /the server's person detector saw a person come into view/);
+    assert.match(look.text, /- R1 "Watch"/);
+    assert.doesNotMatch(look.text, /- R2 |Crowding|2 or more people/, 'the rule the server decides is not asked of the AI');
+    await sleep(INTERVAL * 2000 + 2000);
+    assert.equal(callsOf('Hall', from), 1, 'two intervals and more of movement, and no further look');
+    assert.equal((await status()).ai.agents[watchRule.id]?.cameras?.[hall.id]?.how, 'cues');
+    // They stop and leave: the picture at rest is looked at once, and then the camera is idle.
+    const stopped = Date.now(); scenes.hall.moving = false; detector.objects = () => [];
+    for (let i = 0; i < 150 && (await state()).eventAt; i++) await sleep(200);
+    for (let i = 0; i < 50 && !callsOf('Hall', stopped); i++) await sleep(200);
+    await sleep(INTERVAL * 2000);
+    assert.equal(callsOf('Hall', stopped), 1, 'the picture at rest, once');
+    assert.equal((await state()).eventAt, 0);
+  } finally {
+    detector.objects = null; scenes.hall.moving = false;
+    assert.equal((await admin.put(`/api/rules/${built.id}` + q(), { enabled: false })).status, 200);
+    assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookMode: 'motion' } })).status, 200);
   }
 });

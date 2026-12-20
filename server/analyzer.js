@@ -35,7 +35,23 @@
 //     long stay, a fall, a scuffle, that gesture, an item gone out of sight at a bag or the body) gets the camera a
 //     look at once, at the cue's own frame, also when its picture is still (a person standing in one place makes no
 //     movement), and every look carries the measured times of the people who have been in view a while and what
-//     they hold (peopleText). The AI still decides every alert.
+//     they hold (peopleText). The AI still decides every alert, but for the rules the server decides by itself (1d).
+//  1d. Looks on cues (settings.analysis.lookMode 'cues', the default, on a camera on motion with the person tracker
+//     on: cueMode; 'motion' is every stage as written above and below, a look every interval while a movement goes
+//     on). A movement alone gets no look. The AI is asked only when something on the server asks for it: a cue of
+//     the person tracker one of the camera's rules is about (as in 1c), the cash watch and the POS feed (as before),
+//     someone who has come into view (people.js arrive) or a vehicle that has arrived and stays (local-rules.js
+//     vehicleCue), for the rules that ask for those (lookKinds), a knife or a bat the detector finds, a part of the
+//     picture that looks like what a rule describes to the server's picture model (watchScene: flames, a spill, a
+//     blocked doorway, a weapon in a hand, someone eating), and the still picture after a movement, when it differs
+//     from the last still picture the AI saw, the people in it apart (restChanged: a spill, a blocked door, a bag
+//     left). Every such look asks all the camera's rules the AI judges, in the one call, as before. The rules a
+//     detector can decide are decided on the server at every picture of the tracker, with no AI call (localOf,
+//     local-rules.js: a count of people, a person in a marked zone, a customer waiting with nobody in the staff
+//     area, a bag left alone, a fall), each only when the reading of the rule's own words says the rule is that
+//     (readRuleText local); their alerts go out the same way (localAlert). What the detectors see while no look is
+//     made is still recorded (localRecord), so Analytics and the searches by object keep their data. While the
+//     detector or the picture model is not running, every camera is looked at on motion, as without this stage.
 //  2. The look, one AI call: the frame plus the camera's active rules go to a vision model, each rule with its own
 //     instructions and its own numbered zones on this camera (zones.js). Its JSON reply becomes an "observation"
 //     (searchable scene description with objects) and a verdict per rule. It does not think: it is the call an
@@ -78,18 +94,19 @@ import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteS
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday, countLook } from './openrouter.js';
-import { grid, MotionGate, SENSITIVITY } from './motion.js';
+import { grid, gridChange, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
 import { removeStored } from './storage.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { heldVideo, heldStream, heldUntil } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
-import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
+import { detect, detectorReady, detectorStatus, wantDetector, cashReady } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement, noteItems, notePeople, noteIncident, cashText, cashInHand, cashStatus, watchAt } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
-import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
+import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, peopleFacts, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
+import { localState, decideLocal, fallMatch, vehicleCue, vehiclesNow, SURE } from './local-rules.js';
 import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
 import { centerIn, normBox, cornerBoxes, overlap } from '../public/js/boxes.js';
@@ -208,6 +225,20 @@ const PERSON = /\b(person|people|man|men|woman|women|boy|girl|child|children|kid
 const TRACK_MS = 1000, HELD_TRACK_MS = 500, INVIEW_TRACK_MS = 120e3, TRACK_SHOTS = 4;
 const HANDS = [...ITEMS, ...BAGS];
 const CUE_SHOT_MS = 5000; // a look the person tracker asked for is made at the cue's frame while it is this recent, else at the newest
+// Looks on cues (stage 1d). The look at a picture at rest: made when REST_CHANGE percent of it differs from the last
+// still picture the AI saw (the people in view then and now left out, with REST_PAD of their size around them), and
+// at most one per camera every REST_GAP_MS. A knife or a bat the detector finds asks for a look at most every
+// OBJECT_GAP_MS per camera. The scene pictures (watchScene): one per camera every SCENE_MS while something goes on
+// there; a part that looks like a scene from SCENE_MIN asks for a look, and that part is then left alone for
+// SCENE_MUTE_MS (a part around a person: SCENE_PERSON_MUTE_MS), whatever the look found: a wall the picture model
+// takes for smoke costs one look in that time, not one every ten seconds. None of these numbers is measured on a
+// site's own pictures yet: a cue only ever asks the AI for a look, it never alerts.
+const REST_CHANGE = 0.3, REST_GAP_MS = 60e3, REST_PAD = 0.15, OBJECT_GAP_MS = 60e3;
+const SCENE_MS = 10e3, SCENE_MIN = 0.6, SCENE_MUTE_MS = 10 * 60e3, SCENE_PERSON_MUTE_MS = 2 * 60e3;
+// What the server's detectors see while no look is made is recorded (localRecord): when the number of people or
+// vehicles in view changes (RECORD_CHANGE_MS apart at least), every RECORD_MS while someone or something is in view,
+// and once when all have gone. At most RECORD_OBJECTS objects a record.
+const RECORD_MS = 60e3, RECORD_CHANGE_MS = 20e3, RECORD_OBJECTS = 15;
 // A frame nothing points to any more is deleted (cleanup), but never in its first minutes: it is saved a moment
 // before its observation or alert points to it.
 const ORPHAN_GRACE_MS = 10 * 60e3;
@@ -242,11 +273,17 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // mark on the video, which channels to notify, whether to alert at all, and whether it is a rule about vehicles
 // (plates: its ticked cameras read license plates, readsPlates). Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
-const READ_V = 5; // raise when the prompt below changes what a reading means: enabled rules are then read again
+// check: for a built-in rule a detector of the server can decide (rules-catalog.js local.asks), that situation in
+// plain words: the reading then says whether the rule's words are that situation (local: { covers: 'all' | 'part' |
+// 'no', number, seconds }), which is what lets the server decide the rule by itself (localPlan).
+const READ_V = 6; // raise when the prompt below changes what a reading means: enabled rules are then read again
 // The same text is read once (for an hour), however many rules or saves carry it.
-export const readRuleText = (text, siteId) => once('read:' + digest(siteId, text, READ_V, siteSettings(siteId).openrouter.chatModel), () => readText(text, siteId), READ_KEEP_MS)
-  .then(a => ({ ...a, notify: a.notify && { ...a.notify } })); // each rule keeps its own copy
-async function readText(text, siteId) {
+export const readRuleText = (text, siteId, check = '') => once('read:' + digest(siteId, text, READ_V, siteSettings(siteId).openrouter.chatModel, check), () => readText(text, siteId, check), READ_KEEP_MS)
+  .then(a => ({ ...a, notify: a.notify && { ...a.notify }, ...(a.local && { local: { ...a.local } }) })); // each rule keeps its own copy
+// The reading's check of a rule: what the server could decide of it by itself, in plain words ('' = nothing).
+export const localCheck = rule => ruleGuide(rule)?.local?.asks || '';
+const count = v => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? n : null; };
+async function readText(text, siteId, check = '') {
   const cfg = siteSettings(siteId).openrouter;
   const { text: out } = await chat({
     siteId, json: true, model: cfg.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, cfg.maxTokens || 0),
@@ -258,14 +295,16 @@ Reply with JSON only:
  "notify": null when the rule says nothing about notifications, else {"browser": true|false, "telegram": true|false, "webhook": true|false}, true only for the channels the operator asks for (phone, Telegram, message -> telegram; pop-up, desktop, browser, screen -> browser; webhook, API, server, integration -> webhook; all or everyone -> all true; do not notify, silent, quietly -> all false),
  "alert": false only when the operator wants no alerts at all from this rule (for example only mark it on the video); a rule that alerts in some cases only is true,
  "zones": "named" only when the situation itself uses a marked zone as a place something leaves, enters, crosses, is taken out of, stays out of or happens outside of, or when the words say what a zone is (\"zone 1 is the register\", \"leaves the zone\", \"outside the marked area\"); "only" for every other rule, also one that says nothing about zones and one that says to watch, track or detect only inside its marked zones,
- "plates": true when the rule is about vehicles (cars, trucks, motorcycles: what they do or what happens to them) or asks to read, recognize, record or store their license (number) plates; false for every other rule, also one that only names a vehicle or a parking area as the place of something else,
+ "plates": true when the rule is about vehicles (cars, trucks, motorcycles: what they do or what happens to them) or asks to read, recognize, record or store their license (number) plates; false for every other rule, also one that only names a vehicle or a parking area as the place of something else,${check ? `
+ "local": {"covers": compare the situation that raises an alert with this one, which the system can measure without you: ${check}. "all" when the rule alerts on exactly that and on nothing else, with no further condition; "part" when that alone, with no further condition, is one of several situations the rule alerts on; "no" when that alone would not make this rule alert, or the rule adds any condition to it (who the person is, what they do, what else must be seen): when in doubt "no", "number": the number named in that text for this rule, as an integer, or null when the rule gives none, "seconds": the time named in that text for this rule, in seconds, or null when the rule gives none},` : ''}
  "understood": "one short sentence to the operator restating what the AI will do"}` }]
   });
   const j = parseJson(out), m = String(j.mark ?? 'auto').trim();
   const n = j.notify && typeof j.notify === 'object' ? { browser: truthy(j.notify.browser), telegram: truthy(j.notify.telegram), webhook: truthy(j.notify.webhook) } : null;
   return {
     v: READ_V, text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
-    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), zones: /^named$/i.test(String(j.zones ?? '').trim()) ? 'named' : 'only', plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300)
+    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), zones: /^named$/i.test(String(j.zones ?? '').trim()) ? 'named' : 'only', plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300),
+    ...(check && { local: { covers: /^(all|part)$/i.test(String(j.local?.covers ?? '').trim()) ? String(j.local.covers).trim().toLowerCase() : 'no', number: count(j.local?.number), seconds: count(j.local?.seconds) } })
   };
 }
 // The reading of a rule's current text, or null (none yet, still pending, failed, or the text changed since).
@@ -287,9 +326,9 @@ const boundZones = (rule, camId) => ruleActions(rule)?.zones === 'only' && !pock
 // Whether a cue of the person tracker (kind, at: its place in the picture) is in what a rule about that cue watches
 // on the camera: the whole picture, or its bounding zones (the cue's place with a body's room around it: CUE_ROOM).
 const CUE_ROOM = 0.1;
-const cueWatched = (rules, camId, { kind, at }) => rules.some(r => {
-  if (!ruleCues(r).includes(kind)) return false;
-  const zones = boundZones(r, camId);
+const cueWatched = (rules, camId, cue) => rules.some(r => {
+  if (!asksFor(r, cue)) return false;
+  const zones = boundZones(r, camId), at = cue.at;
   return !zones || !at || zones.some(z => touches([at[0] - CUE_ROOM, at[1] - CUE_ROOM, 2 * CUE_ROOM, 2 * CUE_ROOM], z));
 });
 
@@ -340,7 +379,7 @@ function recentObs(camId, n = 3, maxAgeMs = 600e3) {
   const out = [], cutoff = Date.now() - maxAgeMs;
   for (const o of observations.items) {
     if (o.t < cutoff) break;
-    if (o.camId === camId) { out.push(o); if (out.length >= n) break; }
+    if (o.camId === camId && !o.local) { out.push(o); if (out.length >= n) break; } // the AI's own looks (not the server's records: localRecord)
   }
   return out;
 }
@@ -792,8 +831,8 @@ async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, mov
 // Whether the reason for a look (a tracker's cue, the POS feed, the cash tracker) is about a rule, so that its
 // sub-agent is told it: a cue of the person tracker, for the rules about that cue (ruleCues); the POS feed's ('pos'),
 // for the rules about the register (pos.js aboutRegister); the cash tracker's (no cue), for the rules whose cash it
-// follows (trackOf).
-const hintFor = (rule, hint, cue) => !!hint && (cue === 'pos' ? aboutRegister(rule) : cue ? ruleCues(rule).includes(cue) : !!trackOf(rule));
+// follows (trackOf); one of the looks on cues (arrive, vehicle, object, scene), for the rules that ask for it (asksFor).
+const hintFor = (rule, hint, cue) => !!hint && (cue === 'pos' ? aboutRegister(rule) : cue ? asksFor(rule, { kind: cue }) : !!trackOf(rule));
 
 // One call's answer read (analyze): the verdicts on its rules, and the objects it gave. An object's rules are kept
 // only for rules the look matched: a verdict's confidence is how sure the model is of its answer, so a sure "no" (0.7,
@@ -877,6 +916,15 @@ const kindOf = label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'v
 // The look's picture, stored for its observation and alerts. One that cannot be stored (a full disk) leaves them
 // without a picture ('') and never without the look: its AI answer is in, and paid for.
 const keepFrame = (camId, t, jpeg) => { try { return saveFrame(camId, t, jpeg); } catch (e) { console.error('[ai] a look\'s picture could not be stored:', e.message); return ''; } };
+// An observation into the store (a look's, or a record of the server's own detectors: localRecord), and to the browsers.
+function keepObs(obs) {
+  observations.items.unshift(obs);
+  // The site's cap: its oldest observations beyond it go (counted only once the whole store is past the cap).
+  const max = siteSettings(obs.siteId).analysis.maxObservations || 20000;
+  if (observations.items.length > max) { let n = 0; observations.items = observations.items.filter(o => o.siteId !== obs.siteId || ++n <= max); }
+  saveObs();
+  broadcast('observation', obs);
+}
 export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam), hint = '', moved = '', t = Date.now(), still = false, present = false, cue = '', eventAt = 0 } = {}) {
   const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
   // Each call's frame has its rules' zones outlined, and for a cash rule's call the hands and the cash the cash watch
@@ -931,12 +979,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     tokens: answers.reduce((n, a) => n + (a.usage?.total_tokens || 0), 0),
     rules: verdicts.filter(v => v.matched || v.held || v.outside || v.confidence >= 0.3).map(v => ({ id: v.rule.id, matched: v.matched, confidence: v.confidence, ...(v.held && { held: true }), ...(v.outside && { outside: true }) }))
   };
-  observations.items.unshift(obs);
-  // The site's cap: its oldest observations beyond it go (counted only once the whole store is past the cap).
-  const max = siteSettings(cam.siteId).analysis.maxObservations || 20000;
-  if (observations.items.length > max) { let n = 0; observations.items = observations.items.filter(o => o.siteId !== cam.siteId || ++n <= max); }
-  saveObs();
-  broadcast('observation', obs);
+  keepObs(obs);
   // The look's marks, for the tracker and the alert clips (track.js): the tracked ones (cash) are followed, and one of
   // a thing that stays where it is (rules-catalog.js still: flames, a spill, a bag left behind) is held in the clips.
   const stays = o => !PERSON.test(o.label) && o.rules.some(id => ruleGuide(rules.find(r => r.id === id))?.still);
@@ -1053,6 +1096,47 @@ const cuesIn = text => Object.keys(CUE_WORDS).filter(k => CUE_WORDS[k].test(Stri
 // view: fire, a spill). trackPlan's cues, and the motion strip's theft rules (the conceal cue: conceals) and cash
 // rules (the pocket cue: pockets).
 const ruleCues = r => ruleGuide(r)?.people === false ? [] : [...(ruleGuide(r)?.cues || []), ...cuesIn(ruleActions(r)?.detect || r.prompt)];
+
+// Looks on cues (stage 1d). cuesWanted: the camera's settings ask for it (on motion, the site's "The AI looks" on
+// cues, the person tracker on); cueMode: and it is so now, the detector running and, for a camera a rule with a scene
+// watches, the picture model there (detector.js cashReady, which asks for it). Else the camera is looked at on motion.
+const cuesWanted = d => d.lookMode === 'cues' && d.motionGate && d.personTrack;
+const cueMode = (cam, d = camDetect(cam), rules = rulesFor(cam)) => cuesWanted(d) && detectorReady() && (!rules.some(r => lookKinds(r).scene) || cashReady());
+// What gets a rule an AI look there, besides the tracker's cues it is about (ruleCues), the cash watch and the POS
+// feed: { arrive, vehicle, objects, scene, atRest } (rules-catalog.js says what each is). A built-in rule's from its
+// guide; a rule of the operator's own gets a look when its subject comes into view (a vehicle for a rule about
+// vehicles, as its reading says, else a person; both while it is not read yet) and at the picture at rest.
+function lookKinds(r) {
+  const g = ruleGuide(r), act = ruleActions(r), vehicles = act?.plates === true;
+  return g ? { arrive: !!g.arrive, vehicle: !!g.vehicle || vehicles, objects: g.objects || [], scene: g.scene || '', atRest: !!g.atRest }
+    : { arrive: !act || !vehicles, vehicle: !act || vehicles, objects: [], scene: '', atRest: true };
+}
+// Whether a rule asks for a look at a cue ({ kind, scene? }): one of the kinds above, or a tracker's cue it is about.
+function asksFor(r, cue) {
+  const k = cue.kind;
+  if (k !== 'arrive' && k !== 'vehicle' && k !== 'object' && k !== 'scene') return ruleCues(r).includes(k);
+  const l = lookKinds(r);
+  return k === 'arrive' ? l.arrive : k === 'vehicle' ? l.vehicle : k === 'object' ? l.objects.length > 0 : !!l.scene && (!cue.scene || l.scene === cue.scene);
+}
+// What the server decides of a rule on a camera by itself (local-rules.js), where the camera's looks are on cues:
+// { by, covers, number, seconds, zones } or, for a rule a detector could decide but does not there, { why }; null for
+// every other rule. covers 'all': the rule is that situation and nothing else, so the AI is not asked about it on
+// this camera at all; 'part': the server alerts on that part and the AI still judges the rule at its looks. It hangs
+// on the reading of the rule's own words (readRuleText local) and on what the decider needs on the camera: a number
+// of people in the words (count), a zone marked for the rule (presence), the camera's staff area (unattended).
+function localPlan(rule, cam) {
+  const loc = ruleGuide(rule)?.local; if (!loc) return null;
+  const act = ruleActions(rule), read = act?.local, zones = rule.zones?.[cam.id] || [];
+  const why = !act ? 'its text has not been read yet' : !read || read.covers === 'no' ? 'its words ask for more than the server can measure by itself'
+    : loc.by === 'count' && !read.number ? 'its words give no number of people'
+    : loc.by === 'presence' && !zones.length ? 'no zone is marked for it on this camera'
+    : loc.by === 'unattended' && !cam.ai?.staffZones?.length ? 'this camera has no staff area marked' : '';
+  return why ? { why } : { by: loc.by, covers: loc.rest || read.covers !== 'all' ? 'part' : 'all', number: read.number, seconds: read.seconds, zones };
+}
+const localOf = (rule, cam, cueing) => { const p = cueing ? localPlan(rule, cam) : null; return p?.by ? p : null; };
+// The rules of a camera the AI judges at its looks: all of them, but on cues those the server decides wholly by itself.
+const aiRules = (cam, rules, cueing) => cueing ? rules.filter(r => localOf(r, cam, true)?.covers !== 'all') : rules;
+
 function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
   if (!d.personTrack) return null;
   const cues = new Set(); let any = false;
@@ -1061,7 +1145,9 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
     any = true;
     for (const c of ruleCues(r)) cues.add(c);
   }
-  return any ? { cues, pose: cues.has('conceal') || cues.has('pocket'), items: cues.has('conceal') } : null;
+  // On cues the tracker's pictures are every camera's: the cues, the rules decided on the server and the records come
+  // from them, also where every rule is about something with nobody in view (a vehicle that arrives, a bag).
+  return any || cuesWanted(d) ? { cues, pose: cues.has('conceal') || cues.has('pocket'), items: cues.has('conceal') } : null;
 }
 // The person tracker's frame (stage 1c): at most one every TRACK_MS (HELD_TRACK_MS while someone holds an item it
 // follows, or cash the cash tracker follows: track.js cashInHand), while the camera may have someone in view (a motion event, people the tracker follows, or a last look
@@ -1075,12 +1161,17 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
 // One tracker picture at a time per camera (w.tracking): the sharper poses can take a second, and the tracker must
 // get its pictures in order. The staff area (camera.ai.staffZones) and the cash rules' zones (the pocket cue) go to
 // the tracker with them (people.js follow opts).
+// On cues (stage 1d, cueMode) the same picture also gives: the arrive cue, where a rule the AI judges asks for it (in
+// those rules' bounding zones, when each of them has some); a vehicle that has arrived, a knife or a bat, the rules
+// the server decides by itself and the camera's record (localWork); and every cue a rule asks for is kept for the
+// next look, not only the first (askLook).
 function trackPeople(cam, w, jpeg, at, d) {
   if (w.tracking || at - w.trackAt < (holdsItems(cam.id, at) || cashInHand(cam.id, at) ? HELD_TRACK_MS : TRACK_MS) || !detectorReady()) return;
   if (!w.eventAt && !hasPeople(cam.id, at) && !(w.inView && at - w.lastRun < INVIEW_TRACK_MS)) return;
-  const plan = trackPlan(cam, d); if (!plan) return;
+  const rules = rulesFor(cam), plan = trackPlan(cam, d, rules); if (!plan) return;
   w.trackAt = at; w.tracking = true;
-  const rules = rulesFor(cam), opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket') };
+  const cueing = cueMode(cam, d, rules), ai = aiRules(cam, rules, cueing), arrivers = cueing ? ai.filter(r => lookKinds(r).arrive) : [];
+  const opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket'), arrive: !arrivers.length ? null : arrivers.every(r => boundZones(r, cam.id)) ? arrivers.flatMap(r => boundZones(r, cam.id)) : [] };
   detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? HANDS : null }).then(objects => sharpPoses(cam, w, objects, at, plan)).then(objects => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
@@ -1094,13 +1185,103 @@ function trackPeople(cam, w, jpeg, at, d) {
     w.drawn = marks.length + items.length > 0;
     if (items.length || w.itemsDrawn) noteItems(cam.id, at, items);
     w.itemsDrawn = items.length > 0;
-    const cue = cues.find(c => plan.cues.has(c.kind) && cueWatched(rules, cam.id, c));
-    if (cue && !w.urgent) {
-      const shot = (cue.t && w.trackShots.find(s => s.t === cue.t)) || { t: at, jpeg };
-      w.urgent = cue.text; w.urgentShot = { t: shot.t, jpeg: shot.jpeg, cue: cue.kind }; w.cues++;
+    const shotOf = c => (c.t && w.trackShots.find(s => s.t === c.t)) || { t: at, jpeg };
+    if (cueing) cues.push(...localWork(cam, w, rules, ai, objects, cues, shotOf, at));
+    for (const c of cues) {
+      // A fall is not asked of the AI for a rule whose falls the server alerts on by itself.
+      if (!cueWatched(c.kind === 'fall' ? ai.filter(r => localOf(r, cam, cueing)?.by !== 'fall') : ai, cam.id, c)) continue;
+      askLook(w, c, shotOf(c), cueing);
+      if (!cueing) break;
     }
   }, () => {}) // the detector refused or failed the picture: the next frame tries again
     .catch(e => console.warn('[track]', cam.name, e.message)).finally(() => { w.tracking = false; });
+}
+
+// A cue asks for a look at once (w.urgent: its reason, as the prompt says it; w.urgentShot: its frame and kind). While
+// one waits already, the new one is dropped, or with more its reason is added to the one waiting (on cues: a person
+// who came in is told once, so the cue must not be lost behind another).
+function askLook(w, cue, shot, more = false) {
+  if (!w.urgent) { w.urgent = cue.text; w.urgentShot = { t: shot.t, jpeg: shot.jpeg, cue: cue.kind }; }
+  else if (more && !w.urgent.includes(cue.text)) w.urgent = `${w.urgent}; also ${cue.text}`.slice(0, ASK_MAX);
+  else return;
+  w.cues++;
+}
+
+// On cues, what one picture of the person tracker gives besides the tracker's own cues (objects: the detector's, of
+// that picture; cues: the tracker's; shotOf: a cue's frame). Returns the cues it adds: a vehicle that has arrived and
+// stays, a knife or a bat in view (the detector also takes tools and utensils for them: the AI decides). The rules the
+// server decides by itself are decided here (localOf, local-rules.js decideLocal; a fall is the tracker's cue), and
+// the camera's record is written (localRecord).
+function localWork(cam, w, rules, ai, objects, cues, shotOf, at) {
+  const st = w.local, facts = peopleFacts(cam.id, at), kinds = ai.map(lookKinds), out = [], now = shotOf({}); // now: this picture
+  const mid = b => [b[0] + b[2] / 2, b[1] + b[3] / 2];
+  const arrived = vehicleCue(st, objects.filter(o => VEHICLES.has(o.label)), at, where);
+  if (arrived && kinds.some(k => k.vehicle)) out.push(arrived);
+  const labels = new Set(kinds.flatMap(k => k.objects)), thing = labels.size && at - w.objectAt >= OBJECT_GAP_MS && objects.find(o => labels.has(o.label) && o.score >= SURE);
+  if (thing) { w.objectAt = at; out.push({ kind: 'object', at: mid(thing.box), text: `the server's object detector saw what may be a ${thing.label} at the ${where(mid(thing.box))} of the picture (it also takes tools, utensils and other long things for one)` }); }
+  const bags = objects.filter(o => BAGS.has(o.label)), staffZones = cam.ai?.staffZones || [];
+  for (const rule of rules) {
+    const loc = localOf(rule, cam, true); if (!loc) continue;
+    if (loc.by !== 'fall') { const m = decideLocal(st, rule.id, loc, { t: at, people: facts, bags, staffZones }); if (m) localAlert(cam, rule, m, now, w.eventAt); continue; }
+    for (const c of cues) { const m = c.kind === 'fall' && cueWatched([rule], cam.id, c) && fallMatch(rule.id, c, facts); if (m) localAlert(cam, rule, m, shotOf(c), w.eventAt); }
+  }
+  localRecord(cam, w, facts, objects, now);
+  return out;
+}
+// A rule the server decided by itself matched on a camera (m: local-rules.js: { confidence, summary, boxes, objects };
+// shot: its picture): the rule's alert, raised and sent at once, as a look's is (analyze), out of the rule's cooldown
+// and unless its words say not to alert. The rule's minimum confidence is not applied: that is a measure of the AI's
+// own answers, and m.confidence is the detector's score of what it saw, which the decider has already held to its own
+// bar (local-rules.js SURE). The funnel counts it (Reports: local, and alerts or cooled).
+function localAlert(cam, rule, m, shot, eventAt) {
+  const act = ruleActions(rule);
+  if (act?.alert === false) return;
+  const cooled = coolsDown(rule, cam.id, shot.t);
+  countLook(cam.siteId, cam.id, rule.id, ['local', cooled ? 'cooled' : 'alerts']);
+  subOf(rule.id, cam.id).matches++;
+  noteIncident(cam.id, shot.t, rule.name, m.boxes);
+  if (cooled) return;
+  const a = makeAlert({ cam, t: shot.t, frame: keepFrame(cam.id, shot.t, shot.jpeg), severity: rule.severity, title: rule.name, summary: m.summary, confidence: m.confidence, ruleId: rule.id, objects: act?.mark === 'none' ? [] : m.objects, notify: act?.notify, began: incidentStart(cam.id, shot.t, eventAt), local: true });
+  notifyAlert(a, cam, db.sites.find(s => s.id === cam.siteId), shot.jpeg, act?.notify).catch(e => console.warn('[notify]', e.message));
+}
+// The camera's record of what the server's own detectors see while no AI look is made (on cues): an observation with
+// the people the tracker follows and the vehicles and other objects the detector found, their boxes and labels as
+// tags, and no AI text (local: true, model 'local', no tokens, no rule verdicts). So the people and vehicle counts of
+// Analytics, the timeline and the searches by object keep their data on a camera the AI is asked about only on cues.
+function localRecord(cam, w, facts, objects, shot) {
+  const who = facts.filter(p => p.score >= SURE && p.inMs >= TRACK_MS), cars = vehiclesNow(w.local, shot.t), last = w.record;
+  if (!who.length && hasPeople(cam.id, shot.t)) return; // people only just found, or lost a moment ago: the next pictures tell
+  const n = who.length, v = cars.length, was = last ? last.people + last.vehicles : 0, changed = !last || last.people !== n || last.vehicles !== v;
+  if (!(n + v) ? !was : !!last && shot.t - last.t < (changed ? RECORD_CHANGE_MS : RECORD_MS)) return;
+  w.record = { t: shot.t, people: n, vehicles: v };
+  const other = objects.filter(o => o.label !== 'person' && !VEHICLES.has(o.label) && o.score >= SURE);
+  const list = [...who.map(p => ({ label: 'person', attributes: p.staff ? 'staff' : '', box: p.box.map(x => Math.round(x * 1000) / 1000), rules: [] })), ...[...cars, ...other].map(o => ({ label: o.label, attributes: '', box: o.box, rules: [] }))].slice(0, RECORD_OBJECTS);
+  const said = [n && `${n} ${n === 1 ? 'person' : 'people'}`, v && `${v} vehicle${v === 1 ? '' : 's'}`, ...new Set(other.map(o => o.label))].filter(Boolean).join(', ');
+  keepObs({ id: uid('o_'), t: shot.t, camId: cam.id, siteId: cam.siteId, frame: keepFrame(cam.id, shot.t, shot.jpeg), model: 'local', ms: 0, manual: false, local: true,
+    description: `Seen by the server's own detectors, with no AI look: ${said || 'nobody and no vehicle'} in view.`, people: n, vehicles: v, objects: list, tags: [...new Set(list.map(o => o.label))], tokens: 0, rules: [] });
+}
+
+// The scene pictures (stage 1d; detector.js detect's scene): on cues, while something goes on at a camera (a motion
+// event, people in view) that a rule with a scene watches (rules-catalog.js `scene`, of the rules the AI judges), one
+// of its frames every SCENE_MS goes to the server's picture model, at a low priority, with the people in view. A part
+// of the picture that looks like a rule's scene from SCENE_MIN asks for a look, told which part and what it looks
+// like, where that rule watches (cueWatched: its bounding zones); the part is then left alone for a while (w.sceneMute).
+function watchScene(cam, w, jpeg, at, ai) {
+  const names = [...new Set(ai.map(r => lookKinds(r).scene).filter(Boolean))];
+  if (!names.length || w.sceneBusy || at - w.sceneAt < SCENE_MS || (!w.eventAt && !hasPeople(cam.id, at))) return;
+  w.sceneAt = at; w.sceneBusy = true;
+  detect(jpeg, 0, { low: true, scene: { names, people: peopleFacts(cam.id, at).map(p => p.box) } }).then(found => {
+    if (workers.get(cam.id) !== w) return;
+    for (const name of names) (found.scene?.[name] || []).forEach(part => {
+      const whole = part.tile === 0, person = part.tile < 0, key = `${name}:${person ? 'p' : part.tile}`;
+      if (part.score < SCENE_MIN || w.sceneMute[key] > at) return;
+      const mid = [part.box[0] + part.box[2] / 2, part.box[1] + part.box[3] / 2], cue = { kind: 'scene', scene: name, at: whole ? null : mid, text: `the server's picture model finds that ${whole ? 'the picture' : `the ${where(mid)} of the picture`} may show ${part.like || name} (it compares the picture with a few phrases and is often wrong)` };
+      if (!cueWatched(ai, cam.id, cue)) return;
+      w.sceneMute[key] = at + (person ? SCENE_PERSON_MUTE_MS : SCENE_MUTE_MS);
+      askLook(w, cue, { t: at, jpeg }, true);
+    });
+  }, () => {}) // the detector refused or failed the picture: a later frame tries again
+    .catch(e => console.warn('[scene]', cam.name, e.message)).finally(() => { w.sceneBusy = false; });
 }
 
 // The cash watch's frame (settings.analysis.cashWatch, on by default; cash-watch.js): on a camera a cash rule that
@@ -1201,14 +1382,17 @@ function onFrame(cam, w, jpeg, g) {
   keepRecent(cam, w, jpeg, at); // every frame, for the motion strip of a camera whose video the server does not hold
   if (!g && at - w.sampledAt < NO_GRID_MS) return;
   const gap = at - w.sampledAt; w.sampledAt = at; // since the frame before this one
-  const d = camDetect(cam);
-  let blank = false, moving = false;
+  const d = camDetect(cam), rules = rulesFor(cam);
+  // On cues (stage 1d): a movement alone gets no look; ai: the rules the AI judges at this camera's looks.
+  const cueing = cueMode(cam, d, rules), ai = aiRules(cam, rules, cueing);
+  let blank = false, moving = false, cur = null; // cur: this frame's motion grid
   // How much of the picture must move for a look: the camera's threshold, or the smallest real movement while the
-  // last look found something that keeps the camera busy (keepsBusy).
-  const gate = w.occupied ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold;
+  // last look found something that keeps the camera busy (keepsBusy); on cues, while the tracker follows someone there.
+  const gate = (cueing ? hasPeople(cam.id, at) : w.occupied) ? Math.min(d.motionThreshold, OCCUPIED_MOTION) : d.motionThreshold;
   try {
     // The strongest movement since the last look, where it was, and its frame: the one the look is given.
-    const m = w.gate.update(g || grid(jpeg), SENSITIVITY[d.motionSensitivity], at);
+    cur = g || grid(jpeg);
+    const m = w.gate.update(cur, SENSITIVITY[d.motionSensitivity], at);
     blank = m.blank;
     if (m.score >= w.motion) { w.motion = m.score; w.box = m.box; w.peak = blank ? null : { t: at, jpeg }; }
     // movedAt: when the movement since the last look began; hits: in how many frames it was.
@@ -1227,7 +1411,7 @@ function onFrame(cam, w, jpeg, g) {
   if (moving && (w.hits > 1 || strong || gap >= SETTLE_MS)) inEvent(cam, w, at);
   else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) endEvent(cam.id, w);
   // The person tracker follows the people in view (stage 1c), also on a still picture (not on one with no picture).
-  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); }
+  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) watchScene(cam, w, jpeg, at, ai); }
   // An idle camera's frame ends here: on motion, with nothing moved since the last look and no look owed (a failed
   // one, the still look after its event), asked for (the tracker) or set (a heartbeat), there is nothing to decide,
   // and nothing more is worked out.
@@ -1262,6 +1446,12 @@ function onFrame(cam, w, jpeg, g) {
   // frame) waits for the heartbeat in both modes, and is never the frame an urgent look uses. A look made again
   // has its own frame and waits for neither.
   if (blank && !heartbeatDue && !again) { w.skipped++; return; }
+  // On cues, the look at the picture at rest is made only when the picture differs from the last still one the AI saw
+  // (restChanged), and REST_GAP_MS after the last such look at the earliest (it stays owed until then).
+  if (cueing && stillLook) {
+    if (at - w.restAt < REST_GAP_MS) return;
+    if (!restChanged(cam, w, cur, d, at)) { w.owesStill = false; w.skipped++; return; }
+  }
   const plan = checkPlan(cam, d);
   let checkedShot = null; // the frame the person check let through: the look is given that one
   if (!urgent && !heartbeatDue && !again && !stillLook && d.motionGate) {
@@ -1272,6 +1462,17 @@ function onFrame(cam, w, jpeg, g) {
       if (now - w.movedAt < SETTLE_MS) return;
       // It was in one frame and in none since: not a movement, no event, and no AI call.
       if (w.hits === 1) { w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.skipped++; return; }
+    }
+    // On cues the movement is no reason for a look: it is the camera's event (the tracker, the cash watch and the
+    // scene pictures follow it, and their cues ask for the looks), and it is over for the gate as after a look. A
+    // rule that is about what is there once things are still (lookKinds atRest) is owed the look at the picture at
+    // rest. No look in hand is spent.
+    if (cueing) {
+      inEvent(cam, w, w.eventAt ? w.lastMotionAt : now);
+      if (w.unlookedAt !== w.eventAt) { w.unlookedAt = w.eventAt; w.unlooked++; } // once per event
+      w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.skipped++;
+      if (ai.some(r => lookKinds(r).atRest)) w.owesStill = true;
+      return;
     }
     // The person check (stage 1b), on a camera whose last look saw nobody, once the check is trusted there: the
     // look waits for the check of the frame it would be given (a few hundred ms).
@@ -1299,7 +1500,7 @@ function onFrame(cam, w, jpeg, g) {
     inEvent(cam, w, w.eventAt ? w.lastMotionAt : now);
   }
   // The camera's sub-agents that make this look (subAgents); a look made again asks only those whose call failed.
-  const asked = subAgents(cam, now, again ? w.retry.rules : null);
+  const asked = subAgents(ai, now, again ? w.retry.rules : null);
   if (!asked.length) { if (again) w.retry = null; return; } // every agent of the camera (or of the look owed) rests after a rate limit: a later frame tries again
   const hint = again ? '' : w.urgent || '';
   // The frame to look at: the one of the strongest movement since the last look (a quick crossing is gone from the
@@ -1317,6 +1518,8 @@ function onFrame(cam, w, jpeg, g) {
   // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
   // holds for as long as nothing moves, and the camera owes no still look after it.
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
+  // On cues: the still picture the AI sees now is what the next picture at rest is compared with (restChanged).
+  if (cueing && settled && !again && cur) { w.restRef = { g: cur, people: restPeople(cam, at) }; w.restAt = at; }
   // Where the picture moved, when that is one part of it (a small or distant mover is easy to overlook).
   const moved = again ? w.retry.moved : !settled && w.box && w.box[2] * w.box[3] <= 0.25 ? where([w.box[0] + w.box[2] / 2, w.box[1] + w.box[3] / 2]) : '';
   // Where the picture moved for this look (null: a still picture, or a look not at a movement): the person check's
@@ -1355,8 +1558,9 @@ function onFrame(cam, w, jpeg, g) {
       // one more look that found nothing in a moving one).
       w.occupied = keepsBusy(o);
       w.quiet = w.occupied ? 0 : settled ? w.quiet : Math.min(QUIET_STEPS, w.quiet + 1);
-      // People in a picture that was moving: the still picture after it is looked at once more (the still look).
-      w.owesStill = !settled && o.people > 0;
+      // People in a picture that was moving: the still picture after it is looked at once more (the still look). On
+      // cues that look is owed by the movement itself (above), and paid by any look at a still picture.
+      if (!cueing) w.owesStill = !settled && o.people > 0; else if (settled) w.owesStill = false;
       w.runs++; missed(failed);
     })
     .catch(e => {
@@ -1370,9 +1574,19 @@ function onFrame(cam, w, jpeg, g) {
   function release() { if (released) return; released = true; w.busy = false; tell(cam.id, w); }
 }
 
-// The sub-agents a look at a camera is made by: one per rule of the camera that is active now (rulesFor), but not those
-// whose agent rests after a rate limit (agentOf); only: the rules of a look made again, those whose call failed.
-const subAgents = (cam, now, only = null) => rulesFor(cam).filter(r => (!only || only.includes(r.id)) && !(agentOf(r.id).restUntil > now));
+// The sub-agents a look at a camera is made by: one per rule of the camera that is active now and that the AI judges
+// there (rules: aiRules, which on cues leaves out the rules the server decides wholly by itself), but not those whose
+// agent rests after a rate limit (agentOf); only: the rules of a look made again, those whose call failed.
+const subAgents = (rules, now, only = null) => rules.filter(r => (!only || only.includes(r.id)) && !(agentOf(r.id).restUntil > now));
+
+// The people in view as boxes with REST_PAD of their size around them: left out when two still pictures are compared.
+const restPeople = (cam, at) => peopleFacts(cam.id, at).map(p => padded(p.box, REST_PAD, 0.02));
+// Whether the camera's picture at rest (cur: its motion grid) differs from the last still picture the AI saw
+// (w.restRef; none yet: it does), the people in view then and now apart (motion.js gridChange).
+function restChanged(cam, w, cur, d, at) {
+  if (!cur || !w.restRef) return true;
+  return gridChange(w.restRef.g, cur, SENSITIVITY[d.motionSensitivity], [...w.restRef.people, ...restPeople(cam, at)]) >= REST_CHANGE;
+}
 
 // Start/stop workers so they match the current settings: a camera runs while an alert rule watches it (monitored: a
 // rule's hours start and end it) and its site's AI is set up: a provider's key and a default vision model of a
@@ -1387,7 +1601,11 @@ export function reconcile() {
     // trackAt, cues: the person tracker (stage 1c): when it last took a frame, and the looks its cues asked for;
     // drawn, itemsDrawn: the live tiles and the clips' marks have people or items of it; trackShots: its last pictures.
     // recent: the AI stream's last frames, for the motion strip of a camera whose video the server does not hold (keepRecent).
-    const w = { trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
+    // local, record, objectAt, sceneAt, sceneBusy, sceneMute, restRef, restAt, unlooked: the looks on cues (stage 1d): the
+    // state of the rules the server decides and of the things standing in view (local-rules.js), the camera's last
+    // record (localRecord), when a knife or bat last asked for a look, the scene pictures (watchScene), the last still
+    // picture the AI saw and when (restChanged), and the movements that got no look since the start.
+    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
@@ -1428,7 +1646,8 @@ export function applyReport(siteId) {
 // via, the HTTP source it reads because RTSP cannot be reached (stream.js aiVia; '' on RTSP), and
 // lastFrameAt, when the AI stream's last frame came (a stream that is "live" but sends too few frames shows there).
 // Per camera also: its motion (eventAt: when the motion event it is in began, 0 = idle; motionEvents since the
-// server started; lastMotionAt), its looks (runs, skipped: frames that were not sent,
+// server started; lastMotionAt; onCues: its looks are made on cues now, stage 1d, and unlooked: the motion events that
+// began with no look there since the server started (a cue may still have asked for one later in the event)), its looks (runs, skipped: frames that were not sent,
 // errors, retry: a failed look is owed again, inHand: the looks it has in hand, LOOKS_IN_HAND), its health (restarts: its AI stream was started anew after sending
 // nothing; stuck: looks given up) and today's AI calls made for it (usage: openrouter.js camUsageToday).
 // check: the person check on the camera (stage 1b), null where it does not apply: state (learning, on, or waiting
@@ -1452,13 +1671,22 @@ export function applyReport(siteId) {
 // sub-agents added up (busy, runs, errors, matches, and avgMs, the time of a call), and its sub-agents (cameras): one per
 // camera of the site ticked in the rule, by camera id, named after the camera (owner, 2026-12-20), each with its own numbers since the server started (runs, errors,
 // matches, avgMs, lastAt: its last call, lastError) and off when the camera is disabled. A rule turned off has no agent.
+// how: how the rule is judged on a camera now (stage 1d): 'local' (the server decides it by itself, the AI is not
+// asked), 'part' (the server alerts on what it can measure and the AI judges the rule at its looks on cues), 'cues'
+// (the AI, at looks on cues) or 'looks' (the AI, at every look of a movement: the site looks on motion, the camera
+// is continuous, or the detectors are not running); why: for a rule a detector could decide but does not there, what
+// is missing (localPlan). The agent's own how is its cameras' (the disabled apart): theirs when they agree, else
+// 'part' when the server decides any of it, else 'looks' when any camera is looked at on motion.
 function agentsOf(siteId, now = Date.now()) {
   const blank = { busy: 0, runs: 0, errors: 0, matches: 0, avgMs: 0, lastAt: 0, lastError: '' }, sum = (list, k) => list.reduce((n, x) => n + x[k], 0);
+  const cueing = new Map(db.cameras.filter(c => c.siteId === siteId).map(c => [c.id, cueMode(c)]));
+  const howOf = (r, c) => { const p = cueing.get(c.id) ? localPlan(r, c) : null; return { how: !cueing.get(c.id) ? 'looks' : !p?.by ? 'cues' : p.covers === 'all' ? 'local' : 'part', ...(p?.why && { why: p.why }) }; };
   return Object.fromEntries(db.rules.filter(r => r.siteId === siteId && r.enabled).map(r => {
     const cameras = Object.fromEntries(db.cameras.filter(c => c.siteId === siteId && r.cameraIds?.includes(c.id))
-      .map(c => [c.id, { name: c.name, ...(subs.get(`${r.id}|${c.id}`) || blank), ...(c.enabled === false && { off: true }) }]));
-    const all = Object.values(cameras), runs = sum(all, 'runs');
-    return [r.id, { name: r.name, model: agentModel(r), active: scheduleActive(r, now), resting: (agents.get(r.id)?.restUntil || 0) > now, busy: sum(all, 'busy'), runs, errors: sum(all, 'errors'), matches: sum(all, 'matches'), avgMs: runs ? Math.round(all.reduce((n, x) => n + x.avgMs * x.runs, 0) / runs) : 0, cameras }];
+      .map(c => [c.id, { name: c.name, ...(subs.get(`${r.id}|${c.id}`) || blank), ...howOf(r, c), ...(c.enabled === false && { off: true }) }]));
+    const all = Object.values(cameras), runs = sum(all, 'runs'), hows = new Set(all.filter(x => !x.off).map(x => x.how));
+    const how = hows.size < 2 ? [...hows][0] || '' : hows.has('local') || hows.has('part') ? 'part' : hows.has('looks') ? 'looks' : 'cues';
+    return [r.id, { name: r.name, model: agentModel(r), active: scheduleActive(r, now), resting: (agents.get(r.id)?.restUntil || 0) > now, busy: sum(all, 'busy'), runs, errors: sum(all, 'errors'), matches: sum(all, 'matches'), avgMs: runs ? Math.round(all.reduce((n, x) => n + x.avgMs * x.runs, 0) / runs) : 0, how, why: how === 'cues' || how === 'looks' ? all.find(x => x.why)?.why || '' : '', cameras }];
   }));
 }
 export function aiStatus(siteId) {
@@ -1476,7 +1704,7 @@ export function aiStatus(siteId) {
     agents: agentsOf(siteId, now),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam), tp = trackPlan(cam, d);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), watch: watchStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, onCues: cueMode(cam, d), unlooked: w.unlooked, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), watch: watchStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
     }))
   };
 }

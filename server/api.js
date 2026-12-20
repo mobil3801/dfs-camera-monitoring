@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
@@ -15,7 +15,7 @@ import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels, checkPictures } from './openrouter.js';
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
-import { analyzeNow, reconcile, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
+import { analyzeNow, reconcile, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost, paged, clamp } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
@@ -665,7 +665,7 @@ const ruleProblem = r => (r.name.trim() && r.prompt.trim() ? '' : 'Name and what
 function readRule(r) {
   const text = r.prompt;
   r.actions = { text, pending: true };
-  readRuleText(text, r.siteId).catch(e => ({ text, error: e.message })).then(actions => {
+  readRuleText(text, r.siteId, localCheck(r)).catch(e => ({ text, error: e.message })).then(actions => {
     const cur = find(db.rules, r.id); if (!cur || cur.prompt !== text) return;
     cur.actions = actions; saveDb(); broadcast('rule', cur);
   });
@@ -1160,6 +1160,7 @@ api.put('/settings', (req, res) => {
       for (const k of ['defaultIntervalSec', 'frameWidth', 'retentionDays', 'maxObservations']) s.analysis[k] = Math.round(s.analysis[k]);
       if (heartbeatSec !== undefined && heartbeatSec !== '') s.analysis.heartbeatSec = cleanHeartbeat(heartbeatSec); // 0 = no heartbeat
       if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
+      if (!LOOK_MODES.includes(s.analysis.lookMode)) s.analysis.lookMode = old.analysis.lookMode;
       after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));
     }
     // AI agents: one per enabled alert rule of the site, made from the rules (analyzer.js). Saved is only the model each

@@ -190,7 +190,8 @@ function track(siteId, usage, ok, camId, model) {
 
 // A rule's detection funnel on a camera, counted per look under the day's funnel[ruleId][camId] (analyzer.js analyze;
 // Reports' detection funnel, reports.js): keys, the counts this look adds one to ('looks', 'people': the look saw
-// someone, 'cue:<kind>': a person tracker's cue asked for it, 'matched', 'held': a theft match vetoed by the motion
+// someone, 'cue:<kind>': a cue asked for it, 'local': the server decided the rule by itself, with no look (analyzer.js
+// localAlert, with 'alerts' or 'cooled'), 'matched', 'held': a theft match vetoed by the motion
 // strip, 'outside': a match whose evidence was all outside the zones the rule is bound to, 'unseen': a match of a rule about people the person detector found no person for, 'alerts', 'checks', 'cooled': a match in the rule's cooldown). Kept as long as the usage days.
 export function countLook(siteId, camId, ruleId, keys) {
   const u = siteUsage(siteId), day = usageDay(), d = u.byDay[day] || (u.byDay[day] = newCount());

@@ -1,4 +1,5 @@
-// Alert rules: plain-language conditions the vision model checks on every analyzed frame.
+// Alert rules: plain-language conditions. The vision model judges them at its looks; the ones the server's own
+// detectors can decide are decided there (each card says how: howPill).
 import { $, esc, ic, S, api, camOf, camsOfSite, camChecks, aiWatched, onAct, onChange, onForm, modal, closeModal, toast, cap, platesOn, ZONE_NAME } from '../core.js';
 import { setTop } from '../app.js';
 import { openZones, zoneField, zonePic, zoneShow, zoneCams, zonesOut } from '../zoneedit.js';
@@ -13,7 +14,7 @@ export default {
     const watched = camsOfSite().filter(aiWatched).length;
     const groups = [...new Set([...S.ruleGroups, ...S.rules.map(r => r.group)])];
     view.innerHTML = `${!S.ai.hasKey ? '<div class="note" style="margin-bottom:12px">Rules run only when an AI provider key is set (Settings → AI models).</div>' : ''}${!watched ? '<div class="note info" style="margin-bottom:12px">No camera is analyzed by the AI yet: open a rule with Configure, tick its cameras and turn the rule on.</div>' : ''}
-    <p class="muted" style="margin-top:0">The AI analyzes only the cameras ticked in a rule that is on: a camera that no enabled rule ticks makes no AI call. Each rule is a sentence the vision model checks on every analyzed frame of the cameras ticked in it (during its hours, when it has some). A match above the confidence threshold creates an alert with a snapshot. Each rule that is on is an AI agent, named after it, with a sub-agent for each camera ticked in it, named after the camera: each one watches only its camera, and only for what its rule's <i>What should the AI watch for?</i> box describes (<a href="#settings/ai">Settings → AI models → AI agents</a>). A camera in several rules has a sub-agent in each, each judging and alerting on its own rule, and they all go through one AI call a look while their agents ask the same model: more rules on a camera do not cost more calls, only a little more text. License plates are read only on the cameras ticked in a rule about vehicles (<a href="#vehicles">Vehicles</a>).</p>`
+    <p class="muted" style="margin-top:0">The AI analyzes only the cameras ticked in a rule that is on: a camera that no enabled rule ticks makes no AI call. Each rule is a sentence, judged on the cameras ticked in it (during its hours, when it has some). The vision model judges it at each of its looks at a camera: with <i>The AI looks: On cues</i> (<a href="#settings/ai">Settings → AI models → Monitoring</a>) those are made only when something on the server asks for one, else at every interval of a movement. A rule the server's own detectors can decide (a number of people in view, a person in a marked zone, a customer waiting with nobody in the staff area, a bag left alone, a fall) is decided on the server with no AI call, when its words are just that; each card that is on says how it is decided now. A match above the confidence threshold creates an alert with a snapshot. Each rule that is on is an AI agent, named after it, with a sub-agent for each camera ticked in it, named after the camera: each one watches only its camera, and only for what its rule's <i>What should the AI watch for?</i> box describes (<a href="#settings/ai">Settings → AI models → AI agents</a>). A camera in several rules has a sub-agent in each, each judging and alerting on its own rule, and they all go through one AI call a look while their agents ask the same model: more rules on a camera do not cost more calls, only a little more text. License plates are read only on the cameras ticked in a rule about vehicles (<a href="#vehicles">Vehicles</a>).</p>`
     + groups.map(g => { const rs = S.rules.filter(r => r.group === g); return rs.length ? `<h3 style="font-size:16px;margin:20px 0 2px">${esc(g)}</h3><p class="muted small" style="margin:0 0 10px">${esc(DESC[g] || '')}</p><div class="cards3">${rs.map(card).join('')}</div>` : ''; }).join('');
   }
 };
@@ -24,11 +25,22 @@ export default {
 const vehicleRule = r => r.actions?.text === r.prompt && r.actions.plates === true;
 const ticked = r => (r.cameraIds || []).filter(id => camOf(id)).length;
 
+// How a rule that is on is judged now (server: analyzer.js agentsOf how, why): [the card's pill, its title, the
+// sentence of the rule form].
+const HOW = {
+  local: ['Local', 'Decided on this server by its own detectors: no AI call', 'on this server, by its own detectors, with no AI call'],
+  part: ['Local + AI on cues', 'This server alerts on what its detectors can measure; the AI judges the rest at its looks on cues', 'on this server for what its detectors can measure, and by the AI at its looks on cues for the rest'],
+  cues: ['AI on cues', 'The AI judges it, at looks made only when something on this server asks for one', 'by the AI, at looks made only when something on this server asks for one'],
+  looks: ['AI every look', 'The AI judges it at every interval while a camera moves', 'by the AI, at every interval while a camera moves']
+};
+const howOf = r => (r.enabled && S.ai.agents?.[r.id]) || null;
+const howPill = r => { const h = HOW[howOf(r)?.how]; return h ? `<span class="pill" title="${esc(h[1])}">${h[0]}</span>` : ''; };
+
 function card(r) {
   const n = ticked(r);
   return `<div class="card rule"><div class="ill">${ic(ICON[r.key] || 'ai')}</div><div class="row"><b style="flex:1">${esc(r.name)}</b><label class="sw"><input type="checkbox" data-chg="rule-toggle" data-id="${r.id}" ${r.enabled ? 'checked' : ''} aria-label="Enable ${esc(r.name)}"><span></span></label></div>
   <div class="muted small">${esc(r.description || r.prompt)}</div>
-  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${!r.enabled ? 'Off' : n ? `${n} active camera${n === 1 ? '' : 's'}` : 'No camera ticked'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}${Object.keys(r.zones || {}).length ? '<span class="pill">Zones</span>' : ''}${r.enabled && vehicleRule(r) && ticked(r) && platesOn() ? '<span class="pill">Plates</span>' : ''}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
+  <div class="row"><span class="pill ${r.severity}">${cap(r.severity)}</span><span class="small"><i class="dot ${r.enabled && n ? '' : 'idle'}"></i> ${!r.enabled ? 'Off' : n ? `${n} active camera${n === 1 ? '' : 's'}` : 'No camera ticked'}</span>${r.schedule?.mode === 'hours' ? `<span class="pill">${esc(r.schedule.start)}–${esc(r.schedule.end)}</span>` : ''}${Object.keys(r.zones || {}).length ? '<span class="pill">Zones</span>' : ''}${r.enabled && vehicleRule(r) && ticked(r) && platesOn() ? '<span class="pill">Plates</span>' : ''}${howPill(r)}<span class="sp"></span><button class="btn sm" data-act="rule-open" data-id="${r.id}">Configure</button></div></div>`;
 }
 
 // What the AI read from the rule's text when it was saved (server: analyzer.js readRuleText).
@@ -40,8 +52,9 @@ function understood(r) {
   if (a.error) return `<div class="note err small">The AI could not read the instructions (${esc(a.error)}). The whole text is used as what to watch for; marks and notifications follow the defaults, and its cameras read no license plates. Save again to retry.</div>`;
   const notify = !a.notify ? 'the notification settings' : Object.keys(CH).filter(k => a.notify[k]).map(k => CH[k]).join(', ') || 'nobody';
   const mark = a.mark === 'none' ? 'nothing' : a.mark === 'auto' ? 'what shows the event' : a.mark;
+  const ag = howOf(r), decided = HOW[ag?.how] ? `<br><span class="muted">Decided:</span> ${HOW[ag.how][2]}${ag.why ? ` (not on this server: ${esc(ag.why)})` : ''}${ag.how === 'local' || ag.how === 'part' ? '. What the server decides is sent on the detector\'s own score: the minimum confidence below is for the AI\'s answers' : ''}` : '';
   const n = ticked(r), plates = !vehicleRule(r) ? '' : `<br><span class="muted">License plates:</span> ${!platesOn() ? 'not read: License plate reading is off for this site (<a href="#vehicles">Vehicles</a>)' : n ? `read on the ${n} camera${n === 1 ? '' : 's'} ticked below, while this rule is on` : 'not read yet. Tick the cameras below that this rule should watch: they read plates'}`;
-  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}${a.zones ? `<br><span class="muted">Marked zones:</span> ${a.zones === 'named' ? 'used as the words say' : 'only what is inside each camera\'s own zones counts (a camera without zones: its whole picture)'}` : ''}${plates}</div>`;
+  return `<div class="note info small"><b>The AI understood:</b> ${esc(a.understood || a.detect)}<br><span class="muted">Watch for:</span> ${esc(a.detect)}<br><span class="muted">Mark on video:</span> ${esc(mark)} · <span class="muted">Notify:</span> ${esc(a.alert ? notify : 'no alert, marks only')}${a.zones ? `<br><span class="muted">Marked zones:</span> ${a.zones === 'named' ? 'used as the words say' : 'only what is inside each camera\'s own zones counts (a camera without zones: its whole picture)'}` : ''}${plates}${decided}</div>`;
 }
 
 // ---------- zones ----------
