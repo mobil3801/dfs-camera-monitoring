@@ -593,8 +593,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   when the view is empty again): the people and vehicles counted, the objects with their boxes, their labels as
   tags, and a description that says it is the detectors' (`local: true`, model `local`, no tokens). Analytics'
   counts, the timeline and searches by object keep their data; what such a record cannot tell is what people do,
-  wear or carry, so AI Search finds less by description on a site that looks on cues. The AI's prompt history
-  leaves these records out.
+  wear or carry, so AI Search finds less by description on a site that looks on cues: it searches such a record
+  by its objects and tags only, never by its fixed sentence (`/api/search` in `server/api.js`), and there is one a
+  minute where a look every interval left one each. The AI's prompt history leaves these records out.
   **Where it shows**: each enabled rule's card on **Alerts → Manage Alerts** says *Local*, *Local + AI on cues*,
   *AI on cues* or *AI every look* (`agentsOf`: `how`, per camera and per agent), the rule form's *The AI
   understood* says how the rule is decided and what is missing; **Reports → Detection funnel** counts the looks by
@@ -1509,13 +1510,17 @@ requests that carry the console's signed word.
    Docker without compose, the port taken by something else, no internet), what is only a warning (another system
    than Ubuntu or Debian, fewer than 4 cores, no AVX2, a clock more than 90 s off, the recorder not answering) and
    **about how many cameras it carries**: 2.5 a core, and 200 MB a camera past the first GB, whichever is less.
-   That number is an estimate from this console's own load, not measured on a site server.
+   That number is an estimate from this console's own load, not measured on a site server: on 2026-12-20 the
+   console's server (8 cores) ran 16 AI cameras at 52% of its processor on average and 80% at most in an hour,
+   which is 2.5 cameras a core at the busiest, with about 4 GB of memory. It grows with the cores without an upper
+   end, so read it as a rough size, not as a promise.
 4. **Install** (one button, the steps shown live on the card through the `server` event): the console copies its
    own build to `/opt/dfs-site` (nothing is pulled from GitHub there), writes `.env` (`HUB_KEY`, `APP_PORT`,
    `STORAGE_PATH`, default `/srv/dfs-site`) and runs `scripts/setup-site-server.sh`: Docker when it is missing,
    the time zone and memory limit like the console's own setup (`scripts/lib.sh`, shared with
    `scripts/setup-server.sh`), the **firewall** (ufw: SSH and the app's port from the console's address only,
-   everything else closed; `FIREWALL=0` in that `.env` leaves the firewall alone), a self-signed **certificate**
+   everything else closed, ufw installed when it is missing; `FIREWALL=0` in that `.env` leaves the firewall
+   alone, and a firewall that was not set ends the step as a warning that stays on the card), a self-signed **certificate**
    made once, and the app built and started (`docker-compose.site.yml`: the app alone, on the server's own
    network so the firewall holds for it, https by itself). The console then keeps the certificate, connects, and
    has the server download **every detector model** with its checksum (`MODELS` and `ensureModels` in
@@ -1527,7 +1532,8 @@ requests that carry the console's signed word.
    store's router, and its *Test connection*, *Auto-detect* and *Scan* run from that server.
 6. **Remove** takes the app off the server (keeping or deleting what the site stored there), or only drops a
    server that no longer exists from the list. A server that runs a site is removed after its site is deleted
-   (**Settings → Sites**), which empties the server and leaves it installed for another site.
+   (**Settings → Sites**), which empties the server and leaves it installed for another site. Remove leaves the
+   server's firewall as the install set it: SSH stays open to the console's address only.
 
 **One console.** `server/forward.js` is the only place that sends a request on. A request that names a site on
 its own server (`?siteId=`, which every page call carries), or one of its cameras (`/api/cameras/<id>`,
@@ -1542,7 +1548,9 @@ name, permissions, camera scope, address) in the `x-hub-auth` header, signed wit
 (HMAC-SHA256, `server/hub.js`), for that one method and path and for a minute (clocks may differ by two). The
 site server builds the same kind of principal from it (`asserted` in `server/auth.js`), so every permission and
 camera check there is the code that runs on the console. The console pins the site server's certificate; the key
-never reaches a browser.
+never reaches a browser. Without the word a site server tells nothing of its site: it answers only which app and
+build it is (`/api/setup/whoami`, `/api/version`, which the start lock and the health check ask), and a POS
+connector that has the site's token.
 
 **Health.** The console asks every site server every 10 s (`/api/hub/info`): whether it answers, its build, CPU,
 memory, disk, cameras and its own warnings, shown on its card; **Admin Panel → System** has a picker that draws
@@ -1558,8 +1566,11 @@ minutes. **Update** on the card sends it again.
 
 What does not work for a site on its own server: the POS feed's address (`/api/pos/transactions`) is the
 console's and is not passed on; **Move to…** (its records into another site, or another site's into it);
-changing its storage folder from the console. SSH on a site server is closed to everyone but the console, so the server is reached through the
-host's own panel when the console is gone.
+changing its storage folder from the console. SSH and the app's port on a site server are open to the console's
+address only, so the server is reached through the host's own panel when the console is gone, and a console that
+moves to another address is shut out of its site servers until their firewall names the new one (`ufw allow from
+<new address> to any port <SSH port and app port> proto tcp` in that panel's terminal). The console refuses a
+server that shows another SSH host key or another certificate than at its install.
 
 ## Features
 
@@ -1569,7 +1580,7 @@ host's own panel when the console is gone.
 | Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order) (a tile set to no camera takes its camera off the grid until it is picked on a tile again), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object, with their trail, the hand that holds them and what became of them: into the register, out of sight; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras, and the items in their hands in red from when they are picked up until they are put down or back, dashed on the person once out of sight at a bag or the body), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
 | Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*), or *Kept as evidence*: the decided alerts kept as evidence, of any age; Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
 | Alerts | The open alerts (`status=open`). A tick box on each row and *Select all*: the ticked alerts are marked Not suspicious or Suspicious together, or deleted together (delete, on a row too: `alerts.delete`, administrators). Filters (rules, watchlist plate, watchlist face, *To check*, camera, severity), the people seen around an alert, one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback; Resolve all asks first with the count, and with a filter set it resolves the alerts the filters name only, while the bell's resolves the site's open alerts), AI-written report, comments, activity log with each person's name, **On it** (an *On it · name* pill in the list on every console), **Keep as evidence** with a reason and **Release evidence** (a *Kept* pill), **Add to case** (an open case or a new investigation; see *Alert handling*), and a red note above the list while most of the site's AI looks fail (see *AI failure watch*). The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
-| AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
+| AI Search | Natural-language search over every AI description, object and tag (a record the server's own detectors made is found by its objects and tags), optional AI re-rank |
 | Case Management | Reports, investigations, suspects, each with who opened it and any number of alerts as its evidence: a strip of their snapshots, each opening its alert, × takes one out (an alert is added from its own **Add to case**). An alert in a case is kept as evidence while it is in it (see *Alert handling*); suspicious alerts in no case become report suggestions |
 | Reports | How the alerts of the last 1, 7, 14 or 31 days were handled (see *Reports*): alerts, reviewed, confirmed, false alarms and their rate, checks, the detection funnel per rule and camera, open, on it, kept, the AI's delay and the time to the first answer, by rule, camera, shift and day; what needs attention; the POS exceptions with what the camera saw (see *POS feed*); for administrators the AI calls and cost per day and per alert; *Export CSV*. Over the cameras the user may see |
 | Watchlist | Every watchlist person of the site, grouped by their group (Employee, Blacklisted…, A to Z; the same group in other letter case is one; those with no group last), each as their Faces card (a click opens the person to change their group or take them off the watchlist; **Add photo** adds one), and the findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
@@ -1588,7 +1599,8 @@ host's own panel when the console is gone.
 
 - **A server per site** (see *Site servers*) costs that server's rent and nothing else here: the site's AI calls go
   through its own key from its own server, as on the console. How many cameras a server of a given size carries is
-  an estimate (2.5 a core, 200 MB a camera past the first GB) until it is measured on a real site server.
+  an estimate (2.5 a core, 200 MB a camera past the first GB; see *Site servers* for what it rests on) until it
+  is measured on a real site server.
 - **Monitoring** (**Settings → AI models → Monitoring**, `settings.analysis`, per site) is the one place that sets
   how every agent watches the site's AI cameras. Mode: **Continuous** (`motionGate: false`: every camera at every
   interval, moving or not) or **On motion** (`motionGate: true`, event-driven: an idle camera makes no call, a
@@ -1804,8 +1816,8 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   (`server/index.js`); on a rented server Caddy adds `Strict-Transport-Security` (https only, for a year).
 - **Site servers** (see *Site servers*): the console reaches one over SSH with its own key and a pinned host key,
   and over https with a pinned certificate. A site server's firewall admits the console's address only, it has no
-  accounts and no pages, and it refuses every request without the console's signed word (wrong key, another
-  method or path, older than a few minutes). The shared key and the certificate are stored in the console's
+  accounts and no pages, and it tells nothing of its site without the console's signed word (refused: a wrong key,
+  another method or path, a word older than a few minutes). The shared key and the certificate are stored in the console's
   `database/db.json` and never sent to a browser.
 
 ## Automatic updates (after `git push`)

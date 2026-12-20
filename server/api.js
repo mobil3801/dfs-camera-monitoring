@@ -864,13 +864,18 @@ api.get('/observations', (req, res) => {
 
 const STOP = new Set('a an the in on at of with and or for to is are was were who that this person people show me find any some wearing'.split(' '));
 const SYN = { grey: 'gray', man: 'person', woman: 'person', guy: 'person', customer: 'person', suv: 'car', sedan: 'car', vehicle: 'car', hoodie: 'hoodie', coat: 'jacket', hat: 'cap', bag: 'backpack' };
-const toks = s => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !STOP.has(w)).map(w => SYN[w] || w.replace(/s$/, ''));
+// words: a text's words as they are compared (a record's); toks: a search's, its filler words left out. "man" asks
+// for a person, so a record counts as one by its 'person' object too, not only by an AI description that says man.
+const split = s => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean), same = w => SYN[w] || w.replace(/s$/, '');
+const words = s => split(s).map(same), toks = s => split(s).filter(w => !STOP.has(w)).map(same);
 api.post('/search', async (req, res) => {
   const { camId, from = 0, to = Date.now() + 1, ai = false } = req.body, q = text(req.body.q), site = siteId(req);
   const want = [...new Set(toks(q))];
   const pool = observations.items.filter(o => o.siteId === site && sc(req).rec(o) && (!camId || camId === 'all' || o.camId === camId) && o.t >= +from && o.t <= +to);
   let scored = pool.map(o => {
-    const hay = new Set(toks(`${o.description} ${o.tags.join(' ')} ${o.objects.map(x => x.label + ' ' + x.attributes).join(' ')}`));
+    // A local record (analyzer.js localRecord) has no AI description: its fixed sentence is not what was seen, so
+    // only its objects are searched (or "no", "look" and "server" would find every one of them).
+    const hay = new Set(words(`${o.local ? '' : o.description} ${o.tags.join(' ')} ${o.objects.map(x => x.label + ' ' + x.attributes).join(' ')}`));
     const hit = want.filter(w => hay.has(w)).length;
     return { o, score: want.length ? hit / want.length : 0 };
   }).filter(x => x.score >= 0.5).sort((a, b) => b.score - a.score || b.o.t - a.o.t).slice(0, 60);

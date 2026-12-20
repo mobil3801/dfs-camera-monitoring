@@ -166,6 +166,12 @@ export function socketTo(s, pathAndQuery, who) {
   const l = link(s);
   return [`${l.secure ? 'wss' : 'ws'}://${s.host}:${s.port}${pathAndQuery}`, { ...l.tls, handshakeTimeout: 10e3, headers: { [HUB_HEADER]: sign(s.key, who, 'GET', pathAndQuery.split('?')[0]) } }];
 }
+// Why a request to the app there failed, in plain words where the cause is known: a certificate the console did not
+// pin (the server was set up again, or something else answers at its address), a refused or timed-out connection.
+const NOT_PINNED = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/;
+const why = e => (NOT_PINNED.test(e.code || '') ? 'it shows another certificate than the one this console took at the install. If the server was set up again, press Install again; if not, something else answers at its address'
+  : e.code === 'ECONNREFUSED' ? 'nothing answers on the app\'s port (the app is stopped, or the server is restarting)'
+    : e.code === 'ETIMEDOUT' || e.code === 'EHOSTUNREACH' || e.code === 'ENETUNREACH' ? 'no way to it from this console (the server is off, or its firewall no longer lets this console\'s address in)' : e.message);
 // A JSON call to the app there, as the console itself or as who (a user: hub.js whoOf). Rejects with the app's own
 // error message, or with why it could not be reached; err.status is the app's status when it answered.
 export function ask(s, method, pathAndQuery, body, { who = SYSTEM, timeoutMs = 15e3 } = {}) {
@@ -173,8 +179,8 @@ export function ask(s, method, pathAndQuery, body, { who = SYSTEM, timeoutMs = 1
     let req;
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
     try { req = request(s, method, pathAndQuery, who, data ? { 'content-type': 'application/json', 'content-length': data.length } : {}); } catch (e) { return reject(e); }
-    req.setTimeout(timeoutMs, () => req.destroy(new Error('no answer in time')));
-    req.on('error', e => reject(new Error(`${s.name} (${s.host}) cannot be reached: ${e.message}`)));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("no answer in time (the server is off or very busy, or its firewall no longer lets this console's address in)")));
+    req.on('error', e => reject(new Error(`${s.name} (${s.host}) cannot be reached: ${why(e)}`)));
     req.on('response', res => {
       const parts = [];
       res.on('data', d => parts.push(d));
@@ -247,8 +253,10 @@ async function install(s, update = false) {
   await publicKey();
   Object.assign(s, { state: update ? 'updating' : 'installing', error: '', pushed: BUILD, steps: STEPS.map(([id, label]) => ({ id, label, state: 'waiting', msg: '' })) });
   tell(s);
-  let cur = null;
-  const at = id => { if (cur) Object.assign(cur, { state: 'done', msg: '' }); cur = s.steps.find(x => x.id === id) || cur; cur.state = 'running'; tell(s); };
+  // warned: what the setup script could not do in the step that runs (its "::warn" line): the step ends as a
+  // warning that stays on the server's card, where a step that went well ends as done.
+  let cur = null, warned = '';
+  const at = id => { if (cur) Object.assign(cur, warned ? { state: 'warning', msg: warned } : { state: 'done', msg: '' }); warned = ''; cur = s.steps.find(x => x.id === id) || cur; cur.state = 'running'; tell(s); };
   try {
     at('upload');
     await upload(s);
@@ -259,6 +267,7 @@ async function install(s, update = false) {
     const r = await ssh(s, `cd ${APP_DIR} && bash scripts/setup-site-server.sh`, { timeoutMs: 45 * 60e3, onLine: line => {
       const step = /^::step (\w+)/.exec(line);
       if (step) return at(step[1]);
+      if (line.startsWith('::warn ')) { warned = line.slice(7).trim().slice(0, 400); return; }
       if (line.startsWith('::')) return;
       if (line.includes('BEGIN CERTIFICATE')) inPem = true;
       if (inPem) { pem += line + '\n'; if (line.includes('END CERTIFICATE')) inPem = false; return; }
@@ -319,7 +328,9 @@ function noteInfo(s, info) {
   if (s.siteId) for (const c of info.cameras || []) remoteCams.set(c.id, { siteId: s.siteId, name: c.name, serverId: s.id });
   // Its audit log is its own; the console's log (Admin Panel) shows the same lines under the site's name.
   const site = db.sites.find(x => x.id === s.siteId), lines = (info.audit || []).filter(x => x.t > (s.auditAt || 0)).sort((a, b) => a.t - b.t);
-  for (const x of lines) { db.audit.unshift({ t: x.t, msg: `${site?.name || s.name}: ${x.msg}`, type: x.type, user: x.user, ip: x.ip }); s.auditAt = x.t; }
+  // Named by its site, unless the line names it already (a settings line starts with the site's name).
+  const name = site?.name || s.name;
+  for (const x of lines) { db.audit.unshift({ t: x.t, msg: x.msg.startsWith(`${name}:`) ? x.msg : `${name}: ${x.msg}`, type: x.type, user: x.user, ip: x.ip }); s.auditAt = x.t; }
   if (lines.length) { if (db.audit.length > 5000) db.audit.length = 5000; saveDb(); }
 }
 async function poll(s) {

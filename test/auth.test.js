@@ -633,3 +633,18 @@ test('the POS feed: a site token, transactions taken once, exceptions in Reports
   assert.equal((await send(token, { type: 'void' })).status, 401);
   assert.equal((await admin.get(`/api/reports?siteId=${site}&days=7`)).data.pos.total, 2);
 });
+
+test("AI Search finds a record the server's own detectors made by its objects, never by its fixed sentence", async () => {
+  const { observations } = await import('../server/db.js');
+  const site = db.sites[0].id, front = db.cameras.find(c => c.name === 'Front'), t = Date.now(), mine = ['o_ai', 'o_local'];
+  observations.items.unshift(
+    { id: 'o_local', t, camId: front.id, siteId: site, local: true, model: 'local', description: "Seen by the server's own detectors, with no AI look: 1 person, backpack in view.", people: 1, vehicles: 0, objects: [{ label: 'person', attributes: '' }, { label: 'backpack', attributes: '' }], rules: [], tags: ['person', 'backpack'] },
+    { id: 'o_ai', t, camId: front.id, siteId: site, description: 'A man in a red jacket looks at the server rack.', people: 1, vehicles: 0, objects: [{ label: 'person', attributes: 'red jacket' }], rules: [], tags: ['person'] });
+  const find = async q => (await admin.post(`/api/search?siteId=${site}`, { q })).data.items.map(o => o.id).filter(id => mine.includes(id)).sort();
+  try {
+    assert.deepEqual(await find('backpack'), ['o_local']);
+    assert.deepEqual(await find('a man'), mine, 'both show a person');
+    assert.deepEqual(await find('red jacket'), ['o_ai'], 'what someone wears is only in an AI description');
+    assert.deepEqual(await find('server look'), ['o_ai'], "the words of the local record's own sentence find no local record");
+  } finally { observations.items = observations.items.filter(o => !mine.includes(o.id)); }
+});

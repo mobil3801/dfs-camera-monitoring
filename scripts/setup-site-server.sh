@@ -4,7 +4,8 @@
 # (/opt/dfs-site) when someone presses Install under Admin Panel > Site servers, after it copied its own build here
 # and wrote .env (HUB_KEY, APP_PORT, STORAGE_PATH). Pressing Install again, and every update the console sends,
 # runs it again: it keeps .env, the certificate and the data, rebuilds and restarts.
-# The lines that start with "::" are for the console (server/servers.js): which step runs, and the certificate.
+# The lines that start with "::" are for the console (server/servers.js): which step runs, what the step could not
+# do (::warn, shown on the server's card), and the certificate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(id -u)" = 0 ] || { echo "The console must sign in to this server as root."; exit 1; }
@@ -28,11 +29,12 @@ echo "::step firewall"
 echo "[2/4] Firewall: SSH and the app's port from the console only"
 console=${SSH_CONNECTION%% *}
 if [ "${FIREWALL:-1}" = 0 ]; then
-  echo "  FIREWALL=0 in .env: the firewall is left as it is"
+  echo "::warn FIREWALL=0 in this server's .env: the firewall was left as it is. Make sure only the console's address reaches SSH and the app's port."
 elif [ -z "$console" ]; then
-  echo "  Not run over SSH: the firewall is left as it is"
+  echo "::warn Not run over SSH, so the console's address is not known: the firewall was left as it is."
 else
-  command -v ufw >/dev/null 2>&1 || { command -v apt-get >/dev/null 2>&1 && apt-get install -y ufw >/dev/null 2>&1; } || true
+  # A new server's package lists may be empty or old: read them first, or ufw is not found to install.
+  command -v ufw >/dev/null 2>&1 || { command -v apt-get >/dev/null 2>&1 && { apt-get update -qq && apt-get install -y ufw; } >/dev/null 2>&1; } || true
   if command -v ufw >/dev/null 2>&1; then
     for port in $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' | grep . || echo 22); do
       ufw allow from "$console" to any port "$port" proto tcp >/dev/null
@@ -44,7 +46,7 @@ else
     ufw status | grep -q "Status: active" || ufw --force enable >/dev/null
     echo "  Open to $console only"
   else
-    echo "  No firewall was set: ufw is not on this server and could not be installed. The app still answers the console alone."
+    echo "::warn No firewall was set: ufw is not on this server and could not be installed. The app refuses everyone but the console, but SSH and the app's port are open to the internet: close them to all but the console's address ($console) in the host's own firewall."
   fi
 fi
 

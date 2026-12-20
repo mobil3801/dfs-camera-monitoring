@@ -543,6 +543,7 @@ function posSection(el) {
     ${checkList('exceptions', Object.entries(POS_TYPES).filter(([k]) => !POS_OFF.includes(k)), p.exceptions, 'Exceptions (one AI look at once, and listed in Reports)')}
     <label class="f">Transactions told to each look <small>seconds before the frame (30-900)</small><input type="number" name="windowSec" min="30" max="900" value="${p.windowSec}"></label>
     <fieldset><legend>Connector</legend><div class="stack small" style="overflow-wrap:anywhere">
+      ${siteOf(S.site)?.server ? `<div class="note err">${esc(siteOf(S.site).name)} runs on its own server (${esc(siteOf(S.site).server.name)}). The address below is this console's, which does not pass transactions on to that server: a connector cannot send this site's transactions yet.</div>` : ''}
       <div>The store's POS connector sends JSON to <span class="mono">${esc(url)}</span> with the header <span class="mono">Authorization: Bearer &lt;token&gt;</span>${p.token ? ` (this site's token ends in <span class="mono">${esc(p.token.slice(-4))}</span>)` : ' (no token yet: turn the feed on and save, or make one)'}.</div>
       <pre class="mono" style="white-space:pre-wrap;margin:0">{"transactions": [{"id": "R1-1043", "time": "2026-12-19T15:41:20-05:00", "register": "1", "type": "no_sale", "amount": 0, "cashier": "Sam"}]}</pre>
       <div class="muted">type: ${Object.keys(POS_TYPES).join(', ')}, or the POS's own word for it. A transaction id the site already has is taken once, so the connector may send again what it is not sure arrived.</div>
