@@ -1,8 +1,9 @@
 // Faces: every person the face recognition has seen (server/faces.js), PER_PAGE to a page with the pager above and
 // below the grid (core.js pager, the server's shared.js paged), the face watchlist, uploaded reference photos, and the
 // face recognition settings. A watchlist person raises a critical alert when seen again. A person's page lists the
-// people who look most like them (possible duplicates) to merge with one click.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager } from '../core.js';
+// people who look most like them (possible duplicates) to merge with one click. "Who works here?" offers the people
+// seen on the most days as Employee (server faces.js staffSuggestions): the person tracker then names them staff.
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const PER_PAGE = 200;
@@ -21,11 +22,11 @@ export default {
   async render(view, [id]) {
     setTop({ title: 'Faces', crumb: 'Investigate', actions: `<button class="btn primary" data-act="face-add">${ic('plus', 'sm')} Add photo to watchlist</button><button class="btn" data-act="face-settings">${ic('settings', 'sm')} Settings</button>` });
     const r = await load();
-    view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div>
+    view.innerHTML = `<div id="fstatus">${statusCard(r.status)}</div><div id="fstaff"></div>
     <div class="toolbar"><div class="seg">${FILTERS.map(([k, l]) => `<button class="${F.filter === k ? 'on' : ''}" data-act="face-filter" data-v="${k}">${l}</button>`).join('')}</div>
       <input type="search" id="fq" placeholder="Search name, group or note" value="${esc(F.q)}" aria-label="Search faces" style="max-width:260px"><div id="fpage" style="display:contents"></div></div>
     <div id="fgrid"></div>`;
-    grid(r);
+    grid(r); staffCard();
     $('#fq').addEventListener('input', debounce(async e => { F.q = e.target.value; F.page = 1; grid(await load()); }, 250));
     if (id) openPerson(id);
     // New people and sightings arrive live; redraw at most every few seconds.
@@ -54,6 +55,21 @@ function statusCard(st) {
     <p class="muted small" style="margin:10px 0 0">Recognition runs on the server: faces are never sent to an AI service. Face recognition is biometric data and is regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin. Code 22-1201 signage rules). Check your local law and post any notice it requires.</p></section>`;
 }
 
+// Who works here? The people seen on the most days who are in no group yet, each to mark Employee or Not staff
+// (only for who may edit the watchlist; nothing when there is nobody to offer).
+async function staffCard() {
+  const el = $('#fstaff'); if (!el || !can('watchlist.edit')) return;
+  const { items } = await api('/faces/staff').catch(() => ({ items: [] }));
+  el.innerHTML = !items.length ? '' : `<section class="card" style="margin-bottom:14px"><div class="hd"><h3>${ic('user', 'sm')} Who works here?</h3></div>
+    <p class="muted small" style="margin:0 0 10px">Seen on the most days of the last two weeks, at many hours: most likely your staff. Mark each one <b>Employee</b>, and the AI knows them as staff wherever face recognition sees them (their handling of goods is no shoplifting; the cash rule still watches their hands at the register). One person may be listed more than once.</p>
+    <div class="sights">${items.map(p => `<div class="sight">${faceCard(p)}<small class="muted">${p.days} days, ${p.hours} different hours</small><div class="row"><button class="btn sm primary" data-act="face-staff" data-id="${p.id}" data-v="1">Employee</button><button class="btn sm" data-act="face-staff" data-id="${p.id}">Not staff</button></div></div>`).join('')}</div></section>`;
+}
+onAct('face-staff', async t => {
+  await api('/faces/' + t.dataset.id, { method: 'PUT', body: t.dataset.v ? { list: 'Employee' } : { notStaff: true } });
+  toast(t.dataset.v ? 'Marked Employee: the AI knows this person as staff' : 'No longer offered as staff');
+  staffCard();
+});
+
 function grid(r) {
   const el = $('#fgrid'); if (!el) return;
   const pages = pager(r, 'face-page', r.total === 1 ? 'person' : 'people');
@@ -62,14 +78,15 @@ function grid(r) {
     : `<div class="card empty">${F.filter === 'watch' ? 'Nobody is on the watchlist yet. Open a face and turn on <b>Watchlist</b>, or add a photo.' : F.q ? 'No faces match this search.' : 'No faces yet. Turn on face recognition and faces seen on your cameras will appear here.'}</div>`;
 }
 
-// A person's card (also on the Watchlist page); a click opens the person.
-export function faceCard(p) {
+// A person's card (also on the Watchlist page and an alert's people around it); a click opens the person (href: a
+// link to their page instead, from another page).
+export function faceCard(p, href = '') {
   const cam = camOf(p.lastCamId);
-  return `<button class="fcard ${p.watch ? 'watch' : ''}" data-act="face-open" data-id="${p.id}">
+  return `<${href ? `a href="${href}"` : 'button'} class="fcard ${p.watch ? 'watch' : ''}" ${href ? '' : `data-act="face-open" data-id="${p.id}"`}>
     ${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
     <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : ''}
     <small class="muted">${p.lastSeen ? `${ago(p.lastSeen)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
-    <small class="muted">${fmt(p.lastSeen || p.createdAt)}</small></div></button>`;
+    <small class="muted">${fmt(p.lastSeen || p.createdAt)}</small></div></${href ? 'a' : 'button'}>`;
 }
 
 export async function openPerson(id) {
@@ -89,9 +106,9 @@ export async function openPerson(id) {
       <div class="row"><span class="muted small">Same person as Person #</span><input type="number" id="fmerge" min="1" aria-label="Number of the person to merge into" style="width:110px"><button type="button" class="btn" data-act="face-merge" data-id="${p.id}">Merge</button></div>
     </form></div>
   ${like.items.length ? `<h4 style="margin:16px 0 8px">Looks like (${like.items.length})</h4><p class="muted small" style="margin:-4px 0 8px">The people whose faces are most like this one. If one is the same person, merge them: this person's sightings and face signatures move there.</p>
-  <div class="sights">${like.items.map(x => `<div class="sight"><button class="fcard" data-act="face-open" data-id="${x.id}" title="Open ${esc(x.label)}" style="border:0;border-radius:0">${x.cover ? `<img class="fcover" src="${frameUrl(x.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
+  <div class="sights">${like.items.map(x => `<div class="sight"><button class="fcard" data-act="face-open" data-id="${x.id}" title="Open ${esc(x.label)}">${x.cover ? `<img class="fcover" src="${frameUrl(x.cover)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
     <small><b>${esc(x.label)}</b>${x.list ? ' · ' + esc(x.list) : ''}<br>${Math.round(x.sim * 100)}% alike${x.lastSeen ? ` · ${ago(x.lastSeen)}` : ''}</small></button>
-    <button class="btn sm" data-act="face-merge" data-id="${p.id}" data-into="${x.id}" data-label="${esc(x.label)}" style="margin:0 7px 7px;width:calc(100% - 14px);justify-content:center">Merge</button></div>`).join('')}</div>` : ''}
+    <button class="btn sm" data-act="face-merge" data-id="${p.id}" data-into="${x.id}" data-label="${esc(x.label)}">Merge</button></div>`).join('')}</div>` : ''}
   <h4 style="margin:16px 0 8px">Sightings (${p.sightings.length})</h4>
   ${p.sightings.length ? `<div class="sights">${p.sightings.map(s => `<div class="sight"><img src="${frameUrl(s.thumb)}" alt="" loading="lazy">
     <small><b>${esc(camOf(s.camId)?.name || 'Deleted camera')}</b><br>${fmt(s.t)}${s.n > 1 ? ` · ${s.n} frames` : ''}${s.sim < 1 ? ` · ${Math.round(s.sim * 100)}%` : ''}</small>

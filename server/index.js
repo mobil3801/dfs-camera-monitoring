@@ -17,6 +17,7 @@ import { purgeGoneSites } from './purge.js';
 import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
 import { startAlerts } from './alerts.js';
+import { startTelegram } from './telegram.js';
 import { startMetrics, gauge } from './metrics.js';
 import { startPos } from './pos.js';
 
@@ -114,6 +115,7 @@ server.listen(PORT, HOST, () => {
   startClips();
   startRelay();
   startFaces();
+  startTelegram(); // reads the presses of the alert buttons on Telegram
   startMetrics();
   startPos();
 });

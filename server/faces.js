@@ -28,6 +28,7 @@ import { saveFrame, makeAlert } from './alerts.js';
 import { writeFileAtomic, removeStored } from './storage.js';
 import { ZOO, ensureModel } from './models.js';
 import { knownFace } from './people.js';
+import { dayOf, clock } from '../public/js/time.js';
 
 const MODELS = {
   det: { file: 'face_detection_yunet_2023mar.onnx', url: `${ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx`, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
@@ -469,8 +470,43 @@ export function updatePerson(p, b) {
   if (typeof b.note === 'string') p.note = b.note.trim().slice(0, 300);
   if (typeof b.watch === 'boolean') p.watch = b.watch;
   if (['info', 'warning', 'critical'].includes(b.severity)) p.severity = b.severity;
+  if (typeof b.notStaff === 'boolean') { if (b.notStaff) p.notStaff = true; else delete p.notStaff; } // the Faces page's "Not staff": no longer suggested
   saveFaces();
   return p;
+}
+
+// Who works here? The people of a site seen on the most days of the last STAFF_DAYS (at least STAFF_MIN_DAYS of
+// them, at STAFF_MIN_HOURS different hours or more), who are in no group, not on the watchlist and not marked "Not
+// staff": most likely the employees, for the Faces page to offer as Employee (a person tracker then names them staff,
+// knownFace). One employee may be several people here (face recognition merges nobody by itself): each is offered.
+// Returns [{ person, days, hours }], the n most seen first.
+const STAFF_DAYS = 14, STAFF_MIN_DAYS = 4, STAFF_MIN_HOURS = 3;
+export function staffSuggestions(siteId, n = 8, now = Date.now()) {
+  const from = now - STAFF_DAYS * 864e5, out = [];
+  for (const p of faceDb.people) {
+    if (p.siteId !== siteId || p.list || p.watch || p.notStaff) continue;
+    const seen = p.sightings.filter(s => s.t >= from), days = new Set(seen.map(s => dayOf(s.t))).size;
+    if (days < STAFF_MIN_DAYS) continue;
+    const hours = new Set(seen.map(s => clock(s.t).hour)).size;
+    if (hours >= STAFF_MIN_HOURS) out.push({ person: p, days, hours });
+  }
+  return out.sort((a, b) => b.days - a.days || b.person.count - a.person.count).slice(0, n);
+}
+// The people seen around an alert: on its camera and on the site's other cameras face recognition watches, from
+// AROUND_MS before its moment to as long after (a thief's face is often seen at the door, not where they took the
+// item). Returns [{ person, sighting }], each person once (their sighting nearest the alert), nearest first.
+const AROUND_MS = 180e3;
+export function facesAround(alert) {
+  const t = alert.time, out = new Map();
+  for (const p of faceDb.people) {
+    if (p.siteId !== alert.siteId) continue;
+    for (const s of p.sightings) {
+      if (s.t > t + AROUND_MS || (s.last || s.t) < t - AROUND_MS) continue;
+      const gap = s.t > t ? s.t - t : Math.max(0, t - (s.last || s.t)), was = out.get(p.id);
+      if (!was || gap < was.gap) out.set(p.id, { person: p, sighting: s, gap });
+    }
+  }
+  return [...out.values()].sort((a, b) => a.gap - b.gap).slice(0, 24);
 }
 
 export function removePerson(p) {

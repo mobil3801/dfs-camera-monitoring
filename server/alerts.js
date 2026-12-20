@@ -2,7 +2,7 @@
 // analyzer.js, faces in faces.js), how long an alert is kept (cleanupAlerts) and which are kept as evidence
 // (heldAlerts), and the alerts as the pages get them (alertsOut).
 import path from 'node:path';
-import { db, saveDb, uid } from './db.js';
+import { db, saveDb, uid, audit } from './db.js';
 import { FRAMES_DIR, ALERT_DAYS } from './config.js';
 import { writeFileAtomic } from './storage.js';
 import { broadcast } from './events.js';
@@ -20,13 +20,15 @@ export function saveFrame(camId, t, jpeg) {
 // closeUp: { frame, box } the bank note close-up of the look (analyzer.js cashCloseUp) and where in the frame it was cut.
 // began: when the incident began, as the analyzer judges it (analyzer.js incidentStart), before t; the alert clip
 // starts there (clips.js clipBefore). 0 or none: the clip starts as the clip settings say.
-export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp, began = 0 }) {
+// check: a quiet alert to look at, the AI less sure than the rule's minimum confidence (analyzer.js TO_CHECK_MIN).
+export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp, began = 0, check = false }) {
   const alert = {
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
     status: 'open', verdict: null, comments: [],
-    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
+    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : check ? "AI flagged it to check (less sure than the rule's minimum confidence)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
   };
+  if (check) alert.check = true;
   if (faceId) alert.faceId = faceId;
   if (began > 0 && began < t) alert.began = began;
   if (closeUp) alert.closeUp = closeUp;
@@ -41,6 +43,33 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
 }
 
 const MAX_ALERTS = 5000; // alerts kept at most (those kept as evidence on top)
+
+// ---------- a person's answer ----------
+// A person's action on an alert: in its activity with their name (who). The first one is when the alert was
+// answered (actedAt: Reports' response time); Resolve all is not an answer to each alert (answer false).
+export function acted(a, msg, who, answer = true) {
+  const t = Date.now();
+  a.log.push({ t, msg, user: who });
+  if (answer) a.actedAt ||= t;
+}
+// On it (on: someone is handling the alert, ack { by, t }, shown on every console) and the verdicts, the same from
+// the Alerts page (api.js) and from Telegram's buttons (telegram.js). Either verdict resolves the alert (a resolved
+// alert is in Playback, an open one in Alerts); Suspicious also keeps it as evidence (keep.auto), and Not suspicious
+// releases what that kept. Each returns whether anything changed; the caller saves and tells the consoles.
+export function setAck(a, on, who) {
+  if (on && !a.ack) { a.ack = { by: who, t: Date.now() }; acted(a, 'On it', who); return true; }
+  if (!on && a.ack) { delete a.ack; acted(a, 'No longer on it', who); return true; }
+  return false;
+}
+export function setVerdict(a, verdict, who) {
+  if (!['safe', 'suspicious'].includes(verdict)) return false;
+  a.verdict = verdict; a.status = 'resolved';
+  acted(a, `Marked ${verdict === 'safe' ? 'not suspicious' : 'suspicious'}`, who);
+  if (verdict === 'suspicious' && !a.keep) { a.keep = { by: who, t: Date.now(), why: 'Marked suspicious', auto: true }; acted(a, 'Kept as evidence (marked suspicious)', who); }
+  if (verdict === 'safe' && a.keep?.auto) { delete a.keep; acted(a, 'Released from evidence (marked not suspicious)', who); }
+  audit(`Alert marked ${verdict}: ${a.title}`, who);
+  return true;
+}
 
 // ---------- evidence ----------
 // An alert is kept as evidence while it is marked Keep (alert.keep: { by, t, why }: by hand, or when it was marked

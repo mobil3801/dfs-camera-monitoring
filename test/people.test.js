@@ -1,7 +1,8 @@
 // The person tracker (server/people.js): the people the detector finds frame after frame, followed as the same
-// person; how long they are in view and stand still; the cues it gives the analyzer (a long stay, a fall, a scuffle);
-// the measured times in the look's prompt; doubt after a look that saw nobody; and the items in people's hands (held
-// once they move with the hand, put down, put back, or out of sight at a bag or the body). No model: the boxes are given.
+// person; how long they are in view and stand still; the cues it gives the analyzer (a long stay, a fall, a scuffle,
+// a hand to the body, cash to a pocket, grab and run); the measured times in the look's prompt; doubt after a look
+// that saw nobody; staff (by face or the camera's staff area); and the items in people's hands (held once they move
+// with the hand, put down, put back, or out of sight at a bag or the body). No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { follow, arms, peopleText, peopleMarks, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince } from '../server/people.js';
@@ -275,4 +276,54 @@ test('the incident began when the people in view came into view', () => {
   run('c22', 0, 20, s => s < 5 ? [standing(0.2)] : [standing(0.2), standing(0.7)]);
   assert.equal(inViewSince('c22', T0 + 20e3), T0, 'the first of the two came in at the start');
   assert.equal(inViewSince('c22', T0 + 40e3), 0, 'both gone for longer than the tracker waits');
+});
+
+// The staff area and the cash rule's pocket cue (follow's opts). standing()'s feet are at (0.43, 0.6).
+const AREA = [[[0.3, 0.5], [0.6, 0.5], [0.6, 0.7], [0.3, 0.7]]];
+const gesture = s => s === 5 ? posed(HANG, REACH) : s === 6 ? posed(HANG, WAIST) : posed(HANG, HANG);
+const runWith = (cam, last, at, opts) => { forgetPeople(cam); const cues = []; for (let s = 0; s <= last; s++) cues.push(...follow(cam, [at(s)], T0 + s * 1000, A, [], [], opts)); return cues; };
+
+test('a person in the staff area is staff: no conceal cue for their gesture, named staff in the prompt', () => {
+  assert.deepEqual(runWith('s1', 8, gesture, { staffZones: AREA }), []);
+  assert.match(peopleText('s1', [], T0 + 8e3), /person A \(staff: stood in the staff area the operator marked, where only staff go, for 8 s\): in view 8 s/);
+  assert.match(peopleText('s1', [], T0 + 8e3), /cash from the register going into their own pocket, clothing or bag is not/);
+  // Outside it: a customer, whose gesture is the conceal cue as before.
+  assert.deepEqual(runWith('s2', 8, gesture, { staffZones: [[[0.7, 0.7], [0.9, 0.7], [0.9, 0.9]]] }).map(c => c.kind), ['conceal']);
+});
+
+test('the pocket cue: on a cash camera a hand to the body, staff too; from the register zone with zones', () => {
+  const staffCash = runWith('s3', 8, gesture, { staffZones: AREA, pocket: true });
+  assert.deepEqual(staffCash.map(c => c.kind), ['pocket'], 'staff: the cash rule watches them');
+  assert.match(staffCash[0].text, /person A \(staff: in the staff area\)'s right hand go from reaching out to the waist or a pocket within 1 s/);
+  assert.match(staffCash[0].text, /cash may have gone into a pocket/);
+  // A customer on a cash camera with no zones: both cues (each rule's look decides).
+  assert.deepEqual(runWith('s4', 8, gesture, { pocket: true }).map(c => c.kind), ['pocket', 'conceal']);
+  // With the cash rule's zone around the hanging right hand (the register): from there to the waist, no reach needed.
+  const till = [[0.39, 0.51], [0.43, 0.51], [0.43, 0.55], [0.39, 0.55]];
+  const fromTill = runWith('s5', 8, s => s === 6 ? posed(HANG, WAIST) : posed(HANG, HANG), { pocket: true, tillZones: [till] });
+  assert.deepEqual(fromTill.map(c => c.kind), ['pocket'], 'no reach: no conceal cue');
+  assert.match(fromTill[0].text, /hand go from inside the cash rule's zone \(the register or the cash drawer\) to the waist or a pocket/);
+  // Without the pocket cue wanted (no cash rule), a hand from the register to the body is nothing.
+  assert.deepEqual(runWith('s6', 8, s => s === 6 ? posed(HANG, WAIST) : posed(HANG, HANG), { tillZones: [till] }), []);
+});
+
+// Someone at the left of the picture who runs right from second 7, 0.27 picture widths a second (about 1.6 of their
+// body lengths: running). hands(s): their arms [left, right] at second s (HANG, HANG_R when not given).
+const runner = (s, hands = () => []) => { const dx = s <= 6 ? -0.37 + Math.max(0, s - 3) * 0.02 : -0.31 + (s - 6) * 0.27; const [l, r] = hands(s); return [dx, walking(dx, l, r)]; };
+
+test('grab and run: someone holding an item the tracker follows, or just after a hand to the body, moving fast: once', () => {
+  forgetPeople('r1');
+  const cues = [];
+  for (let s = 0; s <= 9; s++) { const [dx, p] = runner(s, s => s === 2 ? [HANG, REACH] : []); cues.push(...follow('r1', [p], T0 + s * 1000, A, [], s >= 3 ? [bottle(dx)] : [])); }
+  assert.deepEqual(cues.map(c => c.kind), ['run']);
+  assert.match(cues[0].text, /person A moving fast \(1\.\d body lengths a second\), holding a bottle the item tracker follows in a hand/);
+  // A hand to the waist, then running off: the conceal cue, then the run cue; once, though they run back.
+  forgetPeople('r2');
+  const back = [];
+  for (let s = 0; s <= 12; s++) { const [, p] = s <= 9 ? runner(s, s => s === 5 ? [HANG, REACH] : s === 6 ? [HANG, WAIST] : []) : runner(18 - s); back.push(...follow('r2', [p], T0 + s * 1000, A)); }
+  assert.deepEqual(back.map(c => c.kind), ['conceal', 'run']);
+  assert.match(back[1].text, /moving fast .*after a hand went from reaching out to the waist or a pocket/);
+  // Running with empty hands is no cue.
+  forgetPeople('r3');
+  assert.deepEqual(run('r3', 0, 9, s => [runner(s)[1]]), []);
 });

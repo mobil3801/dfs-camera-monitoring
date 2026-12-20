@@ -10,7 +10,8 @@
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
 // check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
 // clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
-// of its register one look at once, with the transaction in the prompt.
+// of its register one look at once, with the transaction in the prompt. And a theft rule's match the AI is less sure
+// of than the rule's minimum: a quiet check, which never holds back a sure alert, both counted in the Reports funnel.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,7 +37,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- cameras whose picture the test controls ----------
 // A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
-// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg, /till.jpg) has its own moving: the figure walks, a place
+// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg, /till.jpg, /shelf.jpg) has its own moving: the figure walks, a place
 // per snapshot; else the still scene, byte for byte.
 const picture = at => {
   const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
@@ -49,7 +50,7 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 } };
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 }, shelf: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, whether
@@ -57,8 +58,10 @@ const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, y
 // failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
 // CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, asked for it or not (as some models do).
 // EMPTY_CAMS: on these it sees nobody (everywhere else one person).
-// A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates.
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set();
+// A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates,
+// one about concealing goods when its words are. ANSWERS: on these cameras the stand-in answers the first rule (R1)
+// with this verdict ({ matched, confidence }); everywhere else no rule matches.
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {};
 const ai = http.createServer((req, res) => {
   if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -72,8 +75,8 @@ const ai = http.createServer((req, res) => {
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
-      ? { detect: 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok' }
-      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : [], tags: ['test'], rules: [] });
+      ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok' }
+      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : [], tags: ['test'], rules: ANSWERS[cam] ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...ANSWERS[cam] }] : [] });
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), 400);
   });
 });
@@ -141,7 +144,9 @@ before(async () => {
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); return; } catch { await sleep(100); } }
   throw new Error('The server did not start');
 });
-after(() => { console.log = realLog; setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 200); });
+// The run ends here even when the data folder cannot be deleted yet (an alert clip still being recorded into it holds
+// a file open on Windows): an error in this timer would be the test runner's to report, and the server would run on.
+after(() => { console.log = realLog; setTimeout(() => { try { fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 3 }); } catch {} process.exit(); }, 200); });
 
 test('setup: two cameras in an alert rule, one in none, continuous looks every 5 s', async () => {
   assert.equal((await admin.post('/api/auth/setup', { username: 'owner', email: 'owner@example.com', name: 'Owner', password: PW, confirm: PW })).status, 200);
@@ -569,4 +574,35 @@ test('a POS exception gets the camera of its register one look at once, with the
   assert.equal(callsOf('Till', from), 1, 'one look for the exception');
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   assert.equal((await admin.put('/api/settings' + q(), { pos: { enabled: false } })).status, 200);
+});
+
+test('a theft rule\'s match the AI is less sure of is a quiet check, never in the way of a sure alert; the funnel counts both', async () => {
+  assert.equal((await admin.put('/api/settings' + q(), { clips: { enabled: false } })).status, 200); // no clips are recorded for its alerts
+  const shelf = (await admin.post('/api/cameras' + q(), { name: 'Shelf', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/shelf.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Shelf theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [shelf.id] })).data;
+  assert.ok(rule.id, JSON.stringify(rule));
+  const look = async confidence => { ANSWERS.Shelf = { matched: true, confidence }; await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.alerts.filter(a => a.ruleId === rule.id); };
+  // 0.45, below the rule's 0.65: a check, quiet (no sound or desktop pop-up, no webhook; Telegram without a ring).
+  const [check] = await look(0.45);
+  assert.ok(check, 'a check');
+  assert.deepEqual([check.check, check.severity, check.notify.browser, check.notify.webhook], [true, 'info', false, false]);
+  assert.match(check.log[0].msg, /less sure than the rule's minimum confidence/);
+  assert.deepEqual(await look(0.5), [], 'one check per rule and camera in 10 minutes');
+  assert.deepEqual(await look(0.2), [], 'too unsure even for a check');
+  // A sure match right after: an alert, the check no cooldown; then the alert's cooldown holds the next one back.
+  const [sure] = await look(0.9);
+  assert.ok(sure && !sure.check && sure.severity === 'warning', JSON.stringify(sure));
+  assert.deepEqual(await look(0.9), [], 'in the alert\'s cooldown');
+  const listed = (await admin.get('/api/alerts' + q() + '&ruleId=check')).data;
+  assert.deepEqual((listed.items || listed).filter(a => a.ruleId === rule.id).map(a => a.id), [check.id], 'To check lists the check alone');
+  // Reports: the check counted apart, and the funnel's row for the rule on the camera.
+  const rep = (await admin.get('/api/reports' + q() + '&days=1')).data;
+  assert.equal(rep.byRule.find(r => r.name === 'Shelf theft')?.alerts, 1, 'the check is no alert of the rule');
+  assert.ok(rep.totals.checks >= 1);
+  const f = rep.funnel.find(x => x.ruleId === rule.id && x.camId === shelf.id);
+  assert.ok(f, JSON.stringify(rep.funnel));
+  assert.ok(f.looks >= 5 && f.matched >= 5, JSON.stringify(f));
+  assert.deepEqual([f.alerts, f.checks, f.cooled], [1, 1, 1], JSON.stringify(f));
+  delete ANSWERS.Shelf;
+  assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
 });

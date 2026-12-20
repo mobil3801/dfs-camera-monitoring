@@ -80,7 +80,7 @@ test('with the motion strip a theft rule says, before its verdict, whether the i
 
 test('shoplifting: an item no longer seen in a hand, or staff at work, does not count', () => {
   assert.match(RULE_GUIDES.shoplift.no, /no longer seen in a hand/);
-  assert.match(RULE_GUIDES.shoplift.no, /behind the counter or register, or one the server recognized by face as staff/);
+  assert.match(RULE_GUIDES.shoplift.no, /behind the counter or register, or one the server names as staff \(recognized by face, or in the staff area the operator marked\)/);
   assert.match(RULE_GUIDES.shoplift.no, /still held in a hand next to, over or in front of an open bag/, 'an item carried by a bag is not hidden in it');
   assert.match(RULE_GUIDES.shoplift.yes, /the hand coming away without it/);
 });

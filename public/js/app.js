@@ -101,7 +101,7 @@ function startEvents() {
   on('ping', () => {});
   on('alert', a => {
     S.counts.openAlerts = (S.counts.openAlerts || 0) + 1; drawBell(); drawNav();
-    alertToast(a);
+    if (!a.check) alertToast(a); // a check is quiet: listed under To check, with no toast or sound
     window.dispatchEvent(new CustomEvent('dfs:alert', { detail: a }));
   });
   on('rule', d => window.dispatchEvent(new CustomEvent('dfs:rule', { detail: d })));

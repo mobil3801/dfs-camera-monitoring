@@ -17,6 +17,8 @@
 //               more at the hands of the posed people (handsRegions), enlarged to its input (the hands pass): an item
 //               in a hand is a dozen pixels in the whole picture, too small for the model, and three to four times
 //               larger there. Only those labels are kept from it (a part of a body is no new person).
+//               people: the people's boxes, already found (a sharper cut of them: analyzer.js sharpPoses): the model
+//               does not look for objects; those people are the objects, and the poses and the hands pass are made.
 //               {type:'close'}        finish the current picture, free the models and end the thread
 // Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
@@ -176,8 +178,8 @@ if (!isMainThread) {
   }
   async function handle(m) {
     const started = performance.now(), img = decode(Buffer.from(m.jpeg));
-    let objects = await run(img, m.minScore);
-    if (m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
+    let objects = m.people ? m.people.map(box => ({ label: 'person', score: 1, box })) : await run(img, m.minScore);
+    if (!m.people && m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
       const part = crop(img, m.region);
       objects = addZoomed(objects, await run(part, m.minScore), part.region);
     }

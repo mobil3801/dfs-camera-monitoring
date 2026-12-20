@@ -1,7 +1,7 @@
 // Face recognition's bookkeeping (server/faces.js), without the models: signatures are given. The same face from one
 // frame to the next is one person even when it no longer matches (tracks), without becoming one of their signatures;
 // nothing is merged automatically, a person's look-alikes are listed instead; sightings go after FACE_DAYS, and an
-// unknown person with them.
+// unknown person with them. Who works here (seen on many days at many hours) and the people seen around an alert.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +10,8 @@ import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-faces-test-'));
 const { db, faceDb } = await import('../server/db.js');
-const { recognize, cleanup, similarPeople } = await import('../server/faces.js');
+const { recognize, cleanup, similarPeople, staffSuggestions, facesAround } = await import('../server/faces.js');
+const { dayOf, dayStart } = await import('../public/js/time.js');
 const { FACE_DAYS } = await import('../server/config.js');
 
 const T0 = Date.now() - 3600e3;
@@ -76,4 +77,21 @@ test(`sightings go after ${FACE_DAYS} days, and an unknown person goes with the 
   assert.ok(!faceDb.people.includes(gone), 'unknown, nothing left: deleted');
   assert.equal(kept.sightings.length, 1, 'the old sighting went, the new one stays');
   assert.ok(faceDb.people.includes(named) && named.sightings.length === 0, 'a named person stays without their old sightings');
+});
+
+test('who works here: seen on 4 days or more at 3 hours or more, in no group; the people seen around an alert, nearest first', () => {
+  reset();
+  // Noon (New York) 4 days ago, then a day and an hour later each time: 4 days, 4 hours.
+  const noon = dayStart(dayOf(Date.now() - 4 * 864e5)) + 12 * 3600e3, at = ts => ts.map(t => ({ t, last: t, n: 1, camId: 'cA', siteId: 's_t' }));
+  const often = () => at([0, 1, 2, 3].map(k => noon + k * (864e5 + 3600e3)));
+  faceDb.people.push({ id: 'p1', siteId: 's_t', count: 40, sightings: often() }, { id: 'p2', siteId: 's_t', count: 40, list: 'Employee', sightings: often() },
+    { id: 'p3', siteId: 's_t', count: 40, notStaff: true, sightings: often() }, { id: 'p4', siteId: 's_t', count: 3, sightings: at([noon + 7200e3, noon + 3 * 3600e3]) },
+    { id: 'p5', siteId: 's_other', count: 40, sightings: often() });
+  assert.deepEqual(staffSuggestions('s_t').map(x => [x.person.id, x.days, x.hours]), [['p1', 4, 4]], 'not one in a group, marked not staff, seen twice or of another site');
+  // An alert just after noon: p4, seen two hours later, is not around it; the others, seen at noon, are (the site's).
+  const T = noon + 90e3;
+  assert.deepEqual(facesAround({ time: T, siteId: 's_t' }).map(x => x.person.id), ['p1', 'p2', 'p3']);
+  faceDb.people.find(p => p.id === 'p4').sightings.push(...at([T + 30e3]));
+  assert.deepEqual(facesAround({ time: T, siteId: 's_t' }).map(x => x.person.id), ['p4', 'p1', 'p2', 'p3'], 'seen 30 s after it: nearest');
+  reset();
 });

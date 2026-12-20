@@ -43,8 +43,11 @@ export const detectorReady = () => !!standIn || state.status === 'ready';
 // have none). region, want: the zoomed pass (detector-worker.js). low: the tracker's picture, refused at once while
 // LOW_QUEUE pictures are waiting. pose: the people's poses too (detector-worker.js), when the pose model is there;
 // hands: with them, the labels the hands pass keeps (detector-worker.js), dropped while any picture is waiting.
-export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null } = {}) {
-  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands })).then(objects => { state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });
+// people: the people's boxes in this picture, already found (a sharper cut of them: analyzer.js sharpPoses): the
+// model does not look for objects, only the poses and the hands pass are made. The list also carries the picture's
+// width and height in pixels.
+export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null } = {}) {
+  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people })).then(objects => { state.checks++; if (low) state.tracked++; return objects.filter(o => o.score >= minScore); });
   if (state.status !== 'ready' || !worker) return Promise.reject(new Error('The person check is not running'));
   if (low && queued >= LOW_QUEUE) { state.busy++; return Promise.reject(new Error('The person check is busy')); }
   if (queued >= MAX_QUEUE) { state.failed++; return Promise.reject(new Error('The person check is busy')); }
@@ -56,7 +59,7 @@ export function detect(jpeg, minScore, { region = null, want = null, low = false
     }, TIMEOUT_MS);
     const zoomHands = pose && hands?.length && !queued ? hands : null;
     waiting.set(id, { resolve, reject, timer, low }); queued++;
-    worker.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands }, [ab]);
+    worker.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands, people }, [ab]);
   });
 }
 function onMessage(m) {
@@ -68,7 +71,7 @@ function onMessage(m) {
   state.checks++; if (job.low) state.tracked++; state.avgMs = state.avgMs ? Math.round(state.avgMs * 0.9 + m.ms * 0.1) : m.ms;
   if (m.poses) { state.poses += m.poses; state.poseMs = state.poseMs ? Math.round(state.poseMs * 0.9 + m.poseMs * 0.1) : m.poseMs; }
   if (m.hands) { state.hands += m.hands; state.handsMs = state.handsMs ? Math.round(state.handsMs * 0.9 + m.handsMs * 0.1) : m.handsMs; }
-  job.resolve(Object.assign(m.objects, { aspect: m.width / m.height }));
+  job.resolve(Object.assign(m.objects, { aspect: m.width / m.height, width: m.width, height: m.height }));
 }
 
 // Ends a thread: it finishes its picture, frees the model and ends (detector-worker.js); terminate() is only the

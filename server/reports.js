@@ -10,6 +10,12 @@
 //   the AI took. response: from the alert being sent to the first person's action on it (alert.actedAt: On it, a
 //   verdict, Resolve, a comment, Keep, a case; api.js acted). Medians, in seconds.
 // - shifts: the site's shifts (settings.reports.shifts), each from its start to the next one's start, in New York time.
+// - checks (alert.check: analyzer.js TO_CHECK_MIN, a match the AI was less sure of than the rule's minimum) are left out
+//   of every row above and counted apart (totals.checks, and per rule and camera in the funnel): they are not alerts
+//   sent, and a check marked Not suspicious is no false alarm of the rule.
+// - funnel: per rule and camera, what its looks found (openrouter.js countLook): looks, looks that saw someone, the
+//   person tracker's cues that asked for them, matches, theft matches the motion strip vetoed (the item was still in
+//   a hand afterwards), matches in the rule's cooldown, alerts and checks; with how the alerts and checks were marked.
 import { db, siteSettings, siteUsage, DEFAULTS } from './db.js';
 import { heldAlerts } from './alerts.js';
 import { posReport } from './pos.js';
@@ -63,18 +69,31 @@ export function buildReport(site, days, cams) {
   const total = row({}), rules = new Map(), camRows = new Map(), shiftRows = new Map(shifts.map(s => [s.id, row({ id: s.id, name: s.name, start: s.start })]));
   const dayRows = new Map(dayList.map(d => [d, row({ day: d })]));
   const ruleRow = groupOf(rules), camRow = groupOf(camRows);
-  let openLong = 0;
+  let openLong = 0, checks = 0;
+  const funnel = new Map(), funnelRow = (ruleId, camId) => funnel.get(`${ruleId}|${camId}`) || funnel.set(`${ruleId}|${camId}`, { ruleId, camId, looks: 0, people: 0, cues: {}, matched: 0, held: 0, cooled: 0, alerts: 0, checks: 0, confirmed: 0, falseAlarms: 0, checksConfirmed: 0, checksFalse: 0 }).get(`${ruleId}|${camId}`);
   for (const a of db.alerts) {
     if (a.siteId !== site || a.time < from || (cams && !cams.has(a.camId))) continue;
+    if (a.ruleId && a.verdict) { const f = funnelRow(a.ruleId, a.camId); f[a.check ? (a.verdict === 'suspicious' ? 'checksConfirmed' : 'checksFalse') : a.verdict === 'suspicious' ? 'confirmed' : 'falseAlarms']++; }
+    if (a.check) { checks++; continue; }
     const rule = a.ruleId && db.rules.find(r => r.id === a.ruleId);
     const key = a.ruleId || a.kind;
     for (const r of [total, ruleRow(key, { key, name: rule?.name || (a.kind === 'face' ? 'Watchlist faces' : a.kind === 'plate' ? 'Watchlist plates' : a.title) }),
       camRow(a.camId, { camId: a.camId, name: db.cameras.find(c => c.id === a.camId)?.name || 'Deleted camera' }), shiftRows.get(shiftOf(a.time, shifts)), dayRows.get(dayOf(a.time))]) r?.add(a, held);
     if (a.status === 'open' && now - sentAt(a) > OPEN_LONG_MS) openLong++;
   }
+  // The looks' counts of these days (openrouter.js countLook), of the cameras that count.
+  const usage = siteUsage(site).byDay;
+  for (const d of dayList) for (const [ruleId, byCam] of Object.entries(usage[d]?.funnel || {})) for (const [camId, c] of Object.entries(byCam)) {
+    if (cams && !cams.has(camId)) continue;
+    const f = funnelRow(ruleId, camId);
+    for (const [k, n] of Object.entries(c)) if (k.startsWith('cue:')) f.cues[k.slice(4)] = (f.cues[k.slice(4)] || 0) + n; else if (k in f) f[k] += n;
+  }
+  const ruleName = id => db.rules.find(r => r.id === id)?.name || 'Deleted rule', camName = id => db.cameras.find(c => c.id === id)?.name || 'Deleted camera';
+  const funnelRows = [...funnel.values()].filter(f => f.looks || f.alerts || f.checks).map(f => ({ ...f, name: ruleName(f.ruleId), camName: camName(f.camId) }))
+    .sort((x, y) => x.name.localeCompare(y.name) || y.looks - x.looks);
   const byRule = [...rules.values()].map(r => r.done()).sort((x, y) => y.alerts - x.alerts);
   const byCam = [...camRows.values()].map(r => r.done()).sort((x, y) => y.alerts - x.alerts);
-  const totals = total.done();
+  const totals = { ...total.done(), checks };
   // What needs attention, most useful first; each says what to do about it.
   const attention = [];
   const pct = n => `${Math.round(n * 100)}%`;
@@ -86,10 +105,9 @@ export function buildReport(site, days, cams) {
   if (totals.alerts >= REVIEW_MIN && totals.reviewed / totals.alerts < REVIEW_LOW)
     attention.push({ level: 'info', text: `Only ${pct(totals.reviewed / totals.alerts)} of the alerts were marked Not suspicious or Suspicious, so the false-alarm rates are rough. An alert marked Not suspicious also tells the AI, for 7 days, that the same situation is normal on that camera for that rule.` });
   // The AI cost behind the alerts, day by day (openrouter.js counters; the page shows it to administrators only).
-  const usage = siteUsage(site).byDay;
   const ai = dayList.map(d => { const u = usage[d] || {}, n = dayRows.get(d).alerts; return { day: d, calls: u.calls || 0, cost: u.cost || 0, alerts: n, perAlert: n ? (u.cost || 0) / n : null }; });
   return {
     from, first, days: dayList, totals, byRule, byCam, byShift: [...shiftRows.values()].map(r => r.done()), byDay: [...dayRows.values()].map(r => r.done()),
-    attention, ai, pos: posReport(site, from, id => !cams || cams.has(id), !cams)
+    attention, ai, funnel: funnelRows, pos: posReport(site, from, id => !cams || cams.has(id), !cams)
   };
 }

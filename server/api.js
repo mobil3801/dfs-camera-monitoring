@@ -25,11 +25,11 @@ import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
-import { heldAlerts, alertsOut, alertOut } from './alerts.js';
+import { heldAlerts, alertsOut, alertOut, acted as actedBy, setAck, setVerdict } from './alerts.js';
 import { posIngest, newPosToken, POS_KEYS } from './pos.js';
 import { buildReport } from './reports.js';
 import { clock, dayOf, addDays, dayStart, fmtFull, fmtT } from '../public/js/time.js';
-import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople } from './faces.js';
+import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople, staffSuggestions, facesAround } from './faces.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
@@ -115,7 +115,7 @@ const ROUTES = [
   ['GET', '/alerts', ['alerts.view', 'recordings.view']], ['PUT', '/alerts/:id', ['alerts.edit']], ['POST', '/alerts/:id/comments', ['alerts.edit']], ['POST', '/alerts/resolve-all', ['alerts.edit']],
   ['DELETE', '/alerts/:id', ['alerts.delete']], ['POST', '/alerts/:id/report', ['cases.create']],
   ['GET', '/observations', ['events.view']], ['POST', '/search', ['events.view']], ['POST', '/ask', ['ai.view']],
-  ['GET', '/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['GET', '/faces/:id/similar', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
+  ['GET', '/faces', ['watchlist.view']], ['GET', '/faces/staff', ['watchlist.view']], ['GET', '/alerts/:id/faces', ['watchlist.view']], ['POST', '/faces/enroll', ['watchlist.create'], 'site'], ['GET', '/faces/:id', ['watchlist.view']], ['GET', '/faces/:id/similar', ['watchlist.view']], ['PUT', '/faces/:id', ['watchlist.edit']],
   ['DELETE', '/faces/:id', ['watchlist.delete']], ['DELETE', '/faces/:id/sightings/:t', ['watchlist.delete']], ['POST', '/faces/:id/merge', ['watchlist.edit']],
   ['GET', '/cases', ['cases.view']], ['POST', '/cases', ['cases.create']], ['PUT', '/cases/:id', ['cases.edit']], ['DELETE', '/cases/:id', ['cases.delete']],
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
@@ -501,6 +501,8 @@ function applyCamera(cam, body) {
   Object.assign(cam, pick(body, CAM_FIELDS));
   for (const k of ['url', 'subUrl', 'snapUrl', 'httpUrl']) cam[k] = unmaskUrl(cam[k], old[k]);
   if (body.ai) cam.ai = { ...cam.ai, ...pick(body.ai, ['intervalSec', 'stream', 'context']) };
+  // The staff area (people.js: where only staff stand), polygons as a rule's zones are (zones.js cleanZones).
+  if (body.ai?.staffZones !== undefined) cam.ai.staffZones = cleanZones({ [cam.id]: body.ai.staffZones }, () => true)[cam.id] || [];
   // The camera's own detection settings (db.js camDetect): sent whole by the camera form, kept when not sent.
   if (body.ai?.detect !== undefined) cam.ai.detect = cleanDetect(body.ai.detect);
   cam.ai.intervalSec = Math.max(5, Number(cam.ai.intervalSec) || 20);
@@ -668,40 +670,28 @@ const ALERT_STATUS = ['open', 'resolved'], ALERT_VERDICTS = ['safe', 'suspicious
 const notOneOf = (body, lists) => Object.entries(lists).filter(([k, list]) => body?.[k] !== undefined && body[k] !== null && body[k] !== '' && !list.includes(body[k])).map(([k, list]) => `The ${k} is one of: ${list.join(', ')}.`)[0] || '';
 api.get('/alerts', (req, res) => {
   // status=open: the Alerts page; status=resolved with since (a time in ms): Playback's period; kept=1: the alerts
-  // kept as evidence (alerts.js heldAlerts), of any age (Playback's "Kept as evidence"). Newest first.
+  // kept as evidence (alerts.js heldAlerts), of any age (Playback's "Kept as evidence"); ruleId=check: the checks
+  // (analyzer.js TO_CHECK_MIN), plate / face: those watchlists' alerts. Newest first.
   const { siteId: site, status, severity, ruleId, camId, since } = req.query, held = req.query.kept === '1' && heldAlerts();
   const list = db.alerts.filter(a => sc(req).rec(a) && (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
-    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
+    && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId) || (ruleId === 'check' && a.check))
     && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)) && (!held || held.has(a.id)));
   res.json({ total: list.length, items: alertsOut(list.slice(0, lim(req.query.limit, 200))) });
 });
-// A person's action on an alert: in its activity with their name. The first one is when the alert was answered
-// (actedAt: Reports' response time); Resolve all is not an answer to each alert.
-function acted(req, a, msg, answer = true) {
-  const t = Date.now();
-  a.log.push({ t, msg, user: req.auth.user.username });
-  if (answer) a.actedAt ||= t;
-}
+// A person's action on an alert, by the signed-in user (alerts.js acted).
+const acted = (req, a, msg, answer = true) => actedBy(a, msg, req.auth.user.username, answer);
 // An alert changed: saved, told to every open console (with the cases that hold it) and answered.
 const alertDone = (res, a) => { saveDb(); const out = alertOut(a); broadcast('alert-update', out); res.json(out); };
-// ack: true = "On it" (someone is handling the alert: ack { by, t }, shown on every console), false = no longer.
-// verdict: either one resolves the alert; Suspicious also keeps it as evidence (keep.auto), and Not suspicious
-// releases what that kept. keep: true (with why) keeps it as evidence by hand; false releases it, which needs
+// ack: true = "On it", false = no longer; verdict: 'safe' or 'suspicious' (alerts.js setAck, setVerdict: the same
+// from Telegram's buttons). keep: true (with why) keeps it as evidence by hand; false releases it, which needs
 // alerts.delete (a released alert goes after ALERT_DAYS like any other).
 api.put('/alerts/:id', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
   const b = req.body, wrong = notOneOf(b, { verdict: ALERT_VERDICTS, status: ALERT_STATUS }); if (wrong) return bad(res, wrong);
   if (b.keep === false && a.keep && !req.auth.can('alerts.delete')) return denied(res);
   const who = req.auth.user.username, t = Date.now();
-  if (b.ack === true && !a.ack) { a.ack = { by: who, t }; acted(req, a, 'On it'); }
-  if (b.ack === false && a.ack) { delete a.ack; acted(req, a, 'No longer on it'); }
-  if (b.verdict) {
-    a.verdict = b.verdict; a.status = 'resolved'; // either verdict closes the alert (a resolved alert is in Playback, an open one in Alerts)
-    acted(req, a, `Marked ${b.verdict === 'safe' ? 'not suspicious' : 'suspicious'}`);
-    if (b.verdict === 'suspicious' && !a.keep) { a.keep = { by: who, t, why: 'Marked suspicious', auto: true }; acted(req, a, 'Kept as evidence (marked suspicious)'); }
-    if (b.verdict === 'safe' && a.keep?.auto) { delete a.keep; acted(req, a, 'Released from evidence (marked not suspicious)'); }
-    audit(`Alert marked ${b.verdict}: ${a.title}`);
-  }
+  if (typeof b.ack === 'boolean') setAck(a, b.ack, who);
+  if (b.verdict) setVerdict(a, b.verdict, who);
   if (b.status) { a.status = b.status; if (a.status === 'open') a.verdict = null; /* reopened: unmarked, back in Alerts */ acted(req, a, `Status set to ${a.status}`); }
   if (b.keep === true) {
     const why = text(b.why).slice(0, 200);
@@ -835,6 +825,13 @@ api.get('/faces', (req, res) => {
     .sort((a, b) => (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt));
   const page = paged(list, req.query, 300, 5000);
   res.json({ status: facesStatus(site), lists: [...new Set(mine.map(p => p.list).filter(Boolean))], ...page, items: page.items.map(p => personOut(req, p)) });
+});
+// Who works here? (faces.js staffSuggestions): the people seen on the most days, offered as Employee.
+api.get('/faces/staff', (req, res) => res.json({ items: staffSuggestions(siteId(req)).filter(x => seesPerson(req, x.person)).map(x => ({ ...personOut(req, x.person), days: x.days, hours: x.hours })) }));
+// The people seen around an alert (faces.js facesAround), each with the sighting nearest its moment.
+api.get('/alerts/:id/faces', (req, res) => {
+  const a = alertOf(req, res); if (!a) return;
+  res.json({ items: facesAround(a).filter(x => sc(req).rec(x.sighting)).map(x => ({ ...personOut(req, x.person), at: { t: x.sighting.t, last: x.sighting.last, camId: x.sighting.camId, thumb: x.sighting.thumb } })) });
 });
 api.get('/faces/:id', (req, res) => { const p = sitePerson(req); p ? res.json(personOut(req, p, true)) : bad(res, 'Not found', 404); });
 // The people who look most like this one (possible duplicates, to merge), with how alike (sim, 0-1).

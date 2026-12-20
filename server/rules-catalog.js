@@ -63,16 +63,19 @@ export const RULES_ADDED = { pumps: 2, exit: 2 };
 //          cues: what the person tracker (people.js, analyzer.js stage 1c) measures that this rule is about, each
 //          a look at once when the tracker sees it: 'dwell' (someone in view a long time: loitering, a customer
 //          left waiting), 'fall', 'scuffle', 'conceal' (the pose model saw a hand go from reaching out to the
-//          waist, a pocket or the chest: people.js arms). Rules of the operator's own get them from their words (analyzer.js cuesIn),
+//          waist, a pocket or the chest: people.js arms; or an item the tracker followed in a hand went out of
+//          sight there), 'run' (someone holding or just hiding an item moving fast: grab and run), 'pocket' (a
+//          hand from the cash rule's zones, the register, or from reaching out at it, to the waist, a pocket or the
+//          chest; staff too: suspicious cash movement by employees). Rules of the operator's own get them from their words (analyzer.js cuesIn),
 //          people: false when the people in view say nothing about the rule (fire, a spill): the tracker does not
 //          run for it }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart, and the hand coming away without it; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
-    no: 'an item that is simply no longer seen in a hand (out of view, turned away, blurred, put down, put back, or brought to the counter to pay): its going into clothing or a bag must itself be seen, in this frame or the motion strip, and a hand at the waist or a pocket afterwards is not that; an item still held in a hand next to, over or in front of an open bag, a pocket or the body, or a hand lowering toward a bag while it still holds the item: a customer carrying an item openly, often on the way to the counter to pay; putting items into a store basket, cart or shopping bag at or after the register; staff at work: stocking shelves, handling goods, or a person behind the counter or register, or one the server recognized by face as staff; a customer simply holding, reading or comparing a product, or holding one at their side or behind their back; people with their own bags who are not handling merchandise; hands in or near the person\'s own pockets or waist with no store item seen going there; a hood, dark or bulky clothing; walking fast, running, or walking without a basket or cart; a cart or bags left standing in an aisle',
+    no: 'an item that is simply no longer seen in a hand (out of view, turned away, blurred, put down, put back, or brought to the counter to pay): its going into clothing or a bag must itself be seen, in this frame or the motion strip, and a hand at the waist or a pocket afterwards is not that; an item still held in a hand next to, over or in front of an open bag, a pocket or the body, or a hand lowering toward a bag while it still holds the item: a customer carrying an item openly, often on the way to the counter to pay; putting items into a store basket, cart or shopping bag at or after the register; staff at work: stocking shelves, handling goods, or a person behind the counter or register, or one the server names as staff (recognized by face, or in the staff area the operator marked); a customer simply holding, reading or comparing a product, or holding one at their side or behind their back; people with their own bags who are not handling merchandise; hands in or near the person\'s own pockets or waist with no store item seen going there; a hood, dark or bulky clothing; walking fast, running, or walking without a basket or cart; a cart or bags left standing in an aisle',
     history: true,
     needs: 'person',
-    cues: ['conceal']
+    cues: ['conceal', 'run']
   },
   grazing: {
     yes: 'a product package opened, torn or unsealed in the aisle; a person eating food or drinking from a store bottle or can away from the register and seating area',
@@ -85,6 +88,7 @@ export const RULE_GUIDES = {
     no: 'a normal sale with a customer at the counter paying or receiving change; an employee holding, counting, sorting or straightening banknotes at the open drawer or on the counter, at any time of day, when the cash is not seen going anywhere but the drawer, the counter or a customer (counting the till, making change, preparing a cash drop); a closed drawer; an employee merely standing at the register, or with a hand near or in an open drawer, with no banknotes seen leaving it; an employee putting cash into the drawer; no customer in the picture, which by itself proves nothing: many counter cameras do not show the customer side',
     history: true,
     needs: 'person',
+    cues: ['pocket'],
     track: { label: 'cash', what: 'every visible piece of cash: US dollar bills (green-grey paper banknotes) single or in a stack, roll or fan, in a hand, a drawer, on the counter or going into a pocket or bag', match: /\b(cash|money|bills?|banknotes?|dollars?|currency)\b(?![ -]*(register|drawer|box|tray|till|machine|terminal|counter|desk)\b)/ }
   },
   intrusion: {

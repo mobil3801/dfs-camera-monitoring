@@ -39,6 +39,7 @@ import { broadcast } from './events.js';
 import { heldAlerts, alertOut } from './alerts.js';
 import { marksBetween } from './track.js';
 import { faceCameraIds } from './faces.js';
+import { sendClip } from './telegram.js';
 import { fmtT } from '../public/js/time.js';
 
 const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a second for two minutes)
@@ -307,7 +308,7 @@ function saveShort(camId, rec, a) {
   if (!cut) rec.cuts.push(cut = { from, clip: saveCut(camId, rec, from, from + rec.plan.len, `${a.time}.mp4`) });
   // from > a.time: the video of the alert's moment was no longer in memory (a late alert, or one that joined a
   // recording begun after it).
-  return cut.clip.then(({ note, ...clip }) => { update(a, { status: 'saved', error: '', ...clip }, `Video clip saved (${clip.seconds} s${note})${from > a.time ? '. It starts after the moment of the alert: the earlier video was no longer in memory' : ''}`); return true; }, e => {
+  return cut.clip.then(({ note, ...clip }) => { update(a, { status: 'saved', error: '', ...clip }, `Video clip saved (${clip.seconds} s${note})${from > a.time ? '. It starts after the moment of the alert: the earlier video was no longer in memory' : ''}`); sendClip(a); return true; }, e => {
     update(a, { status: 'failed', error: e.message }, `No video clip: ${e.message}`); return false;
   });
 }
@@ -318,7 +319,7 @@ async function finish(camId, rec) {
   // An alert whose own seconds have no video (the stream stalled) gets what the recording does have, as its clip.
   if (lost.length) try {
     const { note, ...clip } = await saveCut(camId, rec, rec.from, rec.until, `${lost[0].time}.mp4`);
-    for (const a of lost) update(a, { status: 'saved', error: '', ...clip }, `Video clip saved from the video the camera did send (${clip.seconds} s${note}): none came in the alert's own seconds`);
+    for (const a of lost) { update(a, { status: 'saved', error: '', ...clip }, `Video clip saved from the video the camera did send (${clip.seconds} s${note}): none came in the alert's own seconds`); sendClip(a); }
   } catch { /* nothing else was recorded: the clip stays failed, with saveShort's reason */ }
   const last = Math.min(rec.frames.at(-1)?.t ?? rec.from, rec.until);
   if (!rec.plan.ext || !saved.length) return;

@@ -188,6 +188,17 @@ function track(siteId, usage, ok, camId, model) {
   saveDb(2000);
 }
 
+// A rule's detection funnel on a camera, counted per look under the day's funnel[ruleId][camId] (analyzer.js analyze;
+// Reports' detection funnel, reports.js): keys, the counts this look adds one to ('looks', 'people': the look saw
+// someone, 'cue:<kind>': a person tracker's cue asked for it, 'matched', 'held': a theft match vetoed by the motion
+// strip, 'alerts', 'checks', 'cooled': a match in the rule's cooldown). Kept as long as the usage days.
+export function countLook(siteId, camId, ruleId, keys) {
+  const u = siteUsage(siteId), day = usageDay(), d = u.byDay[day] || (u.byDay[day] = newCount());
+  const f = ((d.funnel ||= {})[ruleId] ||= {})[camId] ||= {};
+  for (const k of keys) f[k] = (f[k] || 0) + 1;
+  saveDb(2000);
+}
+
 // The site's AI calls of the days kept (60), for Settings → AI models → AI usage: one row per day, camera
 // ('' = a call for no camera: search, reports, Ask AI) and model, exactly as counted from the providers' replies
 // (track). Nothing is estimated. Calls counted before models were recorded come as rows with model null: their

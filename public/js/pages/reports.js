@@ -1,7 +1,8 @@
 // Reports: how the site's alerts of a period were handled, by rule, camera, shift and day: how many were reviewed,
 // confirmed or false alarms, how fast the AI sent them and people answered them, and what needs attention; the POS
 // exceptions with what the register's camera saw; for administrators the AI cost behind the alerts. The server works
-// it all out from what it stores (server/reports.js), without an AI call. Export CSV saves every table.
+// it all out from what it stores (server/reports.js), without an AI call. Export CSV saves every table. The detection
+// funnel shows, per rule and camera, what the AI's looks found and what came of it (where detections are lost).
 import { esc, ic, S, api, onAct, fmt, fmtDay, kpi, money, saveFile, fileStamp, siteOf, camOf, frameUrl, can } from '../core.js';
 import { setTop } from '../app.js';
 import { POS_TYPES, posAmount } from '../pos.js';
@@ -25,6 +26,12 @@ const tables = d => [
   ['By rule', d.byRule, r => r.name], ['By camera', d.byCam, r => r.name],
   ['By shift', d.byShift, (r, i, list) => shiftName(r, i, list)], ['By day', d.byDay, r => fmtDay(r.day)]
 ];
+// The detection funnel's columns (server reports.js funnel), on screen and in the CSV: [title, value]. Cues: the
+// person tracker's reasons for a look (people.js), by kind.
+const CUE_NAMES = { conceal: 'concealment', pocket: 'cash to pocket', run: 'grab and run', dwell: 'long stay', fall: 'fall', scuffle: 'scuffle', pos: 'POS' };
+const cueText = c => Object.entries(c).map(([k, n]) => `${n} ${CUE_NAMES[k] || k}`).join(', ') || '—';
+const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held],
+  ['In cooldown', f => f.cooled], ['Alerts', f => f.alerts], ['Checks', f => f.checks], ['Alerts confirmed', f => f.confirmed], ['Alerts false', f => f.falseAlarms], ['Checks confirmed', f => f.checksConfirmed], ['Checks false', f => f.checksFalse]];
 
 export default {
   title: 'Reports',
@@ -43,9 +50,11 @@ export default {
       ${kpi('Alert delay', dur(t.delaySec), 'median, frame to alert sent', { icon: 'zap' })}
       ${kpi('Response', dur(t.responseSec), 'median, alert to first action', { icon: 'user' })}
       ${kpi('Kept as evidence', t.kept, 'with snapshot and video', { icon: 'cases' })}
+      ${kpi('Checks', t.checks, 'quiet alerts to look at (not counted above)', { icon: 'search' })}
     </div>
     <p class="muted small" style="margin:6px 0 0">Reviewed: marked Not suspicious (a false alarm) or Suspicious (confirmed) in the alert's popup; an alert nobody marked counts for neither. Alert delay: the time the AI took from the camera frame to the alert. Response: from the alert to the first person's action on it (On it, a verdict, Resolve, a comment, Keep, a case). Shifts are set in <a href="#settings/reports">Settings → Reports</a>.</p>
     ${tables(d).map(table).join('')}
+    ${funnelBlock(d.funnel)}
     ${posBlock(d.pos)}
     ${aiBlock(d.ai)}`;
   }
@@ -66,6 +75,13 @@ function posBlock(p) {
       <td>${x.alerts.map(a => `<a href="#alerts/${a.id}">${esc(a.title)}</a>${a.verdict ? ` (${a.verdict === 'safe' ? 'not suspicious' : 'suspicious'})` : ''}`).join('<br>') || '<span class="muted small">None</span>'}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">No exceptions in this period.</td></tr>'}</tbody></table></div></section>`;
 }
 
+// The detection funnel (server reports.js funnel), one row per rule and camera.
+function funnelBlock(rows) {
+  return `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} Detection funnel</h3></div>
+    <p class="muted small" style="margin:0 0 8px">What the AI's looks found, per rule and camera: how many saw someone, how many the person tracker asked for (a hand to the body, cash to a pocket, someone running off with an item...), how many matched the rule, how many matches the motion strip vetoed because the item was still in a hand, and what became alerts or checks (a match the AI was less sure of than the rule's minimum confidence: a quiet alert in <i>To check</i>), with how they were marked. Counted from the release that added it.</p>
+    <div class="tablewrap"><table><thead><tr><th>Rule</th><th>Camera</th>${FUNNEL.map(([h]) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${(rows || []).map(f => `<tr><td>${esc(f.name)}</td><td>${esc(f.camName)}</td>${FUNNEL.map(([, v]) => `<td class="mono">${esc(String(v(f)))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${FUNNEL.length + 2}" class="empty">No looks counted in this period.</td></tr>`}</tbody></table></div></section>`;
+}
+
 // The AI cost behind the alerts, day by day (administrators only: null for everyone else).
 function aiBlock(ai) {
   if (!ai) return '';
@@ -84,6 +100,8 @@ onAct('rep-csv', () => {
     lines.push([], [title, ...CSV_HEAD]);
     rows.forEach((r, i, list) => lines.push([name(r, i, list), ...COLS.map(([, , out]) => out(r))]));
   }
+  lines.push([], ['Detection funnel', 'Camera', ...FUNNEL.map(([h]) => h)]);
+  for (const f of data.funnel || []) lines.push([f.name, f.camName, ...FUNNEL.map(([, v]) => v(f))]);
   if (data.pos) {
     lines.push([], ['POS exceptions', 'Register', 'Type', 'Amount', 'Cashier', 'Camera saw', 'Alerts around it']);
     for (const x of data.pos.exceptions) lines.push([fmt(x.t), x.register, POS_TYPES[x.type] || x.type, x.amount, x.cashier, x.look?.description || '', x.alerts.map(a => a.title).join('; ')]);

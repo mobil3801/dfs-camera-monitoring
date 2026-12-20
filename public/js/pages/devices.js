@@ -4,6 +4,17 @@
 import { $, esc, ic, S, api, reload, storedDiff, savedToast, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy, aiInterval, camRules, aiWatched, SENSITIVITY_OPTS } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { vidTile, sync } from '../video.js';
+import { openZones, zoneField, zonePic, zoneShow, zonesOut } from '../zoneedit.js';
+
+// The camera's staff area (camera.ai.staffZones; server people.js): where only staff stand, drawn with the shared zone
+// editor (zoneedit.js) on a saved camera's picture. The person tracker names whoever stands in it staff: their
+// gestures and items are no shoplifting cue, and the cash rule watches their hands from the register to the body.
+const STAFF_OPTS = id => ({
+  cams: () => [camOf(id)].filter(Boolean), numbering: false, legend: 'Staff area (optional)', none: '',
+  help: 'Mark where only staff stand, such as behind the counter: click the picture to place the corners, click the first corner (or Close zone) to finish. Mark it down to the counter\'s edge: the server counts a person whose lowest visible point (their feet, or where the counter hides them) is inside for 3 seconds. Staff are then never shoplifting suspects on this camera, and the Suspicious cash movement rule watches their hands going from the register to a pocket. Used while the person tracker runs on this camera (a theft, cash or other people rule watches it).'
+});
+const staffOpen = c => { openZones(c?.id ? { [c.id]: c.ai?.staffZones || [] } : {}, [], STAFF_OPTS(c?.id)); };
+const staffShow = id => { if (id) { zonePic([id]); zoneShow(); } };
 
 const TABS = [['', 'DVR / NVR', 'recorder'], ['cameras', 'Cameras', 'cameras'], ['discover', 'Discover (ONVIF)', 'search']];
 const SOURCES = { rtsp: 'RTSP URL (IP camera or any NVR/DVR stream)', recorder: 'DVR / NVR channel', mjpeg: 'HTTP MJPEG stream URL', snapshot: 'HTTP JPEG snapshot URL (polled)', file: 'Video file on this server (loops)', demo: 'Test pattern (no hardware, for trying the app)' };
@@ -174,6 +185,7 @@ function camForm(c = {}) {
       ? `<label class="f">Analyze every (seconds)<input type="number" name="intervalSec" min="5" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"></label>`
       : `<label class="f">Analyze every (seconds)<input type="number" value="${S.settings.analysis.defaultIntervalSec}" disabled><input type="hidden" name="intervalSec" value="${c.ai?.intervalSec || S.settings.analysis.defaultIntervalSec}"><small>The same for every camera: set in <a href="#settings/ai">Settings → AI models → Monitoring</a>.</small></label>`}<label class="f">AI frames from<select name="aiStream">${aiStreams(c, t).map(([v, l]) => `<option value="${v}" ${(c.ai?.stream || 'sub') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${['rtsp', 'recorder'].includes(t) ? '<small>The sub or main stream is read live over RTSP, or over HTTP while RTSP cannot be reached.</small>' : ''}</label>
     <label class="f">What does this camera look at? (helps the AI)<input name="context" value="${esc(c.ai?.context || '')}" placeholder="Cash counter seen from behind; the register is on the left; staff stand behind the counter"></label></div>
+    ${camOf(c.id) ? zoneField([c.id]) : '<p class="muted small" style="margin:0">Save the camera first to mark its staff area (where only staff stand) on its picture.</p>'}
     ${detectForm(c)}</div></fieldset>
   <div id="camtest"></div>
   <div class="row"><label class="ck"><input type="checkbox" name="enabled" ${c.enabled !== false ? 'checked' : ''}> Camera enabled</label>
@@ -203,11 +215,11 @@ function aiStreams(c, t) {
     list.push(['snapshot', 'Recorder snapshots (low bandwidth, remote links)']);
   return list;
 }
-const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, httpUrl: o.httpUrl, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', detect: { mode: o.d_mode, sensitivity: o.d_sensitivity, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
-onAct('cam-new', () => modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }));
-onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (c) modal('Edit ' + c.name, camForm(c), { wide: true }); });
-onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); sync(); });
-onChange('cam-rerender', t => { const f = t.form; $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...camBody(f) }); sync(); });
+const camBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); return { id: f.dataset.id || undefined, name: o.name, siteId: o.siteId, area: o.area, sourceType: o.sourceType, recorderId: o.recorderId, channel: o.channel ? +o.channel : undefined, url: o.url, subUrl: o.subUrl, snapUrl: o.snapUrl, httpUrl: o.httpUrl, transport: o.transport, enabled: fd.get('enabled') === 'on', ai: { intervalSec: +o.intervalSec || 20, stream: o.aiStream, context: o.context || '', ...(camOf(f.dataset.id) && { staffZones: zonesOut().zones[f.dataset.id] || [] }), detect: { mode: o.d_mode, sensitivity: o.d_sensitivity, motionThreshold: o.d_motionThreshold, heartbeatSec: o.d_heartbeatSec, minConfidence: o.d_minConfidence ? o.d_minConfidence / 100 : '', frameWidth: o.d_frameWidth } } }; };
+onAct('cam-new', () => { staffOpen(null); modal('Add camera', camForm({ siteId: S.site, sourceType: 'rtsp' }), { wide: true }); });
+onAct('cam-edit', t => { const c = camOf(t.dataset.id); if (!c) return; staffOpen(c); modal('Edit ' + c.name, camForm(c), { wide: true }); staffShow(c.id); });
+onChange('cam-src', t => { const f = t.form, b = camBody(f); $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...b, sourceType: t.value }); sync(); staffShow(f.dataset.id); });
+onChange('cam-rerender', t => { const f = t.form; $('.modal .mbody').innerHTML = camForm({ ...camOf(f.dataset.id), ...camBody(f) }); sync(); staffShow(f.dataset.id); });
 onAct('cam-test', async t => {
   const out = $('#camtest'); out.innerHTML = '<div class="note info"><span class="spin"></span> Connecting…</div>';
   await runTest(t, out, async () => {

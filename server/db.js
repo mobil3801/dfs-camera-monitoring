@@ -56,6 +56,7 @@ const SITE_DEFAULTS = {
     motionStrip: true,        // motion strip: a look with someone in view on a camera in a theft rule also gets six moments from 1.25 s before its frame to 1.25 s after it, cut sharp around the people (analyzer.js motionStrip)
     personCheck: true,        // on motion: a local detector checks a frame for people (and vehicles) before it goes to the AI, and a camera whose checks have proven themselves skips the looks with nobody in view (analyzer.js stage 1b)
     personTrack: true,        // the person tracker: the same detector follows the people in view about once a second and measures how long they stay, stand still, fall or scuffle; on theft-rule cameras also their hands and the items in them (people.js, analyzer.js stage 1c)
+    sharpPose: true,          // sharper poses: people too small in the tracker's picture for the pose model (far down an aisle) are cut from the camera's full-resolution held video and posed there (analyzer.js sharpPoses)
     frameWidth: 768,
     retentionDays: 7,
     maxObservations: 20000
