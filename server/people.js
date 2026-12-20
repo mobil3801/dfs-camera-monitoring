@@ -461,12 +461,12 @@ function itemsText(cam, tr, now) {
 
 // The people to draw on the camera's live tiles (analyzer.js sends them to the browsers after each tracker picture,
 // public/js/video.js draws them): everyone found within MARK_MS, at their last place, except the doubted (the AI saw
-// nobody there). inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast; kp: their pose
+// nobody there). since: when the tracker began to follow them (with the letter, who they are: track.js notePeople); inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast; kp: their pose
 // when the detector gave one (detector-worker.js POSE_POINTS); tuck: a hand to the body after reaching out (the
 // gesture), seconds ago, while recent.
 export function peopleMarks(camId, now = Date.now()) {
   return (cams.get(camId)?.tracks || []).filter(tr => now - tr.last <= MARK_MS && !tr.doubted).map(tr => ({
-    id: tr.id, box: tr.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round((tr.last - tr.first) / 1000),
+    id: tr.id, since: tr.first, box: tr.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round((tr.last - tr.first) / 1000),
     stillSec: Math.round((tr.last - tr.stillSince) / 1000), lying: !!tr.lyingSince, fast: speedOf(tr) >= FAST,
     ...(tr.kp && { kp: tr.kp }), ...(tr.tucked && now - tr.tucked.t <= TUCK_MARK_MS && { tuck: Math.round((now - tr.tucked.t) / 1000) })
   }));

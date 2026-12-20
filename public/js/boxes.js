@@ -4,6 +4,12 @@
 // Whether a box's center lies in the region.
 export const centerIn = (b, r) => { const x = b[0] + b[2] / 2, y = b[1] + b[3] / 2; return x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]; };
 
+// How much two boxes overlap: their common area as a part of the area they cover together (0 apart, 1 the same box).
+export const overlap = (a, b) => {
+  const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]), h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+  return w <= 0 || h <= 0 ? 0 : w * h / (a[2] * a[3] + b[2] * b[3] - w * h);
+};
+
 // A model's box as stored (server/analyzer.js: its objects, bank notes and plates): [x, y, w, h] as fractions of the
 // picture (a value over 1 is read as 0-1000, as some models give them), or null when it is not one. Asked for
 // [x, y, w, h], some models give two corners [x1, y1, x2, y2] instead, for some boxes or all of them

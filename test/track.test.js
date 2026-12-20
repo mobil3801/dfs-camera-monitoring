@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
 process.env.DATA_DIR = DATA;
-const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween } = await import('../server/track.js');
+const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteIncident, noteAlert } = await import('../server/track.js');
 const { follow, forgetPeople } = await import('../server/people.js');
 const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
 
@@ -150,4 +150,30 @@ test('on a camera without register zones, a mark that moves far is reported, and
   assert.deepEqual(r.map(x => x.end), ['moving', 'gone']);
   assert.deepEqual(r[0].from.map(v => Math.round(v * 100)), [20, 50]);
   assert.equal(r[1].text, 'marked 3 s ago at the middle left (20%, 50%); then went out of sight just now at the middle center (40%, 50%)', 'no zones: nothing said about them');
+});
+
+test('an alert\'s incident in its clips: a caption at its moment, the person it is about followed by the tracker, a still thing held', () => {
+  const cam = 'c_incident', at = k => T0 + 500e3 + k * 1000;
+  // Person A walks to the right, person B stands elsewhere; the tracker has a picture of them every second.
+  const boxA = k => [0.1 + k * 0.05, 0.3, 0.1, 0.4], boxB = [0.7, 0.3, 0.1, 0.4];
+  for (let k = 0; k <= 6; k++) notePeople(cam, at(k), [{ id: 'A', since: at(0), box: boxA(k) }, { id: 'B', since: at(0), box: boxB }]);
+  // The look at second 3 ties a person (the AI's own, rougher box of A) to the theft rule and marks a spill.
+  const ai = [0.24, 0.28, 0.12, 0.44], spill = [0.5, 0.8, 0.2, 0.1];
+  noteLook(cam, null, at(3), [{ label: 'person', box: ai, rules: ['r_theft'] }, { label: 'spill', box: spill, rules: ['r_spill'], still: true }]);
+  noteIncident(cam, at(3), 'Shoplifting detection', [ai]);
+  noteAlert(cam, at(3), 'Shoplifting detection');
+  const marks = marksBetween(cam, at(0), at(6)), sec = m => (m.t - at(0)) / 1000;
+  assert.deepEqual(marks.map(sec), [0, 1, 2, 3, 4, 5, 6]);
+  for (const m of marks) {
+    const people = m.objects.filter(o => o.person), k = sec(m);
+    // Person A alone, red with the rule's name, where the tracker had them: before the look too, and after it.
+    assert.deepEqual(people, [{ label: 'person A', box: boxA(k).map(v => Math.round(v * 1000) / 1000), person: true, alert: true, note: 'Shoplifting detection' }], `second ${k}`);
+    assert.ok(!m.objects.some(o => o.label === 'person'), 'the tracker\'s box takes the place of the AI\'s own');
+    // The caption from the alert's moment; the spill held from its look on.
+    assert.equal(m.objects.some(o => o.state === 'alert' && o.note === 'Shoplifting detection'), k >= 3, `caption, second ${k}`);
+    assert.equal(m.objects.some(o => o.label === 'spill' && o.still), k >= 3, `spill, second ${k}`);
+  }
+  // A camera with marks of a look alone is as before: its snapshots, as they are.
+  noteLook('c_plain', null, at(1), [{ label: 'person', box: ai, rules: ['r_theft'] }]);
+  assert.deepEqual(marksBetween('c_plain', at(0), at(6)), [{ t: at(1), objects: [{ label: 'person', box: ai, rules: ['r_theft'] }] }]);
 });

@@ -674,7 +674,7 @@ test('a rule bound to its marked zones: a match whose evidence is all outside th
   try {
     // The person the AI ties to the rule stands right of the zone: no match, no alert, no mark of the rule's.
     const out = await look([0.6, 0.3, 0.2, 0.5]);
-    assert.match(calls.at(-1).text, /This rule watches only this zone on this camera/);
+    assert.match(calls.findLast(c => c.cam === 'Shelf').text, /This rule watches only this zone on this camera/);
     assert.deepEqual(out.alerts.filter(a => a.ruleId === rule.id), [], 'no alert from outside the zone');
     assert.deepEqual(out.observation.rules.find(x => x.id === rule.id), { id: rule.id, matched: false, confidence: 0.9, outside: true });
     assert.deepEqual(out.observation.objects[0].rules, []);
