@@ -39,7 +39,7 @@ const MAX_TRACKS = 4;          // per camera
 const MAX_UNCONFIRMED_MS = 90e3; // a mark the AI has not seen again for this long is dropped
 const MOVE = 0.12;             // followed this far (share of the frame width) from where the AI saw it (travelled): report it
 const GONE_AFTER = 0.04;       // lost after moving at least this far: report it as gone
-const HISTORY_MS = 120e3;
+const HISTORY_MS = 180e3;        // marks kept per camera: longer than the longest extended video (clips.js: 60 s and one alert clip more) and its encoding
 const AI_MARKS_MS = 60e3;        // an AI look's other marks stay in the clip timeline this long at most
 const JOIN_MS = 2000;            // a snapshot counts in a clip's merged timeline this long after it was made (as long as the
                                  // clip player draws one: public/js/core.js MARK_HOLD_S)
@@ -72,10 +72,15 @@ const round = b => b.map(v => Math.round(v * 1000) / 1000);
 // Recent marks per camera, for alert clips: each entry is everything marked at that moment (the last AI look's
 // marks with the tracked ones where they are now: with their id, the hand they are in and what became of them, as
 // the live tiles draw them; the cash watch's hands, cash and state as it gave them). Kept HISTORY_MS.
-const WATCH_KEYS = ['hand', 'hot', 'pct', 'cash', 'state'];
+// A snapshot that says what the one before it said, less than SAME_MS after it, is not kept (a camera whose watch
+// sees nothing new several times a second: the clip player holds a snapshot two seconds anyway).
+const WATCH_KEYS = ['hand', 'hot', 'pct', 'cash', 'state'], SAME_MS = 1000;
+const isWatch = o => !!(o.hand || o.cash || o.state);
+const stored = o => ({ label: o.label, ...(o.box && { box: round(o.box) }), rules: o.rules, ...((o.tracked || o.hand || o.cash) && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }), ...Object.fromEntries(WATCH_KEYS.filter(k => o[k] !== undefined).map(k => [k, o[k]])) });
 function noteMarks(camId, t, objects) {
-  const h = history.get(camId) || history.set(camId, []).get(camId);
-  h.push({ t, objects: objects.map(o => ({ label: o.label, ...(o.box && { box: round(o.box) }), rules: o.rules, ...((o.tracked || o.hand || o.cash) && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }), ...Object.fromEntries(WATCH_KEYS.filter(k => o[k] !== undefined).map(k => [k, o[k]])) })) });
+  const h = history.get(camId) || history.set(camId, []).get(camId), marks = objects.map(stored), last = h.at(-1);
+  if (last && t >= last.t && t - last.t < SAME_MS && JSON.stringify(last.objects) === JSON.stringify(marks)) return;
+  h.push({ t, objects: marks });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The items in people's hands the person tracker follows (people.js itemMarks, after each of its pictures: analyzer.js
@@ -368,8 +373,17 @@ function stopIfIdle(camId, c, t) {
 }
 
 // The cash watch's marks of a picture taken at t (cash-watch.js publish: hands, the cash in them, the state): sent
-// out at once with the tracked marks, and with them on every tracked frame while they are fresh (WATCH_MS).
-export function noteWatch(camId, t, objects) { const c = camOf(camId); c.watch = { t, objects }; publish(camId, c, t); }
+// out at once with the tracked marks, and with them on every tracked frame while they are fresh (WATCH_MS). They
+// are in the clips' timeline at their picture's time, as every mark is, so an alert clip and its extended video
+// (clips.js clipMarks) play them where the hands were. The detector takes a moment over a picture: the snapshots made
+// meanwhile (tracked frames after t) carry the watch's marks of the picture before, and get these instead, so that a
+// clip never shows a hand jump back.
+export function noteWatch(camId, t, objects) {
+  const c = camOf(camId), marks = objects.map(stored);
+  for (const e of history.get(camId) || []) if (e.t > t) e.objects = [...e.objects.filter(o => !isWatch(o)), ...marks];
+  c.watch = { t, objects };
+  publish(camId, c, t);
+}
 // Where the marks the tracker follows on a camera are now (their middles), for the cash watch's state.
 export const cashPlaces = camId => (cams.get(camId)?.tracks || []).map(tr => center(tr.box));
 

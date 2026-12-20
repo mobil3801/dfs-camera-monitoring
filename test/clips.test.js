@@ -263,3 +263,27 @@ test('an alert clip starts where its incident began: at least "seconds before", 
   assert.equal(clipBefore({ time: t, began: t + 5000 }, plan), 2000, 'an estimate after the frame is none');
   assert.equal(clipPlan({ clipSeconds: 15, preSeconds: 30, extended: false, extendedSeconds: 45 }).pre, 10000, 'never more than the clip allows');
 });
+
+test("the cash watch's hands, cash and state are in a clip's marks (the alert clip and the extended video are cut the same way), each at its picture's time", async () => {
+  const { noteLook, noteWatch } = await import('../server/track.js');
+  const cam = 'c_watch', t = Date.now(), rules = ['r_cash'];
+  const hand = (x, extra = {}) => ({ hand: true, id: 'h1', label: 'hand 1', box: [x, 0.5, 0.04, 0.06], rules, ...extra });
+  const state = s => ({ state: s, label: 'cash', note: s === 'idle' ? 'Idle' : 'Cash in view', rules });
+  noteWatch(cam, t, [hand(0.2), state('idle')]);
+  // Nothing new several times a second is one snapshot a second.
+  noteWatch(cam, t + 300, [hand(0.2), state('idle')]);
+  noteWatch(cam, t + 600, [hand(0.2), state('idle')]);
+  noteWatch(cam, t + 1000, [hand(0.3, { pct: 90, hot: true }), { cash: true, id: 'c1', label: 'cash', note: '90%', box: [0.28, 0.47, 0.08, 0.12], rules }, state('view')]);
+  // A snapshot made while the detector still worked on a picture (a look's, here) has the marks of the picture before;
+  // when that picture's marks come in, it gets them: the hand does not jump back in the clip.
+  noteLook(cam, null, t + 1500, [{ label: 'person', box: [0.4, 0.3, 0.2, 0.6], rules: ['r1'] }]);
+  noteWatch(cam, t + 1400, [hand(0.4, { pct: 88, hot: true }), state('view')]);
+  // The alert clip (4 s around the moment) and the extended video (20 s around it).
+  for (const [from, to] of [[t - 1000, t + 3000], [t - 10000, t + 10000]]) {
+    const marks = clipMarks(cam, from, to), s0 = (t - from) / 1000;
+    assert.deepEqual(marks.map(m => Math.round((m.s - s0) * 10) / 10), [0, 1, 1.4, 1.5]);
+    assert.deepEqual(marks[0].objects, [{ label: 'hand 1', box: [0.2, 0.5, 0.04, 0.06], rules, id: 'h1', hand: true }, { label: 'cash', rules, note: 'Idle', state: 'idle' }]);
+    assert.deepEqual(marks[1].objects.map(o => [o.id || o.state, o.pct, o.hot, o.cash, o.note]), [['h1', 90, true, undefined, undefined], ['c1', undefined, undefined, true, '90%'], ['view', undefined, undefined, undefined, 'Cash in view']]);
+    assert.deepEqual(marks.slice(2).map(m => m.objects.find(o => o.hand).box[0]), [0.4, 0.4], 'the snapshot made meanwhile has the newer picture\'s hand');
+  }
+});

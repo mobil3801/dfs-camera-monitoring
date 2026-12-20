@@ -42,7 +42,7 @@ import { faceCameraIds } from './faces.js';
 import { sendClip } from './telegram.js';
 import { fmtT } from '../public/js/time.js';
 
-const MAX_MARKS = 600;               // mark snapshots stored with one clip (5 a second for two minutes)
+const MAX_MARKS = 900;               // mark snapshots stored with one clip (the tracker's 5 a second and the cash watch's 3, for the longest extended video: 90 s)
 
 const MAX_RECORDING = 4;             // cameras recording at the same time (CPU and memory guard)
 const MAX_TOTAL_MS = 60000;          // a recording stretched by further alerts runs at least this long from its first frame

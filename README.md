@@ -733,7 +733,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   alert clips draw the watch's marks with the tracked ones (one `track` event, one clip timeline: `noteWatch` in
   `server/track.js`, `drawBoxes` in `public/js/core.js`): each hand a dot with its trail and "hand 3 62%" over it,
   blue, red once it holds cash; a green box "cash · 94%" with its trail around a hand that holds cash; the state as
-  a caption at the top ("‹ Cash inside zone ›" green, outside amber, lost red, idle gray). While the watch is on, a
+  a caption at the top ("‹ Cash inside zone ›" green, outside amber, lost red, idle gray). An alert's clip and its
+  extended video both keep them: the watch's marks are in the camera's mark timeline at their picture's time
+  (`marksBetween` in `server/track.js`, kept 3 minutes, a snapshot that says nothing new within a second left out),
+  and `clipMarks` in `server/clips.js` stores the part of it each video covers (900 snapshots at most), which the
+  alert page's player draws as the video plays (`test/clips.test.js`). While the watch is on, a
   tile leaves out the last look's own cash marks: only cash found now is drawn. The work is paced: one picture per
   camera at a time and at most one every 0.3 s, and over all cameras at most 30 % of the detector thread's time
   (a picture with bank note cuts takes longer, so fewer follow), at the tracker's low priority (left out while the
@@ -1174,7 +1178,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   as are clip files no alert points to (a deleted alert's) after an hour. Each video keeps the camera's marks while it
   recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, with the
   hand that held the cash and what became of it, and the
-  items in people's hands the person tracker follows (in red, dashed once out of sight: `noteItems`), up to 600 snapshots, from `marksBetween` in
+  items in people's hands the person tracker follows (in red, dashed once out of sight: `noteItems`) and the cash watch's hands, cash and state (`noteWatch`), up to 900 snapshots, from `marksBetween` in
   `server/track.js` (one timeline in time order: at each moment the look's marks and the items' of the last 2 s), placed by `clipMarks` in
   `server/clips.js`); the player draws them over the video as it plays, each for at most 2 s, a tracked mark with
   its trail of the last 3 s (`withTrails` in `public/js/core.js`, as the live tiles draw it).
