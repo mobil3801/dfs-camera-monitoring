@@ -7,6 +7,7 @@ import { FRAMES_DIR, ALERT_DAYS } from './config.js';
 import { writeFileAtomic } from './storage.js';
 import { broadcast } from './events.js';
 import { recordClip } from './clips.js';
+import { noteAlert } from './track.js';
 
 // Store a frame as <storage>/images/<camId>/<t>.jpg (<t>-1.jpg... if that name is taken: nothing is overwritten)
 // and return its path relative to the images folder.
@@ -41,6 +42,7 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
   if (db.alerts.length > MAX_ALERTS) { const held = heldAlerts(); let n = 0; db.alerts = db.alerts.filter(a => held.has(a.id) || ++n <= MAX_ALERTS); }
   saveDb();
   broadcast('alert', alert);
+  noteAlert(cam.id, t, title); // the alert's caption in its clips (track.js)
   recordClip(alert);
   return alert;
 }

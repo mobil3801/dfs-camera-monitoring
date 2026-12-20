@@ -87,12 +87,12 @@ import { heldVideo, heldStream, heldUntil } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
-import { noteLook, onMovement, noteItems, cashText, cashInHand, cashStatus, watchAt } from './track.js';
+import { noteLook, onMovement, noteItems, notePeople, noteIncident, cashText, cashInHand, cashStatus, watchAt } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
 import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, inViewSince, itemMarks, holdsItems, itemCounts, ITEMS, BAGS } from './people.js';
 import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
-import { centerIn, normBox, cornerBoxes } from '../public/js/boxes.js';
+import { centerIn, normBox, cornerBoxes, overlap } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
 import { posText, onException, aboutRegister } from './pos.js';
 
@@ -487,10 +487,6 @@ function seedPlateLog() {
 const VEHICLE = /\b(car|truck|suv|van|bus|pickup|motorcycle|motorbike|vehicle|sedan|jeep|taxi)\b/;
 const ZOOM_MAX = 2, ZOOM_MIN_W = 0.06, ZOOM_PAD = 0.15, ZOOM_WIDTH = 1024, ZOOM_TIMEOUT = 25000, ZOOM_HIT_MS = 10 * 60e3, ZOOM_MISS_MS = 3 * 60e3;
 const zoomed = new Map(); // camId -> [{ box, plate, shot, t, pending }]: the vehicles read lately, by where they stand
-const overlap = (a, b) => {
-  const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]), h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
-  return w <= 0 || h <= 0 ? 0 : w * h / (a[2] * a[3] + b[2] * b[3] - w * h);
-};
 // Resolves true when a plate on the objects changed (they are the observation's: save it again).
 async function zoomPlates(cam, objects, model, t) {
   if (!siteSettings(cam.siteId).analysis.plateZoom) return false;
@@ -935,7 +931,10 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   if (observations.items.length > max) { let n = 0; observations.items = observations.items.filter(o => o.siteId !== cam.siteId || ++n <= max); }
   saveObs();
   broadcast('observation', obs);
-  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o) })), tillZonesOf(cam, rulesFor(cam)));
+  // The look's marks, for the tracker and the alert clips (track.js): the tracked ones (cash) are followed, and one of
+  // a thing that stays where it is (rules-catalog.js still: flames, a spill, a bag left behind) is held in the clips.
+  const stays = o => !PERSON.test(o.label) && o.rules.some(id => ruleGuide(rules.find(r => r.id === id))?.still);
+  noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o), ...(!followed.has(o) && stays(o) && { still: true }) })), tillZonesOf(cam, rulesFor(cam)));
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once. A theft or cash rule's
   // match below its minimum confidence, from TO_CHECK_MIN, is a check instead (checkDue): a quiet alert to look at.
@@ -955,6 +954,10 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     // The rule's detection funnel on this camera today (Reports): what the look saw and what came of it.
     countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held || v.outside) && 'matched', v.held && 'held', v.outside && 'outside', unseen && 'unseen', outcome].filter(Boolean));
     if (v.matched) subOf(rule.id, cam.id).matches++; // the sub-agent's matches (aiStatus)
+    // The incident's people, for the alert clips: those the AI tied to the rule are followed there by the person
+    // tracker and drawn as the rule's (track.js noteIncident); also for a match in the alert's cooldown, whose clips
+    // may still be recording.
+    if (outcome) noteIncident(cam.id, t, rule.name, objects.filter(o => o.box && o.rules.includes(rule.id) && PERSON.test(o.label)).map(o => o.box));
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
     if (close && trackOf(rule)) closeFrame ||= { frame: saveFrame(cam.id, t, close.jpeg), box: close.region };
     const check = outcome === 'checks', notify = check ? quietNotify(act?.notify) : act?.notify;
@@ -1080,6 +1083,7 @@ function trackPeople(cam, w, jpeg, at, d) {
     // The people and their items, to the live tiles; once more with none when the last of them is gone, so the tiles
     // clear at once; the items to the clips' marks the same way.
     const marks = peopleMarks(cam.id, at), items = itemMarks(cam.id, at);
+    if (marks.length) notePeople(cam.id, at, marks); // for the incidents in alert clips (track.js)
     if (marks.length || items.length || w.drawn) broadcast('people', { camId: cam.id, t: at, people: marks, items });
     w.drawn = marks.length + items.length > 0;
     if (items.length || w.itemsDrawn) noteItems(cam.id, at, items);

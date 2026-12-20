@@ -18,6 +18,15 @@
 // in people's hands the person tracker follows: noteItems; marksBetween), which clips.js stores with an alert's video
 // clip so the alert page draws them on the clip as it plays; the live tiles and the clip player draw each tracked
 // mark's trail (public/js/core.js withTrails, drawBoxes).
+// The incident of an alert is in that timeline too, for every alert rule (owner, 2026-12-20: mark and draw the
+// incidents of all alert rules in the alert clip and the extended video):
+//  - the alert itself: a caption with its title at the top of the picture from its moment (noteAlert, ALERT_SHOW_MS),
+//    whether or not the AI marked anything;
+//  - the person it is about: the one the AI tied to the rule, as the person tracker follows them (notePeople,
+//    noteIncident), drawn red with the rule's name from the start of the clip to its end, wherever they go. Without
+//    the tracker (off, or it did not find them) the AI's own box stays, at the moment of its look;
+//  - a thing that stays where it is (rules-catalog.js still: flames, a spill, a bag left behind, a blocked exit): the
+//    AI's box, held until the camera's next look (STILL_MS at most), not only for the moment of the look.
 // The cash watch (cash-watch.js: the hands and the cash in them, found on the server a few times a second) gives its
 // marks here too (noteWatch): they go out with the tracked ones, in the same 'track' event and the same timeline,
 // and its reports reach the analyzer the same way (signal).
@@ -26,6 +35,7 @@ import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { broadcast } from './events.js';
 import { inZone, where } from './zones.js';
 import { hands, dur, SIDES } from './people.js';
+import { overlap } from '../public/js/boxes.js';
 
 const W = TRACK_W, H = TRACK_H; // the grayscale working picture (the AI frame and the tracked frames; sub-stream
                                // pipelines make it themselves: stream.js PROFILES gray)
@@ -54,10 +64,18 @@ const STAGE_MIN_MS = 600;      // a stretch of a path this short between two oth
 const TEXT_PATHS = 3, TEXT_STAGES = 5; // per prompt, per path
 
 const WATCH_MS = 1500;         // the cash watch's marks count this long after their picture
+// The incident in the clips.
+const ALERT_SHOW_MS = 4000;    // an alert's caption is drawn this long from its moment
+const STILL_MS = 30e3;         // a still thing's mark is held this long at most after the look that marked it
+const INCIDENT_MS = 1500;      // the person tracker's picture nearest a look's frame counts as that frame within this long
+const INCIDENT_OVERLAP = 0.2;  // the AI's box of a person and the tracker's are the same person from this much overlap
 
 const cams = new Map();        // camId -> { tracks, ended, registers, unsub, lastAt, ai: { t, objects } (the last look's untracked marks), watch: { t, objects } (the cash watch's marks), counts }
 const history = new Map();     // camId -> [{ t, objects }] (newest last; a look's comes in late, with its frame's time)
 const itemHistory = new Map(); // camId -> [{ t, objects }]: the items in people's hands (noteItems), newest last
+const peopleHistory = new Map(); // camId -> [{ t, people: [{ key, id, box }] }]: the people the person tracker follows (notePeople), newest last
+const suspects = new Map();    // camId -> Map(person key -> Set of the rule names their incidents are of) (noteIncident)
+const alertHistory = new Map(); // camId -> [{ t, title }]: the camera's alerts (noteAlert), newest last
 let seq = 0, movementHandler = null;
 
 // The analyzer's callback for a mark's movements: fn(camId, { id, label, from: [x, y], to: [x, y] | null, ms, end,
@@ -76,7 +94,7 @@ const round = b => b.map(v => Math.round(v * 1000) / 1000);
 // sees nothing new several times a second: the clip player holds a snapshot two seconds anyway).
 const WATCH_KEYS = ['hand', 'hot', 'pct', 'cash', 'state'], SAME_MS = 1000;
 const isWatch = o => !!(o.hand || o.cash || o.state);
-const stored = o => ({ label: o.label, ...(o.box && { box: round(o.box) }), rules: o.rules, ...((o.tracked || o.hand || o.cash) && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }), ...Object.fromEntries(WATCH_KEYS.filter(k => o[k] !== undefined).map(k => [k, o[k]])) });
+const stored = o => ({ label: o.label, ...(o.box && { box: round(o.box) }), rules: o.rules, ...(o.still && { still: true }), ...((o.tracked || o.hand || o.cash) && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }), ...Object.fromEntries(WATCH_KEYS.filter(k => o[k] !== undefined).map(k => [k, o[k]])) });
 function noteMarks(camId, t, objects) {
   const h = history.get(camId) || history.set(camId, []).get(camId), marks = objects.map(stored), last = h.at(-1);
   if (last && t >= last.t && t - last.t < SAME_MS && JSON.stringify(last.objects) === JSON.stringify(marks)) return;
@@ -90,18 +108,69 @@ export function noteItems(camId, t, items) {
   h.push({ t, objects: items.map(o => ({ label: o.label, box: round(o.box), item: true, ...(o.hidden && { dash: true }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
+// The people the person tracker follows on a camera (people.js peopleMarks, after each of its pictures: analyzer.js
+// trackPeople), for the incidents in alert clips: each with a key of their own (the tracker's letters are used again).
+export function notePeople(camId, t, people) {
+  const h = peopleHistory.get(camId) || peopleHistory.set(camId, []).get(camId);
+  h.push({ t, people: people.map(p => ({ key: `${p.id}${p.since}`, id: p.id, box: round(p.box) })) });
+  while (h.length && h[0].t < t - HISTORY_MS) h.shift();
+  const who = suspects.get(camId);
+  if (who) for (const k of [...who.keys()]) if (!h.some(e => e.people.some(p => p.key === k))) who.delete(k);
+}
+// A look at the frame taken at t raised an alert (or a check, or matched in the alert's cooldown) of the rule called
+// name, and tied these people to it (boxes: the AI's, [x, y, w, h]). Each is the person the tracker had there at that
+// moment (the most overlapping one, INCIDENT_OVERLAP at least): the clips draw that person as the incident's,
+// before the look and after it (marksBetween), and the tracker's box takes the place of the AI's own one there.
+export function noteIncident(camId, t, name, boxes) {
+  let snap = null;
+  for (const e of peopleHistory.get(camId) || []) if (Math.abs(e.t - t) <= INCIDENT_MS && (!snap || Math.abs(e.t - t) < Math.abs(snap.t - t))) snap = e;
+  if (!snap) return;
+  const who = suspects.get(camId) || suspects.set(camId, new Map()).get(camId);
+  for (const box of boxes) {
+    const [best] = snap.people.map(p => ({ p, v: overlap(p.box, box) })).sort((a, b) => b.v - a.v);
+    if (!best || best.v < INCIDENT_OVERLAP) continue;
+    (who.get(best.p.key) || who.set(best.p.key, new Set()).get(best.p.key)).add(name);
+    const same = o => !o.id && !!o.box && o.box.every((v, i) => Math.abs(v - box[i]) < 0.002);
+    for (const e of history.get(camId) || []) if (e.t >= t - 1 && e.objects.some(same)) e.objects = e.objects.filter(o => !same(o));
+    const c = cams.get(camId);
+    if (c?.ai) c.ai.objects = c.ai.objects.filter(o => !same(o));
+  }
+}
+// An alert of a camera, raised for the frame taken at t (alerts.js makeAlert: every alert, of a rule, a plate or a
+// face): the clips say so at that moment, with its title.
+export function noteAlert(camId, t, title) {
+  const h = alertHistory.get(camId) || alertHistory.set(camId, []).get(camId);
+  h.push({ t, title: String(title || 'Alert').slice(0, 80) });
+  while (h.length && h[0].t < t - HISTORY_MS) h.shift();
+}
 // Marks from `from` to `to` in time order, plus the last ones before `from` (what was on screen when the clip
-// started; an item snapshot only while it counts, JOIN_MS). With items too, one timeline: at each moment either
-// history has a snapshot, what each one has then (its snapshot of the last JOIN_MS), as the clip player shows one.
+// started; an item snapshot only while it counts, JOIN_MS). With items or an incident too, one timeline: at each
+// moment any of them has a snapshot, what each one has then (its snapshot of the last JOIN_MS), as the clip player
+// shows one. The incident's: the people it is about where the tracker had them (suspects), the still things held
+// from their look to the next (STILL_MS), and the alerts' captions (ALERT_SHOW_MS).
 export function marksBetween(camId, from, to) {
   const part = (h, maxAge) => {
     const sorted = [...h].sort((a, b) => a.t - b.t), before = sorted.filter(m => m.t < from && from - m.t <= maxAge).at(-1);
     return [...(before ? [{ ...before, t: from }] : []), ...sorted.filter(m => m.t >= from && m.t <= to)];
   };
   const looks = part(history.get(camId) || [], Infinity), items = part(itemHistory.get(camId) || [], JOIN_MS);
-  if (!items.length) return looks;
+  const held = [];
+  looks.forEach((m, i) => {
+    const still = m.objects.filter(o => o.still), end = Math.min(to, looks[i + 1]?.t ?? Infinity, m.t + STILL_MS);
+    if (still.length) for (let t = m.t; t === m.t || t < end; t += JOIN_MS) held.push({ t, objects: still });
+  });
+  const plain = held.length ? looks.map(m => ({ t: m.t, objects: m.objects.filter(o => !o.still) })) : looks;
+  const who = suspects.get(camId);
+  const people = !who?.size ? [] : part(peopleHistory.get(camId) || [], JOIN_MS)
+    .map(m => ({ t: m.t, objects: m.people.filter(p => who.has(p.key)).map(p => ({ label: `person ${p.id}`, box: p.box, person: true, alert: true, note: [...who.get(p.key)].join(', ') })) }))
+    .filter(m => m.objects.length);
+  const titles = new Map();
+  for (const a of alertHistory.get(camId) || []) if (a.t >= from && a.t <= to) for (let t = a.t; t < a.t + ALERT_SHOW_MS; t += JOIN_MS) titles.set(t, [...(titles.get(t) || []), a.title]);
+  const captions = [...titles].sort((a, b) => a[0] - b[0]).map(([t, list]) => ({ t, objects: [{ label: 'alert', state: 'alert', note: [...new Set(list)].join(' · ') }] }));
+  const sources = [plain, items, people, held, captions].filter(s => s.length);
+  if (sources.every(s => s === looks)) return looks;
   const at = (h, t) => { let m = null; for (const x of h) { if (x.t > t) break; m = x; } return m && t - m.t <= JOIN_MS ? m.objects : []; };
-  return [...new Set([...looks, ...items].map(m => m.t))].sort((a, b) => a - b).map(t => ({ t, objects: [...at(looks, t), ...at(items, t)] }));
+  return [...new Set(sources.flat().map(m => m.t))].sort((a, b) => a - b).map(t => ({ t, objects: sources.flatMap(h => at(h, t)) }));
 }
 
 // Grayscale picture W x H (box-averaged down, nearest up; boxes are fractions of the frame, so any aspect works).

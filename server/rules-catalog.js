@@ -69,7 +69,10 @@ export const RULES_ADDED = { pumps: 2, exit: 2 };
 //          hand from the cash rule's zones, the register, or from reaching out at it, to the waist, a pocket or the
 //          chest; staff too: suspicious cash movement by employees). Rules of the operator's own get them from their words (analyzer.js cuesIn),
 //          people: false when the people in view say nothing about the rule (fire, a spill): the tracker does not
-//          run for it }
+//          run for it,
+//          still: true when what the rule marks stays where it is (flames, a spill, a bag left behind, a blocked
+//          exit): an alert's clips hold its mark from the look that made it to the camera's next look (track.js
+//          marksBetween), not only for that moment }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart, and the hand coming away without it; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
@@ -116,12 +119,14 @@ export const RULE_GUIDES = {
     yes: 'open flames, a burning object, glowing embers, or grey/black smoke rising or filling part of the room or sky',
     no: 'sunlight, reflections, red or orange lights, signs or clothing; steam from food, coffee or a vent; cigarette smoke from one person; vehicle exhaust; fog, dust, haze or image noise; flames inside a gas stove or grill that is in normal use',
     history: false,
-    people: false
+    people: false,
+    still: true
   },
   abandoned: {
     yes: 'a bag, backpack, suitcase or package on the floor, a seat or a counter with no person within about 2 m and no one paying attention to it, still there in the recent frames while its owner is gone',
     no: 'merchandise or boxes on shelves or pallets; a bag right next to its owner or a person in a seat or line; shopping carts; store fixtures; trash bins',
-    history: true
+    history: true,
+    still: true
   },
   pumps: {
     yes: 'a person at a fuel pump or a vehicle being fueled with a lit cigarette, a lighter or match flame, or another open flame; fuel spraying, dripping or pooling on the ground at a pump or under a vehicle (a wet, shiny patch, often with a rainbow sheen, spreading from the nozzle, the hose or the tank); a fuel hose pulled off, torn or stretched taut; a vehicle driving away with the nozzle still in its tank',
@@ -133,7 +138,8 @@ export const RULE_GUIDES = {
     yes: 'an exit or emergency door, or the walkway right in front of it, blocked or narrowed by boxes, stock, pallets, carts, a mop bucket, trash or a display, so that a person could not walk straight through; an emergency exit door propped or wedged open, or held open with an object, and still so in the recent frames',
     no: 'a person walking through or standing for a moment in the doorway; a cart, a hand truck or a delivery passing through; a door opened by people coming in or going out; a closed door; goods stacked beside the exit that leave the way free; a door that the operator notes say stands open in opening hours',
     history: true,
-    people: false
+    people: false,
+    still: true
   },
   crowd: {
     yes: 'count every visible person, including partly hidden people; the condition is met only when the count is above the limit in the rule',
@@ -151,7 +157,8 @@ export const RULE_GUIDES = {
     yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product loose on the floor of a walkway',
     no: 'normal floor gloss, light reflections or polished tiles; floor markings, mats, shadows; a mop bucket with a wet-floor sign already in place; boxes, crates, stock, pallets, carts, displays or other goods standing on the floor, and general clutter (unless the rule\'s own words ask for it)',
     history: false,
-    people: false
+    people: false,
+    still: true
   }
 };
 
