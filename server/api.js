@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import express from 'express';
 import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
+import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays } from './clips.js';
 import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
 import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -21,7 +21,10 @@ import { once, digest, sameHost, paged, clamp } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
-import { noteReport } from './metrics.js';
+import { noteReport, systemStatus } from './metrics.js';
+import { findServer, adoptSite, pushSite, emptyServer } from './servers.js';
+import { withRemoteSites } from './forward.js';
+import { ensureModels } from './models.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
@@ -83,7 +86,7 @@ function pubSettings(id, a) {
 
 // ---------- sign-in pages and "My account" (accounts.js; before the sign-in check) ----------
 api.use(sameOrigin);
-api.use(accounts);
+if (!SITE_SERVER) api.use(accounts); // nobody signs in to a site server: its console says who asks (auth.js authOf)
 
 // Answers with this process's random id, so the start lock (instance.js) can tell a port is served by this very app.
 api.get('/setup/whoami', (req, res) => res.json({ id: INSTANCE_ID }));
@@ -105,6 +108,7 @@ const ANY = null; // every signed-in user; the route itself answers by scope
 const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configure', 'watchlist.configure', 'recordings.configure', 'notifications.configure', 'alerts.configure'];
 const ROUTES = [
   ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
+  ['GET', '/hub/info', ANY], ['POST', '/hub/models', ANY], // a site server's own, for its console alone (hubOnly below)
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
   ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/import', ['cameras.create']],
@@ -174,17 +178,34 @@ api.post('/client-report', (req, res) => {
 
 // siteId: the selected site (the first one when the browser's choice no longer exists); rules, settings, AI status
 // and counts are that site's.
-api.get('/bootstrap', (req, res) => {
+// The cameras and recorders of the sites that run on their own servers, and such a site's rules, settings and AI
+// state when it is the selected one, come from those servers (forward.js withRemoteSites).
+api.get('/bootstrap', async (req, res) => {
   const a = req.auth, s = a.scope, sites = db.sites.filter(x => s.sees(x.id));
   const id = (sites.find(x => x.id === siteId(req)) || sites[0])?.id || '';
-  res.json({
+  res.json(await withRemoteSites(req, {
     version: VERSION, alertDays: ALERT_DAYS, plateDays: PLATE_DAYS, faceDays: FACE_DAYS, me: meView(a), siteId: id, sites, recorders: a.can('cameras.view') ? db.recorders.filter(r => s.site(r.siteId)).map(pubRecorder) : [], cameras: db.cameras.filter(c => s.cam(c.id)).map(c => pubCamera(c, a)),
     // Without ai.view: only what the video pages need to draw the AI's marks (core.js ruleMarks).
     rules: db.rules.filter(r => r.siteId === id).map(r => (a.can('ai.view') ? r : pick(r, ['id', 'siteId', 'name', 'enabled', 'cameraIds', 'severity']))),
     ruleGroups: RULE_GROUPS, brands: publicBrands(), settings: pubSettings(id, a), ai: aiOf(req, id), aiProviders: ALL_PROVIDERS,
     counts: { openAlerts: a.can('alerts.view') ? db.alerts.filter(x => x.siteId === id && x.status === 'open' && s.rec(x)).length : 0 }, relay: relayStatus()
-  });
+  }));
 });
+
+// ---------- a site server's own routes (README "Site servers") ----------
+// Answered on a site server only, and only to its console itself (hub.js SYSTEM), never to a user's request sent on.
+const hubOnly = (req, res, next) => (SITE_SERVER && req.auth.system ? next() : bad(res, 'Not found', 404));
+// What the console's health check reads every few seconds (servers.js poll): the code this server runs, the site it
+// holds, its cameras (the console knows a camera of this site by them), its numbers, and its audit lines since
+// ?since=, which the console's own log repeats.
+api.get('/hub/info', hubOnly, (req, res) => {
+  const st = systemStatus(() => true), since = Number(req.query.since) || 0;
+  res.json({ build: BUILD, version: VERSION, site: pick(db.sites[0] || {}, ['id', 'name', 'address']), cameras: db.cameras.map(c => pick(c, ['id', 'name'])),
+    now: st.now, warnings: st.warnings, cores: st.host.cores, memTotal: st.host.memTotal, disk: st.host.disk, audit: db.audit.filter(x => x.t > since).slice(0, 200) });
+});
+// Every detector model downloaded and checked now (models.js), so the first alert does not wait for one: the
+// install's last step.
+api.post('/hub/models', hubOnly, async (req, res) => res.json(await ensureModels()));
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
   usage: siteTotals(req, siteId(req)) }));
 // A site's AI calls, tokens and cost (its usage counters), as a page may show them: the administrators' only.
@@ -193,17 +214,33 @@ function siteTotals(req, site) { return req.auth.admin ? siteUsage(site) : null;
 // ---------- sites ----------
 // A site's own fields as sent: texts, the name never empty (the routes refuse that).
 const siteFields = b => Object.fromEntries(Object.entries(pick(b, ['name', 'address'])).map(([k, v]) => [k, text(v)]));
-api.post('/sites', (req, res) => {
+// serverId: the site runs on that site server (README "Site servers"; servers.js): the site the app there holds
+// becomes this one, under its own id, and the console keeps only its name, address and where it runs.
+api.post('/sites', async (req, res) => {
+  if (SITE_SERVER) return bad(res, 'A site server holds one site.', 409);
   if (!sc(req).all) return bad(res, 'Only someone with access to all cameras can add a site.', 403); // nobody else would see it
-  const s = { id: uid('s_'), ...siteFields(req.body) };
-  if (!s.name) return bad(res, 'Name is required');
+  const f = siteFields(req.body);
+  if (!f.name) return bad(res, 'Name is required');
+  if (req.body.serverId) {
+    const srv = findServer(String(req.body.serverId));
+    if (!srv || srv.state !== 'installed') return bad(res, 'Pick a server the app is installed on (Admin Panel → Site servers).');
+    if (srv.siteId && find(db.sites, srv.siteId)) return bad(res, `${srv.name} runs ${find(db.sites, srv.siteId).name} already. A site server holds one site.`, 409);
+    let s; try { s = await adoptSite(srv, { name: f.name, address: f.address || '' }); } catch (e) { return bad(res, e.message, 502); }
+    db.sites = db.sites.filter(x => x.id !== s.id); db.sites.push(s);
+    audit(`Site added: ${s.name}, on the site server ${srv.name} (${srv.host})`); saveDb();
+    return res.json(s);
+  }
+  const s = { id: uid('s_'), ...f };
   db.sites.push(s); initSite(s); audit(`Site added: ${s.name}`); res.json(s);
 });
-api.put('/sites/:id', (req, res) => {
+api.put('/sites/:id', async (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
-  const f = siteFields(req.body);
+  const f = siteFields(req.body), was = pick(s, ['name', 'address']), srv = s.serverId && findServer(s.serverId);
   if ('name' in f && !f.name) return bad(res, 'Name is required');
-  Object.assign(s, f); audit(`Site updated: ${s.name}`); res.json(s);
+  Object.assign(s, f);
+  // A site on its own server is named the same there (its notifications carry the name).
+  if (srv) try { await pushSite(srv, s); } catch (e) { Object.assign(s, was); return bad(res, e.message, 502); }
+  audit(`Site updated: ${s.name}`); res.json(s);
 });
 // Moves one site into another: its recorders, cameras, alerts, cases, AI observations, plate log, POS transactions,
 // people and their face sightings, and its alert rules, each with the moved cameras it has ticked, so they keep watching what they watched
@@ -214,6 +251,7 @@ api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to || !sc(req).site(from.id) || !sc(req).site(to.id)) return bad(res, 'Not found', 404);
   if (from.id === to.id) return bad(res, 'Pick a different site');
+  if (from.serverId || to.serverId) return bad(res, 'A site that runs on its own server keeps its cameras and records there: it cannot be moved into another site, and no site into it.', 409);
   let n = 0;
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
   // A moved rule's agent keeps the AI model picked for it (settings.agents.models, by rule id, is the site's).
@@ -227,12 +265,25 @@ api.post('/sites/:id/move', (req, res) => {
 // Deletes the site with everything of it: its recorders and cameras, and (purge.js) its settings, rules, watchlist
 // plates, alerts, cases, AI observations, plate log, POS transactions, people and face sightings, files included. ?everything=1 confirms it for a site that still
 // has recorders or cameras.
-api.delete('/sites/:id', (req, res) => {
+// A site on its own server is deleted there (the same question first), which leaves that server installed and
+// empty, ready for another site. A site server always holds one site: when its site is deleted, it starts a new one.
+api.delete('/sites/:id', async (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
+  if (s.serverId) {
+    const srv = findServer(s.serverId);
+    let removed = { alerts: 0, observations: 0, faces: 0 };
+    if (srv) try { removed = (await emptyServer(srv, s.id, req.query.everything === '1')).removed; }
+      catch (e) { if (e.status !== 404) return bad(res, e.status === 409 ? e.message : `${e.message} The site's data is on that server, so it cannot be deleted now. If the server is gone for good, remove it from the list (Admin Panel → Site servers), which takes the site off the console too.`, e.status === 409 ? 409 : 502); delete srv.siteId; } // 404: that server no longer holds this site
+    db.sites = db.sites.filter(x => x !== s);
+    purgeGoneSites();
+    audit(`Site deleted: ${s.name}${srv ? `, on the site server ${srv.name}` : ''}`); saveDb();
+    return res.json({ ok: true, removed });
+  }
   const cams = db.cameras.filter(c => c.siteId === s.id), recs = db.recorders.filter(r => r.siteId === s.id);
   if ((cams.length || recs.length) && req.query.everything !== '1') return bad(res, `${s.name} has ${cams.length} cameras and ${recs.length} recorders. Delete them and all of the site's data too?`, 409);
   dropCameras(cams); db.recorders = db.recorders.filter(r => r.siteId !== s.id);
   db.sites = db.sites.filter(x => x !== s);
+  if (SITE_SERVER && !db.sites.length) { const fresh = { id: uid('s_'), name: 'Main site', address: '' }; db.sites.push(fresh); initSite(fresh); }
   const n = purgeGoneSites();
   audit(`Site deleted: ${s.name} (${cams.length} cameras, ${recs.length} recorders, ${n.alerts} alerts, ${n.observations} AI observations, ${n.faces} face sightings, ${n.cases} cases, ${n.pos} POS transactions)`);
   saveDb(); res.json({ ok: true, removed: { cameras: cams.length, recorders: recs.length, ...n } });

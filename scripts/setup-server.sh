@@ -24,10 +24,8 @@ if [ "${1:-}" = --auto ]; then
 fi
 
 [ "$(id -u)" = 0 ] || { echo "Run this as root (sudo bash scripts/setup-server.sh)."; exit 1; }
-
-# The project's one time zone, read from the line that sets it for the app and its pages, so it is named in one place.
-ZONE=$(sed -n "s/^export const ZONE = '\(.*\)';.*/\1/p" public/js/time.js)
-[ -n "$ZONE" ] || { echo "No time zone found in public/js/time.js (export const ZONE = '...')."; exit 1; }
+. scripts/lib.sh   # the steps a site server's setup shares with this one (scripts/setup-site-server.sh)
+project_zone
 
 # --rollback: the build that ran before the last update runs again (every update keeps it as
 # dfs-camera-app:previous, and the build it replaces as dfs-camera-app:undone). Automatic updates stop, or the
@@ -48,14 +46,7 @@ if [ "${1:-}" = --rollback ]; then
   exit 0
 fi
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "[1/5] Installing Docker"
-  command -v curl >/dev/null 2>&1 || { apt-get update && apt-get install -y curl; }
-  curl -fsSL https://get.docker.com | sh
-else
-  echo "[1/5] Docker is installed"
-fi
-docker compose version >/dev/null 2>&1 || { echo "This Docker has no 'docker compose'. Install the docker-compose-plugin package and run this again."; exit 1; }
+need_docker "[1/5]"
 
 if [ ! -f .env ]; then
   echo "[2/5] Settings (saved in .env)"
@@ -84,21 +75,10 @@ if [ ! -f .env ]; then
 else
   echo "[2/5] Keeping the settings in .env"
 fi
-# Time zone: .env's TZ (the containers' clock, docker-compose.yml) and the server's own clock (date, journalctl,
-# file times) both show the project's zone. An .env written before the zone was fixed may name another: corrected here.
-grep -qx "TZ=$ZONE" .env || { sed -i '/^TZ=/d' .env; printf "TZ=%s\n" "$ZONE" >> .env; }
-if command -v timedatectl >/dev/null 2>&1 && [ "$(timedatectl show -p Timezone --value 2>/dev/null)" != "$ZONE" ]; then
-  timedatectl set-timezone "$ZONE" || { echo "The server's clock could not be set to $ZONE (timedatectl set-timezone)."; exit 1; }
-  echo "  The server's clock now shows $ZONE time"
-fi
+set_zone
 set -a; . ./.env; set +a
 mkdir -p "$STORAGE_PATH"
-# The app's memory limit (docker-compose.yml): three quarters of the server's memory, set once.
-if [ -z "${APP_MEMORY:-}" ]; then
-  APP_MEMORY=$(awk '/MemTotal/ { printf "%dm", $2 / 1024 * 0.75 }' /proc/meminfo)
-  printf "APP_MEMORY=%s\n" "$APP_MEMORY" >> .env
-  export APP_MEMORY
-fi
+set_app_memory
 
 # The firewall lets in SSH and the web ports only. FIREWALL=0 in .env leaves the firewall as it is (a server that
 # runs other things as well).
@@ -138,14 +118,7 @@ if [ -n "$(image replaced)" ]; then
   if [ "$(image replaced)" != "$(image latest)" ]; then docker tag dfs-camera-app:replaced dfs-camera-app:previous; fi
   docker rmi dfs-camera-app:replaced >/dev/null 2>&1 || true   # takes the extra name away, not the image
 fi
-for _ in $(seq 1 45); do
-  state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)" 2>/dev/null || true)
-  [ "$state" = healthy ] && break
-  sleep 2
-done
-if [ "${state:-}" != healthy ]; then
-  echo "The app did not come up. Its last lines:"; docker compose logs --tail 40 app; exit 1
-fi
+wait_healthy docker compose
 # Every build leaves the image it replaced as "previous"; the one before that has no name left and would stay on the
 # disk for good (each a few hundred MB). Images without a name go; latest, previous and undone stay.
 docker image prune -f >/dev/null 2>&1 || true

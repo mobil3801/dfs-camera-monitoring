@@ -1,2 +1,4 @@
 # Git hooks are shell scripts: LF line ends on every system.
 scripts/hooks/* text eol=lf
+# So are the setup scripts: they run on the Linux servers, and the console sends them to its site servers as they are.
+*.sh text eol=lf

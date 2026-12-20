@@ -104,7 +104,7 @@ const CAM_SETUP = ['cameras.create', 'cameras.edit'];
 export const PAGE_PERMS = {
   dashboard: null, live: ['live.view'], playback: ['recordings.view'], alerts: ['alerts.view'], search: ['events.view'], cases: ['cases.view'],
   watchlist: ['watchlist.view'], faces: ['watchlist.view'], vehicles: ['events.view'], analytics: ['analytics.view'], reports: ['alerts.view'], rules: ['ai.view'],
-  devices: ['cameras.view'], settings: null, admin: ['users.view', 'roles.view', 'security.view']
+  devices: ['cameras.view'], settings: null, admin: ['users.view', 'roles.view', 'security.view', 'servers.view']
 };
 export const canPage = k => !PAGE_PERMS[k] || can(...PAGE_PERMS[k]);
 // The permission behind each control, by the name the pages give it: a button or link (data-act), a form
@@ -346,8 +346,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal
 
 // ---------- small shared renderers ----------
 export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;
-// Stored files: a path relative to the storage folder's images (/frames) or videos (/clips) folder -> its URL.
-const storedUrl = (base, f) => f ? base + f.split('/').map(encodeURIComponent).join('/') : '';
+// Stored files: a path relative to the storage folder's images (/frames) or videos (/clips) folder -> its URL. It
+// names the selected site like every API call (withSite): the files of a site that runs on its own server are there.
+const storedUrl = (base, f) => f ? withSite(base + f.split('/').map(encodeURIComponent).join('/')) : '';
 export const frameUrl = f => storedUrl('/frames/', f);
 export const clipUrl = f => storedUrl('/clips/', f);
 

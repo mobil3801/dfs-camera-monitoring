@@ -19,12 +19,8 @@
 // (CLIP ViT-B/16's picture half, OpenAI, MIT, 87 MB, about 70 ms a cut: detector-worker.js). The scene cues of a site
 // whose AI looks on cues use that picture model too (detect's scene; analyzer.js watchScene), at the same low priority.
 import { Worker } from 'node:worker_threads';
-import { ZOO, ensureModel } from './models.js';
+import { MODELS, ensureModel } from './models.js';
 
-const MODEL = { file: 'object_detection_yolox_2022nov.onnx', url: `${ZOO}/object_detection_yolox/object_detection_yolox_2022nov.onnx`, sha256: 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063' };
-const POSE_MODEL = { file: 'pose_estimation_mediapipe_2023mar.onnx', url: `${ZOO}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx`, sha256: '9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f' };
-const PALM_MODEL = { file: 'palm_detection_mediapipe_2023feb.onnx', url: `${ZOO}/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx`, sha256: '78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c' };
-const CLIP_MODEL = { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' };
 const THREADS = 2;          // the model's threads (intraOpNumThreads): the model alone took 115-146 ms a picture with 2, 211-226 ms with 1
 const TIMEOUT_MS = 4000;    // a picture not checked by then is not checked (the analyzer looks as it would without)
 const MAX_QUEUE = 6;        // pictures given to the thread and not answered yet; more are refused at once
@@ -52,7 +48,7 @@ export function useDetector(fn) { standIn = fn; }
 function ensureCash() {
   if (state.cash === 'ready' || state.cash === 'downloading' || (state.cash !== 'off' && Date.now() - state.cashAt < RETRY_MS)) return;
   const w = worker; state.cash = 'downloading';
-  Promise.all([ensureModel(PALM_MODEL), ensureModel(CLIP_MODEL)]).then(([palm, clip]) => {
+  Promise.all([ensureModel(MODELS.palm), ensureModel(MODELS.clip)]).then(([palm, clip]) => {
     if (worker !== w) { state.cash = 'off'; return; } // the thread was ended meanwhile: the next picture asks again
     w.postMessage({ type: 'cashModels', palm, clip }); state.cash = 'ready';
     console.log('[check] Cash watch ready (palm detector and bank note model on the server).');
@@ -129,8 +125,8 @@ function start() {
     let w = null;
     try {
       state.status = 'starting'; state.error = ''; state.pose = 'off';
-      const model = await ensureModel(MODEL, () => { state.status = 'downloading'; });
-      const pose = await ensureModel(POSE_MODEL, () => { state.status = 'downloading'; }).catch(e => { state.pose = e.message; console.warn('[check]', e.message); return null; });
+      const model = await ensureModel(MODELS.person, () => { state.status = 'downloading'; });
+      const pose = await ensureModel(MODELS.pose, () => { state.status = 'downloading'; }).catch(e => { state.pose = e.message; console.warn('[check]', e.message); return null; });
       w = new Worker(new URL('./detector-worker.js', import.meta.url), { workerData: { model, pose, threads: THREADS } });
       await new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error('The person check did not start within 60 s')), 60000);

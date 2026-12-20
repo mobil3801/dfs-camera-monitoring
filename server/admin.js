@@ -6,6 +6,7 @@ import { db, saveDb, uid, audit, mergeSection, AUTH_DEFAULTS } from './db.js';
 import { MODULES, ACTIONS, ACTION_LABELS, ADMIN_ROLE, cleanPermissions } from './permissions.js';
 import { sendMail, mailReady } from './mail.js';
 import { systemStatus } from './metrics.js';
+import { serversApi, findServer, ask } from './servers.js';
 import { sameHost, clamp, paged } from './shared.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
 import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
@@ -57,7 +58,16 @@ admin.get('/overview', need('security.view', 'users.view', 'roles.view'), (req, 
 
 // ---------- system ----------
 // The server's health (metrics.js); the AI numbers of the sites this user has whole.
-admin.get('/system', need('security.view'), (req, res) => res.json(systemStatus(id => req.auth.scope.site(id))));
+// ?server=<id>: the same numbers of a site server, asked there by the console itself (servers.js; the site server
+// gives them to its console alone). Only for someone who has that server's site whole, or all cameras.
+admin.get('/system', need('security.view'), async (req, res) => {
+  if (!req.query.server) return res.json(systemStatus(id => req.auth.scope.site(id)));
+  const s = findServer(String(req.query.server));
+  if (!s || !(s.siteId ? req.auth.scope.site(s.siteId) : req.auth.scope.all)) return bad(res, 'Not found', 404);
+  try { res.json(await ask(s, 'GET', '/api/admin/system')); } catch (e) { bad(res, e.message, 502); }
+});
+// Admin Panel → Site servers (servers.js names each route's permission).
+admin.use('/servers', serversApi);
 
 // ---------- users ----------
 admin.get('/users', need('users.view'), (req, res) => {

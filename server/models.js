@@ -9,7 +9,18 @@ import crypto from 'node:crypto';
 import { MODELS_DIR } from './config.js'; // live: it follows a storage move, so it is read at call time
 import { writeFileAtomic } from './storage.js';
 
-export const ZOO = 'https://github.com/opencv/opencv_zoo/raw/main/models';
+const ZOO = 'https://github.com/opencv/opencv_zoo/raw/main/models';
+// Every model file, named in this one place: { file, url, sha256 }. faces.js and detector.js load them when they are
+// first needed; a site server gets them all while it is installed (ensureModels: servers.js asks for it), so its
+// first alert does not wait for a download.
+export const MODELS = {
+  faceDet: { file: 'face_detection_yunet_2023mar.onnx', url: `${ZOO}/face_detection_yunet/face_detection_yunet_2023mar.onnx`, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
+  faceRec: { file: 'face_recognition_sface_2021dec.onnx', url: `${ZOO}/face_recognition_sface/face_recognition_sface_2021dec.onnx`, sha256: '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79' },
+  person: { file: 'object_detection_yolox_2022nov.onnx', url: `${ZOO}/object_detection_yolox/object_detection_yolox_2022nov.onnx`, sha256: 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063' },
+  pose: { file: 'pose_estimation_mediapipe_2023mar.onnx', url: `${ZOO}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx`, sha256: '9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f' },
+  palm: { file: 'palm_detection_mediapipe_2023feb.onnx', url: `${ZOO}/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx`, sha256: '78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c' },
+  clip: { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' }
+};
 
 async function sha256(file) {
   const h = crypto.createHash('sha256');
@@ -27,4 +38,10 @@ export async function ensureModel(m, onDownload = () => {}) {
   const buf = Buffer.from(await res.arrayBuffer());
   if (crypto.createHash('sha256').update(buf).digest('hex') !== m.sha256) throw new Error(`The downloaded model ${m.file} is damaged (checksum mismatch). Try again later.`);
   return writeFileAtomic(file, buf);
+}
+// All of them, one after another: [{ file, ok, error }].
+export async function ensureModels() {
+  const out = [];
+  for (const m of Object.values(MODELS)) out.push(await ensureModel(m).then(() => ({ file: m.file, ok: true }), e => ({ file: m.file, ok: false, error: e.message })));
+  return out;
 }

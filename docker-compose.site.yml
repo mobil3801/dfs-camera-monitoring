@@ -1,0 +1,30 @@
+# DFS Camera Monitoring as a site server: the same app and image as docker-compose.yml builds, holding one site on a
+# server of its own (README "Site servers"). The console installs and starts it (scripts/setup-site-server.sh);
+# there is no Caddy and no sign-in here. Settings come from .env, which the console writes:
+#   HUB_KEY       the key this server shares with its console: every request must carry the console's word signed
+#                 with it (server/hub.js). Starting the app with it is what makes it a site server (server/config.js)
+#   APP_PORT      the port the app answers on, with https and the certificate in ./tls
+#   STORAGE_PATH  folder for this site's database, images, alert clips and models
+#   TZ, APP_MEMORY  as in docker-compose.yml (scripts/lib.sh sets both)
+services:
+  app:
+    build: .
+    image: dfs-site-app
+    restart: unless-stopped
+    init: true                # reaps the ffmpeg processes the app starts and stops all day
+    stop_grace_period: 30s    # time to save the database on shutdown
+    mem_limit: ${APP_MEMORY:-0}
+    # The server's own network, not Docker's: a port Docker publishes is open past the firewall, and the firewall
+    # is what keeps everyone but the console away from this one (setup-site-server.sh).
+    network_mode: host
+    environment:
+      HUB_KEY: ${HUB_KEY:?The console writes HUB_KEY into .env}
+      PORT: ${APP_PORT:-8443}
+      TLS_CERT: /tls/cert.pem
+      TLS_KEY: /tls/key.pem
+      TZ: ${TZ:-}
+    volumes:
+      - ${STORAGE_PATH:-/srv/dfs-site}:/data
+      - ./tls:/tls:ro
+    logging:
+      options: { max-size: "20m", max-file: "5" }

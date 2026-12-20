@@ -14,7 +14,9 @@ const clients = new Set();
 // it may see.
 const EVENT_PERMS = {
   config: null, alert: ['alerts.view'], 'alert-update': ['alerts.view', 'recordings.view'], 'alert-test': ['notifications.configure'], rule: ['ai.view'],
-  face: ['watchlist.view'], track: ['live.view'], people: ['live.view'], observation: ['events.view', 'live.view'], motion: ['events.view', 'live.view'], plate: ['events.view']
+  face: ['watchlist.view'], track: ['live.view'], people: ['live.view'], observation: ['events.view', 'live.view'], motion: ['events.view', 'live.view'], plate: ['events.view'],
+  // A site server's state changed (servers.js: its install's steps, its health): Admin Panel → Site servers.
+  server: ['servers.view']
 };
 
 export function sseHandler(req, res) {
@@ -34,6 +36,7 @@ export function sseHandler(req, res) {
     seen.add(o.camId);
     if (mayGet(a, 'observation', o)) res.write(frame('observation', o));
   }
+  for (const o of farObs.values()) if (o.t >= since && mayGet(a, 'observation', o)) res.write(frame('observation', o)); // the same of the sites on their own servers
   // ... and the cameras that are in a motion event or being looked at right now (motionState): the others are idle.
   for (const m of camStates.values()) if (mayGet(a, 'motion', m)) res.write(frame('motion', m));
   // The ping is an event the page can see: a page that gets none for a while knows its stream is dead (a phone back
@@ -71,6 +74,22 @@ export function broadcast(type, data) {
   }
 }
 const STALLED_BYTES = 4e6;
+
+// An event a site server told this console (forward.js listens to each one's stream; README "Site servers"): sent on
+// to the console's browsers like one of its own. data carries its siteId. What a browser that connects later is
+// told is kept for these too: each camera's newest observation (farObs) and its state (camStates below). A site
+// server's stream starts with the same replay, so an observation heard before is not told twice.
+const farObs = new Map(); // camId -> the newest observation of a camera on a site server
+export function relayed(type, data) {
+  if (type === 'observation') { if (farObs.get(data.camId)?.t >= data.t) return; farObs.set(data.camId, data); }
+  if (type === 'motion') { if (data.on || data.busy) camStates.set(data.camId, data); else camStates.delete(data.camId); }
+  broadcast(type, data);
+}
+// The stream of a site's server ended: its cameras are in no known state until it is heard again.
+export function forgetRelayed(siteId) {
+  if (!siteId) return;
+  for (const [camId, m] of camStates) if (m.siteId === siteId) { camStates.delete(camId); broadcast('motion', { camId, siteId, on: false, t: m.t, busy: false }); }
+}
 
 // A camera's state, as its AI worker has it (analyzer.js), told to the browsers when it changes:
 // { camId, on, t, busy }. on: in a motion event since t, else idle since t (0: it had no event yet). busy: a look

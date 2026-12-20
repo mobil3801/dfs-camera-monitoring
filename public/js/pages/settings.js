@@ -579,9 +579,16 @@ onForm('set-shifts', async (fd, f) => {
 });
 
 // ---------- sites ----------
-function sites(el) {
-  el.innerHTML = `<section class="card"><div class="hd"><h3>${S.sites.length} ${S.sites.length === 1 ? 'site' : 'sites'}</h3></div><div class="stack">${S.sites.map(s => `<form data-form="site" data-id="${s.id}" class="row"><span class="kpi" style="padding:0;border:0"><i>${ic('site', 'sm')}</i></span><input name="name" value="${esc(s.name)}" required style="flex:1" aria-label="Site name"><input name="address" value="${esc(s.address || '')}" placeholder="Address" style="flex:2" aria-label="Address"><span class="muted small">${camsOfSite(s.id).length} cameras · ${S.recorders.filter(r => r.siteId === s.id).length} recorders</span><button class="btn sm">Save</button>${S.sites.length > 1 ? `<button type="button" class="btn sm" data-act="site-move" data-id="${s.id}">Move to…</button>` : ''}<button type="button" class="iconbtn sm" data-act="site-del" data-id="${s.id}" aria-label="Delete">${ic('trash', 'sm')}</button></form>`).join('')}</div>
-  <form data-form="site" class="row" style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px"><input name="name" required placeholder="New site name" style="flex:1" aria-label="New site name"><input name="address" placeholder="Address" style="flex:2" aria-label="Address"><button class="btn primary">${ic('plus', 'sm')} Add site</button></form></section>`;
+// A site runs on this console's server, or on a server of its own (s.server: Admin Panel → Site servers; README
+// "Site servers"), where its recorder links, detection, alerts and storage then are. Which one is picked when the
+// site is added ("Runs on": the installed servers that hold no site yet) and stays.
+const movable = s => !s.server && S.sites.some(x => x !== s && !x.server);
+const runsOn = s => (s.server ? `<span class="pill ${s.server.reachable ? 'accent' : 'critical'}" title="This site runs on its own server, ${esc(s.server.address)}">${s.server.reachable ? 'On' : 'Not answering:'} ${esc(s.server.name)}</span>` : '');
+async function sites(el) {
+  const free = can('servers.view') ? (await api('/admin/servers').catch(() => ({ servers: [] }))).servers.filter(x => x.state === 'installed' && !x.siteId) : [];
+  el.innerHTML = `<section class="card"><div class="hd"><h3>${S.sites.length} ${S.sites.length === 1 ? 'site' : 'sites'}</h3></div><div class="stack">${S.sites.map(s => `<form data-form="site" data-id="${s.id}" class="row"><span class="kpi" style="padding:0;border:0"><i>${ic('site', 'sm')}</i></span><input name="name" value="${esc(s.name)}" required style="flex:1;min-width:8em" aria-label="Site name"><input name="address" value="${esc(s.address || '')}" placeholder="Address" style="flex:2;min-width:10em" aria-label="Address">${runsOn(s)}<span class="muted small">${camsOfSite(s.id).length} cameras · ${S.recorders.filter(r => r.siteId === s.id).length} recorders</span><button class="btn sm">Save</button>${movable(s) ? `<button type="button" class="btn sm" data-act="site-move" data-id="${s.id}">Move to…</button>` : ''}<button type="button" class="iconbtn sm" data-act="site-del" data-id="${s.id}" aria-label="Delete">${ic('trash', 'sm')}</button></form>`).join('')}</div>
+  <form data-form="site" class="row" style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px"><input name="name" required placeholder="New site name" style="flex:1;min-width:8em" aria-label="New site name"><input name="address" placeholder="Address" style="flex:2;min-width:10em" aria-label="Address">${free.length ? `<select name="serverId" aria-label="Runs on" title="Where the site's cameras are connected, watched and stored"><option value="">Runs on this console's server</option>${free.map(x => `<option value="${x.id}">Runs on its own server: ${esc(x.name)}</option>`).join('')}</select>` : ''}<button class="btn primary">${ic('plus', 'sm')} Add site</button></form>
+  ${can('servers.view') ? `<p class="muted small" style="margin:12px 0 0">A new site can run on a server of its own, apart from every other site: install one under <a href="#admin/servers">Admin Panel → Site servers</a>, and it can be picked here when the site is added. A site that exists stays where it runs.</p>` : ''}</section>`;
 }
 // A site deleted in another tab or window: refresh the list instead of leaving a row that cannot be saved.
 const siteCall = (path, opts) => api(path, opts).catch(async e => {
@@ -590,13 +597,13 @@ const siteCall = (path, opts) => api(path, opts).catch(async e => {
   throw new Error('That site was deleted elsewhere. The list is refreshed: add it again if you still need it.');
 });
 onForm('site', async (fd, f) => {
-  const body = { name: fd.get('name'), address: fd.get('address') };
+  const body = { name: fd.get('name'), address: fd.get('address'), serverId: fd.get('serverId') || undefined };
   if (f.dataset.id) await siteCall('/sites/' + f.dataset.id, { method: 'PUT', body }); else await api('/sites', { body });
   await reload(); drawShell(); toast('Site saved'); window.dispatchEvent(new Event('hashchange'));
 });
 onAct('site-move', t => {
   const from = siteOf(t.dataset.id);
-  modal(`Move ${from.name}`, `<form data-form="site-move" data-id="${from.id}" class="stack"><p class="muted small">Its DVR/NVRs, cameras, alerts, cases, AI history, faces and alert rules go to the site you pick. The moved rules keep watching the moved cameras only; that site's own rules, settings and watchlist apply to them too from then on, so switch off a rule you then have twice. The emptied site keeps its settings and watchlist plates until you delete it.</p><label class="f">Move into<select name="to">${S.sites.filter(s => s.id !== from.id).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><div class="row"><button class="btn primary">Move</button></div></form>`);
+  modal(`Move ${from.name}`, `<form data-form="site-move" data-id="${from.id}" class="stack"><p class="muted small">Its DVR/NVRs, cameras, alerts, cases, AI history, faces and alert rules go to the site you pick. The moved rules keep watching the moved cameras only; that site's own rules, settings and watchlist apply to them too from then on, so switch off a rule you then have twice. The emptied site keeps its settings and watchlist plates until you delete it.</p><label class="f">Move into<select name="to">${S.sites.filter(s => s.id !== from.id && !s.server).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><div class="row"><button class="btn primary">Move</button></div></form>`);
 });
 onForm('site-move', async (fd, f) => {
   const r = await siteCall(`/sites/${f.dataset.id}/move`, { body: { to: fd.get('to') } });
@@ -605,7 +612,7 @@ onForm('site-move', async (fd, f) => {
 // Deleting a site deletes everything of it (server: api.js, purge.js); "Move to…" first keeps it.
 onAct('site-del', async t => {
   const s = siteOf(t.dataset.id), cams = camsOfSite(s.id).length, recs = S.recorders.filter(r => r.siteId === s.id).length;
-  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history and faces? This cannot be undone. To keep them, use "Move to…" first.`)) return;
+  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history and faces? This cannot be undone. ${s.server ? `It is deleted on its server, ${s.server.name}, which stays installed and empty for another site.` : 'To keep them, use "Move to…" first.'}`)) return;
   const r = await siteCall(`/sites/${s.id}?everything=1`, { method: 'DELETE' });
   await reload(); drawShell(); window.dispatchEvent(new Event('hashchange'));
   toast(`${s.name} deleted with ${r.removed.alerts} alerts, ${r.removed.observations} AI observations and ${r.removed.faces} face sightings`);

@@ -63,6 +63,11 @@ export const MODULES = [
     delete: 'Delete sites with their data',
     configure: 'Move the storage folder, move one site into another',
     manage: all('application settings') } },
+  { id: 'servers', label: 'Site servers', group: 'System', actions: {
+    view: 'See the site servers, their installs and their health (Admin Panel → Site servers)',
+    create: 'Add a site server, check it and install or update the app on it',
+    delete: 'Remove a site server',
+    manage: all('site servers') } },
   { id: 'users', label: 'Users', group: 'Administration', actions: {
     view: 'See user accounts',
     create: 'Create and invite users',

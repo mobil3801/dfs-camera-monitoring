@@ -9,8 +9,10 @@
 // Only hashes of passwords, session tokens and emailed tokens are stored.
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { db, saveDb, audit, actor } from './db.js';
-import { ADMIN_ROLE, ALL_PERMISSIONS, allows } from './permissions.js';
+import { db, saveDb, audit, actor, remoteCams } from './db.js';
+import { ADMIN_ROLE, ALL_PERMISSIONS, allows, cleanPermissions } from './permissions.js';
+import { SITE_SERVER, HUB_KEY } from './config.js';
+import { verify, HUB_HEADER } from './hub.js';
 
 const scrypt = promisify(crypto.scrypt);
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -77,14 +79,16 @@ export const permsOf = u => new Set(isAdmin(u) ? ALL_PERMISSIONS : u.roleIds.fla
 // plus single cameras (cameraIds). cam(id): this camera; rec(x): a record that carries camId and siteId (an alert,
 // an observation; its camera may be deleted since); site(id): the whole site, needed for what belongs to a site
 // and not to one camera (its rules, settings, recorders, watchlists); sees(id): at least one camera of the site.
+// A camera of a site that runs on its own server counts like any other (db.js remoteCams).
+const camOf = id => db.cameras.find(x => x.id === id) || remoteCams.get(id);
 function scopeOf(user, admin) {
   const a = user.access;
   if (admin || !a || a.all) return { all: true, cam: () => true, rec: () => true, site: () => true, sees: () => true };
   const sites = new Set(a.siteIds), cams = new Set(a.cameraIds);
   return {
     all: false, site: id => sites.has(id), rec: x => !!x && (sites.has(x.siteId) || cams.has(x.camId)),
-    cam: id => { const c = db.cameras.find(x => x.id === id); return !!c && (sites.has(c.siteId) || cams.has(id)); },
-    sees: id => sites.has(id) || db.cameras.some(c => c.siteId === id && cams.has(c.id))
+    cam: id => { const c = camOf(id); return !!c && (sites.has(c.siteId) || cams.has(id)); },
+    sees: id => sites.has(id) || [...cams].some(c => camOf(c)?.siteId === id)
   };
 }
 // A user as the checks need them: can('alerts.edit', ...) is true when a role grants any of the listed permissions.
@@ -116,10 +120,25 @@ function sessionById(sid) {
 // Who a request is, or null. live(): the same question asked again later, for connections that stay open (the
 // event stream, the video sockets): null once the session ended or the account was suspended.
 export function authOf(req, { touch = false } = {}) {
+  if (SITE_SERVER) return asserted(req);
   const t = tokenOf(req), x = t && sessionById(sha(t));
   if (!x) return null;
   if (touch && Date.now() - x.s.seen > 30e3) { x.s.seen = Date.now(); saveDb(5000); }
   return { ...principal(x.user), sid: x.sid, live: () => { const y = sessionById(x.sid); return y ? principal(y.user) : null; } };
+}
+// On a site server (config.js SITE_SERVER) nobody signs in: the console that installed it says who asks, signed with
+// the key the two share (hub.js). The user, their permissions and their camera scope are the console's; every check
+// after this one is the same code as on the console. A request without the console's word is nobody's. live(): the
+// console ends the connections of a user whose session ended (forward.js), so here it stays who it was.
+function asserted(req) {
+  const p = verify(HUB_KEY, req.headers[HUB_HEADER], req.method, String(req.originalUrl || req.url).split('?')[0]);
+  if (!p?.u?.id) return null;
+  const admin = !!p.admin, perms = new Set(admin ? ALL_PERMISSIONS : cleanPermissions(p.perms)), ids = v => (Array.isArray(v) ? v.map(String) : []);
+  const user = { id: String(p.u.id), username: String(p.u.username || ''), name: String(p.u.name || ''), email: '', emailVerified: true, roleIds: [], status: 'active',
+    access: admin || p.access?.all ? { all: true, siteIds: [], cameraIds: [] } : { all: false, siteIds: ids(p.access?.siteIds), cameraIds: ids(p.access?.cameraIds) } };
+  // system: the console itself (hub.js SYSTEM), the only one the site server's own routes answer (api.js /hub).
+  const me = { user, admin, perms, can: (...list) => list.some(x => allows(perms, x)), scope: scopeOf(user, admin), ip: String(p.ip || ''), system: !!p.sys };
+  return { ...me, sid: '', live: () => me };
 }
 const secureReq = req => req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
 const cookie = (req, value, maxAge) => `${COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/${maxAge === undefined ? '' : `; Max-Age=${maxAge}`}${secureReq(req) ? '; Secure' : ''}`;
@@ -203,7 +222,7 @@ export function requireAuth(req, res, next) {
   const a = authOf(req, { touch: path.startsWith('/api/') && !BACKGROUND.has(path) });
   if (!a) return res.status(401).json({ error: 'Login required' });
   req.auth = a;
-  actor.run({ username: a.user.username, userId: a.user.id, ip: clientOf(req) }, next);
+  actor.run({ username: a.user.username, userId: a.user.id, ip: a.ip || clientOf(req) }, next); // a.ip: on a site server, the address the console saw
 }
 // An error answer, as every route of the API gives it.
 export const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });

@@ -1,11 +1,13 @@
-// Admin Panel: dashboard, users, roles, the permission matrix, and the security and audit log (server/admin.js).
+// Admin Panel: dashboard, users, roles, the permission matrix, the security and audit log (server/admin.js), the
+// server's health, and the site servers (server/servers.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
   ['', 'Dashboard', ['security.view', 'users.view', 'roles.view'], 'dashboard'], ['users', 'Users', ['users.view'], 'watchlist'], ['roles', 'Roles', ['roles.view'], 'shield'],
-  ['permissions', 'Permissions', ['roles.view'], 'key'], ['logs', 'Security & audit logs', ['security.view'], 'log'], ['system', 'System', ['security.view'], 'analytics']
+  ['permissions', 'Permissions', ['roles.view'], 'key'], ['logs', 'Security & audit logs', ['security.view'], 'log'], ['system', 'System', ['security.view'], 'analytics'],
+  ['servers', 'Site servers', ['servers.view'], 'site']
 ];
 // What is on screen: filters and pages of the lists, kept while moving between tabs.
 const A = { users: { q: '', status: '', role: '', page: 1 }, logs: { type: '', q: '', page: 1 } };
@@ -22,7 +24,7 @@ export default {
     view.innerHTML = `<div class="admtabs" role="navigation" aria-label="Admin Panel sections">${tabs.map(([k, l, , i]) => `<a href="#admin${k ? '/' + k : ''}" class="${k === tab ? 'on' : ''}">${ic(i, 'sm')}<span>${l}</span></a>`).join('')}
       ${can('security.view') ? `<a href="#settings/security">${ic('lock', 'sm')}<span>Sign-in settings</span></a>` : ''}</div><div id="adm"></div>`;
     clearInterval(sysTimer);
-    await ({ '': dashboard, users, roles, permissions, logs, system })[tab]($('#adm'), arg);
+    await ({ '': dashboard, users, roles, permissions, logs, system, servers })[tab]($('#adm'), arg);
     return () => clearInterval(sysTimer); // leaving the page stops the System tab's refresh (app.js render)
   }
 };
@@ -67,16 +69,19 @@ const gb = n => (n == null ? '—' : (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB
 const upTime = ms => { const m = Math.round(ms / 60e3); return m < 90 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
 const browserName = ua => `${/iPhone|iPad/.test(ua) ? 'iOS ' : /Android/.test(ua) ? 'Android ' : /Windows/.test(ua) ? 'Windows ' : /Mac OS/.test(ua) ? 'Mac ' : ''}${/Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'browser'}`;
 let sysTimer = null, sysChart = 'cpu';
-async function system(el) {
+// of: a site server's id (#admin/system/<id>), whose numbers are shown with this same page; none = this console's.
+async function system(el, of = '') {
+  const far = can('servers.view') ? (await api('/admin/servers').catch(() => ({ servers: [] }))).servers.filter(x => x.health) : [];
+  const pick = far.length ? `<div class="seg" style="margin-bottom:10px"><button class="${of ? '' : 'on'}" data-act="sys-server" data-v="">This console</button>${far.map(x => `<button class="${of === x.id ? 'on' : ''}" data-act="sys-server" data-v="${x.id}">${esc(x.name)}</button>`).join('')}</div>` : '';
   const draw = async () => {
     if (document.hidden || !el.isConnected) return;
-    let s; try { s = await api('/admin/system'); } catch (e) { el.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; return; }
+    let s; try { s = await api('/admin/system' + (of ? `?server=${encodeURIComponent(of)}` : '')); } catch (e) { el.innerHTML = `${pick}<div class="card note err">${esc(e.message)}</div>`; return; }
     if (!el.isConnected) return;
     const n = s.now, h = s.host, d = h.disk, top = $('#view').scrollTop;
     const hist = s.history, step = Math.max(1, Math.ceil(hist.length / 120)), pts = hist.filter((_, i) => i % step === 0 || i === hist.length - 1);
     const waiting = s.pipelines.filter(p => p.status !== 'live'), by = {};
     for (const p of s.pipelines) { const g = by[p.profile] ||= { n: 0, live: 0 }; g.n++; if (p.status === 'live') g.live++; }
-    el.innerHTML = `${s.warnings.map(w => `<div class="note err" style="margin-bottom:10px">${esc(w)}</div>`).join('') || '<div class="note info" style="margin-bottom:10px">All well: nothing on this server needs attention.</div>'}
+    el.innerHTML = `${pick}${s.warnings.map(w => `<div class="note err" style="margin-bottom:10px">${esc(w)}</div>`).join('') || '<div class="note info" style="margin-bottom:10px">All well: nothing on this server needs attention.</div>'}
       <div class="kpis">
         ${kpi('CPU', n.cpu + '%', `${h.cores} cores${n.load ? ` · load ${n.load}` : ''}`, { icon: 'zap', bad: n.cpu >= 90 })}
         ${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)} · app ${Math.round(n.rss / 1e6)} MB`, { icon: 'analytics', bad: n.mem >= 92 })}
@@ -108,6 +113,92 @@ async function system(el) {
   if (el.isConnected) sysTimer = setInterval(draw, 10000); // not when the tab was left while the first numbers loaded
 }
 onAct('sys-chart', t => { sysChart = t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
+onAct('sys-server', t => { location.hash = '#admin/system' + (t.dataset.v ? '/' + t.dataset.v : ''); });
+
+// ---------- site servers (server/servers.js; README "Site servers") ----------
+// A server of its own for a site: this console installs the app on it over SSH with its own key, and the site's
+// recorder links, detection, alerts and storage then live there. The list updates itself from the 'server' event.
+const SRV_STATE = { new: ['Not installed', ''], installing: ['Installing', 'info'], updating: ['Updating', 'info'], installed: ['Installed', 'ok'], failed: ['Install failed', 'critical'], removing: ['Removing', 'warning'] };
+const STEP_MARK = { waiting: '<span class="muted">○</span>', running: '<span class="spin"></span>', done: '<span style="color:var(--ok)">✓</span>', warning: '<span style="color:var(--warn)">!</span>', failed: '<span style="color:var(--crit)">✕</span>' };
+let srv = null; // GET /admin/servers: { servers, publicKey, keyError, build, version }
+const srvOf = id => srv.servers.find(x => x.id === id);
+const pasteLine = key => `mkdir -p ~/.ssh && echo '${key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+function serverCard(s) {
+  const [label, cls] = SRV_STATE[s.state] || [s.state, ''], h = s.health, n = h?.now, v = s.verdict, x = s.specs || {}, site = S.sites.find(k => k.id === s.siteId);
+  const working = ['installing', 'updating', 'removing'].includes(s.state), down = !!h && !h.reachable && s.state === 'installed';
+  const older = s.state === 'installed' && !down && s.build && !s.current;
+  return `<section class="card stack" data-srv="${s.id}">
+    <div class="hd" style="margin:0;flex-wrap:wrap"><h3>${ic('site', 'sm')} ${esc(s.name)}</h3><span class="mono small muted">${esc(s.address || s.host)}</span><span class="sp"></span>
+      ${down ? '<span class="pill critical">Not answering</span>' : `<span class="pill ${cls}">${label}</span>`}${older ? '<span class="pill warning" title="It runs another build than this console. The console sends its own build once by itself; Update sends it again.">Older build</span>' : ''}</div>
+    <div class="small">${site ? `Runs <b>${esc(site.name)}</b>.` : s.state === 'installed' ? 'No site yet: add one under <a href="#settings/sites">Settings → Sites</a> and pick this server.' : 'Check it, then install the app on it.'}
+      <span class="muted" style="overflow-wrap:anywhere">SSH host key ${esc(s.fingerprint)}</span></div>
+    ${n && !down ? `<div class="kpis">${kpi('CPU', n.cpu + '%', `${h.cores} cores`, { bad: n.cpu >= 90 })}${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)}`, { bad: n.mem >= 92 })}
+      ${kpi('Storage disk', h.disk?.size ? gb(h.disk.free) : '—', h.disk?.size ? `free of ${gb(h.disk.size)}` : 'not readable', { bad: h.disk?.size && h.disk.free / h.disk.size < 0.08 })}
+      ${kpi('Cameras', h.cameras, `${n.live}/${n.pipelines} video streams delivering`, { bad: n.failing > 0 })}</div>` : ''}
+    ${down ? `<div class="note err">${esc(h.error || 'It does not answer.')}${h.t ? ` Last answer ${ago(h.t)}.` : ''} Its own detection, alerts and notifications go on if it is running.</div>` : ''}
+    ${!down ? (h?.warnings || []).map(w => `<div class="note err">${esc(w)}</div>`).join('') : ''}
+    ${s.error ? `<div class="note err" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(s.error)}</div>` : ''}
+    ${v ? `<div class="small">${v.ok ? `<b>It fits:</b> about ${v.cameras} cameras (an estimate from this console's own load).` : '<b>The app cannot be installed on it yet.</b>'}
+      ${esc(x.os || '')} · ${x.cores} cores · ${(x.memMb / 1024).toFixed(1)} GB memory · ${x.diskGb} GB free disk · ${x.docker ? `Docker ${esc(x.docker)}` : 'Docker will be installed'}${x.recorder === 1 ? ' · the recorder answers from it' : ''} <span class="muted">(checked ${ago(s.checkedAt)})</span></div>
+      ${v.fails.map(w => `<div class="note err">${esc(w)}</div>`).join('')}${v.warnings.map(w => `<div class="note">${esc(w)}</div>`).join('')}` : ''}
+    ${s.steps.length && (working || s.state === 'failed' || s.steps.some(k => k.state === 'warning' || k.state === 'failed')) ? `<div class="stack" style="gap:4px">${s.steps.map(k => `<div class="row small" style="align-items:flex-start;gap:8px"><span style="width:16px;text-align:center;flex:none">${STEP_MARK[k.state] || ''}</span><span style="min-width:0;overflow-wrap:anywhere">${esc(k.label)}${k.msg ? `<span class="muted mono" style="display:block;white-space:pre-wrap">${esc(k.msg)}</span>` : ''}</span></div>`).join('')}</div>` : ''}
+    <div class="row" style="flex-wrap:wrap">${can('servers.create') ? `<button class="btn sm" data-act="srv-check" data-id="${s.id}"${working ? ' disabled' : ''}>Check</button>
+      <button class="btn sm ${s.state === 'installed' ? '' : 'primary'}" data-act="srv-install" data-id="${s.id}"${working || (!v?.ok && s.state !== 'installed') ? ' disabled' : ''}${!v ? ' title="Check the server first"' : ''}>${s.state === 'installed' ? (older ? 'Update' : 'Install again') : 'Install'}</button>` : ''}
+      ${s.state === 'installed' && can('security.view') ? `<a class="btn sm" href="#admin/system/${s.id}">${ic('analytics', 'sm')} System</a>` : ''}<span class="sp"></span>
+      ${can('servers.delete') ? `<button class="iconbtn sm" data-act="srv-del" data-id="${s.id}" aria-label="Remove ${esc(s.name)}" title="Remove"${working ? ' disabled' : ''}>${ic('trash', 'sm')}</button>` : ''}</div></section>`;
+}
+const drawServers = () => { const box = $('#srvlist'); if (box) box.innerHTML = srv.servers.map(serverCard).join('') || '<div class="card empty">No site server yet. Every site runs on this console\'s server.</div>'; };
+async function servers(el) {
+  srv = await api('/admin/servers');
+  const key = srv.publicKey;
+  el.innerHTML = `<div class="note info" style="margin-bottom:12px">A site can run on a server of its own: that server connects to the site's recorder and cameras, runs the detection and the alert rules, and stores the site's alerts, clips and settings, apart from every other site. You keep using this one console for all of them. Rent the server (Ubuntu or Debian, 4 CPU cores and 8 GB for about 10 cameras), give it this console's SSH key, then add, check and install it here.</div>
+    <section class="card stack"><div class="hd" style="margin:0"><h3>${ic('key', 'sm')} This console's SSH key</h3></div>
+      ${key ? `<p class="muted small" style="margin:0">The console signs in to a site server with this key and never with a password. Give it to the new server once: in Hostinger's hPanel under <b>VPS → Settings → SSH keys</b>, or by pasting the line below into the server's terminal as root.</p>
+      <div class="row"><input readonly value="${esc(key)}" class="mono" style="flex:1;min-width:0" aria-label="Public SSH key"><button class="btn" data-act="adm-copy" data-v="${esc(key)}">Copy key</button></div>
+      <div class="row"><input readonly value="${esc(pasteLine(key))}" class="mono" style="flex:1;min-width:0" aria-label="Line to paste in the server's terminal"><button class="btn" data-act="adm-copy" data-v="${esc(pasteLine(key))}">Copy line</button></div>` : `<div class="note err">${esc(srv.keyError || 'The key could not be made.')}</div>`}</section>
+    <div class="toolbar" style="margin-top:14px"><span class="muted small">This console runs build ${esc(srv.build)} (v${esc(srv.version)}); a site server always gets the same build.</span><span class="sp"></span>${can('servers.create') ? `<button class="btn primary" data-act="srv-new">${ic('plus', 'sm')} Add server</button>` : ''}</div>
+    <div class="stack" id="srvlist"></div>`;
+  drawServers();
+}
+// A server's install step, health or removal, as the console tells it (the 'server' event: app.js).
+window.addEventListener('dfs:server', ({ detail: d }) => {
+  if (!srv || !$('#srvlist')) return;
+  const i = srv.servers.findIndex(x => x.id === d.id);
+  if (d.gone) { if (i >= 0) srv.servers.splice(i, 1); } else if (i >= 0) srv.servers[i] = d; else srv.servers.push(d);
+  const top = $('#view').scrollTop; drawServers(); $('#view').scrollTop = top;
+});
+onAct('srv-new', () => modal('Add a site server', `<form data-form="srv-new" class="stack">
+  <label class="f">Name<input name="name" required maxlength="60" placeholder="For example: Rosedale store server" autofocus></label>
+  <label class="f">IP address or host name<input name="host" required maxlength="253" placeholder="203.0.113.10" class="mono"></label>
+  <div class="row"><label class="f" style="flex:1">SSH port<input name="sshPort" type="number" min="1" max="65535" value="22"></label><label class="f" style="flex:1">App port<input name="port" type="number" min="1" max="65535" value="8443"></label></div>
+  <p class="muted small" style="margin:0">The server's SSH host key is read now and shown on its card; from then on the console talks only to the server that shows this key. The app port is the one the app will answer this console on (https).</p>
+  <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn primary">Add server</button></div></form>`));
+onForm('srv-new', async fd => { await api('/admin/servers', { body: Object.fromEntries(fd) }); closeModal(); toast('Server added. Check it next.'); refresh(); });
+onAct('srv-check', t => modal(`Check ${srvOf(t.dataset.id).name}`, `<form data-form="srv-check" data-id="${t.dataset.id}" class="stack">
+  <p class="muted small" style="margin:0">The console signs in over SSH and reads what the server offers: its system, processor, memory, disk, Docker, the app's port, its clock and its way out to the internet. Nothing is changed on it.</p>
+  <div class="row"><label class="f" style="flex:2">Recorder address to test from it (optional)<input name="recorderHost" maxlength="253" placeholder="The store's public address" class="mono"></label><label class="f" style="flex:1">Port<input name="recorderPort" type="number" min="1" max="65535" value="554"></label></div>
+  <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn primary">Check</button></div></form>`));
+onForm('srv-check', async (fd, f) => { const s = await api(`/admin/servers/${f.dataset.id}/check`, { body: Object.fromEntries(fd) }); closeModal(); toast(s.verdict.ok ? 'The server fits.' : 'The server does not fit yet: see its card.', s.verdict.ok ? undefined : 'error'); });
+onAct('srv-install', async t => {
+  const s = srvOf(t.dataset.id);
+  if (!confirm(s.state === 'installed' ? `Send this console's build to ${s.name} and build it there again? Its site is away for a few minutes; its data and settings stay.`
+    : `Install the app on ${s.name}? The console installs Docker when it is missing, closes the server's firewall to everyone but this console (SSH too), builds and starts the app, and downloads the detector models. It takes a few minutes; the steps show on its card.`)) return;
+  await api(`/admin/servers/${s.id}/install`, { body: {} });
+});
+onAct('srv-del', t => {
+  const s = srvOf(t.dataset.id), site = S.sites.find(k => k.id === s.siteId);
+  modal(`Remove ${s.name}`, `<form data-form="srv-del" data-id="${s.id}" class="stack">
+    ${site ? `<div class="note err"><b>${esc(site.name)}</b> runs on this server. Delete the site first (Settings → Sites) to take the app off it; or remove the server from the list only, which takes the site off this console and leaves the server as it is.</div>` : ''}
+    <label class="row"><input type="radio" name="how" value="keep"${site || s.state === 'new' ? ' disabled' : ' checked'}> Take the app off the server, keep what the site stored there</label>
+    <label class="row"><input type="radio" name="how" value="data"${site || s.state === 'new' ? ' disabled' : ''}> Take the app off the server and delete what the site stored there</label>
+    <label class="row"><input type="radio" name="how" value="forget"${site || s.state === 'new' ? ' checked' : ''}> Remove it from this list only (a server that no longer exists)</label>
+    <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn danger">Remove</button></div></form>`);
+});
+onForm('srv-del', async (fd, f) => {
+  const how = fd.get('how');
+  await api(`/admin/servers/${f.dataset.id}${how === 'data' ? '?data=1' : how === 'forget' ? '?forget=1' : ''}`, { method: 'DELETE' });
+  closeModal(); toast('Server removed'); await reload(); refresh();
+});
 
 // ---------- users ----------
 const statusPill = u => (u.status === 'suspended' ? `<span class="pill critical" title="${esc(u.suspendReason)}">Suspended</span>` : u.status === 'invited' ? '<span class="pill info">Invited</span>'

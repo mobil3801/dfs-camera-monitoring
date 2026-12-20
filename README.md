@@ -63,6 +63,8 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP port |
 | `HOST` | `0.0.0.0` | Bind address (use `127.0.0.1` to keep it local) |
+| `HUB_KEY` | | Set by a console on a server it installed: the app then runs as a **site server** (one site, no accounts and no pages, every request checked against this key; see *Site servers*). Never set it by hand |
+| `TLS_CERT`, `TLS_KEY` | | Certificate and key files: the app then answers over https by itself (a site server, which has no Caddy in front) |
 | `DATA_DIR` | `./data` | The app folder (start lock, go2rtc files, `app.log`, `storage.json`); also the storage folder unless **Settings → Local storage** picks another (see *Local storage*) |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint (proxy, gateway, local mock) |
 | `APP_PASSWORD` | | Asked for once, as proof of ownership, when the first administrator account is created (see *Security*); not used after that |
@@ -1421,6 +1423,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
 
 ## Sites are independent
 
+Every site runs on this server unless it was added on a **server of its own** (see *Site servers* below): then its
+recorder links, detection, alerts, storage and settings are on that server, and this console only shows them.
+
 A site (the site button at the top of the sidebar, for example *MOBIL 24/26*) is a project of its own. Everything
 is kept per site, and every page shows and changes the selected site only:
 
@@ -1476,6 +1481,86 @@ is kept per site, and every page shows and changes the selected site only:
   holds it in `alertIds`, the list every case has now. Settings saved before the POS feed and the Reports shifts
   get their defaults.
 
+## Site servers
+
+A new site can run on a **server of its own**: that server connects to the site's recorder and cameras, runs the
+detectors, the alert rules and the notifications, and stores the site's database, pictures, clips, models and AI
+key. Nothing of another site is on it, and nothing of it is on another server. The owner keeps using the one
+console (accounts, roles, the audit log and the list of servers stay there); a site that already exists stays
+where it runs (there is no move between servers).
+
+It is the same app and the same image in a second role. Started with `HUB_KEY` (`SITE_SERVER` in
+`server/config.js`) the app holds exactly one site, has no user accounts, serves no pages, and answers only
+requests that carry the console's signed word.
+
+**Admin Panel → Site servers** (`public/js/pages/admin.js`, `server/servers.js`; permission module `servers`):
+
+1. **The console's SSH key.** The console makes an ed25519 key once (`ssh/` in its `DATA_DIR`) and shows the
+   public half with the one line to paste on the new server (or hPanel → VPS → Settings → SSH keys). It signs in
+   as root with this key only, never with a password, through the system's `ssh` (`openssh-client` in the image).
+2. **Add server**: a name, the address, the SSH port and the port the app will answer on (8443). The server's SSH
+   host key is read at that moment and shown as a fingerprint on its card; from then on the console talks only to
+   a server that shows this key.
+3. **Check** runs `scripts/check-server.sh` there over SSH and changes nothing: system and processor type, cores
+   and AVX2, memory, free disk, Docker and its compose plugin (or apt to install them), the app's port, the clock
+   against the console's, the way out to GitHub and Docker Hub, and, when an address is typed, whether the
+   **recorder answers from that server**. `judge` in `server/servers.js` turns it into what blocks the install
+   (not root, another processor type, under 4 GB of memory, under 20 GB of free disk, no Docker and no apt, a
+   Docker without compose, the port taken by something else, no internet), what is only a warning (another system
+   than Ubuntu or Debian, fewer than 4 cores, no AVX2, a clock more than 90 s off, the recorder not answering) and
+   **about how many cameras it carries**: 2.5 a core, and 200 MB a camera past the first GB, whichever is less.
+   That number is an estimate from this console's own load, not measured on a site server.
+4. **Install** (one button, the steps shown live on the card through the `server` event): the console copies its
+   own build to `/opt/dfs-site` (nothing is pulled from GitHub there), writes `.env` (`HUB_KEY`, `APP_PORT`,
+   `STORAGE_PATH`, default `/srv/dfs-site`) and runs `scripts/setup-site-server.sh`: Docker when it is missing,
+   the time zone and memory limit like the console's own setup (`scripts/lib.sh`, shared with
+   `scripts/setup-server.sh`), the **firewall** (ufw: SSH and the app's port from the console's address only,
+   everything else closed; `FIREWALL=0` in that `.env` leaves the firewall alone), a self-signed **certificate**
+   made once, and the app built and started (`docker-compose.site.yml`: the app alone, on the server's own
+   network so the firewall holds for it, https by itself). The console then keeps the certificate, connects, and
+   has the server download **every detector model** with its checksum (`MODELS` and `ensureModels` in
+   `server/models.js`), so the first camera does not wait for a download. A model that fails to download is a
+   warning: it is fetched again on first use. A failed install shows the step and its output and can be run again.
+5. **Add the site**: **Settings → Sites → Add site → Runs on** lists the installed servers that hold no site yet.
+   The site takes the id it has on its server (`adoptSite`); the console stores only its name, address and server.
+   The **DVR / NVR & Cameras** page of such a site names the server's address, which is the one to allow on the
+   store's router, and its *Test connection*, *Auto-detect* and *Scan* run from that server.
+6. **Remove** takes the app off the server (keeping or deleting what the site stored there), or only drops a
+   server that no longer exists from the list. A server that runs a site is removed after its site is deleted
+   (**Settings → Sites**), which empties the server and leaves it installed for another site.
+
+**One console.** `server/forward.js` is the only place that sends a request on. A request that names a site on
+its own server (`?siteId=`, which every page call carries), or one of its cameras (`/api/cameras/<id>`,
+`/frames/<camera>/…`, `/clips/<camera>/…`), goes to that server after the console checked the session; accounts,
+sign-in, the Admin Panel, the sites list and the event stream are always the console's own. Live tiles (`/ws`)
+and smooth live video (`/live`) are passed through the same way. `/api/bootstrap` adds the far sites' cameras and
+recorders, and the selected far site's rules and settings. The console listens to each site server's event
+stream and tells its own browsers what it hears, marked with the site.
+
+**Who is asking.** Every request the console sends carries the signed-in user as the console knows them (id,
+name, permissions, camera scope, address) in the `x-hub-auth` header, signed with the key the two servers share
+(HMAC-SHA256, `server/hub.js`), for that one method and path and for a minute (clocks may differ by two). The
+site server builds the same kind of principal from it (`asserted` in `server/auth.js`), so every permission and
+camera check there is the code that runs on the console. The console pins the site server's certificate; the key
+never reaches a browser.
+
+**Health.** The console asks every site server every 10 s (`/api/hub/info`): whether it answers, its build, CPU,
+memory, disk, cameras and its own warnings, shown on its card; **Admin Panel → System** has a picker that draws
+a site server's whole System page from that server. Three missed answers make it *Not answering*: its card and
+the Sites list say so, System warns, and the site's pages answer with what happened, while the console and every
+other site go on. A site server that is cut off from the console keeps detecting, alerting and sending its
+notifications; only the pages and live video need the console. Its audit lines are read with each health check
+and written to the console's log under the site's name.
+
+**Updates.** A site server always runs the console's build. When the console runs a newer one (after its own
+update), it sends that build to each site server once and rebuilds there; the site shows *Updating* for those
+minutes. **Update** on the card sends it again.
+
+What does not work for a site on its own server: the POS feed's address (`/api/pos/transactions`) is the
+console's and is not passed on; **Move to…** (its records into another site, or another site's into it);
+changing its storage folder from the console. SSH on a site server is closed to everyone but the console, so the server is reached through the
+host's own panel when the console is gone.
+
 ## Features
 
 | Page | What it does |
@@ -1496,11 +1581,14 @@ is kept per site, and every page shows and changes the selected site only:
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications, POS, Reports and alert clips; for the whole server: the rest. AI models (key, default and text model, an AI agent per enabled alert rule with a sub-agent named after each camera ticked in it, and each agent's model, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot, the alert's buttons and its clip; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), **POS** (the feed on or off, each register with the camera that sees it, the exceptions, how much of the register's history a look is told, the connector's address with an example, and the token: made when the feed is turned on or with *Make a new token*, shown whole once; see *POS feed*), **Reports** (the store's shifts: 1 to 6, each a name and a start time), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, POS transactions, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, POS transactions, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
-| Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
+| Admin Panel | Below Settings, for users with a `users`, `roles`, `security` or `servers` permission. **Site servers**: a server of its own for a new site, checked, installed, watched and removed from here (see *Site servers*). Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
 
 ## Costs and limits
 
+- **A server per site** (see *Site servers*) costs that server's rent and nothing else here: the site's AI calls go
+  through its own key from its own server, as on the console. How many cameras a server of a given size carries is
+  an estimate (2.5 a core, 200 MB a camera past the first GB) until it is measured on a real site server.
 - **Monitoring** (**Settings → AI models → Monitoring**, `settings.analysis`, per site) is the one place that sets
   how every agent watches the site's AI cameras. Mode: **Continuous** (`motionGate: false`: every camera at every
   interval, moving or not) or **On motion** (`motionGate: true`, event-driven: an idle camera makes no call, a
@@ -1655,7 +1743,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
   role. It goes to the security log.
 - **Roles and permissions** (`server/permissions.js` is the one catalog). A permission is `<module>.<action>`:
   modules cameras, live, recordings, ai, alerts, events, cases, watchlist, analytics, notifications, settings,
-  users, roles, security; actions view, create, edit, delete, manage (everything in the module), configure. A role
+  users, roles, security, servers (site servers: view, create, delete); actions view, create, edit, delete, manage (everything in the module), configure. A role
   is a set of permissions; a user has one or more roles and gets the sum. The alerts module's actions: view (alerts,
   their snapshots and Reports), edit (mark, resolve, comment, On it, keep as evidence), delete (delete alerts,
   release evidence), configure (the shifts Reports counts by); the POS feed's settings are `ai.configure`. Built in: **Administrator** (everything,
@@ -1714,6 +1802,11 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - **Browser protections**: every answer says `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`
   (no other website can show the console inside its own page) and `Referrer-Policy: same-origin`
   (`server/index.js`); on a rented server Caddy adds `Strict-Transport-Security` (https only, for a year).
+- **Site servers** (see *Site servers*): the console reaches one over SSH with its own key and a pinned host key,
+  and over https with a pinned certificate. A site server's firewall admits the console's address only, it has no
+  accounts and no pages, and it refuses every request without the console's signed word (wrong key, another
+  method or path, older than a few minutes). The shared key and the certificate are stored in the console's
+  `database/db.json` and never sent to a browser.
 
 ## Automatic updates (after `git push`)
 
@@ -1774,6 +1867,8 @@ long-running WebSocket and a disk, so serverless hosts (Vercel, Netlify) and sha
 recorders must be reachable from the internet (a public hostname or IP with the RTSP port forwarded, see
 *Connecting from outside the store* on the recorder form): the server connects to them directly, and a phone
 app's cloud ID (UID) cannot be used.
+A further site can get a server of its own, installed from the console with one button and not by hand: see
+*Site servers*.
 
 **The server saves alert clips only**: there is no around-the-clock recording.
 
@@ -1871,7 +1966,10 @@ server/
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker thread's start, stop and restarts, models' download (the cash watch's two when a camera first needs them), queue (the tracker's, the cash watch's and the scene pictures at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json)
-  models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check and its pose model, the cash watch's models)
+  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models)
+  hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
+  servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install, Update and Remove over SSH, the pinned https requests, the health check every 10 s
+  forward.js        The one place that sends a request on to a site's own server: API calls, stored pictures and clips, live tiles and live video, the far sites' part of /api/bootstrap, their events told to the console's browsers
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
@@ -1895,9 +1993,14 @@ scripts/
   bump-version.js   One version bump per push: raises the patch version on the first commit since the last push
   hooks/pre-commit  Git hook that runs bump-version.js (git config core.hooksPath scripts/hooks, set by npm install)
   setup-server.sh   Rented Linux server setup: Docker, .env (address, setup password, memory limit), the server's clock (New York time), firewall, database backup, docker compose up, update timer, --rollback
+  lib.sh            The setup steps both server scripts share: Docker, the time zone, the app's memory limit, the wait until the app answers
+  setup-site-server.sh  A site server's setup, run by the console over SSH: Docker, firewall for the console only, certificate, docker compose up
+  check-server.sh   What a server offers, printed as key=value for the console's Check (it changes nothing)
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
+docker-compose.site.yml   A site server: the app alone, on the server's own network, https by itself
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer; the alert workflow (On it, kept as evidence and who may release it, cases of several alerts seen per camera, kept alerts outliving 31 days); Reports (totals, by rule, camera, shift and day, a user's cameras only, the AI cost for administrators, the shifts' checks); the POS feed (the token made, masked and replaced, refused requests, the POS's words for a type, transactions taken once, the prompt's lines for a rule about the cash only, the exceptions in Reports with the camera's look and alerts) (npm test)
+  servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, and a site on its own server end to end with a second app process as the site server (added, used through the console, its events and log lines, away, deleted)
   db-upgrade.test.js  An existing database upgraded on load: the built-in rules added since come to each site once, off and with no camera (a deleted one stays deleted, a second load adds nothing), a one-alert case holds its alert in alertIds, old settings get the POS and shift defaults (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)

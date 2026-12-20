@@ -117,6 +117,8 @@ function startEvents() {
   on('alert-test', d => alertToast({ ...d, camId: '' }));
   on('face', d => window.dispatchEvent(new CustomEvent('dfs:face', { detail: d })));
   on('plate', d => window.dispatchEvent(new CustomEvent('dfs:plate', { detail: d })));
+  // A site server's install or health (Admin Panel → Site servers), whatever site is selected.
+  s.addEventListener('server', ev => window.dispatchEvent(new CustomEvent('dfs:server', { detail: JSON.parse(ev.data) })));
   on('track', noteTrack);
   on('people', notePeople);
   on('motion', noteMotion);

@@ -65,6 +65,13 @@ export const PORT = Number(process.env.PORT) || 8080;
 // a hostname (statically linked glibc), so a camera addressed by name never connected there.
 export const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic;
 export const HOST = process.env.HOST || '0.0.0.0';
+// A site server (README "Site servers"): this same app holding one site on a server of its own, started with HUB_KEY,
+// the key it shares with the console that installed it. It has no user accounts and no pages: every request carries
+// the console's signed word of who asks (hub.js, auth.js authOf). TLS_CERT and TLS_KEY name the certificate it
+// answers https with (index.js); the console accepts that certificate alone (servers.js).
+export const HUB_KEY = process.env.HUB_KEY || '';
+export const SITE_SERVER = !!HUB_KEY;
+export const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY } : null;
 export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever
 // the setting says. 0 = not locked, Settings > Local storage > Keep clips decides.

@@ -1,5 +1,6 @@
 # DFS Camera Monitoring on a Linux server: the app plus Caddy, which gives it an https:// address with a
-# certificate it gets and renews by itself. Settings come from .env (scripts/setup-server.sh writes it):
+# certificate it gets and renews by itself. (A site's own server runs docker-compose.site.yml instead: the app
+# alone, installed by this console. README "Site servers".) Settings come from .env (scripts/setup-server.sh writes it):
 #   DOMAIN        the address people open, for example cameras.example.com (its DNS A record points at this server)
 #   REDIRECT_FROM optional: another name that leads to DOMAIN, for example www.example.com (its DNS points here too)
 #   APP_PASSWORD  asked for once, when the first administrator account is created (README "Security")

@@ -17,6 +17,7 @@ import { clientCount } from './events.js';
 import { aiStatus, aiTrouble } from './analyzer.js';
 import { usageDay } from './openrouter.js';
 import { fmtHM } from '../public/js/time.js';
+import { serverWarnings } from './servers.js';
 
 const SAMPLE_MS = 10e3, KEEP = 360, LOG_MS = 600e3, MAX_REPORTS = 100;
 const startedAt = Date.now();
@@ -85,6 +86,7 @@ function warnings(s = samples.at(-1)) {
   // A site whose AI calls mostly fail (analyzer.js aiTrouble): its alert rules are not being judged. The error is in
   // AI engine below (not here, so the log names the trouble once, not at every new wording of the error).
   for (const site of db.sites) { const t = aiTrouble(site.id); if (t) out.push(`${site.name}: ${t.failed} of the last ${t.looks} AI looks failed: its alert rules are not being judged on those frames. Check the AI key and model (Settings → AI models); the last error is in AI engine below.`); }
+  out.push(...serverWarnings()); // a site server that does not answer its console (servers.js)
   return out;
 }
 
@@ -108,7 +110,7 @@ export function systemStatus(siteIds) {
     host: { name: os.hostname(), platform: `${os.type()} ${os.release()}`, cores: os.cpus().length, cpuModel: os.cpus()[0]?.model || '', memTotal: os.totalmem(), node: process.version, version: VERSION, startedAt, disk: d },
     relay: relayStatus(),
     pipelines: streams().filter(p => siteIds(p.siteId)),
-    ai: db.sites.filter(x => siteIds(x.id)).map(x => {
+    ai: db.sites.filter(x => !x.serverId && siteIds(x.id)).map(x => { // a site on its own server has its AI numbers there
       const a = aiStatus(x.id), u = siteUsage(x.id).byDay[day] || {}, ran = Object.values(a.agents).filter(g => g.runs);
       return { siteId: x.id, name: x.name, enabled: a.hasKey, cameras: Object.keys(a.cameras).length, inFlight: a.inFlight, calls: u.calls || 0, errors: u.errors || 0, cost: u.cost || 0,
         avgMs: ran.length ? Math.round(ran.reduce((n, g) => n + g.avgMs, 0) / ran.length) : 0, lastError: a.lastError, lastErrorAt: a.lastErrorAt };

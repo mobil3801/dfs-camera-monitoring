@@ -172,6 +172,9 @@ class Store {
 
 const main = new Store('db.json', {
   sites: [], recorders: [], cameras: [], rules: [], alerts: [], cases: [], plates: [], audit: [],
+  // The site servers this console installed (servers.js; README "Site servers"); a site that runs on one names it
+  // (site.serverId) and keeps nothing else here: its cameras, rules, settings and records are on its server.
+  servers: [],
   // Accounts (auth.js): users -> roles by user.roleIds; sessions and tokens -> users by userId.
   users: [], roles: [], sessions: {}, tokens: [],
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},
@@ -396,7 +399,7 @@ for (const c of data.cameras) if (c.ai?.detect) delete c.ai.detect.verify;
 // added since this database last saw the catalog, once, off and with no camera ticked.
 const catalogV = data.rulesCatalogV || 1;
 if (catalogV < CATALOG_V) {
-  for (const site of data.sites) for (const r of DEFAULT_RULES) {
+  for (const site of data.sites) if (!site.serverId) for (const r of DEFAULT_RULES) { // a site on its own server has its rules there
     if ((RULES_ADDED[r.key] || 1) > catalogV && !data.rules.some(x => x.siteId === site.id && x.key === r.key)) data.rules.push({ ...structuredClone(r), id: uid('r_'), siteId: site.id, cameraIds: [] });
   }
   data.rulesCatalogV = CATALOG_V;
@@ -407,6 +410,10 @@ for (const c of data.cases) if (!Array.isArray(c.alertIds)) { c.alertIds = c.ale
 main.save(0);
 
 export const db = main.data;
+// The cameras of the sites that run on their own servers, as this console last heard of them (servers.js, every
+// health check): camId -> { siteId, name, serverId }. Not stored: they are the site servers' own records. The camera scope of
+// a user (auth.js) and the video sockets (index.js) know a camera of such a site by it.
+export const remoteCams = new Map();
 export const observations = obs.data;
 export const saveDb = d => main.save(d);
 // Writes db.json now and throws when that fails (a settings save is confirmed only once it is on disk: api.js
