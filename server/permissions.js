@@ -25,12 +25,13 @@ export const MODULES = [
     create: 'Add alert rules',
     edit: 'Edit alert rules and zones, run Analyze on a camera',
     delete: 'Delete alert rules',
-    configure: 'Change AI keys, models, agents and monitoring settings',
+    configure: 'Change AI keys, models, agents, monitoring settings and the POS feed',
     manage: all('AI detection') } },
   { id: 'alerts', label: 'Alerts', group: 'Monitoring', actions: {
-    view: 'See alerts and their snapshots',
-    edit: 'Mark, resolve, reopen and comment on alerts',
-    delete: 'Delete alerts',
+    view: 'See alerts, their snapshots and Reports',
+    edit: 'Mark, resolve, reopen and comment on alerts, say you are on one, keep alerts as evidence',
+    delete: 'Delete alerts, release alerts kept as evidence',
+    configure: 'Change the shifts Reports counts by',
     manage: all('alerts') } },
   { id: 'events', label: 'Events', group: 'Investigation', actions: {
     view: 'See what the AI observed: AI Search and Vehicles',

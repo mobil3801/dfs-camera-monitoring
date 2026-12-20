@@ -1,6 +1,6 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, and the security and audit log (server/admin.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
@@ -48,14 +48,13 @@ onAct('adm-copy', t => copyText(t, t.dataset.v));
 // ---------- dashboard ----------
 async function dashboard(el) {
   const o = await api('/admin/overview'), u = o.users;
-  const kpi = (label, n, sub, icon, href) => `<a class="kpi" href="${href}"><div><small>${label}</small><b>${n}</b><span>${sub}</span></div><i>${ic(icon)}</i></a>`;
   el.innerHTML = `<div class="kpis">
-    ${kpi('Total users', u.total, `${u.admins} administrator${u.admins === 1 ? '' : 's'}`, 'watchlist', '#admin/users')}
-    ${kpi('Active', u.active, `${o.sessions} open session${o.sessions === 1 ? '' : 's'}`, 'check', '#admin/users')}
-    ${kpi('Inactive', u.inactive, 'invited or never signed in', 'user', '#admin/users')}
-    ${kpi('Suspended', u.suspended, `${u.locked} locked by wrong passwords`, 'lock', '#admin/users')}
-    ${kpi('Roles', o.roles, 'sets of permissions', 'shield', '#admin/roles')}
-    ${o.failed24h === undefined ? '' : kpi('Failed sign-ins', o.failed24h, 'in the last 24 hours', 'alerts', '#admin/logs')}</div>
+    ${kpi('Total users', u.total, `${u.admins} administrator${u.admins === 1 ? '' : 's'}`, { icon: 'watchlist', size: '', href: '#admin/users' })}
+    ${kpi('Active', u.active, `${o.sessions} open session${o.sessions === 1 ? '' : 's'}`, { icon: 'check', size: '', href: '#admin/users' })}
+    ${kpi('Inactive', u.inactive, 'invited or never signed in', { icon: 'user', size: '', href: '#admin/users' })}
+    ${kpi('Suspended', u.suspended, `${u.locked} locked by wrong passwords`, { icon: 'lock', size: '', href: '#admin/users' })}
+    ${kpi('Roles', o.roles, 'sets of permissions', { icon: 'shield', size: '', href: '#admin/roles' })}
+    ${o.failed24h === undefined ? '' : kpi('Failed sign-ins', o.failed24h, 'in the last 24 hours', { icon: 'alerts', size: '', href: '#admin/logs' })}</div>
     ${o.recentLogins ? `<div class="dgrid"><section class="card"><div class="hd"><h3>${ic('log', 'sm')} Security events</h3><span class="sp"></span><a class="btn sm" href="#admin/logs">All events</a></div>${logTable(o.securityEvents, 'No security events yet.')}</section>
       <section class="card"><div class="hd"><h3>${ic('user', 'sm')} Recent sign-ins</h3></div>${o.recentLogins.map(x => `<div class="row small" style="padding:7px 0;border-bottom:1px solid var(--line)"><b>${esc(x.user)}</b><span class="muted mono">${esc(x.ip || '')}</span><span class="sp"></span><span class="muted" title="${fmt(x.t)}">${ago(x.t)}</span></div>`).join('') || '<div class="empty">Nobody signed in yet.</div>'}</section></div>` : ''}`;
 }
@@ -74,20 +73,19 @@ async function system(el) {
     let s; try { s = await api('/admin/system'); } catch (e) { el.innerHTML = `<div class="card note err">${esc(e.message)}</div>`; return; }
     if (!el.isConnected) return;
     const n = s.now, h = s.host, d = h.disk, top = $('#view').scrollTop;
-    const kpi = (label, v, sub, icon, bad) => `<div class="kpi"><div><small>${label}</small><b${bad ? ' style="color:var(--crit)"' : ''}>${v}</b><span>${sub}</span></div><i>${ic(icon, 'sm')}</i></div>`;
     const hist = s.history, step = Math.max(1, Math.ceil(hist.length / 120)), pts = hist.filter((_, i) => i % step === 0 || i === hist.length - 1);
     const waiting = s.pipelines.filter(p => p.status !== 'live'), by = {};
     for (const p of s.pipelines) { const g = by[p.profile] ||= { n: 0, live: 0 }; g.n++; if (p.status === 'live') g.live++; }
     el.innerHTML = `${s.warnings.map(w => `<div class="note err" style="margin-bottom:10px">${esc(w)}</div>`).join('') || '<div class="note info" style="margin-bottom:10px">All well: nothing on this server needs attention.</div>'}
       <div class="kpis">
-        ${kpi('CPU', n.cpu + '%', `${h.cores} cores${n.load ? ` · load ${n.load}` : ''}`, 'zap', n.cpu >= 90)}
-        ${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)} · app ${Math.round(n.rss / 1e6)} MB`, 'analytics', n.mem >= 92)}
-        ${kpi('Storage disk', d.size ? gb(d.free) : '—', d.size ? `free of ${gb(d.size)}` : 'not readable', 'settings', d.size && d.free / d.size < 0.08)}
-        ${kpi('Thread delay', n.loopMax + ' ms', 'worst of the last 10 s; under 50 is smooth', 'log', n.loopMax >= 250)}
-        ${kpi('Video streams', `${n.live}/${n.pipelines}`, `delivering · ${n.restarts} reconnects since start`, 'live', n.failing > 0)}
-        ${kpi('Network', n.rx == null ? '—' : n.rx + ' Mbit/s', n.rx == null ? 'measured on a Linux server only' : `in from the cameras · ${n.tx} out`, 'site')}
-        ${kpi('Browsers', n.browsers, `${n.video.jpegSockets || 0} with JPEG video · ${n.video.relayTiles || 0} smooth tiles`, 'watchlist')}
-        ${kpi('Running', upTime(Date.now() - h.startedAt), `v${esc(h.version)} · Node ${esc(h.node)}`, 'check')}
+        ${kpi('CPU', n.cpu + '%', `${h.cores} cores${n.load ? ` · load ${n.load}` : ''}`, { icon: 'zap', bad: n.cpu >= 90 })}
+        ${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)} · app ${Math.round(n.rss / 1e6)} MB`, { icon: 'analytics', bad: n.mem >= 92 })}
+        ${kpi('Storage disk', d.size ? gb(d.free) : '—', d.size ? `free of ${gb(d.size)}` : 'not readable', { icon: 'settings', bad: d.size && d.free / d.size < 0.08 })}
+        ${kpi('Thread delay', n.loopMax + ' ms', 'worst of the last 10 s; under 50 is smooth', { icon: 'log', bad: n.loopMax >= 250 })}
+        ${kpi('Video streams', `${n.live}/${n.pipelines}`, `delivering · ${n.restarts} reconnects since start`, { icon: 'live', bad: n.failing > 0 })}
+        ${kpi('Network', n.rx == null ? '—' : n.rx + ' Mbit/s', n.rx == null ? 'measured on a Linux server only' : `in from the cameras · ${n.tx} out`, { icon: 'site' })}
+        ${kpi('Browsers', n.browsers, `${n.video.jpegSockets || 0} with JPEG video · ${n.video.relayTiles || 0} smooth tiles`, { icon: 'watchlist' })}
+        ${kpi('Running', upTime(Date.now() - h.startedAt), `v${esc(h.version)} · Node ${esc(h.node)}`, { icon: 'check' })}
       </div>
       <section class="card"><div class="hd"><h3>Last hour</h3><span class="sp"></span><div class="seg syscharts">${SYS_CHARTS.map(([k, l]) => `<button class="${sysChart === k ? 'on' : ''}" data-act="sys-chart" data-v="${k}">${l}</button>`).join('')}</div></div>
         ${areaChart(pts.map(x => x[sysChart] ?? 0), pts.map(x => fmtHM(x.t)), { h: 200 })}</section>

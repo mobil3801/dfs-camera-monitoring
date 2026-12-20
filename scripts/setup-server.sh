@@ -114,7 +114,7 @@ echo "[4/5] Backing up the database"
 if [ -f "$STORAGE_PATH/database/db.json" ]; then
   mkdir -p "$STORAGE_PATH/backups"; chmod 700 "$STORAGE_PATH/backups"
   backup="$STORAGE_PATH/backups/$(date +%Y%m%d-%H%M%S)-before-$(git rev-parse --short HEAD 2>/dev/null || echo update).tar.gz"
-  if (umask 077; tar -czf "$backup" -C "$STORAGE_PATH" $(cd "$STORAGE_PATH" && ls database/db.json database/faces.json database/observations.json database/vehicles.json 2>/dev/null) -C "$PWD" .env); then
+  if (umask 077; tar -czf "$backup" -C "$STORAGE_PATH" $(cd "$STORAGE_PATH" && ls database/db.json database/faces.json database/observations.json database/vehicles.json database/pos.json 2>/dev/null) -C "$PWD" .env); then
     ls -1t "$STORAGE_PATH/backups"/*.tar.gz | tail -n +15 | xargs -r rm -f   # the newest 14 are kept
     echo "  $backup"
   else

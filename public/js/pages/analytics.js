@@ -2,7 +2,7 @@
 // per-camera table (with the AI calls made for each camera) and AI usage; those two are for administrators only:
 // the server sends a.perCam and a.usage to no one else. It covers the cameras face recognition watches and no
 // others: the server decides which (a.cameras; server/faces.js watchesFaces).
-import { esc, ic, S, api, camOf, siteOf, areaChart, onAct, canPage, fmtDay, dayOf } from '../core.js';
+import { esc, ic, S, api, camOf, siteOf, areaChart, onAct, canPage, fmtDay, dayOf, kpi } from '../core.js';
 import { setTop } from '../app.js';
 
 let days = 7, metric = 'people', data = null, root = null;
@@ -33,10 +33,10 @@ function draw(view) {
   const u = a.usage, today = u?.byDay[dayOf()] || { calls: 0, cost: 0, tokens: 0 };
   view.innerHTML = `${none && `<div style="margin-bottom:12px">${none}</div>`}<div class="toolbar"><div class="seg">${[7, 14, 30].map(d => `<button class="${days === d ? 'on' : ''}" data-act="an-days" data-v="${d}">Last ${d}d</button>`).join('')}</div><div class="seg">${[['people', 'People'], ['vehicles', 'Vehicles'], ['alerts', 'Alerts']].map(([k, l]) => `<button class="${metric === k ? 'on' : ''}" data-act="an-metric" data-v="${k}">${l}</button>`).join('')}</div><span class="sp"></span>${none ? '' : `<span class="muted small">The ${a.cameras.length === 1 ? 'camera' : `${a.cameras.length} cameras`} face recognition watches</span>`}</div>
     <div class="kpis">
-      <div class="kpi"><div><small>Total ${metric}</small><b>${tot.toLocaleString()}</b><span>Summed over AI frames, last ${days} days</span></div><i>${ic('watchlist', 'sm')}</i></div>
-      <div class="kpi"><div><small>Average per day</small><b>${Math.round(tot / days).toLocaleString()}</b><span>${a.totals.frames.toLocaleString()} frames analyzed</span></div><i>${ic('analytics', 'sm')}</i></div>
-      <div class="kpi"><div><small>Peak day</small><b>${tot ? vals[pk] : 0}</b><span>${tot ? labels[pk] : '—'}</span></div><i>${ic('zap', 'sm')}</i></div>
-      <div class="kpi"><div><small>Busiest hour</small><b>${hourAvg[peakH] ? String(peakH).padStart(2, '0') + ':00' : '—'}</b><span>${hourAvg[peakH] ? hourAvg[peakH].toFixed(1) + ' people in view on average' : 'No data yet'}</span></div><i>${ic('calendar', 'sm')}</i></div>
+      ${kpi(`Total ${metric}`, tot.toLocaleString(), `Summed over AI frames, last ${days} days`, { icon: 'watchlist' })}
+      ${kpi('Average per day', Math.round(tot / days).toLocaleString(), `${a.totals.frames.toLocaleString()} frames analyzed`, { icon: 'analytics' })}
+      ${kpi('Peak day', tot ? vals[pk] : 0, tot ? labels[pk] : '—', { icon: 'zap' })}
+      ${kpi('Busiest hour', hourAvg[peakH] ? String(peakH).padStart(2, '0') + ':00' : '—', hourAvg[peakH] ? hourAvg[peakH].toFixed(1) + ' people in view on average' : 'No data yet', { icon: 'calendar' })}
     </div>
     <section class="card"><div class="hd"><h3>${metric === 'alerts' ? 'Alert' : metric === 'vehicles' ? 'Vehicle' : 'Visitor'} trends</h3><span class="muted small">Daily · avg ${Math.round(tot / days)} · peak ${tot ? vals[pk] : 0}</span></div>${areaChart(vals, labels)}<p class="muted small" style="margin:6px 0 0">Counts come from people/vehicles the AI saw in each analyzed frame, so a person seen in several frames counts several times. Use them for trends, not exact visitor numbers.</p></section>
     <div class="dgrid" style="margin-top:14px">
@@ -45,10 +45,10 @@ function draw(view) {
     </div>
     ${!a.perCam ? '' : `<section class="card" style="margin-top:14px"><div class="hd"><h3>Cameras</h3></div><div class="tablewrap"><table><thead><tr><th>Camera</th><th>AI frames</th><th>Avg people</th><th>Peak people</th><th>Vehicles seen</th><th>Alerts</th><th>AI calls</th><th>Tokens</th><th>Cost</th></tr></thead><tbody>${Object.entries(a.perCam).map(([id, c]) => `<tr><td>${esc(camOf(id)?.name || 'Deleted camera')}</td><td class="mono">${c.frames}</td><td class="mono">${c.frames ? (c.people / c.frames).toFixed(1) : 0}</td><td class="mono">${c.peak}</td><td class="mono">${c.vehicles}</td><td class="mono">${c.alerts}</td><td class="mono">${(c.calls || 0).toLocaleString()}</td><td class="mono">${(c.tokens || 0).toLocaleString()}</td><td class="mono">$${(c.cost || 0).toFixed(3)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">No data yet.</td></tr>'}</tbody></table></div></section>`}
     ${u ? `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('ai', 'sm')} AI usage</h3><span class="muted small">${esc(siteOf(S.site)?.name || '')}: calls made with this site's AI keys</span></div><div class="kpis" style="margin:0">
-      <div class="kpi"><div><small>AI calls today</small><b>${today.calls}</b><span>${today.errors || 0} errors</span></div></div>
-      <div class="kpi"><div><small>Cost today</small><b>$${(today.cost || 0).toFixed(3)}</b><span>${(today.tokens || 0).toLocaleString()} tokens</span></div></div>
-      <div class="kpi"><div><small>All-time calls</small><b>${u.calls.toLocaleString()}</b><span>${u.errors} errors</span></div></div>
-      <div class="kpi"><div><small>All-time cost</small><b>$${u.cost.toFixed(2)}</b><span>${(u.promptTokens + u.completionTokens).toLocaleString()} tokens</span></div></div></div></section>` : ''}`;
+      ${kpi('AI calls today', today.calls, `${today.errors || 0} errors`)}
+      ${kpi('Cost today', `$${(today.cost || 0).toFixed(3)}`, `${(today.tokens || 0).toLocaleString()} tokens`)}
+      ${kpi('All-time calls', u.calls.toLocaleString(), `${u.errors} errors`)}
+      ${kpi('All-time cost', `$${u.cost.toFixed(2)}`, `${(u.promptTokens + u.completionTokens).toLocaleString()} tokens`)}</div></section>` : ''}`;
 }
 onAct('an-days', t => { days = +t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
 onAct('an-metric', t => { metric = t.dataset.v; draw(root); });

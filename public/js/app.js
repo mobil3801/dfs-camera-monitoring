@@ -1,7 +1,7 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
 // version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, report, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack, notePeople, noteMotion } from './video.js';
@@ -15,15 +15,16 @@ import watchlist from './pages/watchlist.js';
 import faces from './pages/faces.js';
 import vehicles from './pages/vehicles.js';
 import analytics from './pages/analytics.js';
+import reports from './pages/reports.js';
 import rules from './pages/rules.js';
 import devices from './pages/devices.js';
 import settings from './pages/settings.js';
 import admin from './pages/admin.js';
 
-const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, vehicles, analytics, rules, devices, settings, admin };
+const ROUTES = { dashboard, live, playback, alerts, search, cases, watchlist, faces, vehicles, analytics, reports, rules, devices, settings, admin };
 const NAV = [
   ['Monitor', [['dashboard', 'Dashboard', 'dashboard'], ['live', 'Live View', 'live'], ['playback', 'Playback', 'playback'], ['alerts', 'Alerts', 'alerts']]],
-  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['faces', 'Faces', 'user'], ['vehicles', 'Vehicles', 'vehicles'], ['analytics', 'Analytics', 'analytics']]],
+  ['Investigate', [['search', 'AI Search', 'search'], ['cases', 'Case Management', 'cases'], ['watchlist', 'Watchlist', 'vehicles'], ['faces', 'Faces', 'user'], ['vehicles', 'Vehicles', 'vehicles'], ['analytics', 'Analytics', 'analytics'], ['reports', 'Reports', 'file']]],
   ['System', [['rules', 'Alert Rules', 'rules'], ['devices', 'DVR / NVR & Cameras', 'recorder'], ['settings', 'Settings', 'settings'], ['admin', 'Admin Panel', 'shield']]]
 ];
 S.overlay = pref('overlay') ?? true;
@@ -230,7 +231,7 @@ onAct('logout', async () => { await api('/logout', { body: {} }); location.reloa
 onAct('cam-snap', async t => {
   const cam = camOf(t.dataset.id);
   const res = await fetch(`/api/cameras/${t.dataset.id}/snapshot?w=1920`); if (!res.ok) return toast('Snapshot failed', 'error');
-  const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = `${cam?.name || 'camera'}-${fileStamp()}.jpg`; a.click();
+  saveFile(await res.blob(), `${cam?.name || 'camera'}-${fileStamp()}.jpg`);
 });
 onAct('cam-analyze', async t => {
   t.disabled = true; t.textContent = 'Analyzing…';

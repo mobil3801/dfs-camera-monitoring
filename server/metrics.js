@@ -14,7 +14,7 @@ import { db, siteUsage } from './db.js';
 import { pipelineStats, streamCounts, easeLoad, motionLight, motionEased, watchMotionCost } from './stream.js';
 import { relayStatus } from './relay.js';
 import { clientCount } from './events.js';
-import { aiStatus } from './analyzer.js';
+import { aiStatus, aiTrouble } from './analyzer.js';
 import { usageDay } from './openrouter.js';
 import { fmtHM } from '../public/js/time.js';
 
@@ -82,6 +82,9 @@ function warnings(s = samples.at(-1)) {
   if (os.platform() !== 'win32' && s.load > cores * 1.5) out.push(`Load ${s.load} on ${cores} CPU cores: more work is waiting than the server can do.`);
   if (s.failing) out.push(`${s.failing} of ${s.pipelines} video streams ${s.failing === 1 ? 'is' : 'are'} not delivering (see Video streams below).`);
   const relay = relayStatus(); if (relay.installed && !relay.ready) out.push(`The live video relay (go2rtc) is not running: ${relay.error || 'starting'}. Live view uses JPEG frames meanwhile.`);
+  // A site whose AI calls mostly fail (analyzer.js aiTrouble): its alert rules are not being judged. The error is in
+  // AI engine below (not here, so the log names the trouble once, not at every new wording of the error).
+  for (const site of db.sites) { const t = aiTrouble(site.id); if (t) out.push(`${site.name}: ${t.failed} of the last ${t.looks} AI looks failed: its alert rules are not being judged on those frames. Check the AI key and model (Settings → AI models); the last error is in AI engine below.`); }
   return out;
 }
 

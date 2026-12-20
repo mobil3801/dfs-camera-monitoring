@@ -1,9 +1,9 @@
-// Dashboard: shortcuts, live view widget, recent open alerts, 7-day detections.
-import { ic, S, api, camsOfSite, aiWatched, alertItem, areaChart, can, canPage, fmtDay } from '../core.js';
+// Dashboard: the AI-failure note (core.js aiTroubleNote), shortcuts, live view widget, recent open alerts, 7-day detections.
+import { ic, S, api, camsOfSite, aiWatched, alertItem, areaChart, can, canPage, fmtDay, aiTroubleNote } from '../core.js';
 import { gridToolbar, renderGrid } from './grid.js';
 import { noCoverage } from './analytics.js';
 
-const SHORTCUTS = [['live', 'Live View', 'Monitor', 'live'], ['playback', 'Playback', 'Monitor', 'playback'], ['alerts', 'Alerts', 'Monitor', 'alerts'], ['search', 'AI Search', 'Investigate', 'search'], ['cases', 'Case Management', 'Investigate', 'cases'], ['devices', 'DVR / NVR', 'Devices', 'recorder'], ['analytics', 'Analytics', 'Insights', 'analytics']];
+const SHORTCUTS = [['live', 'Live View', 'Monitor', 'live'], ['playback', 'Playback', 'Monitor', 'playback'], ['alerts', 'Alerts', 'Monitor', 'alerts'], ['search', 'AI Search', 'Investigate', 'search'], ['cases', 'Case Management', 'Investigate', 'cases'], ['devices', 'DVR / NVR', 'Devices', 'recorder'], ['analytics', 'Analytics', 'Insights', 'analytics'], ['reports', 'Reports', 'Insights', 'file']];
 
 export default {
   title: 'Dashboard',
@@ -15,7 +15,7 @@ export default {
     const setup = !can('cameras.create', 'ai.configure') ? '' : !S.cameras.length ? `<div class="note info" style="margin-bottom:14px"><b>Get started:</b> connect a DVR/NVR or add an IP camera in <a href="#devices">DVR / NVR & Cameras</a>, then add an AI provider key (OpenRouter, OpenAI-compatible, Google or Anthropic) in <a href="#settings/ai">Settings → AI models</a>, then tick the cameras you want watched in the <a href="#rules">alert rules</a>.</div>`
       : !S.ai.hasKey ? `<div class="note" style="margin-bottom:14px">AI analysis is off until you add an AI provider key in <a href="#settings/ai">Settings → AI models</a>.</div>` : '';
     const aiOn = cams.filter(aiWatched).length;
-    view.innerHTML = `${setup}
+    view.innerHTML = `${aiTroubleNote()}${setup}
     <section class="card" style="margin-bottom:14px"><div class="hd"><h3>${ic('zap', 'sm')} Shortcuts <span class="pill">${shortcuts.length}</span></h3></div>
       <div class="shortcuts">${shortcuts.map(([k, t, s, i]) => `<a href="#${k}"><i>${ic(i)}</i><span>${t}<small>${s}</small></span></a>`).join('')}</div></section>
     <div class="dgrid">

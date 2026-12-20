@@ -83,6 +83,7 @@ import { zoneGroups, drawZones, zoneText, where } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
 import { centerIn } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
+import { posText, onException, aboutRegister } from './pos.js';
 
 const workers = new Map();   // camId -> worker state
 const agents = new Map();    // "<siteId>:<agent id>" -> { busy, runs, errors, avgMs, restUntil, lastError }
@@ -193,6 +194,25 @@ const CUE_SHOT_MS = 5000; // a look the person tracker asked for is made at the 
 const ORPHAN_GRACE_MS = 10 * 60e3;
 const siteStats = new Map(); // siteId -> { lastError, lastErrorAt }
 const statsOf = siteId => siteStats.get(siteId) || siteStats.set(siteId, { lastError: '', lastErrorAt: 0 }).get(siteId);
+// When the AI stops working: every look's outcome, per site (the last TROUBLE_LOOKS of them). While most of those of
+// the last TROUBLE_MS failed (TROUBLE_MIN failures at least), the site's alert rules are not being judged on those
+// frames, whatever the rules say: aiTrouble says so, in aiStatus (the Dashboard and Alerts pages show it) and in
+// System health (metrics.js). A new model, a new key or a provider that stops answering is never a silent end of the
+// alerts. null: all well, or too few looks to tell.
+const TROUBLE_MS = 10 * 60e3, TROUBLE_LOOKS = 40, TROUBLE_MIN = 5;
+const outcomes = new Map(); // siteId -> [{ t, ok, error }], oldest first
+function noteOutcome(siteId, ok, error = '') {
+  const list = outcomes.get(siteId) || outcomes.set(siteId, []).get(siteId);
+  list.push({ t: Date.now(), ok, error });
+  if (list.length > TROUBLE_LOOKS) list.shift();
+}
+// The rule itself, on a list of outcomes (oldest first): what aiTrouble answers for a site.
+export function troubleIn(list, now = Date.now()) {
+  const recent = list.filter(x => x.t >= now - TROUBLE_MS), failed = recent.filter(x => !x.ok);
+  if (failed.length < TROUBLE_MIN || failed.length * 2 < recent.length) return null;
+  return { failed: failed.length, looks: recent.length, since: failed[0].t, lastError: failed.at(-1).error };
+}
+export const aiTrouble = siteId => troubleIn(outcomes.get(siteId) || []);
 
 const SYSTEM = `You are the AI analyst of a professional video surveillance system. You receive one still frame from a CCTV camera and report only what is visible. Be precise and conservative: never invent people, objects or events. Look at the whole frame, including the edges, small and partly hidden people and objects, hands and what they hold. CCTV images can be low resolution, grainy, wide-angle or night infrared (black and white): judge shapes and actions, and lower your confidence when the picture is unclear instead of guessing. Reply with a single JSON object and nothing else.`;
 
@@ -314,13 +334,13 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // people: what the person tracker measured about the people in view (people.js peopleText), or ''.
 // strip: the motion strip (motionStrip): { region } (a null region: the whole picture), or null when there is none.
 // With it, each theft rule (conceals) asks whether the item is still in a hand after the frame (HELD_TEXT, inHandAfter).
-function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null, people = '', strip = null) {
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null, people = '', strip = null, pos = '') {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? stripText(strip.region, closeUp ? 'third' : 'second') + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? stripText(strip.region, closeUp ? 'third' : 'second') + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -599,7 +619,7 @@ export async function analyze(cam, jpeg, { manual = false, model, agent, hint = 
   const groups = zoneGroups(rules, cam.id);
   const [image, close, strip] = await Promise.all([drawZones(jpeg, groups), cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present)]);
   const { text, usage, model: used } = await chat({
-    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region, peopleText(cam.id, groups), strip) }],
+    siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, recentObs(cam.id), hint, groups, moved, plates, close?.region, peopleText(cam.id, groups), strip, posText(cam, rules, t)) }],
     images: [image, close?.jpeg, strip?.jpeg].filter(Boolean), json: true, model: model || undefined,
     // No thinking: the alerts of this look are sent the moment its reply is in.
     think: false,
@@ -959,8 +979,8 @@ function onFrame(cam, w, jpeg, g) {
   // again with the frame of the look that failed (again) leaves what moved since then (and what the tracker asked
   // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
   // since are not.
-  const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot && now - w.urgentShot.t <= CUE_SHOT_MS ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
-  const cue = !again && urgent ? w.urgentShot?.cue || '' : ''; // the person tracker's cue that asked for this look (the observation keeps it)
+  const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot?.jpeg && now - w.urgentShot.t <= CUE_SHOT_MS ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
+  const cue = !again && urgent ? w.urgentShot?.cue || '' : ''; // the cue that asked for this look: the person tracker's, or 'pos' (the POS feed's onException); the observation keeps it
   // settled: this look is at the camera's still picture (the still look, or any look that falls on one): its result
   // holds for as long as nothing moves, and the camera owes no still look after it.
   const settled = again ? !!w.retry.still : shot.jpeg === jpeg && still;
@@ -992,9 +1012,10 @@ function onFrame(cam, w, jpeg, g) {
       // People in a picture that was moving: the still picture after it is looked at once more (the still look).
       w.owesStill = !settled && o.people > 0;
       w.error = ''; w.fails = 0; w.runs++; st.runs++; st.lastError = ''; const ms = Date.now() - started; st.avgMs = st.avgMs ? Math.round(st.avgMs * 0.8 + ms * 0.2) : ms;
+      noteOutcome(cam.siteId, true);
     })
     .catch(e => {
-      w.error = e.message; w.errors++; st.errors++; st.lastError = e.message;
+      w.error = e.message; w.errors++; st.errors++; st.lastError = e.message; noteOutcome(cam.siteId, false, e.message);
       // The movement is not lost with the failed call: it is looked at again within seconds (RETRY_GAP_MS), this
       // frame or, when the frame is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS).
       if (!REFUSED.test(e.message) && ++w.fails <= RETRIES) w.retry = { t: shot.t, jpeg: shot.jpeg, moved, box: moveBox, still: settled };
@@ -1134,7 +1155,7 @@ export function aiStatus(siteId) {
   return {
     engine: { workers: workers.size, viewers: clientCount(), ...sharedStats, upSec: Math.round((Date.now() - startedAt) / 1000), detector: detectorStatus() },
     hasKey: hasKey(siteId), inFlight: states.reduce((n, [, a]) => n + a.busy, 0),
-    lastError: stats.lastError, lastErrorAt: stats.lastErrorAt,
+    lastError: stats.lastError, lastErrorAt: stats.lastErrorAt, trouble: aiTrouble(siteId),
     plan: cfg.agents.mode === 'auto' ? (({ ids, lead, need, capacity }) => ({ ids, lead, need, capacity }))(autoPlan(siteId)) : null,
     agents: Object.fromEntries(states.map(([id, a]) => { return [id, { busy: a.busy, runs: a.runs, errors: a.errors, avgMs: a.avgMs, resting: a.restUntil > Date.now(), lastError: a.lastError }]; })),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
@@ -1186,6 +1207,19 @@ onMovement((camId, m) => {
   w.urgentShot = null;
   w.urgent = (m.to ? `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move to the ${where(m.to)} within ${secs} s`
     : `the motion tracker just saw the ${m.label} marked at the ${where(m.from)} of the picture move and then disappear from view (hidden, put away or carried off) within ${secs} s`) + ' (marked things move all the time in normal work)';
+});
+
+// A look asked for by the POS feed (pos.js): an exception (a no sale, a void...) at a register this camera sees. It
+// is made at once at the newest frame, as a tracker's cue is (w.urgent: at most one per URGENT_GAP_MS), when an
+// enabled rule about the register watches the camera (pos.js aboutRegister); else nothing is called. The transaction
+// is the look's reason, never its evidence (buildPrompt says so); a pending reason is kept and this one added.
+const ASK_MAX = 400; // characters of reasons one look carries
+onException((camId, reason) => {
+  const w = workers.get(camId), cam = db.cameras.find(c => c.id === camId);
+  if (!w || !cam || !rulesFor(cam).some(aboutRegister)) return false;
+  if (!w.urgent) { w.urgent = reason; w.urgentShot = { t: Date.now(), cue: 'pos' }; }
+  else if (!w.urgent.includes(reason)) w.urgent = `${w.urgent}; also ${reason}`.slice(0, ASK_MAX);
+  return true;
 });
 
 export function startAnalyzer() {

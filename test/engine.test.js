@@ -8,8 +8,9 @@
 // and that a movement that goes on waits for the interval. Then license plates: read only on a camera ticked in an
 // alert rule about vehicles, on no other camera of the site. Last, what keeps a camera busy (someone in view, a rule
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
-// check (it learns on every look, then skips the movements in an empty view it finds nobody in), and that the
-// clean-up deletes a frame nothing points to, also before its retention.
+// check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
+// clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
+// of its register one look at once, with the transaction in the prompt.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,7 +36,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- cameras whose picture the test controls ----------
 // A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
-// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg) has its own moving: the figure walks, a place
+// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg, /till.jpg) has its own moving: the figure walks, a place
 // per snapshot; else the still scene, byte for byte.
 const picture = at => {
   const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
@@ -48,11 +49,11 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 } };
+const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 } };
 
 // ---------- the AI provider's stand-in ----------
-// calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, and whether
-// the prompt asks for the vehicles' license plates.
+// calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, whether
+// the prompt asks for the vehicles' license plates, and the prompt's text.
 // failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
 // CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, asked for it or not (as some models do).
 // EMPTY_CAMS: on these it sees nobody (everywhere else one person).
@@ -67,7 +68,7 @@ const ai = http.createServer((req, res) => {
     const user = JSON.parse(body).messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
     const image = typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', down = failing[cam];
-    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only') });
+    calls.push({ t: Date.now(), cam, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
@@ -533,4 +534,38 @@ test('the clean-up deletes a frame nothing points to, also one whose observation
   assert.deepEqual([dropped, kept, fresh].map(t => fs.existsSync(file(t))), [false, true, true], 'the dropped one goes; the one with its observation and the one just saved stay');
   const looked = observations.items.filter(o => o.camId !== 'c_cleanup');
   assert.ok(looked.length && looked.every(o => fs.existsSync(path.join(FRAMES_DIR, o.frame))), 'every frame an observation of the test cameras points to stays');
+});
+
+test('a POS exception gets the camera of its register one look at once, with the transaction in the prompt; a sale gets none', async () => {
+  // A camera on motion that sees register 2, watched by a rule about the cash, with a still picture: idle.
+  const till = (await admin.post('/api/cameras' + q(), { name: 'Till', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/till.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
+  assert.ok(till.id, JSON.stringify(till));
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Till cash', prompt: 'Cash is taken from the register drawer without a sale.', cameraIds: [till.id] })).data;
+  assert.ok(rule.id, JSON.stringify(rule));
+  const saved = await admin.put('/api/settings' + q(), { pos: { enabled: true, registers: [{ name: '2', camId: till.id }] } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const send = async body => (await fetch(BASE + '/api/pos/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + saved.data.posToken }, body: JSON.stringify(body) })).json();
+  const state = async () => (await status()).ai.cameras[till.id];
+  for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
+  assert.ok((await state())?.lastFrameAt, 'its AI stream sends frames');
+  await sleep(3000);
+  // A sale is no reason for a look.
+  const idle = callsOf('Till');
+  assert.equal((await send({ id: 'S-1', register: '2', type: 'sale', amount: 4.25, payment: 'cash' })).taken, 1);
+  await sleep(INTERVAL * 1000);
+  assert.equal(callsOf('Till') - idle, 0, 'a sale asks for no look');
+  // A no sale: one look at once, the transaction its reason, the register's transactions in the prompt.
+  const from = Date.now();
+  assert.equal((await send({ id: 'S-2', register: '2', type: 'no sale', cashier: 'Sam' })).taken, 1);
+  for (let i = 0; i < 50 && !callsOf('Till', from); i++) await sleep(100);
+  const look = calls.find(c => c.cam === 'Till' && c.t >= from);
+  assert.ok(look && look.t - from < 3000, `looked at within seconds (${look ? look.t - from : 'none in 5 000'} ms after the transaction)`);
+  assert.match(look.text, /Why you are looking now: the store's POS system just recorded: No sale \(drawer opened without a sale\) at register 2, cashier Sam, at /);
+  assert.match(look.text, /POS system \(cash register records; facts, not guesses\) for register 2 .*Sale \$4\.25 cash; .*No sale .*never evidence by itself/);
+  // Then nothing more while the picture is still, and the same transaction sent again is no new reason.
+  assert.equal((await send({ id: 'S-2', register: '2', type: 'no sale', cashier: 'Sam' })).duplicates, 1);
+  await sleep(INTERVAL * 2000);
+  assert.equal(callsOf('Till', from), 1, 'one look for the exception');
+  assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
+  assert.equal((await admin.put('/api/settings' + q(), { pos: { enabled: false } })).status, 200);
 });

@@ -1,5 +1,6 @@
-// Tiny JSON-file store. Four files: db.json (config, per-site settings, alerts, cases...), observations.json
-// (high-volume AI frame descriptions), vehicles.json (plates seen) and faces.json (face recognition), in the storage folder's database/
+// Tiny JSON-file store. Five files: db.json (config, per-site settings, alerts, cases...), observations.json
+// (high-volume AI frame descriptions), vehicles.json (plates seen), faces.json (face recognition) and pos.json (the
+// POS feed's transactions, pos.js), in the storage folder's database/
 // subfolder (storage.js). Writes are batched (a change is on disk within the save delay), atomic and flushed to disk, and keep the previous version as .bak.
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
 // that check. This store writes db.json on load and on exit, so it must never load in a second copy.
@@ -9,7 +10,7 @@ import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DB_DIR, ALERT_DAYS, CLIP_AFTER_SEC } from './config.js';
 import { initStorage, loadJson, writeFileAtomic } from './storage.js';
-import { DEFAULT_RULES } from './rules-catalog.js';
+import { DEFAULT_RULES, CATALOG_V, RULES_ADDED } from './rules-catalog.js';
 import { SEED_ROLES } from './permissions.js';
 
 initStorage();
@@ -83,7 +84,19 @@ const SITE_DEFAULTS = {
   // mode 'auto': the analyzer picks how many agents (up to maxAgents) and splits the cameras between them;
   // 'manual': each agent's own on/off and camera ticks decide.
   agents: { mode: 'auto', maxAgents: 20, slots: [] },
-  notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' }
+  notifications: { browser: true, minSeverity: 'info', webhookUrl: '', telegramToken: '', telegramChatId: '' },
+  // The POS feed (pos.js): the store's cash register system sends its transactions to POST /api/pos/transactions
+  // with the site's token; each is kept with the camera that sees its register, and goes into that camera's looks.
+  pos: {
+    enabled: false,           // take this site's transactions (with its token)
+    token: '',                // the site's POS token: made on request (api.js PUT /settings, pos.newToken), never shown whole after that
+    registers: [],            // [{ id, name, camId }]: the camera that sees a register (a register seen by two cameras has two rows)
+    exceptions: ['no_sale', 'void', 'refund', 'cancel', 'paid_out', 'price_override'], // the types that are exceptions: listed in Reports, and the register's camera is looked at at once
+    windowSec: 120            // a look at a register's camera is told that register's transactions of this many seconds before its frame
+  },
+  // Reports (reports.js): the shifts the alerts are counted by ({ id, name, start 'HH:MM' }, New York time), each from
+  // its start to the next one's, sorted by start.
+  reports: { shifts: [{ id: 'morning', name: 'Morning', start: '06:00' }, { id: 'evening', name: 'Evening', start: '14:00' }, { id: 'night', name: 'Night', start: '22:00' }] }
 };
 // One per server, whatever the site (db.settings): how people sign in (Settings → Security, auth.js authSettings).
 // security.passwordHash is the single login PIN or password of versions before user accounts: it is only read as
@@ -171,6 +184,8 @@ const vstore = new Store('vehicles.json', { visits: [], seeded: false });
 // Face recognition: people with their face signatures and sightings (faces.js). Kept apart from db.json because
 // the signatures are bulky and change with every recognized face.
 const fstore = new Store('faces.json', { people: [], seq: 0 });
+// The POS feed's transactions (pos.js), every site's, newest first, kept config.js ALERT_DAYS.
+const pstore = new Store('pos.json', { items: [] });
 
 // ---------- per-site data ----------
 // Everything a site owns carries its siteId: recorders, cameras, rules, alerts, cases, plates, observations and
@@ -357,6 +372,18 @@ if (!data.aiByRules) {
 }
 // A camera's own "Double-check alerts" is gone with the second look (analyzer.js: a match is alerted at once).
 for (const c of data.cameras) if (c.ai?.detect) delete c.ai.detect.verify;
+// Upgrade to a larger catalog of built-in rules (rules-catalog.js CATALOG_V, RULES_ADDED): every site gets the rules
+// added since this database last saw the catalog, once, off and with no camera ticked.
+const catalogV = data.rulesCatalogV || 1;
+if (catalogV < CATALOG_V) {
+  for (const site of data.sites) for (const r of DEFAULT_RULES) {
+    if ((RULES_ADDED[r.key] || 1) > catalogV && !data.rules.some(x => x.siteId === site.id && x.key === r.key)) data.rules.push({ ...structuredClone(r), id: uid('r_'), siteId: site.id, cameraIds: [] });
+  }
+  data.rulesCatalogV = CATALOG_V;
+}
+// Upgrade to cases that hold several alerts (case.alertIds, the one place a case's alerts are named; alerts.js
+// caseMap): a case made from one alert (its alertId) holds that alert.
+for (const c of data.cases) if (!Array.isArray(c.alertIds)) { c.alertIds = c.alertId ? [c.alertId] : []; delete c.alertId; }
 main.save(0);
 
 export const db = main.data;
@@ -372,6 +399,8 @@ export const vehicleLog = vstore.data;
 export const saveVehicles = () => vstore.save(15000);
 export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
+export const posLog = pstore.data;
+export const savePos = () => pstore.save(2000);
 export const DEFAULTS = SITE_DEFAULTS;
 export const AUTH_DEFAULTS = SERVER_DEFAULTS.auth;
 
@@ -388,5 +417,5 @@ export function audit(msg, user, { type = 'activity', ip } = {}) {
   saveDb();
 }
 
-export function flushAll(strict = false) { for (const st of [main, obs, vstore, fstore]) st.flush(strict); }
+export function flushAll(strict = false) { for (const st of [main, obs, vstore, fstore, pstore]) st.flush(strict); }
 process.on('exit', () => flushAll());

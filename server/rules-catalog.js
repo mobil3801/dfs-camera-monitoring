@@ -32,6 +32,10 @@ export const DEFAULT_RULES = [
     'There are visible flames or smoke in the scene.', 'critical'),
   r(RULE_GROUPS[1], 'abandoned', 'Abandoned item', 'Bags or packages left unattended.',
     'A bag, backpack or package is left on the floor with no person near it.', 'warning'),
+  r(RULE_GROUPS[1], 'pumps', 'Fuel pump safety', 'Smoking or a flame at the pumps, fuel spills and drive-offs with the nozzle.',
+    'At the fuel pumps a person is smoking or holding a lit flame, fuel is spilling or pooling on the ground, or a vehicle drives off with the fuel nozzle still in it.', 'critical'),
+  r(RULE_GROUPS[1], 'exit', 'Blocked exit', 'Exits and fire doors blocked or propped open.',
+    'An exit door or the way to it is blocked by stock, boxes, pallets, carts or other objects, or a fire exit door is propped open.', 'warning'),
   r(RULE_GROUPS[2], 'crowd', 'Crowding detection', 'Crowd density above a limit.',
     'More than 8 people are in view at the same time.', 'info'),
   r(RULE_GROUPS[2], 'unattended', 'Unattended counter', 'Counter left without staff while customers wait.',
@@ -41,6 +45,12 @@ export const DEFAULT_RULES = [
   r(RULE_GROUPS[3], 'keyword', 'Keyword alert', 'Describe in plain words what to watch for.',
     'A person carrying a gas can away from the pumps.', 'info')
 ];
+// The catalog grows: CATALOG_V is its version, RULES_ADDED the built-in rules added after the first one, by key, with
+// the version that added them. db.js gives every existing site the rules added since its database last saw the
+// catalog, once, off and with no camera ticked (a new site gets every rule anyway, db.js initSite); a built-in rule
+// an operator deleted afterwards is not brought back.
+export const CATALOG_V = 2;
+export const RULES_ADDED = { pumps: 2, exit: 2 };
 
 // key -> { yes: visual evidence that counts, no: look-alikes that must NOT match, history: the recent frames matter,
 //          track: { label, what, match } objects the AI always marks (label, as "what" says) and the server then
@@ -107,6 +117,18 @@ export const RULE_GUIDES = {
     yes: 'a bag, backpack, suitcase or package on the floor, a seat or a counter with no person within about 2 m and no one paying attention to it, still there in the recent frames while its owner is gone',
     no: 'merchandise or boxes on shelves or pallets; a bag right next to its owner or a person in a seat or line; shopping carts; store fixtures; trash bins',
     history: true
+  },
+  pumps: {
+    yes: 'a person at a fuel pump or a vehicle being fueled with a lit cigarette, a lighter or match flame, or another open flame; fuel spraying, dripping or pooling on the ground at a pump or under a vehicle (a wet, shiny patch, often with a rainbow sheen, spreading from the nozzle, the hose or the tank); a fuel hose pulled off, torn or stretched taut; a vehicle driving away with the nozzle still in its tank',
+    no: 'a person holding a phone, a card, a receipt or keys at the pump; vehicle exhaust, steam or breath in cold air; rain puddles, ground wet after rain or washing, and old stains or oil marks that look the same in the recent frames; a nozzle hung back in its holder; staff refilling, cleaning or servicing a pump; a driver standing by their own car while it is fueled',
+    history: true,
+    people: false
+  },
+  exit: {
+    yes: 'an exit or emergency door, or the walkway right in front of it, blocked or narrowed by boxes, stock, pallets, carts, a mop bucket, trash or a display, so that a person could not walk straight through; an emergency exit door propped or wedged open, or held open with an object, and still so in the recent frames',
+    no: 'a person walking through or standing for a moment in the doorway; a cart, a hand truck or a delivery passing through; a door opened by people coming in or going out; a closed door; goods stacked beside the exit that leave the way free; a door that the operator notes say stands open in opening hours',
+    history: true,
+    people: false
   },
   crowd: {
     yes: 'count every visible person, including partly hidden people; the condition is met only when the count is above the limit in the rule',

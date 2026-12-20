@@ -1,0 +1,61 @@
+// An existing database, as db.js upgrades it when it loads one: each site gets the built-in alert rules added to
+// the catalog since the database last saw it (rules-catalog.js RULES_ADDED), once, off and with no camera ticked;
+// a rule the owner deleted earlier is not brought back; a case made from one alert (alertId) holds it in alertIds;
+// settings saved before the POS feed and the Reports shifts get their defaults. Run with: npm test
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-upgrade-test-')), DB_FILE = path.join(DATA, 'database', 'db.json');
+process.env.DATA_DIR = DATA;
+// A store from before the larger catalog: its site has two of the built-in rules (the owner deleted the others),
+// one of them watching the till camera, and a report made from one alert.
+const rule = key => ({ id: 'r_' + key, key, siteId: 's_old', name: key, prompt: 'x', severity: 'warning', enabled: true, cameraIds: ['c_till'], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } });
+fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+fs.writeFileSync(DB_FILE, JSON.stringify({
+  sites: [{ id: 's_old', name: 'Old store', address: '' }], sitesSeeded: true, rolesSeeded: true, aiByRules: true,
+  cameras: [{ id: 'c_till', siteId: 's_old', name: 'Till', sourceType: 'demo', ai: {} }],
+  siteSettings: { s_old: {} },
+  rules: [rule('cash'), rule('shoplift')],
+  cases: [{ id: 'k_old', siteId: 's_old', type: 'report', title: 'Old report', notes: '', alertId: 'a_old', status: 'open', created: 1 }],
+  alerts: [{ id: 'a_old', time: Date.now(), siteId: 's_old', camId: 'c_till', kind: 'rule', ruleId: 'r_cash', severity: 'critical', title: 'Cash', summary: '', status: 'open', verdict: null, comments: [], log: [], objects: [] }]
+}));
+const realLog = console.log; console.log = () => {};
+const { db, siteSettings, posLog, DEFAULTS, flushAll } = await import('../server/db.js');
+const { RULES_ADDED, CATALOG_V } = await import('../server/rules-catalog.js');
+after(() => { console.log = realLog; fs.rmSync(DATA, { recursive: true, force: true }); });
+
+test('a site gets the built-in rules added since, once, off and with no camera ticked', () => {
+  const mine = db.rules.filter(r => r.siteId === 's_old'), added = Object.keys(RULES_ADDED);
+  assert.deepEqual(mine.map(r => r.key).sort(), ['cash', 'shoplift', ...added].sort(), 'the rules deleted before stay deleted');
+  for (const key of added) {
+    const r = mine.find(x => x.key === key);
+    assert.deepEqual([r.enabled, r.cameraIds, r.id.startsWith('r_')], [false, [], true], key);
+  }
+  const cash = mine.find(r => r.key === 'cash');
+  assert.deepEqual([cash.enabled, cash.cameraIds], [true, ['c_till']], 'what the site had stays as it was');
+  assert.equal(db.rulesCatalogV, CATALOG_V);
+  // Loaded again, by a second process (this one's lock on the data folder, instance.js, taken away): nothing is
+  // added twice.
+  flushAll(true);
+  fs.rmSync(path.join(DATA, 'server.pid'), { force: true });
+  const script = `const { db } = await import(${JSON.stringify(new URL('../server/db.js', import.meta.url).href)}); process.stdout.write('\\nrules ' + JSON.stringify(db.rules.map(r => r.key)));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, DATA_DIR: DATA }, encoding: 'utf8' });
+  const again = JSON.parse(out.split('\n').find(l => l.startsWith('rules ')).slice(6)); // what it logs as it loads comes before
+  assert.deepEqual(again.sort(), mine.map(r => r.key).sort());
+});
+
+test('a case made from one alert holds it', () => {
+  assert.deepEqual(db.cases[0].alertIds, ['a_old']);
+  assert.equal('alertId' in db.cases[0], false);
+});
+
+test('settings saved before the POS feed and the Reports shifts get their defaults', () => {
+  const s = siteSettings('s_old');
+  assert.deepEqual(s.pos, DEFAULTS.pos);
+  assert.deepEqual(s.reports.shifts.map(x => [x.id, x.start]), [['morning', '06:00'], ['evening', '14:00'], ['night', '22:00']]);
+  assert.deepEqual(posLog.items, []);
+});

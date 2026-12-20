@@ -10,9 +10,15 @@ server, also local, keeps the AI from paying for movements in an empty view and 
 long they stay or stand still, whether they fall or scuffle, and (with a pose model) whether a hand that reached out
 goes to a pocket or the waist.
 
+Alerts are handled the way a loss-prevention team works: someone says they are on one, keeps it as evidence (it
+then outlives the 31 days alerts are kept) and gathers alerts into one case. Reports shows how the alerts of a
+period were handled, by rule, camera, shift and day, and what needs attention. A POS feed ties the store's register
+transactions to the cameras that see each register: the AI is told those transactions when it looks at such a
+camera, and a no sale, a void or another exception gets that camera a look at once.
+
 The layout follows the Lookout/Spacture-style console: left rail (Monitor / Investigate / System), widget
 dashboard, live view, playback of decided alerts, alerts with snapshot and verdict, AI search, case
-management, watchlist, faces, vehicles, analytics, alert rules and settings.
+management, reports, watchlist, faces, vehicles, analytics, alert rules and settings.
 
 ## Quick start
 
@@ -823,6 +829,83 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   vehicles, alerts, AI calls, tokens and cost) and the site's AI totals (`usage`, `siteTotals` in `server/api.js`)
   go to administrators only: for anyone else the route leaves them out and the page draws no Cameras table and no
   AI usage card.
+- **Alert handling** (`PUT /api/alerts/:id` in `server/api.js`, the alert's popup in `public/js/pages/alerts.js`):
+  besides Not suspicious / Suspicious, Resolve and comments, an alert can be
+  - **On it** (`ack: { by, t }`, permission `alerts.edit`): someone says they are handling it. Every console shows
+    *On it · name* on it in the list until it is resolved or taken back with *Not on it*.
+  - **Kept as evidence** (`keep: { by, t, why }`): by hand with *Keep as evidence* and a reason (`alerts.edit`), and
+    by itself when it is marked Suspicious (`keep.auto`; Not suspicious releases what that kept, never a keep by
+    hand). An alert in a case is kept while the case holds it. A kept alert (`heldAlerts` in `server/alerts.js`)
+    stays past the 31 days alerts are kept, with its snapshot and its clips, until it is released (*Release
+    evidence*, which needs `alerts.delete`), its last case is deleted, or it is deleted. Playback's period filter
+    has *Kept as evidence*: the decided ones of any age (`GET /api/alerts?kept=1`).
+  - **In cases** (`case.alertIds`): *Add to case* puts it into an open case (`cases.edit`) or a new investigation
+    (`cases.create`). A case holds any number of alerts and each alert names the cases that hold it (`cases`, from
+    `alertsOut` in `server/alerts.js`). Someone who sees only some cameras sees a case that holds one of their
+    alerts, with only those alerts in it, and what they change leaves the others in it. Deleting an alert takes it
+    out of its cases.
+
+  Every action goes into the alert's activity with the person's name. The first one (On it, a verdict, a comment,
+  Keep, a case) is when the alert was answered (`actedAt`, Reports' response time); *Resolve all* is not an
+  answer to each alert.
+- **Reports** (`server/reports.js`, `GET /api/reports`, the Reports page, permission `alerts.view`): how the alerts
+  of the last 1 to 31 New York days were handled, over the user's cameras (every alert of the site for someone with
+  the whole site). It is worked out from what is stored (the alerts and their activity, the AI usage counters, the
+  POS transactions): it makes no AI call and reads no camera. *Reviewed* alerts are the ones marked Not suspicious
+  (a false alarm) or Suspicious (confirmed), and the false-alarm rate is counted among them; *delay* is the AI's
+  time from the frame to the alert (the alert's first two activity entries), *response* the time from the alert to
+  the first answer; both are medians. A shift runs from its start to the next one's start, in New York time
+  (**Settings → Reports**, `settings.reports.shifts`: 1 to 6, Morning 06:00, Evening 14:00 and Night 22:00 by
+  default; permission `alerts.configure`). What needs attention: a rule or a camera with 5 reviewed alerts or more
+  of which half or more were false alarms, alerts open for more than a day, and under a quarter of 20 alerts or more
+  reviewed. An alert marked Not suspicious also tells the AI, for 7 days, that the same situation is normal for that
+  rule on that camera (`alertMemory` in `server/analyzer.js`). The AI calls and cost per day and per alert go to
+  administrators only. One answer per site, period, set of cameras and settings revision is kept 30 s (`once`), so
+  a change of the shifts or the POS settings is in the next one. *Export CSV* saves the tables the page shows.
+- **POS feed** (`server/pos.js`, **Settings → POS**, permission `ai.configure`; off by default): the store's POS
+  system, or any connector at the store that reads its journal or its API, sends the register transactions to
+  `POST /api/pos/transactions` with the site's token (`Authorization: Bearer pos_…`). The token is made when the
+  feed is turned on, or with *Make a new token* (the old one stops working at once); the answer of that save is the
+  only time it is shown whole (`posToken`), and everywhere else it is masked to its last 4 characters. A request
+  carries one transaction, an array of them, or `{ "transactions": [...] }`, at most 2,000:
+
+  ```json
+  { "transactions": [{ "id": "R1-1043", "time": "2026-12-19T15:41:20-05:00", "register": "1", "type": "no_sale",
+    "amount": 0, "cashier": "Sam", "payment": "cash", "items": 0, "text": "NO SALE" }] }
+  ```
+
+  `time` is ISO 8601 or seconds or milliseconds since 1970 (none: now), within the last 31 days; `type` is a key
+  of `POS_TYPES` in `public/js/pos.js` (sale, refund, void, no_sale, drawer_open, cancel, discount, paid_out,
+  paid_in, price_override, other) or the POS's own word for it ("NO SALE", "Voided sale", "Paid out": `posType`). A
+  transaction whose `id` the site already has is taken once, so a connector may send again what it is not sure
+  arrived. The answer is `{ ok, taken, duplicates, refused }`. Transactions are kept 31 days in `pos.json` (100,000
+  at most). Each register is matched to the camera that sees it (*Registers*: the register's name as the POS sends
+  it, letter case aside, and a camera of the site). Then:
+  - A look at that camera, for a rule about the register (the built-in cash rule, or a rule whose words name cash,
+    the register, drawer or till, sales, refunds, voids, the POS, cashiers or transactions: `aboutRegister`), is
+    told the register's transactions from *Transactions told to each look* (`windowSec`, 120 s, 30 to 900) before
+    its frame to 15 s after it, or that there was none (`posText`): a drawer opened for a sale the POS shows is
+    register work; cash handled with no transaction, or right after a no sale or a void, is what to look at
+    closely. The prompt says the record is context, never evidence by itself.
+  - An exception (the types ticked under *Exceptions*: no sale, void, refund, cancel, paid out and price override by
+    default) less than 2 minutes old gets that camera one look at once at its newest frame, with the transaction as
+    the reason for the look (`onException` in `server/analyzer.js`), when an enabled rule about the register
+    watches the camera; like the person tracker's cues, at most one such look per 8 s per camera. The AI decides as
+    at every look: a POS exception is never an alert by itself.
+  - Reports lists the latest 100 exceptions with the cashier, the look at the register's camera nearest after it
+    (its picture and description) and that camera's alerts within 2 minutes, and counts the transactions by type and
+    the exceptions by cashier. A user who sees only some cameras gets the transactions of the registers those
+    cameras see.
+
+  Moving a site moves its transactions, and the moved cameras leave every site's register list; deleting a site
+  deletes its transactions.
+- **AI failure watch** (`aiTrouble` in `server/analyzer.js`): when half or more of a site's AI looks of the last 10
+  minutes failed (5 at least: a key out of credit, a model that is gone or answers nothing), its alert rules are not
+  being judged on those frames. The Alerts page and the Dashboard then show a red note with how many failed, since
+  when and the last error (`aiTroubleNote` in `public/js/core.js`, from the AI status every page gets), and
+  **Admin Panel → System** lists it under what needs attention. A site with no AI key at all says so on the
+  Dashboard. Changing the key or the model never turns an alert rule off: the rules stay as they are, and these
+  notes say when they cannot be judged.
 - **Alert video clips** (`server/clips.js`, on by default, **Settings → Local storage → Alert video clips**):
   every camera that can raise an alert (ticked in an enabled alert rule, or watched by face recognition: `faceCameraIds` in
   `server/faces.js`) keeps a pre-roll buffer in memory: the last seconds a recording reaches back before the alert (`clipPlan` `back`), plus 120 s because an alert is raised
@@ -863,7 +946,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   event refreshes the alert page, which shows one player: the alert clip with the alert's snapshot as its thumbnail
   (the snapshot alone while it records or when there is none; served at `/clips/` with seeking), an **Extended video** button that switches the player to the extended video and back, and a download of the video shown;
   Playback shows the same player for a decided alert (`clipView` / `clipMarks` in `public/js/core.js`, used by the
-  alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; at most 31, the days an alert is kept: `clipDays`; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly,
+  alert list both pages share). Clips older than *Keep clips* (30 days, counted from the alert's time; at most 31, the days an alert is kept: `clipDays`; fixed at 30 on a rented server by `CLIP_DAYS`) are deleted hourly, except those of an alert kept as evidence (see *Alert handling*),
   as are clip files no alert points to (a deleted alert's) after an hour. Each video keeps the camera's marks while it
   recorded (`clip.marks` and `clip.extended.marks`: the AI's rule marks and tracked marks such as cash where they were at each moment, and the
   items in people's hands the person tracker follows (in red, dashed once out of sight: `noteItems`), up to 600 snapshots, from `marksBetween` in
@@ -898,7 +981,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
   the user may see), says in plain words what needs attention (`warnings`: CPU, memory, disk, a slow thread, streams
-  that deliver nothing, failing AI calls, and that the AI follows movement on keyframes only, on every stream for now because the CPU was full or on the costliest ones because of the budget: `easeLoad` and `watchMotionCost` under *Streams*), writes a `[health]` line to the log when that changes (with the name and
+  that deliver nothing, a site whose AI looks mostly fail (see *AI failure watch*), and that the AI follows movement on keyframes only, on every stream for now because the CPU was full or on the costliest ones because of the budget: `easeLoad` and `watchMotionCost` under *Streams*), writes a `[health]` line to the log when that changes (with the name and
   error of each stream that delivers nothing) and a summary line
   every 10 minutes. **Browsers report their own trouble** (`report` in `public/js/core.js`, `POST
   /api/client-report`): a script error, or smooth video that did not start or kept stopping on a phone, tablet or
@@ -920,8 +1003,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   days, see *License plates*) are kept. **An alert is kept 31 days**
   (`ALERT_DAYS` in `server/config.js`), counted from its time: at the start and every hour the server deletes the
   older ones, open or resolved (`cleanupAlerts` in `server/alerts.js`, a `[alerts]` line in the log says how many),
-  and the same hour's sweeps delete their snapshots and videos, which no alert points to any more. A case made from
-  such an alert stays. Face crops live in
+  and the same hour's sweeps delete their snapshots and videos, which no alert points to any more. An alert kept as
+  evidence (kept by hand, marked Suspicious, or in a case: see *Alert handling*) is not deleted, nor are its
+  snapshot and clips, until it is released. POS transactions (`pos.json`) are kept 31 days too (`cleanupPos` in
+  `server/pos.js`). Face crops live in
   `images/faces/<person>/`: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
   zoomed to 224 px square (`face-worker.js thumb`); watchlist face alerts keep the whole camera frame as their
   snapshot. **A face sighting is kept 30 days** (`FACE_DAYS` in `server/config.js`, the same for every site and
@@ -949,10 +1034,10 @@ is kept per site, and every page shows and changes the selected site only:
 
 | Per site | Where it lives |
 |---|---|
-| DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Analytics), plate log (Vehicles) | each record's `siteId` |
+| DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Analytics), plate log (Vehicles), POS transactions | each record's `siteId` |
 | Alert rules and watchlist plates | `siteId` on each rule and plate in `db.json`; a rule watches cameras of its own site only |
 | People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
-| Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications | `siteSettings[<siteId>]` in `db.json` |
+| Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications, POS feed (registers, exceptions, token), Reports shifts | `siteSettings[<siteId>]` in `db.json` |
 | AI usage counters (calls, tokens, cost; each day also per camera, and per camera and model) | `siteUsage[<siteId>]` in `db.json` |
 
 - **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
@@ -977,12 +1062,12 @@ is kept per site, and every page shows and changes the selected site only:
   every call; `server/api.js` answers and acts for that site (`siteId(req)`). Switching sites reloads the site's rules,
   settings, AI status and open-alert count. Live events (alerts, pop-ups, sounds) are shown for the selected site only;
   webhook and Telegram notifications follow each site's own notification settings whatever site is on screen.
-- **A new site starts from the defaults** (`initSite` in `server/db.js`): default settings, no AI key, the 12
+- **A new site starts from the defaults** (`initSite` in `server/db.js`): default settings, no AI key, the 14
   built-in rules, empty watchlists. **Deleting a site** deletes its settings, rules and watchlists with the rest of
-  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, people and their
+  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, POS transactions, people and their
   sightings, and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
-  alert twice until one is switched off. The emptied site keeps its settings and plates.
+  alert twice until one is switched off. The emptied site keeps its settings and plates; the moved cameras leave every site's POS register list, so the other site's registers are matched to them again in its Settings → POS.
 - **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
   subfolders, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
   the security and audit log, the face worker threads (the largest *Worker threads* of any site), and the server lock
@@ -993,25 +1078,31 @@ is kept per site, and every page shows and changes the selected site only:
   were and its own copy of each rule and watchlist plate (limited to its own cameras; a rule that only named cameras
   of other sites is copied switched off), the site with the most cameras keeps the AI usage counters, and a person
   seen in several sites becomes one person per site (a watchlist or named person is copied to every site).
+  Built-in rules added to the catalog later come to every existing site once, switched off and with no camera
+  ticked (`rulesCatalogV` in `server/db.js`, `CATALOG_V` and `RULES_ADDED` in `server/rules-catalog.js`: *Fuel
+  pump safety* and *Blocked exit*); a rule the owner deleted earlier is not brought back. A case made from one alert
+  holds it in `alertIds`, the list every case has now. Settings saved before the POS feed and the Reports shifts
+  get their defaults.
 
 ## Features
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
+| Dashboard | A red note at the top while most of the site's AI looks fail (see *AI failure watch*), shortcuts, live view widget (1/4/9/16 layouts, per-slot camera pickers, SD/HD switch: SD (sub stream) by default), recent open alerts (resolved ones are left out), 7-day trend |
 | Live View | Full grid with Inside/Outside groups (one saved camera order per site; a group tab shows its cameras in that order), SD/HD switch (SD by default), paging, HD focus (double-click a tile, or its Focus button), fullscreen (the whole card, so paging and layouts stay in reach; no button where the browser has no element fullscreen, as on an iPhone), Reconnect (also retries the relay for tiles that fell back to JPEG), AI marks (only objects tied to an alert rule that is on for the camera; `ruleMarks` in `public/js/core.js`; tracked marks such as cash move with the object; the people the person tracker follows are drawn dashed with their letter and time in view, and their pose on theft-rule cameras, and the items in their hands in red from when they are picked up until they are put down or back, dashed on the person once out of sight at a bag or the body), an AI tag per tile (in a motion event with the count and its age in seconds, moving but not being looked at, idle, or off when no enabled alert rule has the camera ticked; `aiTag` in `public/js/video.js`; it stays when the AI boxes switch is off), per-tile Snapshot / Analyze / Ask AI, Add DVR / NVR |
-| Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*); Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
-| Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log. The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
+| Playback | Every decided alert together (resolved, with or without a Not suspicious / Suspicious mark), newest on top: the Alerts page's list and detail (`alertList` in `public/js/pages/alerts.js`, `GET /api/alerts?status=resolved&since=…`) with the same filters, player, verdict buttons, report and comments, plus a period filter: last 24 hours, 7 days (the default), 14 days or 31 days, which is everything the server keeps (an alert is deleted after 31 days, see *Storage*), or *Kept as evidence*: the decided alerts kept as evidence, of any age; Reopen clears the mark and moves the alert back to Alerts. The detail opens in the same popup as in Alerts. There is no per-camera timeline and no recorder playback: Playback shows alert clips only |
+| Alerts | The open alerts (`status=open`). Filters (rules, watchlist plate, watchlist face, camera, severity), one player: the alert clip (15–30 s) with the alert's snapshot as its thumbnail and its marks drawn as it plays (play, download), an Extended video button for the 45–60 s video of the full incident with its marks, or the snapshot with the marks of the alert's rule while there is no clip, the bank note close-up of a cash alert (see *Bank note close-up*), AI finding, Not suspicious / Suspicious, Resolve and Resolve all (each resolves the alert and moves it to Playback: it leaves Alerts; a link to a resolved alert opens it in Playback), AI-written report, comments, activity log with each person's name, **On it** (an *On it · name* pill in the list on every console), **Keep as evidence** with a reason and **Release evidence** (a *Kept* pill), **Add to case** (an open case or a new investigation; see *Alert handling*), and a red note above the list while most of the site's AI looks fail (see *AI failure watch*). The page is the list alone: a click or tap on an alert opens its detail and video in a popup over the list (the shared `modal`, on every screen size), and the list is where it was scrolled to when the popup closes; an alert that leaves the list (resolved, marked, reopened) closes its popup. Live toasts with a full-volume alert sound (a rising chime; critical adds an urgent high-low call three times; unlocked by the first click on the page; none for a rule that says silent) and silent browser notifications |
 | AI Search | Natural-language search over every AI description, object and tag, optional AI re-rank |
-| Case Management | Reports, investigations, suspects; suspicious alerts become report suggestions |
+| Case Management | Reports, investigations, suspects, each with who opened it and any number of alerts as its evidence: a strip of their snapshots, each opening its alert, × takes one out (an alert is added from its own **Add to case**). An alert in a case is kept as evidence while it is in it (see *Alert handling*); suspicious alerts in no case become report suggestions |
+| Reports | How the alerts of the last 1, 7, 14 or 31 days were handled (see *Reports*): alerts, reviewed, confirmed, false alarms and their rate, open, on it, kept, the AI's delay and the time to the first answer, by rule, camera, shift and day; what needs attention; the POS exceptions with what the camera saw (see *POS feed*); for administrators the AI calls and cost per day and per alert; *Export CSV*. Over the cameras the user may see |
 | Watchlist | Every watchlist person of the site, grouped by their group (Employee, Blacklisted…, A to Z; the same group in other letter case is one; those with no group last), each as their Faces card (a click opens the person to change their group or take them off the watchlist; **Add photo** adds one), and the findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with groups (Employee, Blacklisted…) and severities, add a watchlist person from a photo, 200 people to a page (pager above and below), duplicates merged from a person's *Looks like* list, all per site; sightings kept 30 days; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, worker threads) |
 | Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does). Every plate the AI read in the last 30 days (the plate log, see *License plates*), on the cameras ticked in an alert rule about vehicles: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days), every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its close-up, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist or remove it (after a confirmation; it removes the watchlist entry the plate matches, named when that entry's plate is only part of the one read). This is the only place plates are added and removed: a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site; the Watchlist page does not list plates; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
-| Alert Rules | 12 built-in rules in 4 groups plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
+| Alert Rules | 14 built-in rules in 4 groups (among them *Fuel pump safety*: smoking or a flame at the pumps, fuel spilling or pooling, a drive-off with the nozzle still in; and *Blocked exit*: an exit or the way to it blocked, a fire exit propped open) plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status, the alert rules each camera is in (the AI analyzes it only then; no AI switch here) and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
-| Settings | Per site (see *Sites are independent*): AI models, notifications and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
+| Settings | Per site (see *Sites are independent*): AI models, notifications, POS, Reports and alert clips; for the whole server: the rest. AI models (key, default and text model, up to 20 AI agents with their own model, cameras and calls at once, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), **POS** (the feed on or off, each register with the camera that sees it, the exceptions, how much of the register's history a look is told, the connector's address with an example, and the token: made when the feed is turned on or with *Make a new token*, shown whole once; see *POS feed*), **Reports** (the store's shifts: 1 to 6, each a name and a start time), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, POS transactions, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, POS transactions, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
 
 | Admin Panel | Below Settings, for users with a `users`, `roles` or `security` permission. Dashboard (users by status, roles, recent sign-ins, security events), Users (create with a password or an invitation, edit, roles, camera access, suspend, reactivate, reset password, end sessions, delete; search, filters, pages), Roles (create, edit, rename, duplicate, delete with reassignment), Permissions (the role × permission matrix), Security & audit logs (filter by kind, user, text), System (the server's health, drawn again every 10 s: what needs attention, CPU, memory, disk, thread delay, video streams, network, browsers, a chart of the last hour, streams by use with the ones not delivering and why, AI calls and cost per site today, problems reported by browsers; see *System health*) |
 | Ask AI | Drawer on every page: ask about one camera (sends the live frame) or the whole site (uses recent observations and alerts) |
@@ -1083,6 +1174,10 @@ is kept per site, and every page shows and changes the selected site only:
   tracker pictures come twice a second, still within the detector's two cores. Its looks at once (a long stay, a
   fall, a scuffle, a hand to the body after reaching out, an item gone out of sight) are AI calls, only on cameras
   whose rules are about them.
+- The POS feed makes no AI call of its own: a transaction is stored and named in the prompt of the looks that
+  happen anyway (a few lines of text). Only an exception at a register a rule about the cash watches is a look of
+  its own, one AI call at most every 8 s per camera; a store with many no sales or voids can turn some of the
+  exception types off in Settings → POS. Reports and its POS part read what is stored and cost no AI call.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
   250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
@@ -1099,7 +1194,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 | Subfolder | Contents |
 |---|---|
-| `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), each with a `.bak` of the previous save |
+| `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), `pos.json` (POS transactions, see *POS feed*), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
 | `models/` | The local AI models (face recognition, the person check and its pose model), downloaded on first use (`server/models.js`) |
@@ -1154,9 +1249,15 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - **Roles and permissions** (`server/permissions.js` is the one catalog). A permission is `<module>.<action>`:
   modules cameras, live, recordings, ai, alerts, events, cases, watchlist, analytics, notifications, settings,
   users, roles, security; actions view, create, edit, delete, manage (everything in the module), configure. A role
-  is a set of permissions; a user has one or more roles and gets the sum. Built in: **Administrator** (everything,
+  is a set of permissions; a user has one or more roles and gets the sum. The alerts module's actions: view (alerts,
+  their snapshots and Reports), edit (mark, resolve, comment, On it, keep as evidence), delete (delete alerts,
+  release evidence), configure (the shifts Reports counts by); the POS feed's settings are `ai.configure`. Built in: **Administrator** (everything,
   cannot be changed or deleted), **Operator** and **Viewer** (editable). A role in use is deleted only by moving
   its users to another role.
+- **The POS feed's token** is the one way into `POST /api/pos/transactions`, which takes no sign-in (a connector has no
+  account): 24 random bytes per site, compared in constant time, refused while the site's feed is off, shown whole once
+  (the answer of the save that made it) and masked everywhere else; a new one ends the old one. A connector that
+  leaks it can add transactions to that one site, which only ask the AI to look; it reads nothing.
 - **Camera access.** Each user has all cameras, whole sites, or single cameras (`access` on the user). Cameras
   outside it, with their live video, frames, clips, alerts, AI findings, plates and people, do not exist for that
   user: lists leave them out and a direct request answers 404. Things that belong to a whole site (its rules,
@@ -1293,7 +1394,7 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   turns `ufw` on when it is off, so nothing else on the server can be reached from the internet. `FIREWALL=0` in
   `.env` leaves the firewall alone (a server that runs other things as well). The app's own port is never published.
 - **Backup before every update**: each run (the automatic update too) first packs `database/db.json`,
-  `faces.json`, `observations.json`, `vehicles.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
+  `faces.json`, `observations.json`, `vehicles.json`, `pos.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
   (readable by root only; the newest 14 are kept). Images and clips are not in it: an update does not touch them.
 - **Going back after an update**: `bash scripts/setup-server.sh --rollback` runs the build that ran before the
   last update (each update keeps it as the image `dfs-camera-app:previous`) and stops the automatic updates, which
@@ -1337,18 +1438,20 @@ server/
   web.js            The console's own files: the uncached page, its files under the running build's address (/b/<BUILD>/), cache rules
   relay.js          go2rtc manager and /live bridge (smooth live video)
   fmp4.js           The relay's video header (init segment) corrected from the first keyframe's parameter sets
-  api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, settings, storage)
+  api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, reports, settings, storage, the POS feed's entrance)
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
   analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, the person tracker's frames and the looks its cues ask for, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, the motion strip on a theft rule's cameras and no alert for an item still in a hand after the frame, alerts sent the moment a look matches a rule) and its AI agent pool, prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup
-  alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; deletes alerts after 31 days
+  alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; the alerts kept as evidence (heldAlerts) and the cases holding each alert (alertsOut); deletes the others after 31 days
+  pos.js            The POS feed: transactions in (token, the POS's words for a type, taken once by id), each register's cameras, the register's transactions for a look's prompt, the look an exception asks for, the POS part of Reports, 31-day retention
+  reports.js        Reports: a period's alerts by rule, camera, shift and day, what needs attention, the AI cost per day (administrators)
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline (on the picture they were made on), held video for the close-ups and the motion strip, retention
   track.js          Tracked marks (cash): follow AI marks between looks, report movements, marks timeline for clips (with the items in people's hands)
   people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, an item gone out of sight), the measured times and the items held for the look's prompt, and the people and items the live tiles draw
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
-  purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, people
+  purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, and the hands pass (their hands enlarged, for the items in them)
@@ -1358,7 +1461,7 @@ server/
   providers.js      Direct AI providers: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows and the items in their hands (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
-  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings, problems reported by browsers (Admin Panel > System)
+  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail among them), problems reported by browsers (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
@@ -1377,7 +1480,8 @@ scripts/
   setup-server.sh   Rented Linux server setup: Docker, .env (address, setup password, memory limit), the server's clock (New York time), firewall, database backup, docker compose up, update timer, --rollback
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 test/
-  auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer (npm test)
+  auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer; the alert workflow (On it, kept as evidence and who may release it, cases of several alerts seen per camera, kept alerts outliving 31 days); Reports (totals, by rule, camera, shift and day, a user's cameras only, the AI cost for administrators, the shifts' checks); the POS feed (the token made, masked and replaced, refused requests, the POS's words for a type, transactions taken once, the prompt's lines for a rule about the cash only, the exceptions in Reports with the camera's look and alerts) (npm test)
+  db-upgrade.test.js  An existing database upgraded on load: the built-in rules added since come to each site once, off and with no camera (a deleted one stays deleted, a second load adds nothing), a one-alert case holds its alert in alertIds, old settings get the POS and shift defaults (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
@@ -1387,14 +1491,15 @@ test/
   detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), the pose model's square cut and its points back on the picture, and the hands pass's regions (npm test)
   people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the items in hand (held once they move with the hand, never goods on a shelf beside it, put down, put back, out of sight at the waist or a bag with the cue, missed for a picture only, the shopper's own phone, staff, no pose) (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone) (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
 public/
   index.html, css/app.css
+  js/pos.js         The POS transaction types and how an amount is written: the one list the server (pos.js) and the pages use
   js/time.js        New York time, the project's one clock: the zone, days and their limits, every date and time format; imported by the pages and by the server
   js/boxes.js       Geometry of boxes (fractions of a picture) shared by the pages and the server: whether a box's middle lies in a region (the live tiles' person marks, the bank note close-up's cash marks)
-  js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, AI box drawing, zoomed pictures of one object (`zoomImg`)
+  js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, KPI tiles (`kpi`), AI box drawing, zoomed pictures of one object (`zoomImg`), the AI failure note (`aiTroubleNote`), saving a file (`saveFile`), checkbox lists (`checkList`; the camera one: `camChecks`), dollar amounts (`money`)
   js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client, AI marks (with the people the person tracker follows and the items in their hands, in red) and the AI tag
   js/app.js         Shell, router, SSE (with a watchdog for a dead stream), Ask AI drawer, when an update has to wait (`working`)
   js/update.js      Staying on the server's version: this page's build, the checks (stream, timer, back in use), the safe load of a new build

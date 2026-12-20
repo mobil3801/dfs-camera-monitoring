@@ -30,7 +30,7 @@ export const STORAGE_POINTER = path.join(DATA_DIR, 'storage.json');
 // The storage folder (Settings > Local storage, storage.js) holds everything the app records, one subfolder per
 // kind. key -> [folder, label, what is in it]. Only storage.js and the setter below build paths from it.
 export const STORAGE_LAYOUT = {
-  database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), plates seen (vehicles.json), face recognition (faces.json)'],
+  database: ['database', 'Database', 'Settings, cameras, alerts, cases and audit log (db.json), AI observations (observations.json), plates seen (vehicles.json), face recognition (faces.json), POS transactions (pos.json)'],
   images: ['images', 'Alert and AI images', 'Snapshots of AI-analyzed frames and alerts, plate close-ups (<camera>/<time>.jpg) and face crops (faces/)'],
   videos: ['videos', 'Alert videos', 'The video clips of each alert (<camera>/<time>.mp4, extended video <time>-full.mp4), see Alert video clips below'],
   models: ['models', 'AI models', 'Face recognition and person check models, downloaded on first use'],

@@ -1,6 +1,6 @@
 // Shared helpers, app state, API client, actions registry, modal/toast/popover. Every page imports from here.
 // Dates and times: New York time, from the one module the server uses too (fmt, fmtT, fmtD, dayOf, dayStart, ...).
-import { fmt, fmtDayLong } from './time.js';
+import { fmt, fmtHM, fmtDayLong } from './time.js';
 export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -54,9 +54,18 @@ const P = {
   folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5z"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
-  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>'
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 10v4M18 10v4"/>'
 };
 export const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
+// A number tile of a row of them (<div class="kpis">): its label, value and the line under it. icon: an ic() name
+// (size: its class); href: the tile is a link; bad: the value is a problem (shown red).
+// An amount of US dollars: cents from $1 up, four decimals under it (one AI call costs a fraction of a cent).
+export const money = n => { const v = Number(n) || 0; return '$' + v.toFixed(Math.abs(v) >= 1 ? 2 : 4); };
+export const kpi = (label, value, sub = '', { icon = '', size = 'sm', href = '', bad = false } = {}) => {
+  const tag = href ? 'a' : 'div';
+  return `<${tag} class="kpi"${href ? ` href="${href}"` : ''}><div><small>${label}</small><b${bad ? ' style="color:var(--crit)"' : ''}>${value}</b><span>${sub}</span></div>${icon ? `<i>${ic(icon, size)}</i>` : ''}</${tag}>`;
+};
 
 // ---------- state ----------
 // site: the selected site. rules, settings, ai and counts are that site's (reload() fetches them again on a switch).
@@ -92,7 +101,7 @@ const CAM_SETUP = ['cameras.create', 'cameras.edit'];
 // and the router read it.
 export const PAGE_PERMS = {
   dashboard: null, live: ['live.view'], playback: ['recordings.view'], alerts: ['alerts.view'], search: ['events.view'], cases: ['cases.view'],
-  watchlist: ['watchlist.view'], faces: ['watchlist.view'], vehicles: ['events.view'], analytics: ['analytics.view'], rules: ['ai.view'],
+  watchlist: ['watchlist.view'], faces: ['watchlist.view'], vehicles: ['events.view'], analytics: ['analytics.view'], reports: ['alerts.view'], rules: ['ai.view'],
   devices: ['cameras.view'], settings: null, admin: ['users.view', 'roles.view', 'security.view']
 };
 export const canPage = k => !PAGE_PERMS[k] || can(...PAGE_PERMS[k]);
@@ -102,6 +111,7 @@ export const canPage = k => !PAGE_PERMS[k] || can(...PAGE_PERMS[k]);
 const CONTROL_PERMS = {
   act: {
     'al-verdict': ['alerts.edit'], 'al-resolve': ['alerts.edit'], 'al-reopen': ['alerts.edit'], 'resolve-all': ['alerts.edit'], 'al-del': ['alerts.delete'],
+    'al-ack': ['alerts.edit'], 'al-keep': ['alerts.edit'], 'al-release': ['alerts.delete'], 'al-case': ['cases.create', 'cases.edit'], 'case-unlink': ['cases.edit'],
     'al-report': ['cases.create'], 'case-from-alert': ['cases.create'], 'case-new': ['cases.create'], 'case-edit': ['cases.edit'], 'case-close': ['cases.edit'], 'case-del': ['cases.delete'],
     'rec-new': ['cameras.create'], 'rec-edit': ['cameras.edit'], 'rec-test': CAM_SETUP, 'rec-auto': CAM_SETUP, 'rec-scan': CAM_SETUP, 'rec-del': ['cameras.delete'],
     'cam-new': ['cameras.create'], 'cam-demo': ['cameras.create'], 'cam-edit': ['cameras.edit'], 'cam-test': CAM_SETUP, 'cam-del': ['cameras.delete'],
@@ -109,16 +119,16 @@ const CONTROL_PERMS = {
     'face-add': ['watchlist.create'], 'face-del': ['watchlist.delete'], 'face-sight-del': ['watchlist.delete'], 'face-merge': ['watchlist.edit'], 'face-settings': ['watchlist.configure'],
     'veh-watch': ['watchlist.create'], 'veh-unwatch': ['watchlist.delete'],
     'rule-new': ['ai.create'], 'rule-del': ['ai.delete'], 'cam-analyze': ['ai.edit'], 'ask-open': ['ai.view'], 'ask-cam': ['ai.view'],
-    'or-test': ['ai.configure'], 'pv-test': ['ai.configure'], 'models-load': ['ai.configure'], 'notif-test': ['notifications.configure'],
+    'or-test': ['ai.configure'], 'pv-test': ['ai.configure'], 'models-load': ['ai.configure'], 'notif-test': ['notifications.configure'], 'pos-token': ['ai.configure'], 'pos-reg-add': ['ai.configure'], 'shift-add': ['alerts.configure'],
     'site-move': ['settings.configure'], 'site-del': ['settings.delete'], 'storage-browse': ['settings.configure'], 'storage-use': ['settings.configure'], 'storage-replace': ['settings.configure'],
     'cam-snap': ['live.view'], bell: ['alerts.view'], 'search-open': ['events.view'],
     'user-new': ['users.create'], 'user-edit': ['users.edit'], 'user-suspend': ['users.edit'], 'user-reactivate': ['users.edit'], 'user-reset': ['users.manage'], 'user-end': ['users.manage'], 'user-del': ['users.delete'],
     'role-new': ['roles.create'], 'role-copy': ['roles.create'], 'role-edit': ['roles.edit'], 'role-del': ['roles.delete'], 'mail-test': ['security.configure']
   },
   form: {
-    'al-comment': ['alerts.edit'], case: ['cases.create', 'cases.edit'], rec: CAM_SETUP, 'rec-import': ['cameras.create'], cam: CAM_SETUP,
+    'al-comment': ['alerts.edit'], 'al-case': ['cases.create', 'cases.edit'], case: ['cases.create', 'cases.edit'], rec: CAM_SETUP, 'rec-import': ['cameras.create'], cam: CAM_SETUP,
     face: ['watchlist.edit'], 'face-enroll': ['watchlist.create'], 'face-settings': ['watchlist.configure'], rule: ['ai.create', 'ai.edit'],
-    'set-ai': ['ai.configure'], 'set-notif': ['notifications.configure'], 'set-clips': ['recordings.configure'], site: ['settings.create', 'settings.edit'], 'site-move': ['settings.configure'],
+    'set-ai': ['ai.configure'], 'set-notif': ['notifications.configure'], 'set-clips': ['recordings.configure'], 'set-pos': ['ai.configure'], 'set-shifts': ['alerts.configure'], site: ['settings.create', 'settings.edit'], 'site-move': ['settings.configure'],
     'storage-move': ['settings.configure'], 'set-auth': ['security.configure'], user: ['users.create', 'users.edit'], 'user-reset': ['users.manage'], role: ['roles.create', 'roles.edit'],
     'role-perms': ['roles.edit'], 'role-del': ['roles.delete']
   },
@@ -196,7 +206,7 @@ export async function saveSettings(body) {
   }
   await reload();
   window.dispatchEvent(new Event('dfs:saved')); // the form's values are the stored ones again (app.js editing)
-  return { notes: storedDiff(body, got), applied: got.applied };
+  return { notes: storedDiff(body, got), applied: got.applied, got };
 }
 // What the server stored differently from what a save sent: [{ path, key, sent, stored }] (stored undefined: the
 // server does not know that setting). Keys and other secrets come back masked and are left out; records in a list
@@ -286,6 +296,18 @@ export function modal(title, body, { wide = false } = {}) {
   return $('#modalroot .mbody');
 }
 export const closeModal = () => { $('#modalroot').innerHTML = ''; window.dispatchEvent(new Event('dfs:dom')); };
+// Saves a file the page made or fetched (a snapshot, a report's CSV) under a name, as a download.
+export function saveFile(blob, name) {
+  const a = document.createElement('a'), url = URL.createObjectURL(blob);
+  a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60e3);
+}
+// When most AI looks of the site fail (server: analyzer.js aiTrouble, S.ai.trouble): the note on the pages that show
+// alerts (Dashboard, Alerts), redrawn with each status (app.js dfs:status). Empty while all is well.
+export function aiTroubleNote() {
+  const t = S.ai?.trouble;
+  return `<div data-ai-trouble>${t ? `<div class="note err" style="margin-bottom:14px"><b>The AI is failing:</b> ${t.failed} of its last ${t.looks} looks failed (since ${fmtHM(t.since)}), so the alert rules are not being judged on those frames and alerts may be missed. Last error: ${esc(t.lastError)}. ${can('ai.configure') ? 'Check the AI key and model in <a href="#settings/ai">Settings → AI models</a>.' : 'Tell an administrator.'}</div>` : ''}</div>`;
+}
+window.addEventListener('dfs:status', () => { const html = aiTroubleNote(); document.querySelectorAll('[data-ai-trouble]').forEach(el => { el.outerHTML = html; }); });
 onAct('modal-x', closeModal);
 // The backdrop is not a [data-act]: the action dispatcher cancels the click's default action, and as an
 // ancestor of every modal control it would undo each checkbox, switch, label and time-picker click inside it.
@@ -345,16 +367,22 @@ export function clipMarks(root, c, full = false) {
   v.addEventListener('play', () => { if (!raf) loop(); });
   ['loadeddata', 'seeked', 'pause', 'timeupdate'].forEach(e => v.addEventListener(e, paint));
 }
+// An alert kept as evidence (server: alerts.js heldAlerts): marked Keep, or held by a case.
+export const keptAlert = a => !!a.keep || !!a.cases?.length;
 export function alertItem(a, sel = false) {
   const cam = camOf(a.camId);
   return `<button class="aitem ${a.severity} ${sel ? 'on' : ''}" data-act="alert-open" data-id="${a.id}">
     <span class="th">${a.frame ? `<img src="${frameUrl(a.frame)}" alt="" loading="lazy">` : ''}<em>${esc(a.title)}</em></span>
-    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}${a.review ? ' <span class="pill">Needs review</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict ? (a.verdict === 'safe' ? ' · not suspicious' : ' · suspicious') : ''}${a.clip?.status === 'saved' ? ' · video' : a.clip?.status === 'failed' ? ' · <span title="' + esc(a.clip.error || '') + '">no video</span>' : ''}</small></span>
+    <span>${sevPill(a.severity)}${a.status === 'resolved' ? ' <span class="pill ok">Resolved</span>' : ''}${a.review ? ' <span class="pill">Needs review</span>' : ''}${a.ack && a.status === 'open' ? ` <span class="pill accent" title="${esc(a.ack.by)} is handling it">On it · ${esc(a.ack.by)}</span>` : ''}${keptAlert(a) ? ' <span class="pill" title="Kept as evidence: it stays past the usual days, with its snapshot and video">Kept</span>' : ''}<b>${esc(a.title)}</b><small>${esc(cam?.name || 'Deleted camera')}${a.verdict ? (a.verdict === 'safe' ? ' · not suspicious' : ' · suspicious') : ''}${a.clip?.status === 'saved' ? ' · video' : a.clip?.status === 'failed' ? ' · <span title="' + esc(a.clip.error || '') + '">no video</span>' : ''}</small></span>
     <time>${Date.now() - a.time < 864e5 ? ago(a.time) : fmt(a.time)}</time></button>`;
 }
+// Checkboxes for a "which ones" choice, in a fieldset: items [value, label, html after the label]; empty: said
+// when there are none.
+export const checkList = (name, items, selected = [], legend = '', empty = '') =>
+  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${items.map(([v, label, after = '']) => `<label class="ck"><input type="checkbox" name="${name}" value="${esc(v)}" ${selected.includes(v) ? 'checked' : ''}>${esc(label)}${after}</label>`).join('') || (empty ? `<span class="muted">${esc(empty)}</span>` : '')}</div></fieldset>`;
 // Camera checkboxes for "which cameras" choices among the selected site's cameras (none checked = every camera). hint(cam) adds a note after a name.
 export const camChecks = (name, selected = [], legend = 'Cameras (none checked = every camera)', hint = () => '') =>
-  `<fieldset><legend>${esc(legend)}</legend><div class="formgrid">${camsOfSite().map(c => `<label class="ck"><input type="checkbox" name="${name}" value="${c.id}" ${selected.includes(c.id) ? 'checked' : ''}>${esc(c.name)}${hint(c)}</label>`).join('') || '<span class="muted">No cameras yet.</span>'}</div></fieldset>`;
+  checkList(name, camsOfSite().map(c => [c.id, c.name, hint(c)]), selected, legend, 'No cameras yet.');
 export const camOptions = (sel, cams = camsOfSite(), empty = '') => (empty ? `<option value="">${esc(empty)}</option>` : '') + cams.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 // AI marks on camera pictures: only objects the AI tied to an alert rule that is on for that camera (the rule's

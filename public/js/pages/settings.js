@@ -1,7 +1,8 @@
-// Settings hub: AI models (OpenRouter), notifications, sites, local storage, security (how people sign in),
-// appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong } from '../core.js';
+// Settings hub: AI models (OpenRouter), notifications, POS (cash registers), Reports shifts, sites, local storage,
+// security (how people sign in), appearance. Each section shows for the users who may read it (SECTIONS).
+import { $, esc, ic, S, api, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money } from '../core.js';
 import { setTop, drawShell } from '../app.js';
+import { POS_TYPES } from '../pos.js';
 import { onWake } from '../update.js';
 
 // [key, title, description, icon, who sees it (true = everyone)]
@@ -9,6 +10,8 @@ const SECTIONS = [
   ['ai', 'AI models', 'AI providers (OpenRouter, OpenAI-compatible, Google, Anthropic), models, up to 20 AI agents, analysis frequency, cost controls and the usage the providers report', 'ai', () => can('ai.configure')],
   ['devices', 'DVR / NVR & Cameras', 'Connect recorders and cameras, streams and per-camera AI', 'recorder', () => canPage('devices')],
   ['notifications', 'Notifications', 'Browser, webhook and Telegram alert channels', 'bell', () => can('notifications.view')],
+  ['pos', 'POS (cash registers)', 'Take the store\'s register transactions and match each register to the cameras that see it', 'cash', () => can('ai.configure')],
+  ['reports', 'Reports', 'The store\'s shifts that Reports counts the alerts by', 'file', () => can('alerts.configure')],
   ['sites', 'Sites', 'Locations, each independent: its own recorders, cameras, settings, alert rules and watchlists', 'site', () => can('settings.view')],
   ['storage', 'Local storage', 'Folder for alert images, videos, logs and the database', 'folder', () => can('settings.view')],
   ['security', 'Security', 'Registration, password rules, sessions, lockout, invitations and outgoing email', 'shield', () => can('security.view')],
@@ -29,9 +32,9 @@ export default {
     if (sec === 'audit') { location.hash = '#admin/logs'; return; } // the one log is the Admin Panel's
     const shown = SECTIONS.filter(s => s[4]()), meta = shown.find(s => s[0] === sec);
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
-    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, and the alert clip settings under Local storage are those')}<div class="setlist">${shown.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : k === 'audit' ? 'admin/logs' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
+    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, POS, the Reports shifts and the alert clip settings under Local storage are those')}<div class="setlist">${shown.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : k === 'audit' ? 'admin/logs' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
     view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
-    return ({ ai, notifications, sites, storage, security, appearance })[sec]($('#sec'));
+    return ({ ai, notifications, pos: posSection, reports: shiftsSection, sites, storage, security, appearance })[sec]($('#sec'));
   }
 };
 
@@ -353,9 +356,7 @@ let usage = null; // the last answer: { at, key, keyError, rows, allTime }
 const ANY = '*', NONE = '-'; // filter values: everything; calls without a camera, or counted without their model
 const uf = { from: '', to: '', model: ANY, cam: ANY, prov: ANY, group: 'day' };
 const isNum = v => typeof v === 'number';
-const money = n => '$' + Number(n).toFixed(Math.abs(n) >= 1 ? 2 : 4);
 const count = n => Number(n || 0).toLocaleString();
-const kpi = (label, value, sub = '') => `<div class="kpi"><div><small>${label}</small><b>${value}</b><span>${sub}</span></div></div>`;
 // The direct provider a row's model belongs to ("google:…"), none for an OpenRouter model.
 const directOf = r => r.model == null ? undefined : Object.keys(S.aiProviders).find(p => r.model.startsWith(p + ':'));
 const rowProvider = r => r.model == null ? '' : providerName({ provider: directOf(r) });
@@ -505,6 +506,65 @@ onAct('notif-test', async t => busy(t, async () => {
 onForm('set-notif', async (fd, f) => {
   const r = await saveSettings({ notifications: { browser: fd.get('browser') === 'on', minSeverity: fd.get('minSeverity'), webhookUrl: fd.get('webhookUrl'), telegramToken: fd.get('telegramToken'), telegramChatId: fd.get('telegramChatId') } });
   savedToast('Notification settings saved.', r.notes, f);
+});
+
+// ---------- POS (cash registers) ----------
+// The store's POS system sends its transactions to the server (server/pos.js); each register is matched to the
+// cameras that see it. The token is shown whole once, when it is made (the save's answer), and masked after that.
+const POS_OFF = ['sale', 'other']; // types that are never offered as exceptions
+// A row of a settings table (table.rowtable: POS registers, shifts): its cells, made with the row's id (the stored one, or a new one
+// for a row added here, which the server keeps: api.js rowIds), and a Remove button. rowsOf reads the rows back.
+function tableRow(r, cells) {
+  const id = r.id || 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  return `<tr data-row="${id}">${cells(id).map(c => `<td>${c}</td>`).join('')}<td><button type="button" class="iconbtn sm" data-act="row-del" aria-label="Remove">${ic('trash', 'sm')}</button></td></tr>`;
+}
+onAct('row-del', t => t.closest('tr').remove());
+// The rows of a settings table: { id, ...fields } from the inputs named "<row id>_<field>".
+const rowsOf = (f, fields) => [...f.querySelectorAll('tr[data-row]')].map(tr => Object.fromEntries([['id', tr.dataset.row], ...fields.map(k => [k, String(f.elements[`${tr.dataset.row}_${k}`]?.value || '').trim()])]));
+const regRow = (r = {}) => tableRow(r, id => [`<input name="${id}_name" value="${esc(r.name || '')}" maxlength="40" size="6" placeholder="1" aria-label="Register name" required>`, `<select name="${id}_camId" aria-label="Camera that sees it">${camOptions(r.camId)}</select>`]);
+function posSection(el) {
+  const p = S.settings.pos, url = `${location.origin}/api/pos/transactions`;
+  el.innerHTML = `${siteNote('POS settings')}<form data-form="set-pos" class="stack"><section class="card stack">
+    <div class="row"><b style="flex:1;font-weight:550">Take this site's POS transactions</b><label class="sw"><input type="checkbox" name="enabled" ${p.enabled ? 'checked' : ''} aria-label="POS feed"><span></span></label></div>
+    <p class="muted small" style="margin:0">Each transaction is matched to the camera that sees its register. A look at that camera is told the register's transactions around its frame, for the alert rules about the cash, so a drawer opened for a sale the POS shows is register work and cash handled with no sale is looked at closely. An exception below gets that camera one AI look at once, when an alert rule about the cash watches it. A transaction is never an alert by itself: the AI judges what the camera shows. Reports lists the exceptions with what the camera saw.</p>
+    <fieldset><legend>Registers (as the POS names them) and the cameras that see them</legend>${camsOfSite().length ? `<div class="tablewrap"><table class="rowtable"><thead><tr><th>Register</th><th>Camera</th><th></th></tr></thead><tbody id="posregs">${p.registers.map(regRow).join('')}</tbody></table></div>
+      <button type="button" class="btn sm" data-act="pos-reg-add" style="margin-top:8px">${ic('plus', 'sm')} Add register</button>` : '<p class="muted small" style="margin:0">Add this site\'s cameras first: each register is matched to a camera that sees it.</p>'}</fieldset>
+    ${checkList('exceptions', Object.entries(POS_TYPES).filter(([k]) => !POS_OFF.includes(k)), p.exceptions, 'Exceptions (one AI look at once, and listed in Reports)')}
+    <label class="f">Transactions told to each look <small>seconds before the frame (30-900)</small><input type="number" name="windowSec" min="30" max="900" value="${p.windowSec}"></label>
+    <fieldset><legend>Connector</legend><div class="stack small" style="overflow-wrap:anywhere">
+      <div>The store's POS connector sends JSON to <span class="mono">${esc(url)}</span> with the header <span class="mono">Authorization: Bearer &lt;token&gt;</span>${p.token ? ` (this site's token ends in <span class="mono">${esc(p.token.slice(-4))}</span>)` : ' (no token yet: turn the feed on and save, or make one)'}.</div>
+      <pre class="mono" style="white-space:pre-wrap;margin:0">{"transactions": [{"id": "R1-1043", "time": "2026-12-19T15:41:20-05:00", "register": "1", "type": "no_sale", "amount": 0, "cashier": "Sam"}]}</pre>
+      <div class="muted">type: ${Object.keys(POS_TYPES).join(', ')}, or the POS's own word for it. A transaction id the site already has is taken once, so the connector may send again what it is not sure arrived.</div>
+      <div><button type="button" class="btn sm" data-act="pos-token">${ic('key', 'sm')} ${p.token ? 'Make a new token (the old one stops working)' : 'Make a token'}</button></div></div></fieldset>
+    <div class="row"><button class="btn primary">Save</button></div></section></form>`;
+}
+// The token a save made, shown this once.
+function showToken(token) {
+  if (!token) return;
+  modal('POS token', `<div class="stack"><p class="small">Copy it into the store's POS connector now: it is not shown again (a new one can be made at any time).</p><input class="mono" readonly value="${esc(token)}" aria-label="POS token"><div class="row"><button class="btn primary" data-act="pos-copy" data-v="${esc(token)}">Copy</button></div></div>`);
+}
+onAct('pos-copy', t => copyText(t, t.dataset.v));
+onAct('pos-reg-add', () => { $('#posregs').insertAdjacentHTML('beforeend', regRow()); });
+onAct('pos-token', async t => busy(t, async () => { const r = await saveSettings({ pos: { newToken: true } }); posSection($('#sec')); showToken(r.got.posToken); }));
+onForm('set-pos', async (fd, f) => {
+  const r = await saveSettings({ pos: { enabled: fd.get('enabled') === 'on', registers: rowsOf(f, ['name', 'camId']).filter(x => x.name && x.camId), exceptions: fd.getAll('exceptions'), windowSec: fd.get('windowSec') } });
+  savedToast('POS settings saved.', r.notes, f);
+  posSection($('#sec')); showToken(r.got.posToken); // the form as stored, with the token's new last characters
+});
+
+// ---------- Reports (shifts) ----------
+const shiftRow = (s = {}) => tableRow(s, id => [`<input name="${id}_name" value="${esc(s.name || '')}" maxlength="30" aria-label="Shift name" required>`, `<input type="time" name="${id}_start" value="${esc(s.start || '')}" aria-label="Starts at" required>`]);
+function shiftsSection(el) {
+  el.innerHTML = `${siteNote('Shifts')}<form data-form="set-shifts" class="stack"><section class="card stack">
+    <p class="muted small" style="margin:0">Reports counts the alerts by these shifts (New York time). Each shift runs from its start to the next one's start; the last one runs past midnight to the first. 1 to 6 shifts.</p>
+    <div class="tablewrap"><table class="rowtable"><thead><tr><th>Shift</th><th>Starts at</th><th></th></tr></thead><tbody id="shiftrows">${S.settings.reports.shifts.map(shiftRow).join('')}</tbody></table></div>
+    <div class="row"><button type="button" class="btn sm" data-act="shift-add">${ic('plus', 'sm')} Add shift</button><span class="sp"></span><button class="btn primary">Save</button></div></section></form>`;
+}
+onAct('shift-add', () => { $('#shiftrows').insertAdjacentHTML('beforeend', shiftRow()); });
+onForm('set-shifts', async (fd, f) => {
+  const r = await saveSettings({ reports: { shifts: rowsOf(f, ['name', 'start']) } });
+  savedToast('Shifts saved.', r.notes, f);
+  shiftsSection($('#sec')); // the shifts as stored: in the order of the day
 });
 
 // ---------- sites ----------

@@ -452,3 +452,159 @@ test('Vehicles lists the plate log: one entry per visit, kept PLATE_DAYS with it
   const seen = new Set(); for (let p = 1; p <= 12; p++) for (const v of (await page('&page=' + p)).items) seen.add(v.plate);
   assert.equal(seen.size, 600, 'every plate is on one of the pages');
 });
+
+test('the alert workflow: On it, kept as evidence, cases of several alerts, each with its own permission', async () => {
+  const { cleanupAlerts } = await import('../server/alerts.js'), { ALERT_DAYS } = await import('../server/config.js');
+  const site = db.sites[0].id, [front, back] = ['Front', 'Back'].map(n => db.cameras.find(c => c.name === n));
+  // A clerk who may answer alerts and change cases (not delete alerts, so not release evidence), on the front camera only.
+  const clerk = (await admin.post('/api/admin/roles', { name: 'Clerk', permissions: ['alerts.view', 'alerts.edit', 'cases.view', 'cases.edit'] })).data;
+  const gail = client(); await newUser('gail', [clerk.id], { all: false, siteIds: [], cameraIds: [front.id] });
+  assert.equal((await login(gail, 'gail', PW)).status, 200);
+  const sent = Date.now() - 120e3, cash = db.rules.find(r => r.siteId === site && r.key === 'cash');
+  const mk = (id, cam, t) => ({ id, time: t - 18e3, camId: cam.id, siteId: site, kind: 'rule', ruleId: cash.id, severity: 'critical', title: 'Suspicious cash movement', summary: 'Cash into a pocket', status: 'open', verdict: null, comments: [], objects: [], log: [{ t: t - 18e3, msg: 'Seen' }, { t, msg: 'Sent' }] });
+  db.alerts.unshift(mk('w_front', front, sent), mk('w_back', back, sent + 1000));
+  const one = async id => (await admin.get(`/api/alerts?siteId=${site}&status=all&limit=5000`)).data.items.find(a => a.id === id);
+  // On it: who is handling it, on every console. The first answer is when the alert was answered (Reports).
+  let r = await gail.put('/api/alerts/w_front', { ack: true });
+  assert.equal(r.status, 200); assert.equal(r.data.ack.by, 'gail'); assert.ok(r.data.actedAt >= sent);
+  const answered = r.data.actedAt;
+  assert.equal((await gail.put('/api/alerts/w_front', { ack: false })).data.ack, undefined);
+  assert.equal((await one('w_front')).actedAt, answered, 'only the first answer counts');
+  assert.deepEqual((await one('w_front')).log.slice(-2).map(l => [l.msg, l.user]), [['On it', 'gail'], ['No longer on it', 'gail']]);
+  // Kept as evidence by hand, with the reason. Releasing it needs alerts.delete.
+  r = await gail.put('/api/alerts/w_front', { keep: true, why: 'Till was $40 short' });
+  assert.deepEqual([r.data.keep.by, r.data.keep.why], ['gail', 'Till was $40 short']);
+  assert.deepEqual((await gail.get(`/api/alerts?siteId=${site}&kept=1`)).data.items.map(a => a.id), ['w_front']);
+  assert.equal((await gail.put('/api/alerts/w_front', { keep: false })).status, 403);
+  assert.equal((await gail.put('/api/alerts/w_back', { keep: true })).status, 404, 'an alert of another camera does not exist for her');
+  // Suspicious keeps an alert; Not suspicious releases only what that kept, never a keep by hand.
+  r = await admin.put('/api/alerts/w_back', { verdict: 'suspicious' });
+  assert.deepEqual([r.data.status, r.data.keep.auto, r.data.keep.why], ['resolved', true, 'Marked suspicious']);
+  assert.equal((await admin.put('/api/alerts/w_back', { verdict: 'safe' })).data.keep, undefined);
+  assert.equal((await admin.put('/api/alerts/w_front', { verdict: 'safe' })).data.keep.why, 'Till was $40 short');
+  assert.equal((await admin.put('/api/alerts/w_front', { keep: false })).data.keep, undefined);
+  // Resolve all is not an answer to each alert.
+  db.alerts.unshift(mk('w_bulk', front, sent));
+  assert.equal((await admin.post('/api/alerts/resolve-all?siteId=' + site, {})).status, 200);
+  const bulk = await one('w_bulk');
+  assert.deepEqual([bulk.status, bulk.actedAt, bulk.log.at(-1).msg, bulk.log.at(-1).user], ['resolved', undefined, 'Bulk resolved', 'owner']);
+  // A case holds several alerts: each one says so (cases) and is kept while it is in one.
+  const k = (await admin.post('/api/cases?siteId=' + site, { title: 'Register 1 shortage', type: 'investigation', alertIds: ['w_front', 'w_back', 'no_such_alert'] })).data;
+  assert.deepEqual([k.alertIds, k.alerts.map(a => a.id), k.by], [['w_front', 'w_back'], ['w_front', 'w_back'], 'owner']);
+  assert.deepEqual((await one('w_back')).cases, [{ id: k.id, title: 'Register 1 shortage' }]);
+  assert.deepEqual((await one('w_bulk')).cases, []);
+  // The clerk sees the case with her camera's alert in it only, and what she changes leaves the other one where it is.
+  assert.deepEqual((await gail.get('/api/cases?siteId=' + site)).data.find(c => c.id === k.id).alertIds, ['w_front']);
+  assert.deepEqual((await gail.put('/api/cases/' + k.id, { removeAlerts: ['w_back'] })).data.alertIds, ['w_front']);
+  assert.deepEqual(db.cases.find(c => c.id === k.id).alertIds, ['w_front', 'w_back']);
+  assert.deepEqual((await gail.put('/api/cases/' + k.id, { removeAlerts: ['w_front'] })).data.alertIds, []);
+  assert.ok(!(await gail.get('/api/cases?siteId=' + site)).data.some(c => c.id === k.id), 'a case with none of her alerts is not hers to see');
+  assert.deepEqual((await admin.put('/api/cases/' + k.id, { addAlerts: ['w_front'] })).data.alertIds, ['w_front', 'w_back'], 'oldest first');
+  // Kept alerts outlive ALERT_DAYS: the ones in a case and the ones kept by hand. The rest go.
+  const old = Date.now() - (ALERT_DAYS + 2) * 864e5;
+  db.alerts.unshift({ ...mk('w_hand', front, old), keep: { by: 'owner', t: old, why: 'Police asked' } }, mk('w_old', front, old));
+  for (const id of ['w_front', 'w_back']) db.alerts.find(a => a.id === id).time = old;
+  cleanupAlerts();
+  assert.deepEqual(['w_front', 'w_back', 'w_hand', 'w_old'].map(id => !!db.alerts.find(a => a.id === id)), [true, true, true, false]);
+  // A deleted alert leaves its case; a deleted case keeps nothing.
+  assert.equal((await admin.del('/api/alerts/w_back')).status, 200);
+  assert.deepEqual(db.cases.find(c => c.id === k.id).alertIds, ['w_front']);
+  assert.equal((await admin.del('/api/cases/' + k.id)).status, 200);
+  cleanupAlerts();
+  assert.deepEqual(['w_front', 'w_hand'].map(id => !!db.alerts.find(a => a.id === id)), [false, true]);
+  db.alerts = db.alerts.filter(a => a.id !== 'w_hand');
+});
+
+test('Reports: the alerts of a period by rule, camera, shift and day, a user\'s cameras only, the AI cost for administrators', async () => {
+  const site = db.sites[0].id, [front, back] = ['Front', 'Back'].map(n => db.cameras.find(c => c.name === n));
+  const cash = db.rules.find(r => r.siteId === site && r.key === 'cash'), now = Date.now();
+  // Only this test's alerts: five of the last two days (none in the 2 minutes the next test's transactions are in),
+  // the AI 10 to 50 s on each.
+  db.alerts = db.alerts.filter(a => a.siteId !== site);
+  const mk = (id, cam, ago, delay, extra = {}) => ({ id, time: now - ago - delay * 1000, camId: cam.id, siteId: site, kind: 'rule', ruleId: cash.id, severity: 'critical', title: 'Suspicious cash movement', summary: '', status: 'resolved', verdict: 'safe', comments: [], objects: [], log: [{ t: now - ago - delay * 1000, msg: 'Seen' }, { t: now - ago, msg: 'Sent' }], ...extra });
+  db.alerts.unshift(
+    mk('r_f1', front, 600e3, 10, { actedAt: now - 600e3 + 90e3 }), mk('r_f2', front, 900e3, 20, { verdict: 'suspicious', keep: { by: 'owner', t: now, auto: true } }),
+    mk('r_f3', front, 2 * 864e5 - 3600e3, 30, { status: 'open', verdict: null, ack: { by: 'gail', t: now } }), mk('r_b1', back, 1200e3, 40), mk('r_b2', back, 1500e3, 50));
+  const gail = client(); await login(gail, 'gail', PW);
+  const all = (await admin.get(`/api/reports?siteId=${site}&days=7`)).data, hers = (await gail.get(`/api/reports?siteId=${site}&days=7`)).data;
+  assert.equal(all.days.length, 7);
+  const t = all.totals;
+  assert.deepEqual([t.alerts, t.reviewed, t.confirmed, t.falseAlarms, t.open, t.acked, t.kept, t.falseRate, t.delaySec, t.responseSec], [5, 4, 1, 3, 1, 1, 1, 0.75, 30, 90]);
+  assert.deepEqual(all.byRule.map(r => [r.key, r.name, r.alerts]), [[cash.id, cash.name, 5]]);
+  assert.deepEqual(all.byCam.map(r => [r.name, r.alerts]), [['Front', 3], ['Back', 2]]);
+  assert.deepEqual(all.byShift.map(r => r.id), ['morning', 'evening', 'night']);
+  assert.equal(all.byShift.reduce((n, r) => n + r.alerts, 0), 5); assert.equal(all.byDay.reduce((n, r) => n + r.alerts, 0), 5);
+  assert.ok(all.attention.some(a => a.href === '#alerts' && /1 alert has been open for more than a day/.test(a.text)), JSON.stringify(all.attention));
+  assert.equal(all.ai.length, 7); assert.equal(typeof all.ai[0].cost, 'number');
+  // Her cameras only, without the AI cost.
+  assert.deepEqual([hers.totals.alerts, hers.byCam.map(r => r.name), hers.ai], [3, ['Front'], null]);
+  // Who may open it: alerts.view.
+  const lookout = client(); await login(lookout, 'carl', PW);
+  assert.equal((await lookout.get(`/api/reports?siteId=${site}&days=7`)).status, 403);
+  // The shifts are the site's (Settings → Reports): 1 to 6, each a name and a start, kept in the order of the day.
+  // A change is in the next report.
+  const shifts = list => admin.put('/api/settings?siteId=' + site, { reports: { shifts: list } });
+  for (const bad of [[], Array.from({ length: 7 }, (_, i) => ({ name: 'S' + i, start: `0${i}:00` })), [{ name: 'Late', start: '25:00' }], [{ name: '', start: '06:00' }], [{ name: 'A', start: '06:00' }, { name: 'B', start: '06:00' }]])
+    assert.equal((await shifts(bad)).status, 400, JSON.stringify(bad));
+  const saved = await shifts([{ name: 'Night', start: '23:00' }, { id: 'day', name: 'Day', start: '07:00' }]);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.reports.shifts.map(s => [s.name, s.start]), [['Day', '07:00'], ['Night', '23:00']]);
+  assert.equal(saved.data.reports.shifts[0].id, 'day'); assert.match(saved.data.reports.shifts[1].id, /^g_/);
+  assert.equal((await gail.put('/api/settings?siteId=' + site, { reports: { shifts: [{ name: 'X', start: '01:00' }] } })).status, 403, 'shifts need alerts.configure');
+  assert.deepEqual((await admin.get(`/api/reports?siteId=${site}&days=7`)).data.byShift.map(r => r.name), ['Day', 'Night']);
+});
+
+test('the POS feed: a site token, transactions taken once, exceptions in Reports with what the camera saw', async () => {
+  const { posLog, observations } = await import('../server/db.js'), { posText } = await import('../server/pos.js');
+  const site = db.sites[0].id, [front, back] = ['Front', 'Back'].map(n => db.cameras.find(c => c.name === n));
+  const send = async (token, body) => { const r = await fetch(BASE + '/api/pos/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) }, body: JSON.stringify(body) }); return { status: r.status, data: await r.json() }; };
+  const set = pos => admin.put('/api/settings?siteId=' + site, { pos });
+  // Off at first: no token works, and Reports has no POS part.
+  assert.equal((await send('', { type: 'sale' })).status, 401);
+  assert.equal((await admin.get(`/api/reports?siteId=${site}&days=7`)).data.pos, null);
+  // Turning it on makes the site's token, answered whole this once; everywhere else it is masked.
+  let r = await set({ enabled: true, registers: [{ name: 'Front till', camId: front.id }, { name: 'Ghost', camId: 'no_such_camera' }], exceptions: ['no_sale', 'void', 'bogus'], windowSec: 5000 });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const first = r.data.posToken;
+  assert.match(first, /^pos_[\w-]{32}$/); assert.equal(r.data.pos.token, '********' + first.slice(-4));
+  assert.deepEqual(r.data.pos.registers.map(x => [x.name, x.camId]), [['Front till', front.id]], 'a register is kept with a camera of the site only');
+  assert.deepEqual([r.data.pos.exceptions, r.data.pos.windowSec], [['no_sale', 'void'], 900]);
+  assert.ok(!JSON.stringify((await admin.get('/api/bootstrap?siteId=' + site)).data).includes(first), 'never sent whole again');
+  assert.equal((await set({ windowSec: 120 })).data.posToken, undefined, 'a save keeps the token');
+  const token = (await set({ newToken: true })).data.posToken;
+  assert.ok(token && token !== first);
+  assert.equal((await send(first, { type: 'sale' })).status, 401, 'the old token stops working');
+  assert.equal((await send('pos_not-the-token', { type: 'sale' })).status, 401);
+  assert.equal((await send(token, Array.from({ length: 2001 }, () => ({ type: 'sale' })))).status, 413);
+  const gail = client(); await login(gail, 'gail', PW);
+  assert.equal((await gail.put('/api/settings?siteId=' + site, { pos: { enabled: false } })).status, 403, 'the POS settings need ai.configure');
+  // The POS's own words for a type; taken once by their id (a connector may send again what it is not sure arrived).
+  const now = Date.now();
+  r = await send(token, { transactions: [
+    { id: 'R1-1', time: new Date(now - 30e3).toISOString(), register: 'front till', type: 'NO SALE', cashier: 'Sam' },
+    { id: 'R1-2', time: Math.round((now - 20e3) / 1000), register: 'Front till', type: 'Sale', amount: 12.5, payment: 'cash', cashier: 'Sam' },
+    { id: 'R1-3', time: 'about noon', type: 'void' },
+    { id: 'R1-4', time: now - 40 * 864e5, type: 'void' },
+    { id: 'R1-1', type: 'no_sale' }] });
+  assert.deepEqual([r.status, r.data.taken, r.data.duplicates, r.data.refused.length], [200, 2, 1, 2], JSON.stringify(r.data));
+  assert.equal((await send(token, [{ id: 'R1-2', type: 'sale' }])).data.duplicates, 1);
+  assert.deepEqual(posLog.items.filter(x => x.siteId === site).map(x => [x.ext, x.type, x.amount]), [['R1-2', 'sale', 12.5], ['R1-1', 'no_sale', 0]]);
+  // A look at the till's camera is told its register's transactions, for a rule about the cash only.
+  const cash = db.rules.find(x => x.siteId === site && x.key === 'cash'), fire = db.rules.find(x => x.siteId === site && x.key === 'fire');
+  assert.match(posText(front, [cash], now), /register Front till .*No sale \(drawer opened without a sale\), cashier Sam; .*Sale \$12\.50 cash, cashier Sam\. .*never evidence by itself/);
+  assert.equal(posText(front, [fire], now), '', 'not for a rule that is not about the register');
+  assert.equal(posText(back, [cash], now), '', 'nor for a camera that sees no register');
+  // Reports: each exception with the look at its camera nearest after it and the alerts around it.
+  const tx = posLog.items.find(x => x.ext === 'R1-1');
+  // 1 ms after it: the analytics test's look on this camera can be a few seconds after the transaction.
+  observations.items.unshift({ id: 'o_till', t: tx.t + 1, camId: front.id, siteId: site, frame: `${front.id}/1.jpg`, description: 'The clerk opens the drawer and hands change to a customer.', people: 2, vehicles: 0, objects: [], rules: [], tags: [], cue: 'pos' });
+  db.alerts.unshift({ id: 'p_alert', time: tx.t + 6000, camId: front.id, siteId: site, kind: 'rule', ruleId: cash.id, severity: 'critical', title: 'Suspicious cash movement', summary: '', status: 'open', verdict: null, comments: [], objects: [], log: [] });
+  const pos = (await admin.get(`/api/reports?siteId=${site}&days=7`)).data.pos;
+  assert.deepEqual([pos.enabled, pos.total, pos.byType, pos.byCashier, pos.registers], [true, 2, { sale: 1, no_sale: 1 }, { Sam: 1 }, 1]);
+  const ex = pos.exceptions[0];
+  assert.deepEqual([pos.exceptions.length, ex.type, ex.cams, ex.look.id, ex.look.cue, ex.alerts.map(a => a.id)], [1, 'no_sale', [front.id], 'o_till', 'pos', ['p_alert']]);
+  // The feed off: nothing is taken, the transactions stay in Reports.
+  await set({ enabled: false });
+  assert.equal((await send(token, { type: 'void' })).status, 401);
+  assert.equal((await admin.get(`/api/reports?siteId=${site}&days=7`)).data.pos.total, 2);
+});

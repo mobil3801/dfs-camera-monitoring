@@ -1,4 +1,4 @@
-// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer + face recognition + alert clips.
+// Entry point: HTTP API + static UI + WebSocket video multiplexer + AI analyzer + face recognition + alert clips + POS feed.
 import './instance.js'; // first: refuses to start a second copy on the same data folder
 import http from 'node:http';
 import express from 'express';
@@ -18,6 +18,7 @@ import { startLogging } from './storage.js';
 import { startClips } from './clips.js';
 import { startAlerts } from './alerts.js';
 import { startMetrics, gauge } from './metrics.js';
+import { startPos } from './pos.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
@@ -114,6 +115,7 @@ server.listen(PORT, HOST, () => {
   startRelay();
   startFaces();
   startMetrics();
+  startPos();
 });
 // The camera streams end first, so that the recorders hear that their sessions are over (stream.js endProcess).
 const shutdown = async () => { stopRelay(); await stopAll(); flushAll(); process.exit(0); };

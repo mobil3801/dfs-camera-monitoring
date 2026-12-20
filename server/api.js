@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, saveDb, commitDb, saveObs, saveVehicles, saveFaces, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, AGENT_SLOTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD } from './config.js';
 import { clipDays } from './clips.js';
@@ -25,6 +25,9 @@ import { noteReport } from './metrics.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
+import { heldAlerts, alertsOut, alertOut } from './alerts.js';
+import { posIngest, newPosToken, POS_KEYS } from './pos.js';
+import { buildReport } from './reports.js';
 import { clock, dayOf, addDays, dayStart, fmtFull, fmtT } from '../public/js/time.js';
 import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople } from './faces.js';
 
@@ -74,6 +77,7 @@ function pubSettings(id, a) {
   s.openrouter.apiKey = k ? '********' + k.slice(-4) : '';
   for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
+  s.pos.token = s.pos.token ? '********' + s.pos.token.slice(-4) : ''; // shown whole once, in the answer of the save that made it (PUT /settings posToken)
   if (!a.can('notifications.view', 'notifications.configure')) s.notifications = pick(s.notifications, ['browser', 'minSeverity']); // where alerts are sent is not everyone's to read
   s.clips.retentionDays = clipDays(id); s.clips.retentionLocked = !!CLIP_DAYS_LOCK;
   return s;
@@ -88,6 +92,9 @@ api.get('/setup/whoami', (req, res) => res.json({ id: INSTANCE_ID }));
 // The version and build this server runs (config.js): the one answer every page, the sign-in screen too, compares
 // the code it was loaded with against (public/js/update.js). The event stream's hello carries the same (events.js).
 api.get('/version', (req, res) => res.json({ version: VERSION, build: BUILD }));
+// The store's POS system sends its transactions here (pos.js posIngest): it signs in with its site's POS token
+// (Settings → POS), not with a user account.
+api.post('/pos/transactions', posIngest);
 
 api.use(requireAuth);
 
@@ -97,7 +104,7 @@ api.use(requireAuth);
 // (?siteId=) must be one the user has whole, because the route reads or changes what belongs to the site itself.
 // Which cameras' records a user gets is decided in the routes (scope, auth.js): what they may not see is "not found".
 const ANY = null; // every signed-in user; the route itself answers by scope
-const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configure', 'watchlist.configure', 'recordings.configure', 'notifications.configure'];
+const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configure', 'watchlist.configure', 'recordings.configure', 'notifications.configure', 'alerts.configure'];
 const ROUTES = [
   ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
@@ -114,7 +121,7 @@ const ROUTES = [
   ['DELETE', '/faces/:id', ['watchlist.delete']], ['DELETE', '/faces/:id/sightings/:t', ['watchlist.delete']], ['POST', '/faces/:id/merge', ['watchlist.edit']],
   ['GET', '/cases', ['cases.view']], ['POST', '/cases', ['cases.create']], ['PUT', '/cases/:id', ['cases.edit']], ['DELETE', '/cases/:id', ['cases.delete']],
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
-  ['GET', '/vehicles', ['events.view']], ['GET', '/vehicles/:plate', ['events.view']], ['GET', '/analytics', ['analytics.view']],
+  ['GET', '/vehicles', ['events.view']], ['GET', '/vehicles/:plate', ['events.view']], ['GET', '/analytics', ['analytics.view']], ['GET', '/reports', ['alerts.view']],
   ['GET', '/settings', ANY], ['PUT', '/settings', SITE_CONFIG, 'site'],
   ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'],
   ['POST', '/notifications/test', ['notifications.configure'], 'site'],
@@ -198,8 +205,8 @@ api.put('/sites/:id', (req, res) => {
   if ('name' in f && !f.name) return bad(res, 'Name is required');
   Object.assign(s, f); audit(`Site updated: ${s.name}`); res.json(s);
 });
-// Moves one site into another: its recorders, cameras, alerts, cases, AI observations, plate log, people and their face
-// sightings, and its alert rules, each with the moved cameras it has ticked, so they keep watching what they watched
+// Moves one site into another: its recorders, cameras, alerts, cases, AI observations, plate log, POS transactions,
+// people and their face sightings, and its alert rules, each with the moved cameras it has ticked, so they keep watching what they watched
 // and never the other site's cameras. The other site's own
 // rules, settings and watchlist plates apply to the moved cameras too from then on. The emptied site keeps its
 // settings and plates, and its rules when it had no camera to limit them to.
@@ -211,12 +218,12 @@ api.post('/sites/:id/move', (req, res) => {
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
   if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; }
   unlinkCameras(camIds, false); // the old site's agents and face recognition forget them; the moved rules keep them
-  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, posLog.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
   reconcile();
-  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveVehicles(); saveFaces(); res.json({ ok: true, moved: n });
+  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveVehicles(); saveFaces(); savePos(); res.json({ ok: true, moved: n });
 });
 // Deletes the site with everything of it: its recorders and cameras, and (purge.js) its settings, rules, watchlist
-// plates, alerts, cases, AI observations, plate log, people and face sightings, files included. ?everything=1 confirms it for a site that still
+// plates, alerts, cases, AI observations, plate log, POS transactions, people and face sightings, files included. ?everything=1 confirms it for a site that still
 // has recorders or cameras.
 api.delete('/sites/:id', (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
@@ -225,7 +232,7 @@ api.delete('/sites/:id', (req, res) => {
   dropCameras(cams); db.recorders = db.recorders.filter(r => r.siteId !== s.id);
   db.sites = db.sites.filter(x => x !== s);
   const n = purgeGoneSites();
-  audit(`Site deleted: ${s.name} (${cams.length} cameras, ${recs.length} recorders, ${n.alerts} alerts, ${n.observations} AI observations, ${n.faces} face sightings, ${n.cases} cases)`);
+  audit(`Site deleted: ${s.name} (${cams.length} cameras, ${recs.length} recorders, ${n.alerts} alerts, ${n.observations} AI observations, ${n.faces} face sightings, ${n.cases} cases, ${n.pos} POS transactions)`);
   saveDb(); res.json({ ok: true, removed: { cameras: cams.length, recorders: recs.length, ...n } });
 });
 
@@ -538,14 +545,15 @@ api.put('/cameras/:id', (req, res) => {
   if (before !== CAM_SOURCE(cam)) restartCamera(cam.id);
   reconcile(); res.json({ ...pubCamera(cam, req.auth), applied: applyReport(cam.siteId) });
 });
-// Rules and their zones (unless rules is false), AI agents and face recognition (of every site) forget these
-// cameras. The caller saves.
+// Rules and their zones (unless rules is false), AI agents, face recognition and the POS registers (of every site)
+// forget these cameras. The caller saves.
 function unlinkCameras(camIds, rules = true) {
   const ids = new Set(camIds), keep = id => !ids.has(id);
   if (rules) db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; if (r.zoneNums) r.zoneNums = r.zoneNums.filter(keep); });
   for (const s of Object.values(db.siteSettings)) {
     s.agents.slots.forEach(a => { a.cameraIds = a.cameraIds.filter(keep); });
     s.faces.cameraIds = (s.faces.cameraIds || []).filter(keep);
+    s.pos.registers = (s.pos?.registers || []).filter(r => keep(r.camId));
   }
 }
 // Removes cameras: their pipelines stop, and everything that named them forgets them (their person check's record
@@ -661,46 +669,77 @@ const ALERT_STATUS = ['open', 'resolved'], ALERT_VERDICTS = ['safe', 'suspicious
 // The first field of a form that has a value outside its list, as an error message ('' when all are fine).
 const notOneOf = (body, lists) => Object.entries(lists).filter(([k, list]) => body?.[k] !== undefined && body[k] !== null && body[k] !== '' && !list.includes(body[k])).map(([k, list]) => `The ${k} is one of: ${list.join(', ')}.`)[0] || '';
 api.get('/alerts', (req, res) => {
-  // status=open: the Alerts page; status=resolved with since (a time in ms): Playback's period. Newest first.
-  const { siteId: site, status, severity, ruleId, camId, since } = req.query;
+  // status=open: the Alerts page; status=resolved with since (a time in ms): Playback's period; kept=1: the alerts
+  // kept as evidence (alerts.js heldAlerts), of any age (Playback's "Kept as evidence"). Newest first.
+  const { siteId: site, status, severity, ruleId, camId, since } = req.query, held = req.query.kept === '1' && heldAlerts();
   const list = db.alerts.filter(a => sc(req).rec(a) && (!site || a.siteId === site) && (!status || status === 'all' || a.status === status)
     && (!severity || severity === 'all' || a.severity === severity) && (!ruleId || ruleId === 'all' || a.ruleId === ruleId || (['plate', 'face'].includes(ruleId) && a.kind === ruleId))
-    && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)));
-  res.json({ total: list.length, items: list.slice(0, lim(req.query.limit, 200)) });
+    && (!camId || camId === 'all' || a.camId === camId) && (!since || a.time >= Number(since)) && (!held || held.has(a.id)));
+  res.json({ total: list.length, items: alertsOut(list.slice(0, lim(req.query.limit, 200))) });
 });
+// A person's action on an alert: in its activity with their name. The first one is when the alert was answered
+// (actedAt: Reports' response time); Resolve all is not an answer to each alert.
+function acted(req, a, msg, answer = true) {
+  const t = Date.now();
+  a.log.push({ t, msg, user: req.auth.user.username });
+  if (answer) a.actedAt ||= t;
+}
+// An alert changed: saved, told to every open console (with the cases that hold it) and answered.
+const alertDone = (res, a) => { saveDb(); const out = alertOut(a); broadcast('alert-update', out); res.json(out); };
+// ack: true = "On it" (someone is handling the alert: ack { by, t }, shown on every console), false = no longer.
+// verdict: either one resolves the alert; Suspicious also keeps it as evidence (keep.auto), and Not suspicious
+// releases what that kept. keep: true (with why) keeps it as evidence by hand; false releases it, which needs
+// alerts.delete (a released alert goes after ALERT_DAYS like any other).
 api.put('/alerts/:id', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
-  const wrong = notOneOf(req.body, { verdict: ALERT_VERDICTS, status: ALERT_STATUS }); if (wrong) return bad(res, wrong);
-  if (req.body.verdict) {
-    a.verdict = req.body.verdict; a.status = 'resolved'; // either verdict closes the alert (a resolved alert is in Playback, an open one in Alerts)
-    a.log.push({ t: Date.now(), msg: `Marked ${req.body.verdict === 'safe' ? 'not suspicious' : 'suspicious'}` });
-    audit(`Alert marked ${req.body.verdict}: ${a.title}`);
+  const b = req.body, wrong = notOneOf(b, { verdict: ALERT_VERDICTS, status: ALERT_STATUS }); if (wrong) return bad(res, wrong);
+  if (b.keep === false && a.keep && !req.auth.can('alerts.delete')) return denied(res);
+  const who = req.auth.user.username, t = Date.now();
+  if (b.ack === true && !a.ack) { a.ack = { by: who, t }; acted(req, a, 'On it'); }
+  if (b.ack === false && a.ack) { delete a.ack; acted(req, a, 'No longer on it'); }
+  if (b.verdict) {
+    a.verdict = b.verdict; a.status = 'resolved'; // either verdict closes the alert (a resolved alert is in Playback, an open one in Alerts)
+    acted(req, a, `Marked ${b.verdict === 'safe' ? 'not suspicious' : 'suspicious'}`);
+    if (b.verdict === 'suspicious' && !a.keep) { a.keep = { by: who, t, why: 'Marked suspicious', auto: true }; acted(req, a, 'Kept as evidence (marked suspicious)'); }
+    if (b.verdict === 'safe' && a.keep?.auto) { delete a.keep; acted(req, a, 'Released from evidence (marked not suspicious)'); }
+    audit(`Alert marked ${b.verdict}: ${a.title}`);
   }
-  if (req.body.status) { a.status = req.body.status; if (a.status === 'open') a.verdict = null; /* reopened: unmarked, back in Alerts */ a.log.push({ t: Date.now(), msg: `Status set to ${a.status}` }); }
-  saveDb(); broadcast('alert-update', a); res.json(a);
+  if (b.status) { a.status = b.status; if (a.status === 'open') a.verdict = null; /* reopened: unmarked, back in Alerts */ acted(req, a, `Status set to ${a.status}`); }
+  if (b.keep === true) {
+    const why = text(b.why).slice(0, 200);
+    a.keep = { by: who, t, why }; acted(req, a, `Kept as evidence${why ? `: ${why}` : ''}`); audit(`Alert kept as evidence: ${a.title}`);
+  }
+  if (b.keep === false && a.keep) { delete a.keep; acted(req, a, 'Released from evidence'); audit(`Alert released from evidence: ${a.title}`); }
+  alertDone(res, a);
 });
 api.post('/alerts/:id/comments', (req, res) => {
   const a = alertOf(req, res); if (!a) return;
   const said = text(req.body.text); if (!said) return bad(res, 'Empty comment');
-  a.comments.push({ t: Date.now(), text: said, user: req.auth.user.username }); a.log.push({ t: Date.now(), msg: 'Comment added' }); saveDb(); broadcast('alert-update', a); res.json(a);
+  a.comments.push({ t: Date.now(), text: said, user: req.auth.user.username }); acted(req, a, 'Comment added'); alertDone(res, a);
 });
 api.post('/alerts/resolve-all', (req, res) => {
   const done = db.alerts.filter(a => a.status === 'open' && a.siteId === siteId(req) && sc(req).rec(a));
-  for (const a of done) { a.status = 'resolved'; a.log.push({ t: Date.now(), msg: 'Bulk resolved' }); }
+  for (const a of done) { a.status = 'resolved'; acted(req, a, 'Bulk resolved', false); }
   audit(`Resolved ${done.length} alerts`);
-  for (const a of done) broadcast('alert-update', a); // every open console moves them to Playback, as after a single Resolve
+  for (const a of alertsOut(done)) broadcast('alert-update', a); // every open console moves them to Playback, as after a single Resolve
   res.json({ resolved: done.length });
 });
-api.delete('/alerts/:id', (req, res) => { const a = alertOf(req, res); if (!a) return; db.alerts = db.alerts.filter(x => x !== a); audit(`Alert deleted: ${a.title}`); res.json({ ok: true }); });
+// Deleting an alert takes it out of the cases that held it, kept as evidence or not.
+api.delete('/alerts/:id', (req, res) => {
+  const a = alertOf(req, res); if (!a) return;
+  db.alerts = db.alerts.filter(x => x !== a);
+  for (const c of db.cases) if (c.alertIds.includes(a.id)) c.alertIds = c.alertIds.filter(id => id !== a.id);
+  audit(`Alert deleted: ${a.title}${a.keep ? ' (it was kept as evidence)' : ''}`); res.json({ ok: true });
+});
 
 // AI-written incident report -> case. One report per alert: users who ask for it at the same moment get the same
-// case from one AI call (shared.js once).
+// case from one AI call (shared.js once); a report that holds the alert already is that report.
 api.post('/alerts/:id/report', async (req, res) => {
   const a = alertOf(req, res); if (!a) return;
-  res.json(await once(`report:${a.id}`, () => writeReport(a)));
+  res.json(caseOut(req, await once(`report:${a.id}`, () => writeReport(a, req.auth.user.username))));
 });
-async function writeReport(a) {
-  const existing = db.cases.find(c => c.alertId === a.id); if (existing) return existing;
+async function writeReport(a, who) {
+  const existing = db.cases.find(c => c.type === 'report' && c.alertIds.includes(a.id)); if (existing) return existing;
   const cam = find(db.cameras, a.camId), site = find(db.sites, a.siteId);
   let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${fmtFull(a.time)}.\n${a.summary}`;
   if (hasKey(a.siteId)) {
@@ -710,8 +749,9 @@ async function writeReport(a) {
       notes = r.text.trim() || notes;
     } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
   }
-  const c = { id: uid('k_'), type: 'report', title: `${a.title} · ${cam?.name || ''}`, notes, alertId: a.id, siteId: a.siteId, status: 'open', created: Date.now() };
-  db.cases.unshift(c); a.log.push({ t: Date.now(), msg: 'Report created' }); audit(`Report created: ${c.title}`);
+  const c = { id: uid('k_'), type: 'report', title: `${a.title} · ${cam?.name || ''}`, notes, alertIds: [a.id], siteId: a.siteId, status: 'open', created: Date.now(), by: who };
+  db.cases.unshift(c); a.log.push({ t: Date.now(), msg: 'Report created', user: who }); audit(`Report created: ${c.title}`);
+  broadcast('alert-update', alertOut(a)); // the alert is in a case now (kept as evidence)
   return c;
 }
 
@@ -835,29 +875,57 @@ api.post('/faces/enroll', async (req, res) => {
 });
 
 // ---------- cases & plates ----------
-// A case belongs to its site; someone without the whole site sees the cases made from alerts of their cameras.
-const seesCase = (req, c) => sc(req).site(c.siteId) || sc(req).rec(c.alertId && find(db.alerts, c.alertId));
+// A case belongs to its site and holds alerts (alertIds: its evidence; each one is kept as long as the case holds it,
+// alerts.js heldAlerts). Someone without the whole site sees the cases that hold an alert of their cameras, with
+// only those alerts in them.
+const seesCase = (req, c) => sc(req).site(c.siteId) || c.alertIds.some(id => sc(req).rec(find(db.alerts, id)));
 const caseOf = (req, res) => { const c = find(db.cases, req.params.id); if (c && seesCase(req, c)) return c; bad(res, 'Not found', 404); return null; };
-api.get('/cases', (req, res) => res.json(db.cases.filter(c => c.siteId === siteId(req) && seesCase(req, c))));
+// A case as the pages get it: alerts, the ones the user may see (oldest first, what the evidence strip shows).
+const CASE_ALERT = ['id', 'title', 'time', 'camId', 'frame', 'severity', 'verdict', 'status', 'kind'];
+function caseOut(req, c) {
+  const alerts = c.alertIds.map(id => find(db.alerts, id)).filter(a => a && sc(req).rec(a)).sort((x, y) => x.time - y.time);
+  return { ...c, alertIds: alerts.map(a => a.id), alerts: alerts.map(a => pick(a, CASE_ALERT)) };
+}
+// The alerts of a request (ids) that may go into a case of the site: ones of that site the user may see.
+const caseAlerts = (req, ids, site) => [...new Set((Array.isArray(ids) ? ids : []).map(String))].map(id => find(db.alerts, id)).filter(a => a && a.siteId === site && sc(req).rec(a));
+// Alerts that joined or left a case: in their activity (joining one answers an alert: acted), and every console
+// shows the change.
+function noteCase(req, c, list, msg, answer) { for (const a of list) { acted(req, a, `${msg} ${c.title}`, answer); broadcast('alert-update', alertOut(a)); } }
+api.get('/cases', (req, res) => res.json(db.cases.filter(c => c.siteId === siteId(req) && seesCase(req, c)).map(c => caseOut(req, c))));
+// alertIds: the alerts the case starts with (alertId: one, as before).
 api.post('/cases', (req, res) => {
   const site = needSite(req, res); if (!site) return;
   const wrong = notOneOf(req.body, { type: CASE_TYPES }); if (wrong) return bad(res, wrong);
-  const c = { id: uid('k_'), status: 'open', created: Date.now(), ...pick(req.body, ['type', 'title', 'notes', 'alertId']), siteId: site.id };
+  const c = { id: uid('k_'), status: 'open', created: Date.now(), by: req.auth.user.username, ...pick(req.body, ['type', 'title', 'notes']), siteId: site.id };
   c.type ||= 'report'; c.title = text(c.title);
   if (!c.title) return bad(res, 'Title is required');
-  if (c.alertId && !sc(req).rec(find(db.alerts, c.alertId))) delete c.alertId;
+  const list = caseAlerts(req, [...(Array.isArray(req.body.alertIds) ? req.body.alertIds : []), ...(req.body.alertId ? [req.body.alertId] : [])], site.id);
+  c.alertIds = list.map(a => a.id);
   if (!seesCase(req, c)) return denied(res);
-  db.cases.unshift(c); audit(`Case created: ${c.title}`); res.json(c);
+  db.cases.unshift(c); noteCase(req, c, list, 'Added to case', true); audit(`Case created: ${c.title}`); res.json(caseOut(req, c));
 });
+// addAlerts / removeAlerts: alert ids to put into the case or take out of it (an alert the user may not see stays
+// as it is).
 api.put('/cases/:id', (req, res) => {
   const c = caseOf(req, res); if (!c) return;
   const wrong = notOneOf(req.body, { type: CASE_TYPES, status: CASE_STATUS }); if (wrong) return bad(res, wrong);
   const f = pick(req.body, ['title', 'notes', 'status', 'type']);
   for (const k of ['status', 'type']) if (!f[k]) delete f[k]; // an empty value keeps what the case has
   if ('title' in f && !(f.title = text(f.title))) return bad(res, 'Title is required');
-  Object.assign(c, f); audit(`Case updated: ${c.title}`); res.json(c);
+  Object.assign(c, f);
+  const added = caseAlerts(req, req.body.addAlerts, c.siteId).filter(a => !c.alertIds.includes(a.id));
+  const removed = caseAlerts(req, req.body.removeAlerts, c.siteId).filter(a => c.alertIds.includes(a.id));
+  c.alertIds = [...c.alertIds.filter(id => !removed.some(a => a.id === id)), ...added.map(a => a.id)];
+  noteCase(req, c, added, 'Added to case', true); noteCase(req, c, removed, 'Taken out of case', false);
+  audit(`Case updated: ${c.title}${added.length ? `, ${added.length} alerts added` : ''}${removed.length ? `, ${removed.length} alerts taken out` : ''}`); res.json(caseOut(req, c));
 });
-api.delete('/cases/:id', (req, res) => { const c = caseOf(req, res); if (!c) return; db.cases = db.cases.filter(x => x !== c); audit(`Case deleted: ${c.title}`); res.json({ ok: true }); });
+// A deleted case no longer keeps its alerts: those not kept otherwise go after ALERT_DAYS again.
+api.delete('/cases/:id', (req, res) => {
+  const c = caseOf(req, res); if (!c) return;
+  db.cases = db.cases.filter(x => x !== c);
+  for (const a of c.alertIds.map(id => find(db.alerts, id)).filter(Boolean)) broadcast('alert-update', alertOut(a));
+  audit(`Case deleted: ${c.title}`); res.json({ ok: true });
+});
 api.get('/plates', (req, res) => res.json(db.plates.filter(p => p.siteId === siteId(req))));
 api.post('/plates', (req, res) => {
   const site = needSite(req, res); if (!site) return;
@@ -956,10 +1024,27 @@ function analytics(site, days, first, ids) {
   return { days: dayList, daily, hourly, heat, perCam, byRule, totals };
 }
 
+// ---------- reports ----------
+// The Reports page (reports.js): the alerts of the user's cameras (someone with the whole site: every alert of the
+// site) of the last `days` New York days. One answer per site, period, set of cameras and settings revision (a
+// change of the shifts or the POS settings is in the next answer) is kept REPORT_KEEP_MS (shared.js once). Its AI
+// cost rows are the administrators'.
+const REPORT_KEEP_MS = 30e3;
+api.get('/reports', async (req, res) => {
+  const site = siteId(req), days = Math.min(ALERT_DAYS, Math.max(1, Math.round(Number(req.query.days)) || 7));
+  if (!find(db.sites, site)) return bad(res, 'Pick a site first (the site button in the sidebar).');
+  const cams = sc(req).site(site) ? null : db.cameras.filter(c => c.siteId === site && sc(req).cam(c.id)).map(c => c.id);
+  const r = await once('reports:' + digest(site, days, dayOf(), cams || '*', siteSettings(site).rev || 0), () => buildReport(site, days, cams && new Set(cams)), REPORT_KEEP_MS);
+  res.json({ ...r, ai: req.auth.admin ? r.ai : null });
+});
+
 // ---------- settings ----------
 // Each site has its own settings (db.js siteSettings); GET and PUT act on the selected site. How people sign in is
 // the server's (Settings → Security, admin.js). Each part of a site's settings has its own permission.
-const SECTION_PERM = { openrouter: 'ai.configure', providers: 'ai.configure', analysis: 'ai.configure', agents: 'ai.configure', faces: 'watchlist.configure', clips: 'recordings.configure', notifications: 'notifications.configure' };
+// The rows of a settings list (POS registers, shifts) with their ids: the one sent when it is a short text no other
+// row has, else a new one (the page matches the stored rows to its own by id: core.js storedDiff).
+const rowIds = list => { const seen = new Set(); return list.map(r => { let id = text(r.id).slice(0, 24); if (!/^[\w-]+$/.test(id) || seen.has(id)) id = uid('g_'); seen.add(id); return { ...r, id }; }); };
+const SECTION_PERM = { openrouter: 'ai.configure', providers: 'ai.configure', analysis: 'ai.configure', agents: 'ai.configure', faces: 'watchlist.configure', clips: 'recordings.configure', notifications: 'notifications.configure', pos: 'ai.configure', reports: 'alerts.configure' };
 api.get('/settings', (req, res) => res.json(pubSettings(siteId(req), req.auth)));
 // Saves the sections that are sent, in this order: check, store in memory, write db.json (commit: a failed write
 // puts everything back and answers with the error), and only then apply (streams, agents, face engine, workers).
@@ -976,6 +1061,7 @@ api.put('/settings', (req, res) => {
     return bad(res, 'Not saved: these settings were changed somewhere else (another tab or device) after this page loaded them. The page now shows the current settings: make your change again and save.', 409);
   const old = s && structuredClone(s), undo = () => { if (site) db.siteSettings[site.id] = old; };
   const problems = [], after = []; // after: what a stored change needs done to take effect, run once it is on disk
+  let posToken = ''; // a POS token this save made: in the answer, the one time it is shown whole
   if (sections.length) {
     const cams = db.cameras.filter(c => c.siteId === site.id), ownCam = id => cams.some(c => c.id === id);
     if (b.openrouter) {
@@ -1055,6 +1141,24 @@ api.put('/settings', (req, res) => {
       if (n.webhookUrl && !/^https?:\/\/\S+$/i.test(n.webhookUrl)) problems.push('Webhook URL: it must start with http:// or https://.');
       Object.assign(s.notifications, n);
     }
+    // The POS feed (pos.js). newToken: a new token (the old one stops working), answered whole this once (posToken);
+    // turning the feed on makes the first one. registers: [{ name, camId }], cameras of this site only.
+    if (b.pos) {
+      const p = b.pos;
+      if ('enabled' in p) s.pos.enabled = !!p.enabled;
+      if (Array.isArray(p.registers)) s.pos.registers = rowIds(p.registers.map(r => ({ id: r?.id, name: text(r?.name).slice(0, 40), camId: String(r?.camId || '') })).filter(r => r.name && ownCam(r.camId)).slice(0, 50));
+      if (Array.isArray(p.exceptions)) s.pos.exceptions = [...new Set(p.exceptions.map(String))].filter(k => POS_KEYS.includes(k));
+      if (p.windowSec !== undefined && p.windowSec !== '') s.pos.windowSec = Math.min(900, Math.max(30, Math.round(Number(p.windowSec)) || old.pos.windowSec));
+      if (p.newToken || (s.pos.enabled && !s.pos.token)) { s.pos.token = newPosToken(); posToken = s.pos.token; after.push(() => audit(`${site.name}: new POS token made`)); }
+      if (s.pos.enabled !== old.pos.enabled) after.push(() => audit(`${site.name}: POS feed ${s.pos.enabled ? 'on' : 'off'}`));
+    }
+    // Reports: the store's shifts (1 to 6, each a name and a start 'HH:MM', New York time), kept in the order of the day.
+    if (Array.isArray(b.reports?.shifts)) {
+      const list = rowIds(b.reports.shifts.map(x => ({ id: x?.id, name: text(x?.name).slice(0, 30), start: text(x?.start) })));
+      if (!list.length || list.length > 6 || list.some(x => !x.name || !/^([01]\d|2[0-3]):[0-5]\d$/.test(x.start))) problems.push('Shifts: give 1 to 6 shifts, each with a name and a start time.');
+      else if (new Set(list.map(x => x.start)).size < list.length) problems.push('Shifts: two shifts start at the same time.');
+      else s.reports.shifts = list.sort((x, y) => x.start.localeCompare(y.start));
+    }
     s.rev = (s.rev || 0) + 1;
     // The interval, the mode and the agents change what the cameras ask of the agents: the automatic plan is made again.
     after.push(() => { replan(site.id); audit(`${site.name}: settings updated`); });
@@ -1063,7 +1167,7 @@ api.put('/settings', (req, res) => {
   if (!commit(res, undo)) return;
   for (const fn of after) fn();
   reconcile();
-  res.json({ ...pubSettings(site?.id || '', req.auth), applied: site ? applyReport(site.id) : null });
+  res.json({ ...pubSettings(site?.id || '', req.auth), applied: site ? applyReport(site.id) : null, ...(posToken && { posToken }) });
 });
 // Check a direct provider's key (and base URL) from the form before saving: lists its models.
 api.post('/ai/providers/:p/test', async (req, res) => {

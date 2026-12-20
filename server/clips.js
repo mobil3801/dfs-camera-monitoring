@@ -36,6 +36,7 @@ import { VIDEOS_DIR, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
 import { tempPath, commitTemp, removeStored } from './storage.js';
 import { broadcast } from './events.js';
+import { heldAlerts, alertOut } from './alerts.js';
 import { marksBetween } from './track.js';
 import { faceCameraIds } from './faces.js';
 import { fmtT } from '../public/js/time.js';
@@ -217,7 +218,7 @@ const update = (alert, clip, msg, detail = '') => {
     alert.log.push({ t: Date.now(), msg });
     console.log(`[clips] ${db.cameras.find(c => c.id === alert.camId)?.name || alert.camId}, "${alert.title}": ${msg}${detail}`);
   }
-  saveDb(); broadcast('alert-update', alert);
+  saveDb(); broadcast('alert-update', alertOut(alert));
 };
 
 // An alert's own clip inside a recording: from clipBefore before its frame (or where the recording begins), len long.
@@ -374,15 +375,15 @@ function encode(cut, file, width) {
 export const clipDays = siteId => Math.min(ALERT_DAYS, CLIP_DAYS_LOCK || siteSettings(siteId).clips.retentionDays);
 // The files of an alert's clip (relative to the videos folder): the alert clip and its extended video.
 export const clipFiles = clip => [clip?.file, clip?.extended?.file].filter(Boolean);
-// Hourly: clips older than their site's clipDays() go (the alert keeps status 'deleted'); files no alert
-// points to and leftover temporary files go after an hour.
+// Hourly: clips older than their site's clipDays() go (the alert keeps status 'deleted'), except those of an alert
+// kept as evidence (alerts.js heldAlerts); files no alert points to and leftover temporary files go after an hour.
 export function cleanupClips() {
-  const refs = new Set(), now = Date.now();
+  const refs = new Set(), now = Date.now(), held = heldAlerts();
   let changed = false;
   for (const a of db.alerts) {
     if (a.clip?.status !== 'saved') continue;
     const keepDays = clipDays(a.siteId);
-    if (a.time < now - keepDays * 864e5) { for (const f of clipFiles(a.clip)) removeStored(path.join(VIDEOS_DIR, f)); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
+    if (a.time < now - keepDays * 864e5 && !held.has(a.id)) { for (const f of clipFiles(a.clip)) removeStored(path.join(VIDEOS_DIR, f)); a.clip = { status: 'deleted', error: `Deleted after ${keepDays} days` }; changed = true; }
     else for (const f of clipFiles(a.clip)) refs.add(f);
   }
   if (changed) saveDb();

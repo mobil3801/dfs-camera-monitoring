@@ -155,7 +155,7 @@ label.f small{font-weight:400}
 label.ck{display:flex;align-items:center;gap:8px;cursor:pointer}
 .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
 .formgrid .wide{grid-column:1/-1}
-fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0}
+fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0;min-width:0}
 legend{color:var(--muted);font-size:13px;padding:0 4px}
 .note{border:1px solid var(--warn);background:var(--warn-soft);border-radius:10px;padding:10px 12px;font-size:13px}
 .note.info{border-color:var(--info);background:var(--info-soft)}
@@ -361,6 +361,7 @@ a.kpi:hover{border-color:var(--accent)}
 }
 /* AI agents table (Settings → AI models) */
 .agtable td{vertical-align:top}
+table.rowtable td>input,table.rowtable td>select{width:100%}
 .agmodel{min-width:240px;max-width:320px}
 label.f .agmodel{max-width:none}
 #agcard[data-mode="auto"] .manual-only,#agcard[data-mode="manual"] .auto-only,#moncard[data-mon="continuous"] .motion-only{display:none!important}
