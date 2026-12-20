@@ -14,7 +14,7 @@ process.env.DATA_DIR = DATA;
 const { cashWatch, cashActive, cashScores, cashEvidence, watchText, watchStatus, STATES } = await import('../server/cash-watch.js');
 const { onMovement, marksBetween, watchAt } = await import('../server/track.js');
 const { follow } = await import('../server/people.js');
-const { useDetector } = await import('../server/detector.js');
+const { useDetector, poolSize, pickThread, queueLimit } = await import('../server/detector.js');
 
 // The server modules keep timers of their own: the test ends the process itself.
 after(() => setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); process.exit(); }, 200));
@@ -188,4 +188,19 @@ test('a cash alert needs bank notes the server saw: in a hand lately, or in the 
   for (let i = 0; i < 5; i++) { u += STEP; await see(hot, u, [{ at: lerp(OUT, IN, i / 4), cash: 0.95 }]); }
   scene = { hands: [], cells: [] };
   assert.equal(await cashEvidence(hot, JPEG, u + 20e3), true);
+});
+
+// The detector's threads (server/detector.js; here because this file loads that module): how many a server runs,
+// which one a picture goes to, and when one more picture is refused.
+test('the detector runs a thread for every four cores, three at most; a picture goes to the thread with the fewest waiting, and is refused by its priority', () => {
+  assert.deepEqual([1, 2, 4, 7, 8, 12, 16, 64].map(n => poolSize(n)), [1, 1, 1, 1, 2, 3, 3, 3]);
+  assert.equal(pickThread([2, 0, 1], 2), 1);
+  assert.equal(pickThread([1, 1], 2), 0);
+  assert.equal(pickThread([], 2), -1);
+  const [check, low, cash] = [queueLimit(false, false), queueLimit(true, false), queueLimit(true, true)];
+  assert.ok(low < cash && cash < check);
+  assert.equal(pickThread([low, low], low), -1);   // the tracker's picture: every thread has enough waiting
+  assert.equal(pickThread([low, low], cash), 0);   // the cash watch's still goes
+  assert.equal(pickThread([cash, cash], cash), -1);
+  assert.equal(pickThread([cash, low], check), 1); // the check's own waits behind them
 });

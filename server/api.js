@@ -754,7 +754,7 @@ const notOneOf = (body, lists) => Object.entries(lists).filter(([k, list]) => bo
 api.get('/alerts', (req, res) => {
   // status=open: the Alerts page; status=resolved with since (a time in ms): Playback's period; kept=1: the alerts
   // kept as evidence (alerts.js heldAlerts), of any age (Playback's "Kept as evidence"); ruleId=check: the checks
-  // (analyzer.js TO_CHECK_MIN), plate / face: those watchlists' alerts. Newest first.
+  // (analyzer.js checkDue), plate / face: those watchlists' alerts. Newest first.
   // id: that one alert (a link to an alert the list on screen does not hold).
   const list = alertsFor(req, req.query);
   res.json({ total: list.length, items: alertsOut(list.slice(0, lim(req.query.limit, 200))) });

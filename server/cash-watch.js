@@ -1,5 +1,8 @@
-// The cash watch: hands, and the cash in them, found on the server itself a few times a second, on the cameras a
-// cash rule watches (rules-catalog.js `track`). No AI call is made for it.
+// The cash watch: hands, and the cash in them, found on the server itself in every picture a camera gives (its AI
+// frames: one or two a second), on the cameras a cash rule watches (rules-catalog.js `track`). No AI call is made for it.
+// Its times are set to that rate (measured on MOBIL, 2026-12-20: about 1.4 frames a second a camera, so a hand is
+// found every 0.7 s at best, and with one missed picture every 1.4 s): a hand stays followed over two missed
+// pictures (GONE_MS), drawn over one (SHOW_MS), and a handover has three pictures' time to show (HANDOVER_MS).
 // The vision AI looks at a camera every few seconds; between its looks the template tracker (track.js) could only
 // follow what the AI had marked, and the AI's marks of cash were often wrong (a touchscreen a hand tapped, a black
 // thing on the counter, while the open drawer's bills had no mark: MOBIL, COUNTER-REG01, 2026-12-20). Here two small
@@ -22,11 +25,14 @@
 // noteWatch: one 'track' event, one timeline), and in words into every look's prompt there (watchText).
 // It also checks the AI's own cash marks (cashScores: analyzer.js drops a mark that does not look like bank notes),
 // and a cash rule's match before it becomes an alert (cashEvidence: whether the server saw bank notes there at all).
-// The work is paced: one picture per camera at a time and every GAP_MS at most, and over all cameras the detector's
+// The work is paced: one picture per camera at a time and every GAP_MS at most, and over all cameras a detector
 // thread spends at most SHARE of its time on it (a picture with bank note cuts takes longer, so fewer follow). The
 // cameras take turns: the one that waited longest among those asking gets the next picture (on a busy server the
 // camera with the most frames took nearly all of them, and a hand found once every ten seconds is never followed).
-import { detect, cashReady } from './detector.js';
+// A picture the detector had no time for (its share used up, or its threads busy) is offered again RETRY_MS later,
+// up to RETRIES times, unless a newer one was taken meanwhile: the next frame is most of a second away, and on a busy
+// server a camera's watch got one picture every 8-10 s that way (MOBIL, 2026-12-20: three cameras, 16 tracked).
+import { detect, cashReady, detectorStatus } from './detector.js';
 import { inZone, where } from './zones.js';
 import { hands as poseHands, peopleMarks, dur, SIDES } from './people.js';
 import { noteWatch, signal, cashPlaces } from './track.js';
@@ -34,7 +40,8 @@ import { noteWatch, signal, cashPlaces } from './track.js';
 const GAP_MS = 300;            // between a camera's pictures, at least
 const ASK_MS = 1000;           // a camera refused a picture this recently is still waiting for its turn
 const ON_PERSON = 0.1;         // a hand this far outside a tracked person's box (of the box's size) is still that person's
-const SHARE = 0.3;             // of the detector thread's time, over all cameras
+const SHARE = 0.3;             // of one detector thread's time, over all cameras (of each, where the server runs more)
+const RETRY_MS = 150, RETRIES = 3; // a picture the detector had no time for: offered again this much later, this often at most
 const CUTS = 2;                // hands scored per picture, at most
 const RESCORE_MS = 600, RESCORE_COLD_MS = 1000; // a hand's next score: while it may hold cash (from WARM), else
 const HOLD = 0.5, COLD = 0.3, WARM = 0.2;       // cash score: holds cash from, no longer under, worth a closer watch from
@@ -42,11 +49,11 @@ const SURE_CASH = 0.8;         // one reading this high, or two in a row from HO
 const SURE = 0.75;             // palm score that needs no movement to count as a hand
 const MOVED = 0.025;           // moved this far (share of the frame width) from where it was first found: a hand
 const REACH = 0.12, REACH_SIZES = 3; // a hand is the same one this far from its last place, or this many times its own size
-const GONE_MS = 1500;          // not found this long: the hand is gone
-const SHOW_MS = 800;           // a hand not found this long is no longer drawn
+const GONE_MS = 2500;          // not found this long: the hand is gone (two missed pictures at 1.4 frames a second)
+const SHOW_MS = 1500;          // a hand not found this long is no longer drawn (one missed picture)
 const BOX = 1.8;               // the cash box around a hand that holds cash: this many times the palm's box
 const TAKE_MS = 15e3;          // it held cash inside a register zone this recently: what it holds came from there
-const HANDOVER_MS = 1500, HANDOVER_R = 0.15, REFIND_R = 0.06; // cash lost: another hand shows cash this soon, this near; the same hand found again within REFIND_R
+const HANDOVER_MS = 2500, HANDOVER_R = 0.15, REFIND_R = 0.06; // cash lost: another hand shows cash this soon, this near; the same hand found again within REFIND_R
 const LOST_MS = 5000, STORED_MS = 3000; // how long the state says "lost" / "into register" after the cash went
 const REPORT_GAP_MS = 20e3;
 const TEXT_MS = 30e3, TEXT_EVENTS = 4, ACTIVE_MS = 4000;
@@ -59,7 +66,7 @@ const SEEN_MS = 60e3, CELL_HOLD = 0.4, PEOPLE = 2, CELL = 0.1, CELLS = 12, CELL_
 
 const cams = new Map(); // camId -> see camOf
 let freeAt = 0;         // the cash watch's next picture, by its share of the detector's time
-const camOf = camId => cams.get(camId) || cams.set(camId, { hands: [], seq: 0, busy: false, lastAt: 0, waitAt: 0, sawAt: 0, seenAt: 0, opts: { zones: [], rules: [], label: 'cash' }, aspect: 16 / 9, pending: [], events: [], last: null, state: 'idle', reportedAt: 0, counts: { pictures: 0, hands: 0, held: 0, register: 0, handed: 0, lost: 0, reported: 0, dropped: 0 } }).get(camId);
+const camOf = camId => cams.get(camId) || cams.set(camId, { hands: [], seq: 0, busy: false, lastAt: 0, waitAt: 0, sawAt: 0, seenAt: 0, opts: { zones: [], rules: [], label: 'cash' }, aspect: 16 / 9, pending: [], events: [], last: null, state: 'idle', reportedAt: 0, timer: null, counts: { refused: 0, pictures: 0, hands: 0, held: 0, register: 0, handed: 0, lost: 0, reported: 0, dropped: 0 } }).get(camId);
 
 // What the state is called on the pictures and in the prompt.
 export const STATES = { inside: 'Cash inside zone', outside: 'Cash outside zone', view: 'Cash in view', lost: 'Cash lost', stored: 'Cash into register', idle: 'Idle' };
@@ -77,19 +84,28 @@ export const cashActive = (camId, now = Date.now()) => now - (cams.get(camId)?.s
 
 // One frame of a camera a cash rule watches (analyzer.js onFrame), taken at t: looked at when the camera's turn and
 // the watch's share of the detector allow. opts: { zones: the register zones, rules: the cash rules' ids (the marks
-// are theirs), label: what they call cash }. Returns whether the picture was taken.
-export function cashWatch(camId, jpeg, t, opts) {
+// are theirs), label: what they call cash }. Returns whether the picture was taken. tries: how often it was offered
+// already (again, below).
+export function cashWatch(camId, jpeg, t, opts, tries = 0) {
   const c = camOf(camId), now = Date.now(), was = c.lastAt;
   if (c.busy || t - c.lastAt < GAP_MS || !cashReady()) return false;
-  // The watch's share of the detector's time, then the cameras' turns: refused, the camera waits (waitAt).
-  if (now < freeAt || [...cams.values()].some(o => o !== c && !o.busy && o.waitAt && now - o.waitAt < ASK_MS && o.lastAt < was)) { c.waitAt = now; return false; }
+  // Offered again when the detector had no time for it: unless a newer picture was taken meanwhile (GAP_MS, above).
+  const again = () => {
+    c.waitAt = Date.now(); clearTimeout(c.timer); c.timer = null;
+    if (tries >= RETRIES) { c.counts.refused++; return; }
+    c.timer = setTimeout(() => { c.timer = null; cashWatch(camId, jpeg, t, opts, tries + 1); }, RETRY_MS); c.timer.unref();
+  };
+  // The watch's share of the detector's time (offered again), then the cameras' turns: refused, the camera waits (waitAt).
+  if (now < freeAt) { again(); return false; }
+  if ([...cams.values()].some(o => o !== c && !o.busy && o.waitAt && now - o.waitAt < ASK_MS && o.lastAt < was)) { c.waitAt = now; return false; }
+  clearTimeout(c.timer); c.timer = null;
   c.busy = true; c.lastAt = t; c.waitAt = 0; c.opts = opts;
   const due = c.hands.filter(h => real(h) && t - h.scoredAt >= (h.cash >= WARM ? RESCORE_MS : RESCORE_COLD_MS))
     .sort((a, b) => a.scoredAt - b.scoredAt).slice(0, CUTS).map(h => h.at);
   detect(jpeg, 0, { low: true, cash: { score: due, people: peopleMarks(camId, t).map(p => p.box) } }).then(found => {
-    freeAt = Date.now() + (found.ms || 0) * (1 / SHARE - 1);
+    freeAt = Date.now() + (found.ms || 0) * (1 / SHARE - 1) / Math.max(1, detectorStatus().threads);
     if (found.cash) update(camId, c, found.cash.hands, t, found.aspect);
-  }, () => { c.lastAt = was; c.waitAt = Date.now(); }) // refused by a busy detector: the camera's turn is still owed
+  }, () => { c.busy = false; c.lastAt = was; again(); }) // refused by a busy detector: the camera's turn is still owed
     .finally(() => { c.busy = false; });
   return true;
 }
@@ -167,7 +183,7 @@ function settle(camId, c, t, d) {
     note(c, e, t);
     if (!near && t - c.reportedAt >= REPORT_GAP_MS) {
       c.reportedAt = t; c.counts.reported++;
-      signal(camId, { id: `h${e.n}`, label: c.opts.label, end: 'hand', reason: `the server's hand and cash detector (it finds the hands in this camera's pictures and tells bank notes in them, a few times a second: measured, not judged) saw ${eventWords(e, t)}` });
+      signal(camId, { id: `h${e.n}`, label: c.opts.label, end: 'hand', reason: `the server's hand and cash detector (it finds the hands in this camera's pictures and tells bank notes in them, about once a second: measured, not judged) saw ${eventWords(e, t)}` });
     }
   }
 }
@@ -226,7 +242,7 @@ export function watchText(camId, now = Date.now()) {
   const place = h => `at the ${where(h.at)}${zoned ? (h.zone >= 0 ? ', inside a register zone' : ', outside the register zones') : ''}`;
   const hands = [...held.map(h => `${handName(h.n, h.who)} holds bank notes (${Math.round(h.cash * 100)}% like bank notes to the server's model) ${place(h)}`),
     ...seen.filter(h => !h.hot).map(h => `${handName(h.n, h.who)}, ${place(h)}, holds no bank notes the model can see (what is in and around it is ${Math.round(h.cash * 100)}% like bank notes: something else, or nothing)`)];
-  return `Hands and bank notes the server's own detector sees on this camera (a palm detector and a bank note model on the server look at its pictures a few times a second; places and times are measured${zoned ? ", and the register zones are the cash rule's zones the operator marked: the register or the cash drawer" : ''}). ${hands.length ? `Now: ${hands.join('; ')}. ` : 'Now: no hand in view shows bank notes. '}${seen.length && !held.length && !events.length ? 'It has seen no bank notes in any hand here in the last half minute: cash "moved" or "taken" by one of these hands would have shown in it. ' : ''}${events.length ? `Before: ${events.map(e => eventWords(e, now)).join('. ')}. ` : ''}Bank notes in a closed or turned hand are out of this detector's sight, and a hand's number changes when it is lost and found again. These measurements say where hands and bank notes were, not why: they are no evidence by themselves.`;
+  return `Hands and bank notes the server's own detector sees on this camera (a palm detector and a bank note model on the server look at its pictures about once a second; places and times are measured${zoned ? ", and the register zones are the cash rule's zones the operator marked: the register or the cash drawer" : ''}). ${hands.length ? `Now: ${hands.join('; ')}. ` : 'Now: no hand in view shows bank notes. '}${seen.length && !held.length && !events.length ? 'It has seen no bank notes in any hand here in the last half minute: cash "moved" or "taken" by one of these hands would have shown in it. ' : ''}${events.length ? `Before: ${events.map(e => eventWords(e, now)).join('. ')}. ` : ''}Bank notes in a closed or turned hand are out of this detector's sight, and a hand's number changes when it is lost and found again. These measurements say where hands and bank notes were, not why: they are no evidence by themselves.`;
 }
 
 // How much each box of a picture looks like bank notes to the server's model, 0-1 ([x, y, w, h] boxes, 0-1; the
@@ -272,6 +288,6 @@ export async function cashEvidence(camId, jpeg, t, { people = [], sure = false }
 
 // A camera's cash watch since the server started (analyzer.js aiStatus), or null where it never ran: its state and
 // the hands it follows now, and its pictures, the hands it followed (hands), those that held cash (held), cash gone
-// into the register, handed over or lost, the looks it asked for (reported) and the AI's cash marks dropped as no
-// bank notes (dropped).
+// into the register, handed over or lost, the looks it asked for (reported), the AI's cash marks dropped as no
+// bank notes (dropped), and the pictures the detector had no time for, offered RETRIES times (refused).
 export const watchStatus = camId => { const c = cams.get(camId); return c?.counts.pictures || c?.counts.dropped ? { state: c.state, now: c.hands.length, ...c.counts } : null; };

@@ -107,7 +107,7 @@ export function motionState(camId, on, t, busy) {
 
 // Fan an alert out to the external channels of its site's notification settings. Never throws.
 // only: the channels a rule's text asked for ({ telegram, webhook }); they are used whatever the minimum severity.
-// A check (alert.check: analyzer.js TO_CHECK_MIN) is "[CHECK]" and reaches Telegram without a ring. A stored alert's
+// A check (alert.check: analyzer.js checkDue) is "[CHECK]" and reaches Telegram without a ring. A stored alert's
 // Telegram message has the buttons to mark it (telegram.js alertButtons), and its clip follows (telegram.js sendClip).
 // Resolves to what was tried: [{ channel: 'webhook' | 'telegram', ok, error }] (the test alert shows it).
 export async function notifyAlert(alert, cam, site, jpeg, only = null) {

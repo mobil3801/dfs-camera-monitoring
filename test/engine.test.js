@@ -12,8 +12,8 @@
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
 // check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
 // clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
-// of its register one look at once, with the transaction in the prompt. And a theft rule's match the AI is less sure
-// of than the rule's minimum: a quiet check, which never holds back a sure alert, both counted in the Reports funnel.
+// of its register one look at once, with the transaction in the prompt. And a rule's match below the rule's minimum
+// confidence: no alert and no check; a match from it: an alert, counted in the Reports funnel.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -606,33 +606,28 @@ test('a POS exception gets the camera of its register one look at once, with the
   assert.equal((await admin.put('/api/settings' + q(), { pos: { enabled: false } })).status, 200);
 });
 
-test('a theft rule\'s match the AI is less sure of is a quiet check, never in the way of a sure alert; the funnel counts both', async () => {
+test('a rule\'s match below its minimum confidence raises no alert and no check; a sure one alerts; the funnel counts both', async () => {
   assert.equal((await admin.put('/api/settings' + q(), { clips: { enabled: false } })).status, 200); // no clips are recorded for its alerts
   const shelf = (await admin.post('/api/cameras' + q(), { name: 'Shelf', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/shelf.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   const rule = (await admin.post('/api/rules' + q(), { name: 'Shelf theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [shelf.id] })).data;
   assert.ok(rule.id, JSON.stringify(rule));
   const look = async confidence => { ANSWERS.Shelf = { matched: true, confidence }; await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.alerts.filter(a => a.ruleId === rule.id); };
-  // 0.45, below the rule's 0.65: a check, quiet (no sound or desktop pop-up, no webhook; Telegram without a ring).
-  const [check] = await look(0.45);
-  assert.ok(check, 'a check');
-  assert.deepEqual([check.check, check.severity, check.notify.browser, check.notify.webhook], [true, 'info', false, false]);
-  assert.match(check.log[0].msg, /less sure than the rule's minimum confidence/);
-  assert.deepEqual(await look(0.5), [], 'one check per rule and camera in 10 minutes');
-  assert.deepEqual(await look(0.2), [], 'too unsure even for a check');
-  // A sure match right after: an alert, the check no cooldown; then the alert's cooldown holds the next one back.
-  const [sure] = await look(0.9);
+  // Below the rule's 0.65 nothing is raised: no alert, and no quiet check either (owner, 2026-12-20).
+  assert.deepEqual(await look(0.45), [], 'below the minimum: nothing');
+  assert.deepEqual(await look(0.64), [], 'just below the minimum: nothing');
+  // At the minimum: an alert; then the alert's cooldown holds the next one back.
+  const [sure] = await look(0.65);
   assert.ok(sure && !sure.check && sure.severity === 'warning', JSON.stringify(sure));
   assert.deepEqual(await look(0.9), [], 'in the alert\'s cooldown');
   const listed = (await admin.get('/api/alerts' + q() + '&ruleId=check')).data;
-  assert.deepEqual((listed.items || listed).filter(a => a.ruleId === rule.id).map(a => a.id), [check.id], 'To check lists the check alone');
-  // Reports: the check counted apart, and the funnel's row for the rule on the camera.
+  assert.deepEqual((listed.items || listed).filter(a => a.ruleId === rule.id), [], 'no check of the rule');
+  // Reports: the funnel's row for the rule on the camera counts the matches, and the one alert.
   const rep = (await admin.get('/api/reports' + q() + '&days=1')).data;
-  assert.equal(rep.byRule.find(r => r.name === 'Shelf theft')?.alerts, 1, 'the check is no alert of the rule');
-  assert.ok(rep.totals.checks >= 1);
+  assert.equal(rep.byRule.find(r => r.name === 'Shelf theft')?.alerts, 1);
   const f = rep.funnel.find(x => x.ruleId === rule.id && x.camId === shelf.id);
   assert.ok(f, JSON.stringify(rep.funnel));
-  assert.ok(f.looks >= 5 && f.matched >= 5, JSON.stringify(f));
-  assert.deepEqual([f.alerts, f.checks, f.cooled], [1, 1, 1], JSON.stringify(f));
+  assert.ok(f.looks >= 4 && f.matched >= 4, JSON.stringify(f));
+  assert.deepEqual([f.alerts, f.checks || 0, f.cooled], [1, 0, 1], JSON.stringify(f));
   delete ANSWERS.Shelf;
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
 });

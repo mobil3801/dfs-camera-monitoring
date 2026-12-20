@@ -14,8 +14,9 @@
 //    place with no person near it for the rule's time.
 //  - the fall is the tracker's own cue (people.js: upright to lying, or lying for 10 s): fallMatch words it.
 // A match is told once when it begins, and again while it lasts only every REPEAT_MS; the rule's own cooldown still
-// applies (analyzer.js localAlert). Its minimum confidence does not: that measures the AI's answers, and how sure a
-// match here is, is the detector's own score of what it saw (of the people it is about, their average), held to SURE.
+// applies (analyzer.js localAlert), and so does its minimum confidence: how sure a match here is, is the detector's
+// own score of what it saw (of the people it is about, their average; each at least SURE), and a match below the
+// rule's minimum raises no alert.
 // Also here, for the looks on cues: a vehicle that arrives and stays (vehicleCue), and what stands in view (seen).
 import { inZone, touches } from './zones.js';
 import { overlap } from '../public/js/boxes.js';

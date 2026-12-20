@@ -10,7 +10,7 @@
 //   the AI took. response: from the alert being sent to the first person's action on it (alert.actedAt: On it, a
 //   verdict, Resolve, a comment, Keep, a case; api.js acted). Medians, in seconds.
 // - shifts: the site's shifts (settings.reports.shifts), each from its start to the next one's start, in New York time.
-// - checks (alert.check: analyzer.js TO_CHECK_MIN, a match the AI was less sure of than the rule's minimum) are left out
+// - checks (alert.check: analyzer.js checkDue, a sure match the server's own detectors did not bear out) are left out
 //   of every row above and counted apart (totals.checks, and per rule and camera in the funnel): they are not alerts
 //   sent, and a check marked Not suspicious is no false alarm of the rule.
 // - funnel: per rule and camera, what its looks found (openrouter.js countLook): looks, looks that saw someone, the

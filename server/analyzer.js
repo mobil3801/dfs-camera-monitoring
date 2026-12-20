@@ -367,8 +367,8 @@ const ago = (a, now) => { const m = minsAgo(a, now); return m < 90 ? `${m} min a
 const SAFE_MEMORY_MS = 7 * 864e5;
 function alertMemory(rule, camId, now = Date.now()) {
   const mine = db.alerts.filter(a => a.ruleId === rule.id && a.camId === camId && now - a.time < SAFE_MEMORY_MS); // newest first
-  // A check (below the rule's minimum: TO_CHECK_MIN) marked not suspicious says what does not count too; one not marked
-  // was never sent as an alert, so it does not hold back the next one.
+  // A check (checkDue) marked not suspicious says what does not count too; one not marked was never sent as an alert,
+  // so it does not hold back the next one.
   const safe = mine.filter(a => a.verdict === 'safe').slice(0, 3), last = mine.find(a => a.verdict !== 'safe' && !a.check && now - a.time < 1800e3);
   return (safe.length ? `\n    The operator reviewed ${safe.length > 1 ? 'earlier alerts' : 'an earlier alert'} of this rule on this camera and marked ${safe.length > 1 ? 'them' : 'it'} a false alarm: ${safe.map(a => `"${snip(a.summary)}" (${ago(a, now)})`).join('; ')}. The same or a similar situation does NOT count.` : '')
     + (last ? `\n    An alert for this rule was already sent ${minsAgo(last, now)} min ago for: "${snip(last.summary)}". If the frame shows that same situation unchanged, matched=false; match only a new event or one that got clearly worse.` : '');
@@ -648,15 +648,20 @@ const asksHeld = r => conceals(r) && !pockets(r);
 // for the pocket cue (people.js follow's tillZones) and the cash path (track.js noteLook's registers).
 const tillZonesOf = (cam, rules) => rules.filter(pockets).flatMap(r => r.zones?.[cam.id] || []);
 
-// Checks: a theft or cash rule's match (checkable) the model is less sure of than the rule's minimum confidence, from
-// TO_CHECK_MIN, becomes a quiet alert (alert.check, severity info: the Alerts page's "To check"), so a likely theft the
-// model was unsure of is seen and marked instead of lost: no sound, no desktop pop-up, no webhook, and on Telegram
-// without a ring (quietNotify; the rule's own channels still decide whether Telegram gets it at all). At most one per
-// rule and camera every TO_CHECK_GAP_MS and TO_CHECK_HOUR_MAX per camera an hour, none while the rule's own cooldown after
-// a real alert runs. A check never holds back a real alert (coolsDown) nor counts as one sent (alertMemory); one
-// marked not suspicious teaches the model like a false alarm (alertMemory). Reports count them apart.
-const TO_CHECK_MIN = 0.35, TO_CHECK_GAP_MS = 600e3, TO_CHECK_HOUR_MAX = 4;
-const checkable = r => conceals(r) || pockets(r);
+// The minimum confidence (owner, 2026-12-20: "Without reaching Minimum Confident level, never send any alerts for any
+// alerts rules"). A rule's match is an alert, or a check, only from the rule's own minimum confidence (the camera's
+// own, camDetect, raises it, never lowers it): the AI's answers (analyze) and the rules the server decides by itself
+// (localAlert, on the detector's own score) alike. Below it nothing is raised, saved or sent, on any channel; the
+// look's record keeps the verdict (the funnel's Matches).
+const minOf = (rule, d) => Math.max(rule.minConfidence ?? 0.6, d.minConfidence);
+// Checks: a match the AI is sure enough of (minOf) that the server's own detectors do not bear out (noPersonFound,
+// noCashSeen) becomes a quiet alert (alert.check, severity info: the Alerts page's "To check"), seen and marked instead
+// of lost: no sound, no desktop pop-up, no webhook, and on Telegram without a ring (quietNotify; the rule's own
+// channels still decide whether Telegram gets it at all). At most one per rule and camera every TO_CHECK_GAP_MS and
+// TO_CHECK_HOUR_MAX per camera an hour, none while the rule's own cooldown after a real alert runs. A check never holds
+// back a real alert (coolsDown) nor counts as one sent (alertMemory); one marked not suspicious teaches the model like
+// a false alarm (alertMemory). Reports count them apart.
+const TO_CHECK_GAP_MS = 600e3, TO_CHECK_HOUR_MAX = 4;
 // The rule's cooldown after its last real alert on the camera is still running at t.
 const coolsDown = (rule, camId, t) => { const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === camId && !a.check); return !!last && t - last.time < (rule.cooldownSec ?? 180) * 1000; };
 function checkDue(rule, camId, t) {
@@ -985,21 +990,20 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   const stays = o => !PERSON.test(o.label) && o.rules.some(id => ruleGuide(rules.find(r => r.id === id))?.still);
   noteLook(cam.id, jpeg, t, objects.filter(o => o.rules.length).map(o => ({ ...o, track: followed.has(o), ...(!followed.has(o) && stays(o) && { still: true }) })), tillZonesOf(cam, rulesFor(cam)));
 
-  // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once. A theft or cash rule's
-  // match below its minimum confidence, from TO_CHECK_MIN, is a check instead (checkDue): a quiet alert to look at.
-  // So is a sure match of a rule about people in whose frame the detector finds no person (noPersonFound), and one
-  // of a rule that follows cash where the server's bank note model saw no bank notes (noCashSeen).
+  // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once, from the rule's minimum
+  // confidence only (minOf): a match below it raises nothing. A sure match of a rule about people in whose frame the
+  // detector finds no person (noPersonFound), and one of a rule that follows cash where the server's bank note model
+  // saw no bank notes (noCashSeen), is a check instead (checkDue): a quiet alert to look at.
   const alerts = [], nobody = await noPersonFound(jpeg, verdicts, objects, det);
   const noCash = await noCashSeen(cam, jpeg, t, verdicts, objects, !!like && marked.some((o, i) => like[i] >= CASH_SURE));
   const site = db.sites.find(s => s.id === cam.siteId), began = incidentStart(cam.id, t, eventAt);
   let closeFrame = null; // the close-up, kept with an alert of the cash rule (the alert page shows it)
   for (const v of verdicts) {
-    // The camera's own minimum confidence (camDetect) raises a rule's, never lowers it.
-    const { rule } = v, min = Math.max(rule.minConfidence ?? 0.6, det.minConfidence), act = ruleActions(rule);
-    const quiet = v.confidence < min, unseen = v.matched && !quiet && (nobody && needsPerson(rule) ? true : noCash && trackOf(rule) ? 'cash' : false);
+    const { rule } = v, act = ruleActions(rule);
+    const quiet = !(v.confidence >= minOf(rule, det)), unseen = v.matched && !quiet && (nobody && needsPerson(rule) ? true : noCash && trackOf(rule) ? 'cash' : false);
     const outcome = !v.matched || act?.alert === false ? '' // alert: false = the rule only marks
       : unseen ? (checkDue(rule, cam.id, t) ? 'checks' : '')
-      : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : checkable(rule) && v.confidence >= TO_CHECK_MIN && checkDue(rule, cam.id, t) ? 'checks' : '';
+      : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : '';
     // The rule's detection funnel on this camera today (Reports): what the look saw and what came of it.
     countLook(cam.siteId, cam.id, rule.id, ['looks', obs.people > 0 && 'people', cue && `cue:${cue}`, (v.matched || v.held || v.outside) && 'matched', v.held && 'held', v.outside && 'outside', unseen && 'unseen', outcome].filter(Boolean));
     if (v.matched) subOf(rule.id, cam.id).matches++; // the sub-agent's matches (aiStatus)
@@ -1230,12 +1234,13 @@ function localWork(cam, w, rules, ai, objects, cues, shotOf, at) {
 }
 // A rule the server decided by itself matched on a camera (m: local-rules.js: { confidence, summary, boxes, objects };
 // shot: its picture): the rule's alert, raised and sent at once, as a look's is (analyze), out of the rule's cooldown
-// and unless its words say not to alert. The rule's minimum confidence is not applied: that is a measure of the AI's
-// own answers, and m.confidence is the detector's score of what it saw, which the decider has already held to its own
-// bar (local-rules.js SURE). The funnel counts it (Reports: local, and alerts or cooled).
+// and unless its words say not to alert. The rule's minimum confidence holds here as for the AI's answers (minOf):
+// m.confidence is the detector's score of what it saw (local-rules.js sure), and a match below the rule's minimum
+// raises nothing. The funnel counts it (Reports: local, and alerts or cooled; below the minimum, local alone).
 function localAlert(cam, rule, m, shot, eventAt) {
   const act = ruleActions(rule);
   if (act?.alert === false) return;
+  if (!(m.confidence >= minOf(rule, camDetect(cam)))) { countLook(cam.siteId, cam.id, rule.id, ['local']); return; }
   const cooled = coolsDown(rule, cam.id, shot.t);
   countLook(cam.siteId, cam.id, rule.id, ['local', cooled ? 'cooled' : 'alerts']);
   subOf(rule.id, cam.id).matches++;
