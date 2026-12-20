@@ -727,7 +727,22 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   drops the list on the server and in the page, so the models of a key just added show at once; **Browse models**
   reads every list again from its provider and filters by provider too. Each model shows its price per 1M input / output tokens, plus
   its price per call where it has one (music models such as Lyria: never "free"), its context and reply limit; a
-  router's price varies with the model it picks. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
+  router's price varies with the model it picks.
+  Whether a model sees pictures (`vision`) is only what its own provider says, never a guess from its name nor
+  another provider's list: OpenRouter's list gives each model's input and output kinds (pictures in, text out:
+  `seesPictures` in `server/openrouter.js`) and Anthropic's its `capabilities.image_input`. Google's and an
+  OpenAI-compatible server's lists say nothing about it, so their models come with `vision: null`, and the model
+  browser names them over the list with a **Check them with its key** button: the picture check (`checkPictures`,
+  `POST /api/openrouter/models/check`, six models a call while the page calls again until none is left) sends each
+  one a 32×32 red picture through the provider's key the way a camera look goes (`chat()`, counted in AI usage) and
+  asks its colour. A model that names it sees pictures; one whose provider refuses the picture for it (Google's
+  "Image input modality is not enabled", OpenAI's "image_url is only supported by certain models", the "does not
+  support images" of Ollama and LM Studio) or that answers something else does not; any other failure (a retired
+  model, one the key's free tier leaves out, no answer within 25 s) is shown under the model and asked again by the
+  next check. The answers are kept per site and model for the key and address they were given with
+  (`modelChecks[<siteId>]` in `db.json`): a changed key's models are not checked until it is checked again.
+  **Vision only** shows only the models a provider said see pictures; the dropdowns list the vision models, then
+  the text-only ones, then a provider's models that are not checked yet. A model id `openai:…`, `google:…` or `anthropic:…` goes straight to that
   provider with its own key (`settings.providers`, `server/providers.js`); any other id is an OpenRouter model.
   Every key is entered in one section, **Settings → AI models → AI providers**, closed until it is clicked and
   naming the providers set up: Anthropic Claude, Google Gemini, OpenAI-compatible and OpenRouter, A to Z and alike
@@ -751,8 +766,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     quick and cheap and answers, where the same request again would think the limit away again. Both calls are
     counted; only when the second is empty too is it the error "returned an empty answer".
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
-    completions with `image_url` data URLs; the server's `/models` list, vision guessed from the model name.
-  - **Google Gemini**: native `generateContent` with inline JPEG data and `responseMimeType: application/json`.
+    completions with `image_url` data URLs; the server's `/models` list, which does not say which models see
+    pictures (the picture check asks them).
+  - **Google Gemini**: native `generateContent` with inline JPEG data and `responseMimeType: application/json`; the
+    models that take `generateContent` in Google's list, which does not say which see pictures either. Google's
+    "You exceeded your current quota" for a model whose free-tier limits are all 0 is said as "<model> is not in
+    this key's free tier" (`googleError`), as no wait makes it work.
   - **Anthropic Claude**: the official `@anthropic-ai/sdk` Messages API with base64 images, `effort: low` (retried
     without it on models that lack it), no temperature (current Claude models reject it), and the server-side
     refusal fallback (`fallbacks: "default"`) on the models that take it; a declined frame is an error that names
@@ -1054,6 +1073,7 @@ is kept per site, and every page shows and changes the selected site only:
 | People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
 | Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications, POS feed (registers, exceptions, token), Reports shifts | `siteSettings[<siteId>]` in `db.json` |
 | AI usage counters (calls, tokens, cost; each day also per camera, and per camera and model) | `siteUsage[<siteId>]` in `db.json` |
+| The picture check's answers (whether each model of Google or an OpenAI-compatible server sees pictures, for the key it was asked with) | `modelChecks[<siteId>]` in `db.json` |
 
 - **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
   site of the camera (analysis, agents, faces, clips), of the alert (notifications) or of the request
@@ -1465,12 +1485,12 @@ server/
   people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, an item gone out of sight), the measured times and the items held for the look's prompt, and the people and items the live tiles draw
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
-  purge.js          Deleting a site deletes everything of it: settings, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people
+  purge.js          Deleting a site deletes everything of it: settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker thread's start, stop and restarts, models' download, queue (the tracker's pictures at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, and the hands pass (their hands enlarged, for the items in them)
   models.js         The local AI models' download into models/ with its SHA-256 check (face recognition, the person check and its pose model)
-  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, the model list of the providers the site has a key for, what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
+  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms)
@@ -1507,7 +1527,7 @@ test/
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
-  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: a new site with no provider and no model (nothing listed, its AI says why it is off until it has a key and a vision model of a provider with a key), the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key
+  usage.test.js     AI usage end to end, with a stand-in for OpenRouter: a new site with no provider and no model (nothing listed, its AI says why it is off until it has a key and a vision model of a provider with a key), the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key, and the picture check of an OpenAI-compatible server's models (a model that sees the picture, one the server refuses it for, one that fails, answers dropped with a changed key)
 public/
   index.html, css/app.css
   js/pos.js         The POS transaction types and how an amount is written: the one list the server (pos.js) and the pages use

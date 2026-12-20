@@ -13,7 +13,7 @@ import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
-import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels } from './openrouter.js';
+import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels, checkPictures } from './openrouter.js';
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, replan, aiStatus, applyReport, rulesFor, readsPlates, readRuleText, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
@@ -121,7 +121,7 @@ const ROUTES = [
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
   ['GET', '/vehicles', ['events.view']], ['GET', '/vehicles/:plate', ['events.view']], ['GET', '/analytics', ['analytics.view']], ['GET', '/reports', ['alerts.view']],
   ['GET', '/settings', ANY], ['PUT', '/settings', SITE_CONFIG, 'site'],
-  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'],
+  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/models/check', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'],
   ['POST', '/notifications/test', ['notifications.configure'], 'site'],
   ['GET', '/storage', ['settings.view']], ['GET', '/storage/browse', ['settings.configure']], ['POST', '/storage/check', ['settings.configure']], ['POST', '/storage/move', ['settings.configure']]
 ].map(([method, route, perms, site]) => ({ method, re: new RegExp('^' + route.replace(/:\w+/g, '[^/]+') + '$'), perms, site }));
@@ -1167,22 +1167,31 @@ api.put('/settings', (req, res) => {
   reconcile();
   res.json({ ...pubSettings(site?.id || '', req.auth), applied: site ? applyReport(site.id) : null, ...(posToken && { posToken }) });
 });
-// Check a provider's key (and base URL) from the form before saving: lists its models with it.
+// Check a provider's key (and base URL) from the form before saving: lists its models with it. vision: how many
+// see pictures as its list says, null when its list does not say (the picture check asks them once saved).
+const seeing = list => list.some(m => m.vision != null) ? list.filter(m => m.vision).length : null;
 api.post('/ai/providers/:p/test', async (req, res) => {
   if (!ALL_PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
   if (req.params.p === 'openrouter') {
     const typed = text(req.body.apiKey), key = typed && !typed.startsWith('********') ? typed : undefined;
-    try { const list = await openRouterModels(siteId(req), key); return res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length }); }
+    try { const list = await openRouterModels(siteId(req), key); return res.json({ ok: true, models: list.length, vision: seeing(list) }); }
     catch (e) { return res.json({ ok: false, error: e.message }); }
   }
   const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl }, has = !!providerConfig(siteId(req), req.params.p, over).apiKey;
   // A saved key (sent back masked) is used only for the address it was saved for (providers.js providerConfig).
   if (!has && String(req.body.apiKey ?? '').startsWith('********')) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });
   if (!has && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
-  try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: list.filter(m => m.vision).length, sample: list.slice(0, 5).map(m => m.id) }); }
+  try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: seeing(list), sample: list.slice(0, 5).map(m => m.id) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
 });
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(siteId(req), req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
+// The picture check of one provider's models whose list does not say whether they see pictures, a few a call
+// (openrouter.js checkPictures): since, from the run's first answer, keeps a failed model from being asked twice in a run.
+api.post('/openrouter/models/check', async (req, res) => {
+  const p = text(req.body.provider);
+  if (!PROVIDERS[p]) return bad(res, 'Unknown provider', 404);
+  try { res.json(await checkPictures(siteId(req), p, Number(req.body.since) || 0)); } catch (e) { bad(res, e.message, 502); }
+});
 api.post('/openrouter/test', async (req, res) => {
   const typed = text(req.body.apiKey), key = typed && !typed.startsWith('********') ? typed : undefined, site = siteId(req);
   try {

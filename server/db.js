@@ -175,6 +175,8 @@ const main = new Store('db.json', {
   // Accounts (auth.js): users -> roles by user.roleIds; sessions and tokens -> users by userId.
   users: [], roles: [], sessions: {}, tokens: [],
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},
+  // Per site, what each model whose provider's list does not say it answered the picture check (openrouter.js checkPictures).
+  modelChecks: {},
   // The person check's record per camera (analyzer.js trustOf): how often it found what the AI's looks found.
   checks: {}
 });
@@ -191,7 +193,8 @@ const pstore = new Store('pos.json', { items: [] });
 
 // ---------- per-site data ----------
 // Everything a site owns carries its siteId: recorders, cameras, rules, alerts, cases, plates, observations and
-// people (faces.js); its settings and AI usage are db.siteSettings[siteId] and db.siteUsage[siteId].
+// people (faces.js); its settings, AI usage and models' picture checks are db.siteSettings[siteId],
+// db.siteUsage[siteId] and db.modelChecks[siteId].
 const data = main.data;
 // A site's settings made complete: defaults for keys an upgrade added, and always AGENT_SLOTS agent slots (a new
 // site's first agent is on; on upgrade it takes over the old single-model setup's "Max AI calls at the same time").
@@ -265,8 +268,12 @@ export function camDetect(cam) {
 // not per site (the upgrade below).
 export const camRules = cam => data.rules.filter(r => r.enabled && r.siteId === cam.siteId && r.cameraIds?.includes(cam.id));
 export const aiWatched = cam => cam.enabled !== false && camRules(cam).length > 0;
+// A site's own record in one of the per-site boxes, made on first use: kept only for a site that exists.
+const ofSite = (box, siteId, make) => data[box][siteId] || (data.sites.some(s => s.id === siteId) ? (data[box][siteId] = make()) : make());
 // A site's AI usage counters (openrouter.js track, Analytics).
-export const siteUsage = siteId => data.siteUsage[siteId] || (data.sites.some(s => s.id === siteId) ? (data.siteUsage[siteId] = newUsage()) : newUsage());
+export const siteUsage = siteId => ofSite('siteUsage', siteId, newUsage);
+// A site's picture check answers, by model id (openrouter.js checkPictures).
+export const siteModelChecks = siteId => ofSite('modelChecks', siteId, () => ({}));
 // A new site starts from the defaults: default settings and the built-in rules. The first site made after every
 // site was deleted before the upgrade to per-site data adopts what that database held (db.orphan, loose records).
 export function initSite(site) {

@@ -152,7 +152,8 @@ const modelPrice = m => m.priced === false ? 'your plan' : m.promptPrice < 0 || 
   : [m.promptPrice || m.completionPrice ? `$${m.promptPrice.toFixed(2)} / $${m.completionPrice.toFixed(2)}` : '', m.requestPrice ? `$${m.requestPrice} a call` : ''].filter(Boolean).join(' + ') || 'free';
 // A model dropdown (an agent's, and the default vision model's without Default): Default, then the models of each
 // provider that has a key here, the same way for every provider: vision (free and paid apart where both are
-// listed), then text-only. A saved model that is not in the lists stays selectable and says why it is not there.
+// listed), then text-only, then the ones no answer of the provider has placed yet (vision null: its list does not
+// say, and the picture check has not asked them). A saved model that is not in the lists stays selectable and says why it is not there.
 function agentModelOptions(cur, withDefault = true) {
   const opt = (v, t) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
   const list = models || [], group = (label, ms) => ms.length ? `<optgroup label="${esc(label)}">${ms.map(m => opt(m.id, `${m.name} · ${modelPrice(m)}`)).join('')}</optgroup>` : '';
@@ -160,7 +161,8 @@ function agentModelOptions(cur, withDefault = true) {
   const groups = Object.keys(S.aiProviders).map(p => {
     const ms = list.filter(m => (m.provider || 'openrouter') === p), eye = ms.filter(m => m.vision), name = ms.length ? providerName(ms[0]) : '';
     return (eye.some(free) ? group(`${name} · vision, free`, eye.filter(free)) + group(`${name} · vision, paid (input / output per 1M tokens)`, eye.filter(m => !free(m))) : group(`${name} · vision`, eye))
-      + group(`${name} · text only: cannot see camera frames`, ms.filter(m => !m.vision));
+      + group(`${name} · text only: cannot see camera frames`, ms.filter(m => m.vision === false))
+      + group(`${name} · pictures not checked yet: check them under Browse models`, ms.filter(m => m.vision == null));
   }).join('');
   const why = id => (S.ai.keyed || []).includes(modelProvider(id)) ? 'not in the model lists' : `${providerName({ provider: modelProvider(id) })} has no API key here`;
   return (withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model || 'none picked'}`) : '')
@@ -170,7 +172,8 @@ function agentModelOptions(cur, withDefault = true) {
 }
 function fillAgentModels() {
   document.querySelectorAll('select.agmodel').forEach(sel => { sel.innerHTML = agentModelOptions(sel.value, !sel.dataset.nodefault); });
-  $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision)`;
+  const open = models.filter(m => m.vision == null).length;
+  $('#agmodelcount').textContent = `(${models.length} models, ${models.filter(m => m.vision).length} with vision${open ? `, ${open} not checked yet` : ''})`;
 }
 
 // The server's one AI engine (analyzer.js aiStatus engine): what runs, who listens, and what sharing saved.
@@ -316,18 +319,43 @@ onAct('ag-split', () => {
 });
 
 const tokens = n => n ? n.toLocaleString() : '—';
+// Whether a model sees pictures, only as its provider said it (server: providers.js providerModels, openrouter.js
+// checkPictures): vision, no pictures, or nothing yet; and what the picture check was answered, when it says more.
+const sees = m => m.vision ? ' <span class="pill accent">vision</span>' : m.vision === false ? ' <span class="pill">no pictures</span>' : m.checkError ? '' : ' <span class="pill">not checked</span>';
+const checkNote = m => !m.checkError ? '' : m.vision === false ? `<br><span class="muted small">${esc(m.checkError)}</span>`
+  : `<br><span class="small" style="color:var(--crit)">Check failed: ${esc(m.checkError)}</span>`;
 // The model browser: the site's models, filtered by words, vision and provider ('' = every provider that has a key).
+// Vision only: the models whose provider said they see pictures, and no others.
 function fillModels(filter = '', visionOnly = true, prov = '') {
   const provs = Object.keys(S.aiProviders).filter(p => models.some(m => (m.provider || 'openrouter') === p));
   if (!provs.includes(prov)) prov = '';
-  const list = models.filter(m => (!visionOnly || m.vision) && (!prov || (m.provider || 'openrouter') === prov) && (!filter || (m.id + ' ' + m.name + ' ' + providerName(m)).toLowerCase().includes(filter.toLowerCase())));
+  const list = models.filter(m => (!visionOnly || m.vision === true) && (!prov || (m.provider || 'openrouter') === prov) && (!filter || (m.id + ' ' + m.name + ' ' + providerName(m)).toLowerCase().includes(filter.toLowerCase())));
+  // The providers shown with models no answer has placed yet: their list does not say which see pictures.
+  const unchecked = (prov ? [prov] : provs).map(p => [p, models.filter(m => (m.provider || 'openrouter') === p && m.vision == null)]).filter(([, ms]) => ms.length);
   $('#mlist-all').innerHTML = models.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
   $('#mbrowse').innerHTML = `<div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="Filter models (gemini, gpt, claude, qwen, anthropic…)" value="${esc(filter)}" style="flex:1;min-width:180px" data-chg="models-filter"><select id="mprov" data-chg="models-filter"><option value="">All providers set up (${provs.length})</option>${provs.map(p => `<option value="${p}" ${p === prov ? 'selected' : ''}>${esc(providerName({ provider: p }))}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="mvision" ${visionOnly ? 'checked' : ''} data-chg="models-filter"> Vision only</label><span class="muted small">${list.length} models</span></div>
   ${modelsFailed.map(x => `<div class="note err small" style="margin-bottom:8px"><b>${esc(x.provider)}: its models could not be read</b> (${esc(x.error)}), so none of them are listed. Check its key with <b>Test</b> under AI providers, then <b>Browse models</b> again.</div>`).join('')}
+  ${unchecked.map(([p, ms]) => {
+    const failed = ms.filter(m => m.checkError).length, fresh = ms.length - failed, name = esc(providerName({ provider: p }));
+    return `<div class="note info small" style="margin-bottom:8px"><b>${name}'s model list does not say which of its models see pictures.</b> ${fresh ? `${fresh} ${fresh === 1 ? 'is' : 'are'} not checked yet` : ''}${failed ? `${fresh ? ' and ' : ''}${failed} could not be checked (the reason is under each)` : ''}, so <b>Vision only</b> leaves ${ms.length === 1 ? 'it' : 'them'} out. <button type="button" class="btn sm" data-act="models-check" data-p="${p}">${fresh ? 'Check them with its key' : 'Check them again'}</button> <span id="mcheck-${p}" class="muted"></span><br>The check sends each model one small red picture through ${name}'s key and asks its colour: the model that names it sees pictures. One short call per model, counted in AI usage like any other.</div>`;
+  }).join('')}
   ${models.length || modelsFailed.length ? '' : '<div class="note info small" style="margin-bottom:8px">No provider has an API key here yet. Add one under AI providers above and save: its models are then listed here.</div>'}
-  <div class="tablewrap" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Model</th><th>Input / output per 1M tokens</th><th>Context</th><th>Max reply</th><th></th></tr></thead><tbody>${list.slice(0, 300).map(m => `<tr><td><b>${esc(m.name)}</b> <span class="pill">${esc(providerName(m))}</span><br><span class="mono muted small">${esc(m.id)}</span>${m.vision ? ' <span class="pill accent">vision</span>' : ''}</td><td class="mono small">${modelPrice(m)}${m.listPrice ? '<br><span class="muted">list price</span>' : ''}</td><td class="mono small">${tokens(m.context)}</td><td class="mono small">${tokens(m.maxOutput)}</td><td style="white-space:nowrap">${m.vision ? `<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="model">Use as default</button> ` : ''}<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="chatModel">Use for text</button></td></tr>`).join('')}</tbody></table></div>`;
+  <div class="tablewrap" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Model</th><th>Input / output per 1M tokens</th><th>Context</th><th>Max reply</th><th></th></tr></thead><tbody>${list.slice(0, 300).map(m => `<tr><td><b>${esc(m.name)}</b> <span class="pill">${esc(providerName(m))}</span><br><span class="mono muted small">${esc(m.id)}</span>${sees(m)}${checkNote(m)}</td><td class="mono small">${modelPrice(m)}${m.listPrice ? '<br><span class="muted">list price</span>' : ''}</td><td class="mono small">${tokens(m.context)}</td><td class="mono small">${tokens(m.maxOutput)}</td><td style="white-space:nowrap">${m.vision ? `<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="model">Use as default</button> ` : ''}<button type="button" class="btn sm" data-act="model-use" data-v="${esc(m.id)}" data-k="chatModel">Use for text</button></td></tr>`).join('')}</tbody></table></div>`;
 }
 onAct('models-load', async t => busy(t, async () => { await loadModels(true); fillModels(); fillAgentModels(); }));
+// The picture check of one provider's models (server: openrouter.js checkPictures), a few models a call until none
+// is left, the count shown as it goes; then the lists show the answers.
+onAct('models-check', async t => busy(t, async () => {
+  const p = t.dataset.p, n = { checked: 0, vision: 0, noPictures: 0, failed: 0 };
+  for (let r = { left: 1 }, since = 0; r.left;) {
+    r = await api('/openrouter/models/check', { body: { provider: p, since } });
+    since = r.since; for (const k in n) n[k] += r[k];
+    const out = $('#mcheck-' + p); if (out) out.textContent = `${n.checked} checked, ${r.left} to go…`;
+    if (!r.checked) break;
+  }
+  await loadModels(); fillModels($('#mfilter')?.value || '', $('#mvision')?.checked ?? true, $('#mprov')?.value || ''); fillAgentModels();
+  toast(`${providerName({ provider: p })}: ${n.checked} model${n.checked === 1 ? '' : 's'} checked. ${n.vision} ${n.vision === 1 ? 'sees' : 'see'} pictures, ${n.noPictures} ${n.noPictures === 1 ? 'does' : 'do'} not${n.failed ? `, ${n.failed} could not be checked` : ''}.`, n.failed ? 'plain' : undefined);
+}));
 onChange('models-filter', () => fillModels($('#mfilter').value, $('#mvision').checked, $('#mprov').value));
 document.addEventListener('input', e => { if (e.target.id === 'mfilter' && models) { const v = e.target.value, pos = e.target.selectionStart; fillModels(v, $('#mvision').checked, $('#mprov').value); const f = $('#mfilter'); f.focus(); f.setSelectionRange(pos, pos); } });
 onAct('model-use', t => {
@@ -340,7 +368,7 @@ onAct('pv-test', async t => {
   const f = t.form, p = t.dataset.p, out = $('#pvtest-' + p);
   await busy(t, async () => {
     const r = await api(`/ai/providers/${p}/test`, { body: { apiKey: f[`pv_${p}_apiKey`].value, baseUrl: f.pv_openai_baseUrl?.value } });
-    out.innerHTML = r.ok ? `<div class="note info small">✓ Works: ${r.models} models${p === 'openai' ? '' : `, ${r.vision} can see images`}. Save to add them to the model lists.</div>` : `<div class="note err small">${esc(r.error)}</div>`;
+    out.innerHTML = r.ok ? `<div class="note info small">✓ Works: ${r.models} models${r.vision == null ? ' (its list does not say which see pictures: once saved, <b>Browse models</b> can check them with the key)' : `, ${r.vision} can see images`}. Save to add them to the model lists.</div>` : `<div class="note err small">${esc(r.error)}</div>`;
   });
 });
 onAct('or-test', async t => {

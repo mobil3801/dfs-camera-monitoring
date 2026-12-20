@@ -4,7 +4,8 @@
 // that reply, that a failed call is counted without tokens or cost, and that calls counted before models were
 // recorded come as rows without a model. And that the model list is what the site's key may use (OpenRouter's
 // GET /models/user with that key), with a model's price per call, and that every call asks for the cheapest host of
-// its model first. Run with: npm test
+// its model first. And that a provider whose list does not say which models see pictures (an OpenAI-compatible
+// server's) gets no guess: the picture check asks each model with the provider's key. Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,13 +34,26 @@ const model = (id, pricing, outputs = ['text']) => ({ id, name: id, context_leng
 const KEY_MODELS = [model('vendor/eye', { prompt: '0.000001', completion: '0.000002' }), model('vendor/song', { prompt: '0', completion: '0', request: '0.04' }, ['text', 'audio'])];
 let modelsAuth = '';
 const json =(res, status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+// An OpenAI-compatible server set up directly, under /direct: its list names the models and nothing else. eye-model
+// sees the picture and names its colour, the server refuses pictures for blind-model (as OpenAI words it), and
+// gone-model is not there. pictureAsks: [model, whether the request had a picture, the key it came with].
+const DIRECT = ['eye-model', 'blind-model', 'gone-model'], pictureAsks = [];
+function direct(req, asked, res) {
+  const picture = !!asked.messages.at(-1).content.find?.(p => p.type === 'image_url');
+  pictureAsks.push([asked.model, picture, req.headers.authorization]);
+  if (asked.model === 'gone-model') return json(res, 404, { error: { message: 'The model `gone-model` does not exist or you do not have access to it.' } });
+  if (asked.model === 'blind-model' && picture) return json(res, 400, { error: { message: 'Invalid content type. image_url is only supported by certain models.' } });
+  json(res, 200, { model: asked.model, choices: [{ message: { content: picture ? 'Red.' : 'OK' }, finish_reason: 'stop' }], usage: REPLY_USAGE });
+}
 const ai = http.createServer((req, res) => {
+  if (req.url === '/direct/models') return json(res, 200, { data: DIRECT.map(id => ({ id, object: 'model' })) });
   if (req.url === '/models/user') { modelsAuth = req.headers.authorization; return json(res, 200, { data: KEY_MODELS }); }
   if (req.url === '/models') return json(res, 200, { data: [...KEY_MODELS, model('vendor/not-for-this-key', { prompt: '0.000001', completion: '0.000001' })] });
   if (req.url === '/key') return keyDown ? json(res, 401, { error: { message: 'No auth credentials found' } }) : json(res, 200, { data: KEY });
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const asked = JSON.parse(body);
+    if (req.url === '/direct/chat/completions') return direct(req, asked, res);
     sent.push(asked);
     if (asked.model === 'bad/model') return json(res, 500, { error: { message: 'The model is down' } });
     // vendor/thinker thinks its whole reply limit away whenever it may think; vendor/mute answers nothing either way.
@@ -145,4 +159,21 @@ test('the model list is what the site\'s key may use, a price per call included'
 test('every call asks for the cheapest host of its model first', async () => {
   assert.ok(sent.length >= 4, `${sent.length} calls were made`);
   assert.ok(sent.every(b => b.provider?.sort === 'price'), JSON.stringify(sent.map(b => b.provider)));
+});
+
+test('a list that does not say which models see pictures: no guess, the picture check asks each one with the key', async () => {
+  const set = apiKey => call('PUT', `/api/settings?siteId=${site}`, { providers: { openai: { label: 'Direct', baseUrl: `http://127.0.0.1:${AI_PORT}/direct`, apiKey } } });
+  const listed = async () => (await call('GET', `/api/openrouter/models?siteId=${site}`)).data.models.filter(m => m.provider === 'openai').map(m => [m.id, m.vision, m.checkError || '']);
+  assert.equal((await set('direct-key')).status, 200);
+  assert.deepEqual(await listed(), [['openai:blind-model', null, ''], ['openai:eye-model', null, ''], ['openai:gone-model', null, '']], 'not marked either way');
+  const run = (await call('POST', `/api/openrouter/models/check?siteId=${site}`, { provider: 'openai' })).data;
+  assert.deepEqual({ ...run, since: typeof run.since }, { since: 'number', checked: 3, left: 0, vision: 1, noPictures: 1, failed: 1 });
+  assert.deepEqual(pictureAsks.map(a => a.join(' ')).sort(), ['blind-model true Bearer direct-key', 'eye-model true Bearer direct-key', 'gone-model true Bearer direct-key'], 'each asked once, with the picture, through the provider\'s key');
+  assert.deepEqual(await listed(), [['openai:blind-model', false, ''], ['openai:eye-model', true, ''], ['openai:gone-model', null, 'The model `gone-model` does not exist or you do not have access to it.']]);
+  // The same run asked again does not ask the failed model twice; a later run does.
+  assert.equal((await call('POST', `/api/openrouter/models/check?siteId=${site}`, { provider: 'openai', since: run.since })).data.checked, 0);
+  assert.equal((await call('POST', `/api/openrouter/models/check?siteId=${site}`, { provider: 'openai', since: run.since + 1e6 })).data.checked, 1);
+  // The answers were given for that key: with another, nothing is known again.
+  assert.equal((await set('another-key')).status, 200);
+  assert.deepEqual((await listed()).map(([, vision]) => vision), [null, null, null]);
 });

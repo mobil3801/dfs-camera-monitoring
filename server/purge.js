@@ -22,12 +22,13 @@ export function purgeGoneSites() {
   for (const o of observations.items) if (gone(o.siteId)) rm(FRAMES_DIR, o.frame);
   for (const v of vehicleLog.visits) if (gone(v.siteId)) { rm(FRAMES_DIR, v.frame); rm(FRAMES_DIR, v.shot?.frame); }
   db.alerts = take(db.alerts); db.cases = take(db.cases); observations.items = take(observations.items); vehicleLog.visits = take(vehicleLog.visits); posLog.items = take(posLog.items);
-  const owned = db.rules.length + db.plates.length + Object.keys(db.siteSettings).length + Object.keys(db.siteUsage).length;
+  const boxes = [db.siteSettings, db.siteUsage, db.modelChecks], held = () => db.rules.length + db.plates.length + boxes.reduce((n, b) => n + Object.keys(b).length, 0);
+  const owned = held();
   db.rules = db.rules.filter(r => !gone(r.siteId)); db.plates = db.plates.filter(p => !gone(p.siteId));
-  for (const box of [db.siteSettings, db.siteUsage]) for (const id of Object.keys(box)) if (gone(id)) delete box[id];
+  for (const box of boxes) for (const id of Object.keys(box)) if (gone(id)) delete box[id];
   const n = { alerts: alerts - db.alerts.length, cases: cases - db.cases.length, observations: obs - observations.items.length, plates: visits - vehicleLog.visits.length, pos: txs - posLog.items.length, faces: forgetSites(gone) };
   for (const id of cams) if (!db.cameras.some(c => c.id === id)) removeStored(path.join(FRAMES_DIR, id), { recursive: true });
-  if (n.alerts || n.cases || owned !== db.rules.length + db.plates.length + Object.keys(db.siteSettings).length + Object.keys(db.siteUsage).length) saveDb();
+  if (n.alerts || n.cases || owned !== held()) saveDb();
   if (n.observations) saveObs();
   if (n.plates) saveVehicles();
   if (n.pos) savePos();

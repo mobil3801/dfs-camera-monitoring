@@ -3,11 +3,11 @@
 // hundreds of models, through its OpenAI-compatible chat completions endpoint) or, for a model id "openai:…",
 // "google:…" or "anthropic:…", straight to that provider (providers.js). No provider is the default: a site uses only
 // the ones it has a key for, and the models picked in its settings. listModels() lists the models of those providers.
-import { saveDb, siteSettings, siteUsage } from './db.js';
+import { saveDb, siteSettings, siteUsage, siteModelChecks } from './db.js';
 import { APP_NAME } from './config.js';
 import { once, digest } from './shared.js';
 import { dayOf } from '../public/js/time.js';
-import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor } from './providers.js';
+import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor, providerConfig } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 const modelCache = new Map(); // siteId -> { at, list }: each site lists the models of its own providers
@@ -43,10 +43,11 @@ export const hasKey = siteId => !aiMissing(siteId); // the site's AI can be call
 // providers' models (withListInfo): its models are not listed for a site without an OpenRouter key.
 // { models, failed }: a provider whose list could not be read is left out and named in failed ({ provider, error }),
 // and such a list is read again next time instead of being kept for an hour.
-export function listModels(siteId, force = false) {
+export async function listModels(siteId, force = false) {
   const cached = modelCache.get(siteId);
-  if (!force && cached && Date.now() - cached.at < 3600e3) return Promise.resolve(cached.list);
-  return once(`models:${siteId}`, () => fetchModels(siteId)); // several settings pages opening at once fetch one list
+  const list = !force && cached && Date.now() - cached.at < 3600e3 ? cached.list
+    : await once(`models:${siteId}`, () => fetchModels(siteId)); // several settings pages opening at once fetch one list
+  return withChecks(siteId, list);
 }
 async function fetchModels(siteId) {
   const ready = readyProviders(siteId), keyed = openRouterKey(siteId), failed = [];
@@ -72,19 +73,28 @@ export async function openRouterModels(siteId, key) {
   const { data } = await res.json();
   return data.map(m => ({
     id: m.id, name: m.name, context: m.context_length, maxOutput: m.top_provider?.max_completion_tokens || 0, provider: 'openrouter', priced: true,
-    vision: (m.architecture?.input_modalities || []).includes('image') || /image/.test(m.architecture?.modality || ''),
+    vision: seesPictures(m.architecture),
     promptPrice: Number(m.pricing?.prompt || 0) * 1e6,       // USD per 1M input tokens; -1 for a router (the price of the model it picks)
     completionPrice: Number(m.pricing?.completion || 0) * 1e6,
     requestPrice: Number(m.pricing?.request || 0),           // USD per call, on top (music models: $0.04 and more a call)
     imagePrice: Number(m.pricing?.image || 0)
   }));
 }
+// Whether an OpenRouter model sees pictures, as its list says: images among the kinds it takes, and text among the
+// kinds it gives where the list names them (a camera look's answer is text). architecture: { input_modalities,
+// output_modalities } or the older modality "text+image->text".
+function seesPictures(a = {}) {
+  const [takes = '', gives = ''] = String(a.modality || '').split('->');
+  const ins = a.input_modalities || takes.split('+'), outs = a.output_modalities || (gives ? gives.split('+') : null);
+  return ins.includes('image') && (!outs || outs.includes('text'));
+}
 // A model's name as both lists can be compared: "claude-sonnet-4-5-20250929" (the provider's id) and
 // "claude-sonnet-4.5" (OpenRouter's, after the vendor) give the same.
 const plainId = id => id.toLowerCase().replace(/\./g, '-');
 const undated = id => plainId(id).replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, '');
-// Fills in what a provider's own model list does not tell (prices, context, reply limit, whether it sees images)
-// from the same model in OpenRouter's list (ref), which carries the provider's list prices. vendor: the model's
+// Fills in what a provider's own model list does not tell (prices, context, reply limit) from the same model in
+// OpenRouter's list (ref), which carries the provider's list prices. Whether it sees pictures is not taken from
+// there: only the model's own provider says that (providers.js providerModels, checkPictures). vendor: the model's
 // maker as OpenRouter names it (providers.js listVendor); a model that is not in the list stays as it came.
 function withListInfo(models, ref, vendor) {
   if (!vendor || !ref.length) return models;
@@ -99,8 +109,57 @@ function withListInfo(models, ref, vendor) {
     const id = m.id.slice(m.id.indexOf(':') + 1), r = exact.get(plainId(id)) || loose.get(undated(id));
     if (!r) return m;
     const price = r.promptPrice || r.completionPrice ? { promptPrice: r.promptPrice, completionPrice: r.completionPrice, imagePrice: r.imagePrice, priced: true, listPrice: true } : {};
-    return { ...m, ...price, vision: r.vision, context: m.context || r.context, maxOutput: m.maxOutput || r.maxOutput };
+    return { ...m, ...price, context: m.context || r.context, maxOutput: m.maxOutput || r.maxOutput };
   });
+}
+
+// ---------- the picture check ----------
+// A model whose provider's list does not say whether it sees pictures (Google's, an OpenAI-compatible server's) is
+// asked through the provider's key what colour a small red picture is, the way a camera look is sent (chat, counted
+// in the usage like any call). Its answer is kept per site and model (db.js siteModelChecks) for the key and address
+// it was given with (key: a digest; a changed key's models are not checked yet): it saw the picture (vision true), it
+// answered without seeing it or the provider refused the picture for it (false), or the call failed for another
+// reason (vision null, error: the provider's words), which the next check asks again.
+const PICTURE = Buffer.from('/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYwLjMxLjEwMgD/2wBDAAgMDA4MDhAQEBAQEBMSExQUFBMTExMUFBQVFRUZGRkVFRUUFBUVGBgZGRscGxoaGRocHB4eHiQkIiIqKiszMz7/xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAYHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAgAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AiwEo38AAAAAB/9k=', 'base64'); // 32×32, red
+const CHECK_BATCH = 6, CHECK_WAIT = 25000; // models asked at once in one call; the longest wait for one
+const checkKey = (siteId, p) => { const c = providerConfig(siteId, p); return digest(p, c.apiKey || '', c.baseUrl || '').slice(0, 16); };
+// A provider that will not take a picture for a model says so: "Image input modality is not enabled for models/…"
+// (Google), "image_url is only supported by certain models" (OpenAI), "model does not support images" (Ollama, LM
+// Studio), "is not a multimodal model" (vLLM), "content must be a string" (Groq). Only these words count: a model's
+// name in another error ("…-vision-preview has been decommissioned") says nothing about pictures.
+const REFUSED = /modality is not (enabled|supported)|only supported by certain models|(does not|doesn't|cannot) (support|accept|take) (images?|pictures?|vision)|(images?|vision|pictures?) (input )?(is|are) not supported|not a multimodal model|content.{0,12}must be a string/i;
+const refusedPicture = e => [400, 422].includes(e.status) && REFUSED.test(e.message);
+async function askPicture(siteId, model) {
+  const asked = chat({ siteId, model, images: [PICTURE], maxTokens: 20, think: false, messages: [{ role: 'user', content: 'What colour is this picture? Answer with one word.' }] });
+  asked.catch(() => {}); // a call still running after CHECK_WAIT ends unwatched
+  try {
+    const r = await Promise.race([asked, new Promise((_, no) => setTimeout(() => no(new Error(`no answer within ${CHECK_WAIT / 1000} s`)), CHECK_WAIT))]);
+    return /\b(red|crimson|scarlet)\b/i.test(r.text) ? { vision: true, error: '' } : { vision: false, error: `answered “${r.text.trim().slice(0, 40)}”: it did not see the picture` };
+  } catch (e) { return refusedPicture(e) ? { vision: false, error: '' } : { vision: null, error: e.message.replace(/^[^:]+: /, '') }; }
+}
+// The models a list names with vision null take the answer kept for the key now saved.
+function withChecks(siteId, list) {
+  const checks = siteModelChecks(siteId), keys = {};
+  return { ...list, models: list.models.map(m => {
+    const c = m.vision == null && checks[m.id];
+    return c && c.key === (keys[m.provider] ??= checkKey(siteId, m.provider)) ? { ...m, vision: c.vision, checked: c.at, ...(c.error && { checkError: c.error }) } : m;
+  }) };
+}
+// One call of a check run: up to CHECK_BATCH of the provider's models that are still without an answer, or whose
+// check failed before this run began (since: the run's start, as the first call answered it). The page calls again
+// while models are left, so no one request runs long. Answers for an older key of the provider are dropped.
+export async function checkPictures(siteId, provider, since = 0) {
+  const run = since || Date.now(), checks = siteModelChecks(siteId), key = checkKey(siteId, provider);
+  const due = (await listModels(siteId)).models.filter(m => m.provider === provider && m.vision == null && !(m.checked >= run));
+  const batch = due.slice(0, CHECK_BATCH), n = { vision: 0, noPictures: 0, failed: 0 };
+  for (const [id, c] of Object.entries(checks)) if (id.startsWith(provider + ':') && c.key !== key) delete checks[id];
+  await Promise.all(batch.map(async m => {
+    const a = await askPicture(siteId, m.id);
+    checks[m.id] = { ...a, at: Date.now(), key };
+    n[a.vision ? 'vision' : a.vision === false ? 'noPictures' : 'failed']++;
+  }));
+  saveDb(2000);
+  return { since: run, checked: batch.length, left: due.length - batch.length, ...n };
 }
 
 // The day a call is counted under (siteUsage.byDay): a New York day, like every day in the project. And one camera's counters of today ({ calls, errors, tokens, cost }).

@@ -104,9 +104,14 @@ async function sendCompatible({ id, messages, images, maxTokens, temperature, js
 async function google(c, path, init = {}) {
   const res = await fetch(`${GOOGLE_BASE}/${path}`, { ...init, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.apiKey }, signal: AbortSignal.timeout(TIMEOUT) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.error) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
+  if (!res.ok || data.error) throw fail(googleError(data.error?.message || `HTTP ${res.status}`, res.status), res.status);
   return data;
 }
+// Google answers "You exceeded your current quota" also for a model the key's free tier leaves out (every limit of
+// it 0, seen with gemini-2.5-computer-use-preview): no wait makes that one work, so it is said as such.
+const googleError = (msg, status) => status === 429 && /limit: 0\b/.test(msg) && /free tier/i.test(msg)
+  ? `${/model: ([\w.-]+)/.exec(msg)?.[1] || 'this model'} is not in this key's free tier (Google allows it 0 calls). Pick another Gemini model, or turn on billing for the key's Google project.`
+  : msg;
 async function sendGoogle({ id, messages, images, maxTokens, temperature, json }, c) {
   const { system, turns } = parts(messages, images);
   const body = {
@@ -173,6 +178,9 @@ export const listVendor = (siteId, p) => p !== 'openai' ? p : /api\.openai\.com/
 
 // A provider's models as its own API lists them for the key, in the shape of openrouter.js listModels. No provider
 // lists prices; listModels adds them from OpenRouter's list where the model is there too.
+// vision: whether the model sees pictures, only as the provider says it: Anthropic's list does
+// (capabilities.image_input); an OpenAI-compatible server's and Google's lists do not, so their models come with
+// vision null until the picture check has asked each one through the key (openrouter.js checkPictures).
 // over: an unsaved key or base URL from the settings form, to test it.
 export async function providerModels(siteId, p, over) {
   const c = providerConfig(siteId, p, over), tag = m => ({ provider: p, promptPrice: 0, completionPrice: 0, imagePrice: 0, priced: false, ...m, id: `${p}:${m.id}` });
@@ -180,19 +188,18 @@ export async function providerModels(siteId, p, over) {
     const res = await fetch(`${openaiBase(c)}/models`, { headers: openaiHeaders(c), signal: AbortSignal.timeout(20000) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw fail(data.error?.message || `HTTP ${res.status}`, res.status);
-    // The list does not say which models see images: mark the usual vision families, keep the rest selectable.
     return (data.data || data.models || []).map(m => m.id || m.name).filter(Boolean)
       .filter(id => !/embed|whisper|tts|dall-e|moderation|transcribe|audio|realtime|search|image-|davinci|babbage/i.test(id))
-      .map(id => tag({ id, name: id, vision: /gpt-4o|gpt-4\.1|gpt-5|o[34]\b|o[34]-|vision|vl\b|-vl|llava|gemma-?3|pixtral|llama-?4|minicpm-v|qwen.*vl|moondream|bakllava/i.test(id) }));
+      .map(id => tag({ id, name: id, vision: null }));
   }
   if (p === 'google') {
     const data = await google(c, 'models?pageSize=1000');
     return (data.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
-      .map(m => tag({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, context: m.inputTokenLimit, maxOutput: m.outputTokenLimit, vision: /gemini/i.test(m.name) }));
+      .map(m => tag({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, context: m.inputTokenLimit, maxOutput: m.outputTokenLimit, vision: null }));
   }
   if (p === 'anthropic') {
     const out = [];
-    for await (const m of anthropicClient(c).models.list()) out.push(tag({ id: m.id, name: m.display_name || m.id, context: m.max_input_tokens, maxOutput: m.max_tokens, vision: true }));
+    for await (const m of anthropicClient(c).models.list()) out.push(tag({ id: m.id, name: m.display_name || m.id, context: m.max_input_tokens, maxOutput: m.max_tokens, vision: m.capabilities ? !!m.capabilities.image_input?.supported : null }));
     return out;
   }
   return [];
