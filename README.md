@@ -1281,7 +1281,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   `public/js/pages/faces.js`, for who may edit the watchlist): one click saves the group and its watchlist setting.
   *VIP customer* and *Official person* go on the watchlist with an info alert when seen; *Blacklisted*, *Banned*,
   *Shoplifter* and *Dangerous* with a critical one; *Employee* is staff and stays off it (no alert each time the
-  clerk is seen; the person tracker names them staff). An alert's *Watchlist as Shoplifter* uses the same
+  clerk is seen; the person tracker names them staff). The **Group** field of a person's page and of *Add a photo to the watchlist*
+  is a dropdown of the same seven groups (`groupInput`), with *No group* and any other group the site already uses.
+  An alert's *Watchlist as Shoplifter* uses the same
   `markAs`. The Watchlist page lists the watchlist people by group. The Faces page shows the people seen in a period,
   the last seen first, 300 to a page with the pager above and below the grid (`GET /api/faces?from=&to=&page=&limit=`,
   300 to a page when no limit is asked). The period is *Last 24 hours* at first, or *Today*, *Yesterday*, *Custom*

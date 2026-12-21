@@ -21,9 +21,9 @@ function periodRange(now = Date.now()) {
 }
 const STATUS = { off: 'Off', downloading: 'Downloading face models (about 40 MB, once)…', starting: 'Starting…', ready: 'Running', error: 'Error' };
 let lists = [], lastStatus = null;
-// A person's group (their "list", free text). These are the one-click choices of a person's popup (markAs), each with
-// how the watchlist treats it, and are offered first in its Group field, then the groups the site already uses (one of
-// each, whatever its letter case). Employee is staff (the person tracker names them so, server people.js) and stays
+// A person's group (their "list"). These are the one-click choices of a person's popup (markAs), each with how the
+// watchlist treats it, and the choices of its Group field (groupInput), a dropdown: no group, these, then any other
+// group the site already uses from before the field was a dropdown (one of each, whatever its letter case). Employee is staff (the person tracker names them so, server people.js) and stays
 // off the watchlist: the clerk seen every 5 minutes would be an alert all day. The others go on it at their severity.
 // The Watchlist page shows the watchlist people grouped by it (watchlist.js); an alert's people around it take
 // Shoplifter (alerts.js).
@@ -39,7 +39,7 @@ export async function markAs(id, name) {
   await api('/faces/' + id, { method: 'PUT', body: { list: g.name, watch: g.watch, ...(g.watch && { severity: g.severity }) } });
   return g;
 }
-const groupInput = (id, value = '') => `<input name="list" list="${id}" value="${esc(value)}" placeholder="e.g. Employee, Blacklisted" maxlength="40"><datalist id="${id}">${[...GROUPS.map(g => g.name), ...lists].filter((l, i, all) => all.findIndex(x => x.toLowerCase() === l.toLowerCase()) === i).map(l => `<option value="${esc(l)}">`).join('')}</datalist>`;
+const groupInput = (value = '') => `<select name="list"><option value="">No group</option>${[...GROUPS.map(g => g.name), ...lists, value].filter((l, i, all) => l && all.findIndex(x => x.toLowerCase() === l.toLowerCase()) === i).map(l => `<option value="${esc(l)}" ${l.toLowerCase() === value.toLowerCase() ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
 
 export default {
   title: 'Faces',
@@ -125,7 +125,7 @@ export async function openPerson(id) {
       ${can('watchlist.edit') ? `<div class="stack" style="gap:6px"><span class="muted small">Mark as (one click saves)</span>
         <div class="chips">${GROUPS.map(g => `<button type="button" class="chip ${groupOf(p.list) === g ? 'on' : ''}" data-act="face-group" data-id="${p.id}" data-v="${esc(g.name)}" title="${esc(cap(groupEffect(g)))}">${esc(g.name)}</button>`).join('')}</div></div>` : ''}
       <div class="formgrid"><label class="f">Name<input name="name" value="${esc(p.name)}" placeholder="Person #${p.num}" maxlength="80"></label>
-        <label class="f">Group${groupInput('flists', p.list)}</label></div>
+        <label class="f">Group${groupInput(p.list || '')}</label></div>
       <label class="f">Note<input name="note" value="${esc(p.note)}" placeholder="Why this person matters" maxlength="300"></label>
       <div class="row"><label class="ck"><span class="sw"><input type="checkbox" name="watch" ${p.watch ? 'checked' : ''}><span></span></span> Watchlist: alert me when this face is seen</label><span class="sp"></span>
         <label class="f" style="flex-direction:row;align-items:center">Alert severity <select name="severity">${['critical', 'warning', 'info'].map(s => `<option value="${s}" ${p.severity === s ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></label></div>
@@ -199,7 +199,7 @@ onChange('face-photo', async t => {
 onAct('face-add', () => modal('Add a photo to the watchlist', `<form data-form="face-enroll" class="stack">
   <p class="muted small" style="margin:0">Use a clear, front-facing photo (from an alert snapshot, an ID or a store camera). The largest face in the photo is used. You get an alert as soon as a camera sees this face.</p>
   <label class="f">Photo<input type="file" name="photo" accept="image/*" required></label>
-  <div class="formgrid"><label class="f">Name<input name="name" required maxlength="80"></label><label class="f">Group${groupInput('flists2')}</label>
+  <div class="formgrid"><label class="f">Name<input name="name" required maxlength="80"></label><label class="f">Group${groupInput()}</label>
     <label class="f">Alert severity<select name="severity">${['critical', 'warning', 'info'].map(s => `<option value="${s}">${cap(s)}</option>`).join('')}</select></label></div>
   <label class="f">Note<input name="note" maxlength="300" placeholder="Why this person is on the watchlist"></label>
   ${S.settings.faces?.enabled ? '' : '<div class="note">Face recognition is off: turn it on so cameras can spot this person.</div>'}
