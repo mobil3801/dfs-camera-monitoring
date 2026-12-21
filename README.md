@@ -85,7 +85,7 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
 DVR / NVR web port ──RTSP over HTTP, HTTP live stream (MJPEG/FLV) or snapshots 1 a second, while RTSP cannot be reached──► AI worker
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI frames from "Recorder snapshots": slow links)
 AI worker ──frame + active rules──► the camera's sub-agents (one per rule, one call per model their agents ask) ──► that vision model, through its provider's key ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
-ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFace, local) ──► people, watchlist alerts ──► same channels
+ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace SCRFD + ArcFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
@@ -1262,16 +1262,38 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     without a model. The page filters them by day range, model, camera and provider, and adds them up per day,
     model, camera, day and model, or all three.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
-  AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
-  about 40 MB, run on OpenVINO at full precision: *Detection engine*) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256 (`server/models.js`). Each watched camera
+  AI key and sends nothing out: both models are **InsightFace**'s (since 2026-12-21; the OpenCV Zoo's YuNet and SFace
+  before, whose files are deleted from `models/` at the next start): its SCRFD-500M face detector (`det_500m.onnx` of
+  its `buffalo_s` pack, 2.5 MB) and its ArcFace recognizer (`w600k_r50.onnx` of its `buffalo_l` pack, ResNet-50 trained
+  on WebFace600K, 174 MB). They run on OpenVINO at full precision (*Detection engine*), prepared and decoded as
+  InsightFace's own code does it, and are downloaded once from InsightFace's GitHub releases into the storage folder's
+  `models/` (each pack is a .zip of which the one file is kept) and checked by SHA-256 (`server/models.js`).
+  **License**: InsightFace's code is MIT, but its trained models are published for non-commercial research use only;
+  a business needs a license from InsightFace for them (insightface.ai). **Measured** on the store's server before
+  the change (2026-12-21, InsightFace 2.2 installed in a test container on 2 of its cores, 200 of MOBIL's saved frames
+  and 600 saved face pictures of 150 people): both packs' models give the same numbers on OpenVINO as in InsightFace's
+  own framework (ONNX Runtime); one run on 2 threads takes 8 ms for SCRFD-500M and 35 ms for the ResNet-50 recognizer
+  (6 ms for the small pack's MobileFaceNet), against 76 ms for the large pack's SCRFD-10G detector, which on every
+  frame of every camera would cost several cores, so the small detector reads the frames and the large recognizer
+  reads only the faces found. At 0.5 confidence SCRFD-500M found 10 faces of 20 px and up where YuNet found 7 at its
+  0.75 (SCRFD-10G: 14). Between different saved people the ResNet-50's signatures were less alike than SFace's
+  (99 % of the pairs under 0.26, SFace 0.39). The app's own worker was then checked against the framework on
+  InsightFace's sample picture: the same 6 faces, boxes and confidences, signatures 99.9 % alike.
+  **Saved people**: a signature of the old model says nothing to the new one, so at the first start each saved person
+  gets new signatures from their saved face pictures (the cover and the best pictures of their sightings, 4 at most,
+  each framed in a grey square as the detector wants a head's surroundings; `remakeSignatures` in `server/faces.js`).
+  The Faces page says how far it is; the cameras' faces wait those minutes, or each would start a new person. A person
+  in none of whose pictures a face is found is left without a signature (the server's log counts them): add a photo.
+  Each existing site's *Match strictness* and detector confidence start at the new models' defaults once (0.45 and
+  0.5; `faces.modelV` in `server/db.js`). Each watched camera
   (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
   a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips frames in which under 0.4 % of the picture changed (a still scene is re-checked every 3 s; at 1.5 % and 10 s, until 2026-12-18, four of five frames were skipped, often the ones of a customer standing at the counter), finds faces, aligns each one on its
-  eyes, nose and mouth, and turns it into a 128-number signature. Faces narrower than *Smallest face* (40 px) are
+  eyes, nose and mouth, and turns it into a 512-number signature. Faces narrower than *Smallest face* (40 px) are
   ignored, and so is any detection not laid out like a face (`faceShape`: with the eyes level, head tilt under 45°,
   eye distance 0.2-0.8 of the box width, nose below and between the eyes, mouth below the nose, every landmark
   inside the box), and any detection the detector does not find again, with the same confidence, in a second look
   at the area around it zoomed to 320 px (`verify`). Together they drop the tops of heads, hands, lights and
-  patterns the detector sometimes takes for faces in small or overhead pictures. A signature whose cosine similarity to a known person reaches *Match strictness* (0.40) is a sighting
+  patterns the detector sometimes takes for faces in small or overhead pictures. A signature whose cosine similarity to a known person reaches *Match strictness* (0.45) is a sighting
   of that person (the same camera within 60 s is the same visit; a watchlist person who reaches it wins over a closer
   entry that is not on the watchlist, so an unmerged duplicate never hides a match). A face about where one was on
   the same camera's last frames (within 2.5 frame intervals and at least 2.5 s, its centre within 0.6 of a face size, about the same size;
@@ -1285,9 +1307,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   smeared by motion or zoomed up from a few pixels, and 3 in 4 of them were people never seen again: a face that
   blurred still counts as a sighting of someone it matches, but never starts a new person or becomes a signature. The
   saved picture of a visit and a person's cover are the most confident, biggest, most front-facing and sharpest face
-  seen (a blurred face counts a fifth). Detection was measured on 200 of MOBIL's 1280-wide frames: running the detector
-  on two near-full-size squares instead of the whole frame found no more faces at twice the time, and below 0.75
-  confidence nearly everything it found was hands, money or goods, so the frame is read whole at 0.75.
+  seen (a blurred face counts a fifth). With the detector before InsightFace's (YuNet), detection was measured on 200 of MOBIL's 1280-wide frames: running it
+  on two near-full-size squares instead of the whole frame found no more faces at twice the time, so the frame is
+  read whole; a photo that is all face (a close portrait) is read again framed in a grey square when no face is found.
   **Duplicates**: measured on MOBIL's 2,331 entries after five days (2026-12-18, 1,486 of them seen once), 63% of the
   pairs of entries of one person had been made on one camera within 10 s of each other or at the same time: one face
   that stopped matching itself. Tracks prevent those. Nothing is merged automatically: versions 1.0.54-1.0.55 merged
@@ -1606,16 +1628,16 @@ pictures, and the person tracker, the cash watch and the server's own rules each
 
 - **OpenVINO** (`openvino-node`, Apache-2.0, on the CPU) runs YOLOX-S (the person check, the person tracker, the
   items in hand), BlazePose (the concealment gesture, the cash path), the palm model and CLIP's picture half (the
-  cash watch, the scene words), the plate finder and reader, and face recognition's YuNet and SFace. Measured against
+  cash watch, the scene words), the plate finder and reader, and face recognition's SCRFD and ArcFace (InsightFace's). Measured against
   ONNX Runtime on the store's server (AMD EPYC 9355P, 8 cores, 200 of MOBIL's saved frames, 2026-12-20; the median
   time of one run): YOLOX-S 38 ms instead of 66, with the same 190 people found from 25 %; the pose model 4.2 ms
   instead of 8.5; the palm model 2.3 instead of 7.3; the plate finder 15.5 instead of 26.5 and the reader 6.4 instead
-  of 12.2; the face recognizer 4.9 instead of 13.2 (the face detector 4.9 instead of 4.1); the person check's pictures
+  of 12.2; the face recognizer of that time (SFace) 4.9 instead of 13.2 (its face detector, YuNet, 4.9 instead of 4.1); the person check's pictures
   a second with 1, 2 and 3 detector threads 26.5, 45 and 46 instead of 12, 24.5 and 25.5. On a processor that
   computes bf16 itself, as that EPYC does, OpenVINO runs the models in bf16, except those whose numbers must stay as
   they were, which run in full precision (`precision: 'f32'`): the pose model (bf16 moved 17 of 150 people's poses),
   CLIP (the cash and scene thresholds were set on its numbers: its picture vectors stay within 0.968 cosine of ONNX
-  Runtime's, and no cash decision on 395 frames changed) and the face models (saved signatures must still match).
+  Runtime's, and no cash decision on 395 frames changed) and the face models (a signature must be the same number on every server: a site keeps its people when it moves).
   CLIP costs more on OpenVINO, which runs its 8-bit weights at full size: about 130 ms a cut instead of 69, and about
   1.2 GB of memory in each detector thread instead of 136 MB. OpenVINO keeps the models it compiled in
   `models/engine-cache` of the storage folder (`engineCache` in `server/models.js`, emptied past 2 GB), so a thread
@@ -1827,7 +1849,8 @@ requests that carry the console's signed word.
    made once, and the app built and started (`docker-compose.site.yml`: the app alone, on the server's own
    network so the firewall holds for it, https by itself). The console then keeps the certificate, connects, and
    has the server download **every detector model** with its checksum (`MODELS` and `ensureModels` in
-   `server/models.js`), so the first camera does not wait for a download. A model that fails to download is a warning: it is
+   `server/models.js`: InsightFace's face detector and recognizer among them, the same two files the store's server
+   was checked with on 2026-12-21), so the first camera does not wait for a download. A model that fails to download is a warning: it is
    fetched again on first use. Last, the console has the server **tune its detector to its processor** (the step
    *CPU tuning*, `/api/hub/tune`: *Detection engine*; a server tuned before on the same processor keeps its tuning, so an update or
    a second install does not measure again; a tuning that fails is a warning, and the detector runs on the default
@@ -2057,7 +2080,7 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   its own, one AI call at most every 8 s per camera; a store with many no sales or voids can turn some of the
   exception types off in Settings → POS. Reports and its POS part read what is stored and cost no AI call.
 - Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
-  250 ms with one (most of it JPEG decoding and image work in JavaScript; the models take about 30 ms), so 13 cameras
+  250 ms with one (most of it JPEG decoding and image work in JavaScript; the detector takes about 8 ms a look and the recognizer about 35 ms a face on 2 threads), so 13 cameras
   at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
   a camera close to the door or counter at its main stream. Matching accuracy depends on angle, light and
   resolution: check watchlist alerts before acting on them.
@@ -2365,7 +2388,7 @@ server/
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
   purge.js          Deleting a site deletes everything of it, and so does its move to a server of its own on the console: recorders, cameras, settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people; the one list of a site's stored files (recordFiles)
   site-move.js      A console's site handed over to a server of its own, both ends: the reach check, the files copied while the site runs, the switch (cameras held, the site in one piece, imported under the same ids), the console's copy deleted, an unfinished switch settled
-  face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (OpenVINO at full precision, inference.js)
+  face-worker.js    Face worker thread: InsightFace's SCRFD face detection, alignment, its ArcFace signatures, face crops and how blurred they are (OpenVINO at full precision, inference.js)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread (its models on OpenVINO, inference.js; their pictures made with OpenCV, cv.js): YOLOX-S object detection (people, vehicles, everyday goods, and the faint people that keep a track), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut), the camera health readings (cv.js healthOf) and the CPU tuning's runs
   inference.js      The one engine of the server's own models: OpenVINO on the CPU (load a model with its threads, precision and compiled-model cache; run it)
@@ -2373,7 +2396,7 @@ server/
   bytetrack.js      ByteTrack, the one tracker of what the detectors find (people, hands, bags, vehicles): Kalman filter per box, two rounds of the Hungarian assignment (sure boxes, then faint ones), tracks that cover the same thing made one
   tuning.js         The CPU tuning: the layouts worth measuring (memoryWorkers: what the memory holds), the choice, tuning.json per processor
   camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json, with its last picture's time and the notices sent, kept over a restart), notices and audit lines, the System tab's table and warnings
-  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's), which are there (modelFiles), the engine's compiled-model cache (engineCache)
+  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check (a file by itself, or one file of a .zip pack: InsightFace's), the deletion of files of models no longer used (dropRetiredModels), all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's), which are there (modelFiles), the engine's compiled-model cache (engineCache)
   hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
   servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install (with the models and the CPU tuning), Update and Remove over SSH, the pinned https requests, the health check every 10 s (with the detection status)
   forward.js        The one place that sends a request on to a site's own server: API calls, stored pictures and clips, live tiles and live video, the far sites' part of /api/bootstrap, their events told to the console's browsers
@@ -2427,7 +2450,7 @@ test/
   camera-health.test.js  The camera health service on made-up frames: offline after 2 minutes and well again (told once each), frozen, no picture, slow against its own usual rate (not a camera that always sent keyframes only), blurred and turned against its learned look, a lasting new view learned, the night look learned apart, a reading about once a minute while the detector runs (a camera not read yet: well by its frames while it does not), a restart that keeps a camera's last picture time and tells a lasting problem once (npm test)
   closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words and the motion strip's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
   storage.test.js   Saving off the server's thread: an atomic write that waits for the disk, an overtaken save dropped, 30,000 records saved in slices and read back the same while the thread stays free, no temporary file left; the thread's measurement names the function that held it (npm test)
-  faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
+  faces.test.js     Face recognition's bookkeeping on given signatures: a signature of another face model matches nothing, one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a rule's match below its minimum confidence raising no alert and no check (a match from it alerts, both in the Reports funnel), and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto); and the looks on cues: a movement with no AI call, a count of people alerted on by the server alone with its record and funnel count, one look for a person who came in, one at the picture at rest; no call to a model that is not running (a model with a call left unanswered gets one call at a time until it answers); with the site's AI not set up, the cameras of an active rule still read for the camera health service (no AI worker, no AI call, no stream for a camera in no rule) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: a new site with no provider and no model (nothing listed, its AI says why it is off until it has a key and a vision model of a provider with a key), the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key, and the picture check of an OpenAI-compatible server's models (a model that sees the picture, one the server refuses it for, one that fails, answers dropped with a changed key)

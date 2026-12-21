@@ -87,6 +87,7 @@ function statusCard(st) {
       <b>Face recognition</b><span class="pill ${st.status === 'ready' ? 'ok' : st.status === 'error' ? 'critical' : ''}">${STATUS[st.status] || esc(st.status)}</span>
       <span class="sp"></span><span class="muted small">${f.enabled ? `Watching ${watching}${st.workers ? ` with ${st.workers} thread${st.workers === 1 ? '' : 's'}` : ''} · ${st.frames} frames checked · ${st.detections} faces found${st.lastFaceAt ? ` · last ${ago(st.lastFaceAt)}` : ''}` : 'Turn on to start finding faces on your cameras.'} · ${st.people} people, ${st.watched} on the watchlist · sightings kept ${st.faceDays} days</span></div>
     ${st.error ? `<div class="note err" style="margin-top:10px">${esc(st.error)}</div>` : ''}
+    ${st.remaking ? `<div class="note" style="margin-top:10px"><b>Reading the saved faces again:</b> ${st.remaking.done} of ${st.remaking.total} people done. The face models changed, so each saved person gets a new signature from their saved pictures; the cameras' faces are read again when it is finished (a few minutes).</div>` : ''}
     ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Use these cameras' main stream.</div>` : ''}</section>`;
 }
 

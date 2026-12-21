@@ -82,7 +82,7 @@ let sysTimer = null, sysChart = 'cpu';
 // The detection engine of a server (server/detector.js engineStatus): what it runs and the layout of its detector
 // threads, as tuned to its processor (server/tuning.js) or by its cores. Its line on a site server's card, and the
 // System tab's card (detectionCard) with the models and the Tune button (Admin Panel → System; servers.create).
-const MODEL_NAMES = { person: 'People and objects (YOLOX-S)', pose: 'Poses (BlazePose)', palm: 'Hands (palm detector)', clip: 'Bank notes and scenes (CLIP)', plateDet: 'Plate finder', plateOcr: 'Plate reader', faceDet: 'Faces (YuNet)', faceRec: 'Face signatures (SFace)' };
+const MODEL_NAMES = { person: 'People and objects (YOLOX-S)', pose: 'Poses (BlazePose)', palm: 'Hands (palm detector)', clip: 'Bank notes and scenes (CLIP)', plateDet: 'Plate finder', plateOcr: 'Plate reader', faceDet: 'Faces (InsightFace SCRFD)', faceRec: 'Face signatures (InsightFace ArcFace)' };
 const layoutText = d => `${d.workers} detector thread${d.workers === 1 ? '' : 's'} of ${d.threads} processor thread${d.threads === 1 ? '' : 's'}`;
 const tunedText = d => d.tuning ? 'being tuned now' : d.tuned ? `tuned ${ago(d.tuned.at)}: ${d.tuned.perSecond} pictures a second, ${d.tuned.ms} ms each` : 'by its cores (not tuned yet)';
 const detectionLine = d => `${esc(d.engine)} · ${esc(d.opencv)} · ${esc(d.tracker)} · ${layoutText(d)}, ${tunedText(d)}`;

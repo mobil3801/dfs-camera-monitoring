@@ -18,7 +18,7 @@ const T0 = Date.now() - 3600e3;
 db.sites.push({ id: 's_t', name: 'Test' });
 db.cameras.push({ id: 'cA', siteId: 's_t', enabled: true }, { id: 'cB', siteId: 's_t', enabled: true });
 // A unit signature: cos of the angle to axis i, the rest on axis j.
-const sig = (i, c = 1, j = i + 1) => { const e = new Float32Array(128); e[i] = c; e[j] = Math.sqrt(1 - c * c); return e; };
+const sig = (i, c = 1, j = i + 1) => { const e = new Float32Array(512); e[i] = c; e[j] = Math.sqrt(1 - c * c); return e; };
 const face = (emb, box = [400, 200, 90, 90]) => ({ box, score: 0.95, frontal: 1, blur: 0.5, emb, thumb: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) });
 const frame = (camId, t, ...faces) => recognize({ camId, t, jpeg: Buffer.alloc(0) }, { width: 1280, height: 720, faces });
 const reset = () => { faceDb.people.length = 0; };
@@ -41,12 +41,21 @@ test('one face that matches two entries is a sighting of the closer one; nothing
   frame('cA', T0, face(x));
   frame('cB', T0 + 600e3, face(y));
   const [a, b] = faceDb.people;
-  const z = new Float32Array(128); z[30] = x[30] * 1.1 + y[30]; z[31] = y[31];
+  const z = new Float32Array(512); z[30] = x[30] * 1.1 + y[30]; z[31] = y[31];
   const n = Math.hypot(z[30], z[31]); z[30] /= n; z[31] /= n; // alike to both, a bit more to x
   frame('cB', T0 + 1200e3, face(z));
   assert.deepEqual(faceDb.people, [a, b], 'still two entries');
   assert.equal(a.sightings.length, 2);
   assert.equal(similarPeople(a)[0].person, b, "a person's page lists the look-alike to merge by hand");
+});
+
+test('a signature of another face model matches nothing: a saved person not given a new one yet is not that face', () => {
+  reset();
+  const old = new Float32Array(128); old[0] = 1; // the model before InsightFace's made 128 numbers
+  frame('cA', T0, face(old));
+  frame('cA', T0 + 600e3, face(sig(0), [900, 200, 90, 90])); // 512 numbers, the same first one
+  assert.equal(faceDb.people.length, 2, 'not matched to the old signature');
+  assert.equal(similarPeople(faceDb.people[1]).length, 0, 'and no look-alike of it');
 });
 
 test('a blurred face never starts a new person or becomes a signature; a sharp one does, and keeps the picture', () => {

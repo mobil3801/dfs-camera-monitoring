@@ -75,8 +75,9 @@ const SITE_DEFAULTS = {
     frameWidth: 1280,
     workers: 0,               // face worker threads; 0 = automatic (a quarter of the CPU cores, 1-4). One pool serves every site: the largest value wins
     minFacePx: 40,            // smaller faces are ignored: too few pixels to recognize reliably
-    detectScore: 0.75,        // face detector confidence (0-1)
-    matchThreshold: 0.4,      // cosine similarity that counts as the same person (SFace: 0.36 and up)
+    detectScore: 0.5,         // face detector confidence (0-1; InsightFace's SCRFD: 0.5 is its own default)
+    matchThreshold: 0.45,     // cosine similarity that counts as the same person (InsightFace's ArcFace)
+    modelV: 1,                // which face models those two numbers were set for (the upgrade below): 1 = InsightFace's
     alertCooldownSec: 300,    // one watchlist alert per person per this many seconds
     sightingGapSec: 60        // a person seen again on the same camera within this time is the same visit
   },
@@ -478,7 +479,12 @@ for (const site of data.sites) {
   // setting for all existing and future sites"): every existing site's typed width becomes automatic once. A camera's
   // own width (its Detection settings) is kept.
   const autoWidth = a && a.frameWidthV === undefined;
+  // Upgrade to InsightFace's face models (owner, 2026-12-21): the detector's confidence and the match strictness were
+  // set on the old models' scales (YuNet, SFace), which mean nothing on the new ones: every existing site starts at
+  // the new defaults once. Both stay changeable in Faces → Settings.
+  const faceModels = s.faces && s.faces.modelV === undefined;
   data.siteSettings[site.id] = complete(s, site.id);
+  if (faceModels) Object.assign(data.siteSettings[site.id].faces, { detectScore: SITE_DEFAULTS.faces.detectScore, matchThreshold: SITE_DEFAULTS.faces.matchThreshold });
   if (autoWidth) Object.assign(data.siteSettings[site.id].analysis, { frameWidth: 0, frameWidthV: SITE_DEFAULTS.analysis.frameWidthV });
   if (plateCams) {
     const ruled = new Set(data.rules.filter(r => r.siteId === site.id && r.enabled && r.actions?.plates === true && r.actions.text === r.prompt).flatMap(r => r.cameraIds || []));

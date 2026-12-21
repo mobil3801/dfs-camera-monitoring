@@ -1,6 +1,6 @@
 // Face recognition. Runs locally (no AI key, no per-frame cost, faces never leave the server):
 // 1. Each watched camera's 'face' stream (stream.js) gives about one frame per second.
-// 2. A pool of face-worker.js threads finds the faces in it and turns each into a signature (128 numbers). Each
+// 2. A pool of face-worker.js threads finds the faces in it and turns each into a signature (512 numbers). Each
 //    camera always goes to the same thread (its motion check needs the previous frame).
 // 3. Here every signature is compared with the people already seen: a close enough match is the same person
 //    (a new sighting); a face where one was on the camera's last frames is that person (tracks); otherwise a clear face
@@ -13,7 +13,10 @@
 //    (people.js knownFace), which names the person it follows there in the AI's prompt: staff at work is not theft.
 // Each site is independent: a person belongs to one site (person.siteId) and is matched only against faces seen or
 // enrolled in that site, by that site's face settings (db.js siteSettings). Only the worker threads are shared.
-// The face models (OpenCV Zoo, Apache-2.0) are downloaded once into the storage folder's models/ (models.js).
+// The face models are InsightFace's: its SCRFD face detector and its ArcFace recognizer (face-worker.js), downloaded
+// once into the storage folder's models/ (models.js). They replaced the OpenCV Zoo's YuNet and SFace on 2026-12-21:
+// a signature of the old model says nothing to the new one, so the people saved until then get new signatures from
+// their saved face pictures, once (remakeSignatures).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -26,7 +29,7 @@ import { follow } from './stream.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { writeFileAtomic, removeStored } from './storage.js';
-import { MODELS, ensureModel, engineCache } from './models.js';
+import { MODELS, ensureModel, engineCache, dropRetiredModels } from './models.js';
 import { knownFace } from './people.js';
 
 const MAX_TEMPLATES = 12;   // signatures kept per person (different angles and light)
@@ -80,8 +83,9 @@ function vecsOf(p) {
   return vecs;
 }
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
-// How alike a signature and a person are: its cosine similarity (-1..1) to their closest signature.
-const simTo = (emb, p) => { let s = -1; for (const v of vecsOf(p)) { const d = dot(emb, v); if (d > s) s = d; } return s; };
+// How alike a signature and a person are: its cosine similarity (-1..1) to their closest signature. A signature of
+// another model (another length: one not made again yet, remakeSignatures) is alike to nothing.
+const simTo = (emb, p) => { let s = -1; for (const v of vecsOf(p)) { if (v.length !== emb.length) continue; const d = dot(emb, v); if (d > s) s = d; } return s; };
 // How alike two people are: their two closest signatures.
 const simOf = (p, q) => { let s = -1; for (const v of vecsOf(p)) { const d = simTo(v, q); if (d > s) s = d; } return s; };
 
@@ -123,6 +127,7 @@ function startEngine() {
         slot.w.on('exit', () => { if (pool.includes(slot)) fail('A face worker stopped unexpectedly'); });
       }
       state.status = 'ready'; state.startedAt = Date.now(); pump();
+      remakeSignatures();
     } catch (e) { fail(e.message); }
     finally { starting = null; }
   })();
@@ -152,7 +157,8 @@ function pump() {
   pool.forEach((slot, i) => {
     if (!slot.ready || slot.busy) return;
     let msg, job;
-    if (jobs.length) { job = jobs.shift(); msg = { type: 'image', jpeg: job.jpeg }; }
+    if (jobs.length) { job = jobs.shift(); msg = { type: 'image', jpeg: job.jpeg, pad: !!job.pad }; }
+    else if (remaking) return; // the cameras wait until the saved people have signatures a new face can match
     else {
       const camId = [...pendingFrames.keys()].find(id => slotOf(id) === i); if (!camId) return;
       const jpeg = pendingFrames.get(camId); pendingFrames.delete(camId);
@@ -183,6 +189,48 @@ function onMessage(slot, m) {
     }
   } catch (e) { console.warn('[faces]', e.message); }
   pump();
+}
+
+// A photo's faces (face-worker.js 'image'), before the cameras' frames. pad: the photo is a saved face picture.
+const photoFaces = (jpeg, siteId, pad = false) => new Promise((resolve, reject) => { jobs.push({ jpeg, resolve, reject, siteId, pad }); if (starting) starting.then(pump); else pump(); });
+
+// Upgrade to InsightFace's recognizer (2026-12-21): a person whose signatures are another model's (SIG_LEN numbers
+// each now; the old model's were 128) gets new ones from their saved face pictures: the cover, then the best
+// pictures of their sightings, REMAKE_PICS at most. A person the operator added from a photo keeps the cover's as a
+// pinned one. A person in none of whose pictures the new detector finds a face is left without a signature: they
+// match nothing until a photo is added, and an unknown one goes with their last sighting (cleanup). Runs when the
+// engine starts, on every thread at once, and does nothing once everyone is done; the cameras' frames wait for it
+// (pump), or every face of those minutes would start a new person. remaking: { done, total } while it runs.
+const SIG_LEN = 512, REMAKE_PICS = 4;
+const sigLen = x => Buffer.byteLength(x.e, 'base64') / 4;
+let remaking = null;
+export async function remakeSignatures() { // exported for a check by hand; the engine's start calls it
+  const todo = faceDb.people.filter(p => p.templates.some(x => sigLen(x) !== SIG_LEN));
+  if (remaking || !todo.length) return;
+  remaking = { done: 0, total: todo.length };
+  console.log(`[faces] Making new signatures for ${todo.length} saved people from their face pictures (the face models changed).`);
+  let empty = 0;
+  const one = async p => {
+    const pinned = p.templates.some(x => x.pinned), made = [];
+    const pics = [...(p.cover ? [{ file: p.cover, t: p.coverT || p.createdAt, cover: true }] : []),
+      ...[...p.sightings].sort((a, b) => (b.q ?? 0) - (a.q ?? 0)).filter(x => x.thumb && x.thumb !== p.cover).map(x => ({ file: x.thumb, t: x.t }))].slice(0, REMAKE_PICS);
+    for (const pic of pics) {
+      try {
+        const r = await photoFaces(fs.readFileSync(path.join(FRAMES_DIR, pic.file)), p.siteId, true);
+        const face = r.faces.sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])[0];
+        if (face) made.push({ t: pic.t, e: toB64(new Float32Array(face.emb)), pinned: pinned && !!pic.cover });
+      } catch { /* a missing picture, or the engine stopped: the next start goes on */ }
+    }
+    if (!pool.length) return; // the engine stopped: this person is done at its next start
+    p.templates = made; vecCache.delete(p.id);
+    if (!made.length) empty++;
+    if (++remaking.done % 100 === 0) saveFaces();
+  };
+  let next = 0;
+  await Promise.all(pool.map(async () => { while (next < todo.length && pool.length) await one(todo[next++]); }));
+  saveFaces();
+  console.log(`[faces] New signatures: ${remaking.done} of ${todo.length} people done${empty ? `, ${empty} of them left without one (no face found in their saved pictures)` : ''}.`);
+  remaking = null; pump();
 }
 
 // ---------- recognition ----------
@@ -423,6 +471,7 @@ function restoreBeforeMerges() {
 }
 
 export function startFaces() {
+  dropRetiredModels();
   splitBySite();
   restoreBeforeMerges();
   // Picture quality counts blur since 1.0.57 (quality: a fifth to all of what it was without it): the stored ones,
@@ -443,7 +492,7 @@ export function startFaces() {
 export function facesStatus(siteId) {
   const f = siteSettings(siteId).faces, mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, people = faceDb.people.filter(p => p.siteId === siteId);
   return { enabled: f.enabled, status: f.enabled ? state.status : 'off', workers: pool.length, error: state.error, ...countOf(siteId), cameras: [...follows.keys()].filter(mine).map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_FACES * (f.minFacePx || 40) })),
-    queue: pendingFrames.size + jobs.length, faceDays: FACE_DAYS,
+    queue: pendingFrames.size + jobs.length, faceDays: FACE_DAYS, remaking,
     people: people.length, watched: people.filter(p => p.watch).length };
 }
 // After a settings change: retry at once after an error, and rebuild the pool when its size setting changed.
@@ -547,7 +596,7 @@ export function mergePeople(src, dst) {
 // An uploaded photo (JPEG): its largest face becomes a new watchlist person of the site, or another photo of `person`.
 export async function enroll(jpeg, fields, person, siteId) {
   startEngine();
-  const r = await new Promise((resolve, reject) => { jobs.push({ jpeg, resolve, reject, siteId: person?.siteId || siteId }); if (starting) starting.then(pump); else pump(); });
+  const r = await photoFaces(jpeg, person?.siteId || siteId);
   const face = r.faces.sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])[0];
   if (!face) throw new Error('No face found in this photo. Use a clear, front-facing photo where the face is at least 60 pixels wide.');
   const t = Date.now(), emb = new Float32Array(face.emb), thumb = Buffer.from(face.thumb);
