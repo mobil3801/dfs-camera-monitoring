@@ -64,6 +64,11 @@
 //  3. Alerts, at once: every rule the look matched (at the rule's confidence, out of its cooldown) becomes an alert
 //     and is sent the moment the reply is in (owner, 2026-12-16: "Send alerts immediately and instantly when rules
 //     meet"; the second look that double-checked a match before its alert, and held it back 10-35 s, is gone).
+// License plates are no part of a look: the server's own plate reader reads them, with no AI call (readPlates;
+// detector.js: FastALPR's plate finder and plate reader), on every camera of the Outside group and every camera an
+// active rule about vehicles watches, while the site's plate reading is on (readsPlates: the Vehicles page's switch).
+// A camera that reads plates and has no worker (an Outside camera no rule watches, a site whose AI is not set up) gets
+// a plate reader of its own (readers): its frames go to the plate watch alone.
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
 // camDetect). A camera that keeps moving with nothing in view that keeps it busy (keepsBusy) is looked at less often
 // (QUIET_MAX_MS).
@@ -102,7 +107,7 @@ import { removeStored } from './storage.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { heldVideo, heldStream, heldUntil } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
-import { detect, detectorReady, detectorStatus, wantDetector, cashReady } from './detector.js';
+import { detect, detectorReady, detectorStatus, wantDetector, cashReady, platesReady, wantPlates } from './detector.js';
 import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement, noteItems, notePeople, noteIncident, cashText, cashInHand, cashStatus, watchAt } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
@@ -403,19 +408,22 @@ export function scheduleActive(rule, now = Date.now()) {
 export const rulesFor = cam => camRules(cam).filter(r => scheduleActive(r));
 // Whether the AI analyzes a camera now: it is enabled and an alert rule watches it.
 const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
-// Whether license plates are read on this camera: only while its site's plate reading is on (analysis.plateReading,
-// the Vehicles page's switch: off reads plates on no camera of the site) and a rule about vehicles (its text's
-// reading says so: readRuleText, plates) that is active now (rules: rulesFor) has this camera ticked: plates are
-// never read on a camera nobody chose for it. Everything of plates hangs on this one answer: the first look's plate, the
-// zoomed read and its close-up (zoomPlates), the plate log, the plate watchlist, and the Vehicles page's list of
-// reading cameras (api.js). Of a look's calls, only one that carries a rule about vehicles asks for the plates (askAgents).
-export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.siteId).analysis.plateReading !== false && rules.some(r => ruleActions(r)?.plates === true);
+// Whether license plates are read on this camera (owner, 2026-12-20: on "all cameras that configured Vehicle Alerts
+// Rules or any other Vehicle Related future custom rules and Outside camera group", and "When ever toggle button
+// turned off in the Vehicle Page, Don't run the detector and plate reader"): only while the camera is enabled and its
+// site's plate reading is on (analysis.plateReading, the Vehicles page's switch: off reads plates on no camera of the
+// site), and the camera is in the Outside group (its area, the Devices page) or a rule about vehicles (its text's
+// reading says so: readRuleText, plates) that is active now (rules: rulesFor) has it ticked. Everything of plates hangs
+// on this one answer: the detector's pictures for them and the plate reader (watchPlates, readPlates), the plate log,
+// the plate watchlist, a camera's own plate reader (reconcile: readers), and the Vehicles page's list of reading
+// cameras (api.js).
+export const readsPlates = (cam, rules = rulesFor(cam)) => cam.enabled !== false && siteSettings(cam.siteId).analysis.plateReading !== false
+  && (cam.area === 'Outside' || rules.some(r => ruleActions(r)?.plates === true));
 
 // rules: the rules the call judges, those of the look's sub-agents that share it (askAgents), or none (Analyze now on
 // a camera in no rule).
 // groups: the rules' zones on this camera (zones.js zoneGroups), outlined on the frame the model gets.
 // moved: where the picture changed since the last look ('' when all over, or unknown).
-// plates: the camera reads license plates (readsPlates): only then is each vehicle's plate asked for.
 // closeUp: where the bank note close-up, the second picture, was cut from (cashCloseUp), or null when there is none.
 // hint: why the camera is looked at now, when a tracker asked for the look (the cash tracker, the person tracker),
 // with the rules it is about when the call carries others too (askAgents).
@@ -424,7 +432,7 @@ export const readsPlates = (cam, rules = rulesFor(cam)) => siteSettings(cam.site
 // picture mean when it drew any (cash-watch.js watchText, BOXED), or ''.
 // strip: the motion strip (motionStrip): { region } (a null region: the whole picture), or null when there is none.
 // With it, each theft rule (conceals) asks whether the item is still in a hand after the frame (HELD_TEXT, inHandAfter).
-function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', plates = false, closeUp = null, people = '', strip = null, pos = '') {
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', closeUp = null, people = '', strip = null, pos = '') {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
@@ -436,7 +444,7 @@ Return JSON with exactly these keys:
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
  "people": <integer count of people visible>,
  "vehicles": <integer count of vehicles visible>,
- "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action"${plates ? ', "plate": "vehicles only: the license plate text, only when every character is sharp and certain. Never guess, complete or invent characters: "" when there is no plate or any character is unclear (small, far, blurred, glare, dark, partly hidden)"' : ''}${rules.length ? ', "rules": ["R1"]' : ''}}],
+ "objects": [{"label": "person|car|truck|motorcycle|bicycle|bag|weapon|...", "box": [x, y, w, h], "attributes": "short: colors, clothing, action"${rules.length ? ', "rules": ["R1"]' : ''}}],
  "tags": ["short lowercase keywords useful for search, e.g. red jacket, backpack, white suv"],${closeUp ? '\n' + BANKNOTES_KEY : ''}
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule",${strip && rules.some(asksHeld) ? HELD_KEY : ''} "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
@@ -460,21 +468,21 @@ function brief(text) {
   return end > 60 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '') + '…';
 }
 
-// A plate as stored and compared: capitals and digits only. readPlate keeps the plausible ones (plausiblePlate).
+// A plate as stored and compared: capitals and digits only.
 export const normPlate = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-// The site's watchlist entry whose plate appears in this read text (a plate, or an object's attributes), or undefined.
+// The site's watchlist entry whose plate appears in this read plate, or undefined.
 export const plateWatch = (text, siteId) => { const seen = normPlate(text); return seen ? db.plates.find(p => p.siteId === siteId && normPlate(p.plate).length >= 4 && seen.includes(normPlate(p.plate))) : undefined; };
-// A reading that can be a plate: 4-10 characters, and not what a model writes in place of one: a word for "cannot
-// read it" (UNREADABLE, UNKNOWN), a made-up run (X123456C, ABCD) or one character repeated.
+// A reading that can be a plate: 4-10 characters, and not a reading that is no plate's: a word for "cannot read it"
+// (UNREADABLE, UNKNOWN: what the AI wrote in the log's older entries), a made-up run (X123456C, ABCD) or one character
+// repeated (a grille, a fence).
 export const plausiblePlate = p => p.length >= 4 && p.length <= 10
   && !/UNREAD|UNKNOWN|LEGIB|VISIBLE|UNCLEAR|OBSCUR|BLURR|HIDDEN|PARTIAL|NONE|NULL|PLATE|1234|2345|3456|ABCD|XXX/.test(p) && !/^(.)\1+$/.test(p);
-const readPlate = o => { const p = normPlate(o.plate); return plausiblePlate(p) ? p : ''; };
 
-// The plate log (vehicles.json, the Vehicles page, /api/vehicles): the plates read on a look, once its zoomed reads
-// are in. One entry per visit: a plate on one camera, seen there again within PLATE_VISIT_MS of the visit, is the same
-// visit (count, lastSeen, and the newest sighting's picture; shot: the newest plate close-up). A parked vehicle read
-// on every look is one entry, not hundreds. An entry stays PLATE_DAYS after its last sighting (cleanup), whatever
-// the AI's own retention and observation cap; its frame and close-up stay as long as it does. Newest first.
+// The plate log (vehicles.json, the Vehicles page, /api/vehicles): the plates the plate reader read (readPlates). One
+// entry per visit: a plate on one camera, seen there again within PLATE_VISIT_MS of the visit, is the same visit
+// (count, lastSeen, and the newest sighting's picture; shot: the newest plate close-up). A parked vehicle read again
+// and again is one entry, not hundreds. An entry stays PLATE_DAYS after its last sighting (cleanup), whatever the AI's
+// own retention and observation cap; its frame and close-up stay as long as it does. Newest first.
 const PLATE_VISIT_MS = 10 * 60e3, PLATE_MAX = 100000;
 const visitOf = new Map(); // `${camId}|${plate}` -> that camera's latest visit of the plate (filled as plates come in)
 export function logPlates(o) {
@@ -492,7 +500,7 @@ export function logPlates(o) {
       if (o.t >= v.lastSeen) {
         Object.assign(v, pic, { lastSeen: o.t }); if (x.plateShot) v.shot = x.plateShot;
         vehicleLog.visits.splice(i, 1); vehicleLog.visits.unshift(v);
-      } else { v.firstSeen = Math.min(v.firstSeen, o.t); v.shot ||= x.plateShot; } // an older look whose close-up came in late
+      } else { v.firstSeen = Math.min(v.firstSeen, o.t); v.shot ||= x.plateShot; } // an older reading that came in late
       continue;
     }
     const nv = { id: uid('v_'), siteId: o.siteId, camId: o.camId, plate: x.plate, firstSeen: o.t, lastSeen: o.t, count: 1, ...pic, ...(x.plateShot && { shot: x.plateShot }) };
@@ -502,8 +510,7 @@ export function logPlates(o) {
   if (!done.size) return;
   if (vehicleLog.visits.length > PLATE_MAX) vehicleLog.visits.length = PLATE_MAX;
   saveVehicles();
-  // Told to the browsers once the plates are in the log (the look's own observation event comes before its zoomed
-  // reads): an open Vehicles page lists them then.
+  // Told to the browsers once the plates are in the log: an open Vehicles page lists them then.
   broadcast('plate', { camId: o.camId, siteId: o.siteId, plates: [...done] });
 }
 // Once, when the plate log came in: the plates the observations still held are copied into it, oldest first.
@@ -513,63 +520,90 @@ function seedPlateLog() {
   vehicleLog.seeded = true; saveVehicles();
 }
 
-// Zoomed plate read (settings.analysis.plateZoom), on a camera that reads plates (readsPlates; analyze asks no
-// other camera's vehicles for a close-up). In the frame the AI analyzes, a plate is a few dozen pixels and
-// similar characters run together. So each vehicle the look found is cut out of the camera's full-size main
-// picture (its box plus a margin, taken now: that takes some seconds) and the model reads the plate from that
-// picture alone; the result replaces the first look's reading, also when it is "cannot read". When the vehicle
-// has left the cut by then, the first look's reading stays. At most ZOOM_MAX vehicles a look, the largest
-// first, and a vehicle that stays where it was (a parked car) is read again only after ZOOM_HIT_MS (ZOOM_MISS_MS
-// when it could not be read): until then it keeps that reading. A failed zoom leaves the first look's reading.
-// The close-up a plate was read on is kept beside the camera's frames, with where the model saw the plate in it
-// (objects[].plateShot: { frame, box }): the Vehicles page shows that part of it, the plate alone. It goes with the
-// last observation or plate log entry that points to it (cleanup).
+// ---------- license plates: the server's plate reader ----------
+// On a camera that reads plates (readsPlates), each vehicle the detector finds in one of its frames (a car, a
+// motorcycle, a bus or a truck, from the detector's SURE score, PLATE_MIN_W of the picture wide at least) is cut out
+// of the camera's full-size picture (settings.analysis.plateZoom, on by default: at the frame's moment, from the main
+// video the server holds for its clips, else from a new connection to the camera; off: from the frame itself), and
+// the plate reader finds the plate in that cut and reads it (detector.js detect's plates). In the frame the AI is
+// given, a plate is a few dozen pixels and similar characters run together. A reading counts only when it can be a
+// plate (plausiblePlate) and the reader is sure of every one of its characters (PLATE_CHAR_MIN): a plate that is small,
+// far, blurred or half hidden is no reading. At most PLATE_CARS vehicles a picture, the largest first, and PLATE_BUSY
+// at once on the server; a vehicle that stays where it was (a parked car) is read again only after PLATE_HIT_MS
+// (PLATE_MISS_MS when no plate was read on it). A plate read goes into the plate log (logPlates: the Vehicles page)
+// with the cut it was read on and where the plate is in it (plateShot: { frame, box }: the page shows that part of it,
+// the plate alone), and is checked against the site's watchlist (plateAlerts). When the full-size picture does not
+// come, the plate is read from the frame itself (a camera whose main stream fails is told in the log once every
+// PLATE_WARN_MS). The detector's pictures for it are the person tracker's where it runs (trackPeople), else the
+// camera's own (watchPlates).
 const VEHICLE = /\b(car|truck|suv|van|bus|pickup|motorcycle|motorbike|vehicle|sedan|jeep|taxi)\b/;
-const ZOOM_MAX = 2, ZOOM_MIN_W = 0.06, ZOOM_PAD = 0.15, ZOOM_WIDTH = 1024, ZOOM_TIMEOUT = 25000, ZOOM_HIT_MS = 10 * 60e3, ZOOM_MISS_MS = 3 * 60e3;
-const zoomed = new Map(); // camId -> [{ box, plate, shot, t, pending }]: the vehicles read lately, by where they stand
-// Resolves true when a plate on the objects changed (they are the observation's: save it again).
-async function zoomPlates(cam, objects, model, t) {
-  if (!siteSettings(cam.siteId).analysis.plateZoom) return false;
-  const now = Date.now(), seen = (zoomed.get(cam.id) || []).filter(z => now - z.t < (z.plate ? ZOOM_HIT_MS : ZOOM_MISS_MS));
-  zoomed.set(cam.id, seen);
-  let changed = false;
-  const set = (o, plate, shot) => {
-    if ((o.plate || '') === plate && o.plateShot?.frame === shot?.frame) return;
-    if (plate) o.plate = plate; else delete o.plate;
-    if (plate && shot) o.plateShot = shot; else delete o.plateShot;
-    changed = true;
-  };
-  const todo = [];
-  for (const o of objects.filter(o => o.box && o.box[2] >= ZOOM_MIN_W && VEHICLE.test(o.label)).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])) {
-    const z = seen.find(z => overlap(z.box, o.box) > 0.6);
-    if (z) { if (!z.pending) set(o, z.plate, z.shot); } else if (todo.length < ZOOM_MAX) todo.push(o);
+const PLATE_VEHICLES = new Set(['car', 'motorcycle', 'bus', 'truck']);
+const PLATE_CARS = 2, PLATE_BUSY = 2, PLATE_MIN_W = 0.06, PLATE_PAD = 0.15, PLATE_WIDTH = 1024, PLATE_TIMEOUT = 25000, PLATE_HIT_MS = 10 * 60e3, PLATE_MISS_MS = 3 * 60e3, PLATE_CHAR_MIN = 0.5, PLATE_WARN_MS = 10 * 60e3;
+const lately = new Map(); // camId -> [{ box, plate, t, pending }]: the vehicles read lately, by where they stand
+const plateWarned = new Map(); // camId -> when its full-size picture last failed (told in the log)
+let platesBusy = 0;
+async function readPlates(cam, objects, jpeg, t) {
+  if (!platesReady()) return;
+  const now = Date.now(), seen = (lately.get(cam.id) || []).filter(z => now - z.t < (z.plate ? PLATE_HIT_MS : PLATE_MISS_MS));
+  lately.set(cam.id, seen);
+  const cars = objects.filter(o => PLATE_VEHICLES.has(o.label) && o.score >= SURE && o.box[2] >= PLATE_MIN_W && !seen.some(z => overlap(z.box, o.box) > 0.6))
+    .sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3]).slice(0, Math.max(0, Math.min(PLATE_CARS, PLATE_BUSY - platesBusy)));
+  if (!cars.length) return;
+  const zoom = siteSettings(cam.siteId).analysis.plateZoom !== false, read = [];
+  platesBusy += cars.length;
+  try {
+    await Promise.all(cars.map(async o => {
+      // Noted at once: the camera's next pictures, which come before this reading is in, do not start it again.
+      const entry = { box: o.box, plate: '', t: now, pending: true }; seen.push(entry);
+      const drop = () => { const list = lately.get(cam.id) || [], i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); }; // the camera's list as it is by then
+      try {
+        const [x, y, w, h] = o.box, x0 = Math.max(0, x - w * PLATE_PAD), y0 = Math.max(0, y - h * PLATE_PAD);
+        const region = [x0, y0, Math.min(1, x + w * (1 + PLATE_PAD)) - x0, Math.min(1, y + h * (1 + PLATE_PAD)) - y0];
+        // The frame's own moment, from the main video the server already holds for the camera's clips; else (none
+        // held) a new connection to the camera, whose picture comes seconds later: the first of its live sources that
+        // answers (stream.js liveSources: RTSP, else HTTP).
+        const held = zoom && (cam.ai?.stream === 'snapshot' ? sourceFor(cam, 'snapshot') : heldVideo(cam.id, t));
+        const cut = zoom ? await grabFirst(held ? [held] : liveSources(cam, 'main'), { width: PLATE_WIDTH, region, timeoutMs: PLATE_TIMEOUT }).then(g => g.jpeg, e => {
+          if (!(Date.now() - plateWarned.get(cam.id) < PLATE_WARN_MS)) { plateWarned.set(cam.id, Date.now()); console.warn('[plates] no full-size picture, the frame is read instead:', cam.name, e.message); }
+          return null;
+        }) : null;
+        const found = await detect(cut || jpeg, 0, { low: true, plates: cut ? {} : { region } });
+        const best = found.plates.find(p => /^[A-Z0-9]+$/.test(p.text) && plausiblePlate(p.text) && p.chars.every(c => c >= PLATE_CHAR_MIN));
+        Object.assign(entry, { plate: best?.text || '', t: Date.now(), pending: false });
+        if (best) read.push({ o, best, cut });
+      } catch { drop(); } // nothing learned (the detector was busy or stopped): a later picture tries again
+    }));
+  } finally { platesBusy -= cars.length; }
+  if (!read.length) return;
+  const frame = keepFrame(cam.id, t, jpeg);
+  const rec = { camId: cam.id, siteId: cam.siteId, t, frame, objects: read.map(({ o, best, cut }) => ({ label: o.label, attributes: '', box: o.box, rules: [], plate: best.text, conf: best.conf, plateShot: { frame: cut ? keepFrame(cam.id, t, cut) : frame, box: best.box } })) };
+  logPlates(rec);
+  plateAlerts(cam, rec, jpeg);
+}
+// The site's plate watchlist, on the plates read (o: readPlates' record): a plate on it raises a critical alert (kind
+// 'plate'), at most one per plate and camera every PLATE_ALERT_MS.
+const PLATE_ALERT_MS = 600e3;
+function plateAlerts(cam, o, jpeg) {
+  if (!db.plates.some(p => p.siteId === cam.siteId)) return;
+  for (const x of o.objects) {
+    const hit = plateWatch(x.plate, cam.siteId);
+    if (!hit) continue;
+    const last = db.alerts.find(a => a.kind === 'plate' && a.camId === cam.id && a.title.includes(hit.plate));
+    if (last && o.t - last.time < PLATE_ALERT_MS) continue;
+    const a = makeAlert({ cam, t: o.t, frame: o.frame, severity: 'critical', title: `Watchlist plate ${hit.plate}`, summary: `${x.label} with the plate ${x.plate}${hit.note ? ' · ' + hit.note : ''}`, confidence: x.conf, ruleId: null, objects: o.objects, kind: 'plate' });
+    notifyAlert(a, cam, db.sites.find(s => s.id === cam.siteId), jpeg).catch(e => console.warn('[notify]', e.message));
   }
-  await Promise.all(todo.map(async o => {
-    // Noted at once: the camera's next looks, which come before this close-up is back, do not start it again.
-    const entry = { box: o.box, t: now, pending: true }; seen.push(entry);
-    const drop = () => { const list = zoomed.get(cam.id) || [], i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); }; // the camera's list as it is by then
-    try {
-      const [x, y, w, h] = o.box, x0 = Math.max(0, x - w * ZOOM_PAD), y0 = Math.max(0, y - h * ZOOM_PAD);
-      const region = [x0, y0, Math.min(1, x + w * (1 + ZOOM_PAD)) - x0, Math.min(1, y + h * (1 + ZOOM_PAD)) - y0];
-      // The frame's own moment, from the main video the server already holds for the camera's clips; else (none
-      // held) a new connection to the camera, whose picture comes seconds later: the first of its live sources that
-      // answers (stream.js liveSources: RTSP, else HTTP).
-      const held = cam.ai?.stream === 'snapshot' ? sourceFor(cam, 'snapshot') : heldVideo(cam.id, t);
-      const { jpeg } = await grabFirst(held ? [held] : liveSources(cam, 'main'), { width: ZOOM_WIDTH, region, timeoutMs: ZOOM_TIMEOUT });
-      const { text } = await chat({
-        siteId: cam.siteId, camId: cam.id, images: [jpeg], json: true, model: model || undefined, temperature: 0, maxTokens: 200,
-        messages: [{ role: 'user', content: `This is a zoomed picture of one vehicle from a security camera (${o.label}${o.attributes ? ': ' + o.attributes : ''}). Read its license plate. Give the plate only when you can see a plate and every character on it is sharp and certain. Never guess, complete or invent characters, and do not read other text (stickers, signs, the make or model). Reply with JSON only: {"vehicle": true|false (is a vehicle in this picture at all), "plate": "the characters, or \"\" when there is no plate in view or any character is unclear", "box": [x, y, w, h] (where the plate you read is in this picture: left, top, width and height as fractions 0-1 of the picture; leave it out when you give no plate)}` }]
-      });
-      const v = parseJson(text);
-      if (v.vehicle !== undefined && !truthy(v.vehicle)) return drop(); // it drove off before the close-up: nothing learned
-      const plate = readPlate(v), box = normBox(v.box);
-      // A box that is no plate's (none given, empty, or most of the picture) is left out: the page then shows the whole close-up.
-      const shot = plate ? { frame: saveFrame(cam.id, t, jpeg), ...(box && box[2] > 0 && box[3] > 0 && box[2] * box[3] < 0.5 && { box }) } : undefined;
-      Object.assign(entry, { plate, shot, t: Date.now(), pending: false });
-      set(o, plate, shot);
-    } catch (e) { drop(); console.warn('[ai] plate zoom', cam.name, e.message); }
-  }));
-  return changed;
+}
+// A camera's own pictures for its plates, while the person tracker takes none of them (its pictures go to readPlates
+// themselves: trackPeople): one every PLATE_MS while the picture moves (s.plateMovedAt: its last frame that moved, no
+// longer than PLATE_MOVE_MS ago), to the detector at a low priority. A vehicle that drives in, parks or leaves moves; a
+// parked one, once read, is left alone. s: the camera's worker, or its plate reader (readers).
+const PLATE_MS = 2000, PLATE_MOVE_MS = 3000;
+function watchPlates(cam, s, jpeg, at) {
+  if (s.plateBusy || at - s.plateAt < PLATE_MS || at - s.plateMovedAt > PLATE_MOVE_MS || at - (s.trackAt || 0) < PLATE_MS || !detectorReady() || !platesReady()) return;
+  s.plateAt = at; s.plateBusy = true;
+  detect(jpeg, CHECK_SCORE, { low: true }).then(objects => readPlates(cam, objects, jpeg, at), () => {}) // the detector refused or failed the picture: a later frame tries again
+    .catch(e => console.warn('[plates]', cam.name, e.message)).finally(() => { s.plateBusy = false; });
 }
 
 // The bank note close-up (settings.analysis.cashZoom; closeup.js), for a look at the frame jpeg taken at t:
@@ -794,13 +828,18 @@ function callGroups(cam, rules) {
 // One call of a look, for the sub-agents of the rules it carries (rules: theirs, of one model): the frame with their
 // rules' zones outlined (image, drawZones), and what is for those rules only: the bank note close-up and the cash
 // paths when a cash rule is among them (trackOf), the motion strip for a theft rule (stripFor), the POS transactions
-// for a rule about the register (posText), the plates for a rule about vehicles (readsPlates), the person tracker's
-// times (not when every rule is about something with nobody in view: fire, a spill), and the look's reason when it is
-// about one of them (hintFor: said with the rules it is about when the call carries others too). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
+// for a rule about the register (posText), the person tracker's times (not when every rule is about something with
+// nobody in view: fire, a spill), and the look's reason when it is about one of them (hintFor: said with the rules it
+// is about when the call carries others too). License plates are never asked for: the server's plate reader reads
+// them (readPlates). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
 // provider refuses it for a rate limit its agents rest (agentOf). Resolves the answer: { rules, r (the reply), usage,
-// model, plates, close, strip, sent (the request as it went, for a compared model: shadowLook), ms }.
+// model, close, strip, sent (the request as it went, for a compared model: shadowLook), ms }.
+const REPLY_PER_PICTURE = 250;
+// Why a reply could not be read, for its error: cut off at the call's reply limit (finish 'length': openrouter.js
+// send, from every provider), or no JSON in it.
+const unread = ({ finish }, limit) => finish === 'length' ? `cut off at the reply limit of ${limit} tokens` : 'not JSON';
 async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip, boxed }) {
-  const groups = zoneGroups(rules, cam.id), plates = readsPlates(cam, rules);
+  const groups = zoneGroups(rules, cam.id);
   const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
   const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : '', cash && boxed ? BOXED : ''].filter(Boolean).join('\n');
   const about = rules.map((r, i) => hintFor(r, hint, cue) ? `R${i + 1}` : '').filter(Boolean);
@@ -810,21 +849,22 @@ async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, mov
   calling.set(cam.siteId, (calling.get(cam.siteId) || 0) + 1);
   try {
     const sent = {
-      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, why, groups, moved, plates, closeUp?.region, told, shown, posText(cam, rules, t)) }],
+      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, why, groups, moved, closeUp?.region, told, shown, posText(cam, rules, t)) }],
       images: [image, closeUp?.jpeg, shown?.jpeg].filter(Boolean), json: true,
       // No thinking: the alerts of this look are sent the moment its reply is in.
       think: false,
-      // Each rule's evidence needs room: never let the reply be cut off before the last rule (nor the bank notes).
-      maxTokens: Math.max(siteSettings(cam.siteId).openrouter.maxTokens || 0, 500 + rules.length * 90 + (closeUp ? 250 : 0))
+      // Each rule's evidence needs room: never let the reply be cut off before the last rule, nor before what the
+      // close-up and the motion strip show (REPLY_PER_PICTURE each: a three-picture look was cut off at 900 tokens).
+      maxTokens: Math.max(siteSettings(cam.siteId).openrouter.maxTokens || 0, 500 + rules.length * 90 + ((closeUp ? 1 : 0) + (shown ? 1 : 0)) * REPLY_PER_PICTURE)
     };
-    const { text, usage, model: used } = await chat({ ...sent, model: model || undefined });
+    const reply = await chat({ ...sent, model: model || undefined }), { text, usage, model: used } = reply;
     // A reply that cannot be read (cut off, not JSON) is a failed call, never a look that saw nobody.
     let r;
-    try { r = parseJson(text); } catch { throw new Error('The AI reply could not be read (cut off or not JSON)'); }
+    try { r = parseJson(text); } catch { throw new Error(`The AI reply could not be read (${unread(reply, sent.maxTokens)})`); }
     noteOutcome(cam.siteId, true);
     const ms = Date.now() - began;
     for (const s of mine) Object.assign(s, { runs: s.runs + 1, lastAt: Date.now(), lastError: '', avgMs: s.avgMs ? Math.round(s.avgMs * 0.8 + ms * 0.2) : ms });
-    return { rules, r, usage, model: used, asked: model, plates, close: closeUp, strip: shown, sent, ms };
+    return { rules, r, usage, model: used, asked: model, close: closeUp, strip: shown, sent, ms };
   } catch (e) {
     noteOutcome(cam.siteId, false, e.message);
     for (const s of mine) Object.assign(s, { errors: s.errors + 1, lastAt: Date.now(), lastError: e.message });
@@ -861,7 +901,7 @@ function verdictsOf({ rules, r, strip }) {
   }
   return verdicts;
 }
-function readAnswer({ rules, r, plates, close, strip }, camId) {
+function readAnswer({ rules, r, close, strip }, camId) {
   const verdicts = verdictsOf({ rules, r, strip });
   const likely = new Set(verdicts.filter(v => v.matched).map(v => v.rule.id));
   const trackRules = rules.filter(tracks), followed = new Set();
@@ -871,10 +911,8 @@ function readAnswer({ rules, r, plates, close, strip }, camId) {
   const given = (Array.isArray(r.objects) ? r.objects : []).slice(0, 20), corners = cornerBoxes(given.map(o => o?.box));
   const objects = given.map(o => {
     const obj = {
+      // A plate a model gives unasked is not kept: the server's plate reader reads them (readPlates).
       label: String(o.label || 'object').toLowerCase(), attributes: String(o.attributes || ''),
-      // The plate the model read on a vehicle: kept on the observation, and in the plate log once the zoomed reads are
-      // in (logPlates: the Vehicles page). Only from a call that asked for plates: one a model gives unasked is not kept.
-      ...(plates && readPlate(o) && { plate: readPlate(o) }),
       box: normBox(o.box, corners),
       rules: [...new Set((Array.isArray(o.rules) ? o.rules : []).map(id => findRule(rules, id)).filter(x => x && likely.has(x.id) && ruleActions(x)?.mark !== 'none').map(x => x.id))]
     };
@@ -960,9 +998,9 @@ function shadowLook(cam, answers, obs) {
     if (list.length > SHADOW_KEEP) list.length = SHADOW_KEEP;
     saveDb(5000);
   };
-  chat({ ...a.sent, model: other }).then(({ text }) => {
+  chat({ ...a.sent, model: other }).then(reply => {
     let r;
-    try { r = parseJson(text); } catch { return keep(null, 'The reply could not be read (cut off or not JSON)'); }
+    try { r = parseJson(reply.text); } catch { return keep(null, `The reply could not be read (${unread(reply, a.sent.maxTokens)})`); }
     keep(verdictsOf({ ...a, r }));
   }, e => keep(null, e.message)).catch(e => console.warn('[ai] compare', cam.name, e.message)).finally(() => shadowing.delete(cam.siteId));
 }
@@ -993,17 +1031,16 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   const frame = keepFrame(cam.id, t, jpeg);
   // The look's scene (description, tags and the objects in view) is the answer of a call with a rule that matched,
   // else the first one's (a look is one call while the agents share a model). From the others come only what their
-  // rules tie to themselves (evidence, the cash they follow) and the plates they ask for, put on the scene's own object
-  // where it has the same one (the same kind of thing, mostly in the same place). The counts are the highest any call
-  // gave: someone one of them saw is there.
+  // rules tie to themselves (evidence, the cash they follow), put on the scene's own object where it has the same one
+  // (the same kind of thing, mostly in the same place). The counts are the highest any call gave: someone one of them
+  // saw is there.
   const read = answers.map(a => readAnswer(a, cam.id)), scene = read.find(x => x.verdicts.some(v => v.matched)) || read[0];
   const objects = [...scene.objects], followed = new Set(scene.followed), verdicts = read.flatMap(x => x.verdicts);
   for (const x of read) if (x !== scene) for (const o of x.objects) {
-    if (!o.rules.length && !o.plate) continue;
+    if (!o.rules.length) continue;
     const same = o.box && objects.find(y => y.box && kindOf(y.label) === kindOf(o.label) && overlap(y.box, o.box) > 0.5);
     if (!same) { objects.push(o); if (x.followed.has(o)) followed.add(o); continue; }
     for (const id of o.rules) if (!same.rules.includes(id)) same.rules.push(id);
-    if (o.plate && !same.plate) same.plate = o.plate;
     if (x.followed.has(o)) { same.label = o.label; followed.add(same); }
   }
   // The cash the AI marked, checked by the server's own bank note model on the same frame (cash-watch.js cashScores,
@@ -1018,9 +1055,6 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     if (no.length) noteDropped(cam.id, no.length);
     if (like.some(v => v >= CASH_SURE)) noteSeen(cam.id, t); // bank notes to the model: they count for a minute (noCashSeen)
   }
-  // Plates: asked by the call of a rule about vehicles (readsPlates), and zoomed with that call's model.
-  const plateCall = answers.find(a => a.plates), plates = !!plateCall;
-  const zoom = plates && zoomPlates(cam, objects, plateCall.asked, t); // runs while the rules below are handled
   const obs = {
     id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: [...new Set(answers.map(a => a.model).filter(Boolean))].join(', '), ms: Date.now() - started, manual, ...(still && { still: true }), ...(cue && { cue }), ...(close && { closeUp: close.region }), ...(strip && { strip: true }),
     description: scene.description, people: Math.max(...read.map(x => x.people)), vehicles: Math.max(...read.map(x => x.vehicles)),
@@ -1063,22 +1097,6 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, notify).catch(e => console.warn('[notify]', e.message));
   }
-  // The plate log and the license plate watchlist, on the zoomed readings, of a camera that reads plates. A camera's
-  // own looks do not wait for the close-ups (they take seconds and the camera is due again): its plates are logged
-  // and its watchlist is checked when they are in. Analyze now waits for them.
-  const watch = async () => {
-   if (await zoom) saveObs();
-   logPlates(obs);
-   if (db.plates.some(p => p.siteId === cam.siteId)) for (const o of objects) {
-    const hit = plateWatch(o.plate || o.attributes, cam.siteId); // older models put the plate in the attributes
-    if (!hit) continue;
-    const last = db.alerts.find(a => a.kind === 'plate' && a.camId === cam.id && a.title.includes(hit.plate));
-    if (last && t - last.time < 600e3) continue;
-    const a = makeAlert({ cam, t, frame, severity: 'critical', title: `Watchlist plate ${hit.plate}`, summary: `${o.label}: ${o.attributes}${hit.note ? ' · ' + hit.note : ''}`, confidence: 0.8, ruleId: null, objects, kind: 'plate', began });
-    alerts.push(a); notifyAlert(a, cam, site, jpeg).catch(e => console.warn('[notify]', e.message));
-   }
-  };
-  if (plates) { if (manual) await watch(); else watch().catch(e => console.warn('[ai] plates', cam.name, e.message)); }
   return { observation: obs, alerts, failed };
 }
 
@@ -1213,7 +1231,8 @@ function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
 // On cues (stage 1d, cueMode) the same picture also gives: the arrive cue, where a rule the AI judges asks for it (in
 // those rules' bounding zones, when each of them has some); a vehicle that has arrived, a knife or a bat, the rules
 // the server decides by itself and the camera's record (localWork); and every cue a rule asks for is kept for the
-// next look, not only the first (askLook).
+// next look, not only the first (askLook). On a camera that reads plates, its vehicles go to the plate reader
+// (readPlates).
 function trackPeople(cam, w, jpeg, at, d) {
   if (w.tracking || at - w.trackAt < (holdsItems(cam.id, at) || cashInHand(cam.id, at) ? HELD_TRACK_MS : TRACK_MS) || !detectorReady()) return;
   if (!w.eventAt && !hasPeople(cam.id, at) && !(w.inView && at - w.lastRun < INVIEW_TRACK_MS)) return;
@@ -1223,6 +1242,7 @@ function trackPeople(cam, w, jpeg, at, d) {
   const opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket'), arrive: !arrivers.length ? null : arrivers.every(r => boundZones(r, cam.id)) ? arrivers.flatMap(r => boundZones(r, cam.id)) : [] };
   detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? HANDS : null }).then(objects => sharpPoses(cam, w, objects, at, plan)).then(objects => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
+    if (readsPlates(cam, rules)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
     const things = plan.items ? objects.filter(o => ITEMS.has(o.label) || BAGS.has(o.label)) : [];
     const cues = followPeople(cam.id, objects.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
@@ -1447,7 +1467,7 @@ function onFrame(cam, w, jpeg, g) {
     if (m.score >= w.motion) { w.motion = m.score; w.box = m.box; w.peak = blank ? null : { t: at, jpeg }; }
     // movedAt: when the movement since the last look began; hits: in how many frames it was.
     moving = !blank && m.score >= gate;
-    if (moving) { w.movedAt ||= at; w.hits++; }
+    if (moving) { w.movedAt ||= at; w.hits++; w.plateMovedAt = at; }
     // What moved counted only while someone was in view (OCCUPIED_MOTION), and the look since then saw nobody: it
     // is no movement now, and a later one does not begin with it.
     else if (w.motion < gate) { w.movedAt = 0; w.hits = 0; }
@@ -1460,8 +1480,9 @@ function onFrame(cam, w, jpeg, g) {
   // been still for EVENT_END_MS and no look is owed for its last movement.
   if (moving && (w.hits > 1 || strong || gap >= SETTLE_MS)) inEvent(cam, w, at);
   else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) endEvent(cam.id, w);
-  // The person tracker follows the people in view (stage 1c), also on a still picture (not on one with no picture).
-  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) watchScene(cam, w, jpeg, at, ai); }
+  // The person tracker follows the people in view (stage 1c), also on a still picture (not on one with no picture);
+  // then the plate watch, which takes a picture of its own when the tracker took none.
+  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) watchScene(cam, w, jpeg, at, ai); if (readsPlates(cam, rules)) watchPlates(cam, w, jpeg, at); }
   // An idle camera's frame ends here: on motion, with nothing moved since the last look and no look owed (a failed
   // one, the still look after its event), asked for (the tracker) or set (a heartbeat), there is nothing to decide,
   // and nothing more is worked out.
@@ -1585,12 +1606,13 @@ function onFrame(cam, w, jpeg, g) {
   // the movement is not lost with a failed call, their rules are asked again within seconds (RETRY_GAP_MS), with this
   // frame or, when it is old by then and the camera has moved since, the newer movement (RETRY_FRESH_MS). Not when the
   // provider refused the picture for its content (REFUSED: it would again, and every try is paid), nor while a rate
-  // limit rests their agent, and RETRIES times at most.
+  // limit rests their agent, nor when the call was not sent because its model is not running (NOT_RUNNING,
+  // openrouter.js send: no call waits for a model; the camera's next look is made when it is due), and RETRIES times at most.
   const missed = failed => {
     w.error = failed.map(f => (f.rule ? f.rule.name + ': ' : '') + f.error.message).join(' · ');
     if (!failed.length) { w.fails = 0; return false; }
     w.errors++;
-    const rules = failed.filter(f => f.rule && !REFUSED.test(f.error.message) && !rateLimited(f.error)).map(f => f.rule.id);
+    const rules = failed.filter(f => f.rule && !REFUSED.test(f.error.message) && !rateLimited(f.error) && f.error.code !== 'NOT_RUNNING').map(f => f.rule.id);
     if (!rules.length || ++w.fails > RETRIES) return false;
     w.retry = { t: shot.t, jpeg: shot.jpeg, moved, box: moveBox, still: settled, rules };
     return true;
@@ -1638,13 +1660,32 @@ function restChanged(cam, w, cur, d, at) {
   return gridChange(w.restRef.g, cur, SENSITIVITY[d.motionSensitivity], [...w.restRef.people, ...restPeople(cam, at)]) >= REST_CHANGE;
 }
 
+// The cameras that read plates and have no worker (reconcile): an Outside camera that no active rule watches, or one of
+// a site whose AI is not set up. A plate reader follows the camera's AI stream for the plate watch alone (no AI call,
+// no tracker), with a motion gate of its own for when the picture moves.
+const readers = new Map(); // camId -> { unsub, gate, plateAt, plateBusy, plateMovedAt, lastFrameAt, sampledAt, since, restarts }
+function onPlateFrame(cam, r, jpeg, g) {
+  const at = r.lastFrameAt = Date.now();
+  if ((!g && at - r.sampledAt < NO_GRID_MS) || !readsPlates(cam)) return; // the switch turned off: no picture until reconcile ends the reader
+  r.sampledAt = at;
+  const d = camDetect(cam);
+  let m;
+  try { m = r.gate.update(g || grid(jpeg), SENSITIVITY[d.motionSensitivity], at); } catch { return; } // a frame that cannot be decoded
+  if (m.blank) return;
+  if (m.score >= d.motionThreshold) r.plateMovedAt = at;
+  watchPlates(cam, r, jpeg, at);
+}
+
 // Start/stop workers so they match the current settings: a camera runs while an alert rule watches it (monitored: a
 // rule's hours start and end it) and its site's AI is set up: a provider's key and a default vision model of a
-// provider with a key (openrouter.js aiMissing). Called on a timer and after changes.
+// provider with a key (openrouter.js aiMissing). A camera that reads plates (readsPlates) and has no worker gets a plate
+// reader (readers). Called on a timer and after changes.
 export function reconcile() {
   const on = new Map(db.sites.map(s => [s.id, hasKey(s.id)]));
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
+  const plateOnly = new Set(db.cameras.filter(c => !want.has(c.id) && readsPlates(c)).map(c => c.id));
   for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); motionState(id, false, Date.now(), false); }
+  for (const [id, r] of readers) if (!plateOnly.has(id)) { r.unsub(); readers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
     // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
@@ -1655,13 +1696,19 @@ export function reconcile() {
     // state of the rules the server decides and of the things standing in view (local-rules.js), the camera's last
     // record (localRecord), when a knife or bat last asked for a look, the scene pictures (watchScene), the last still
     // picture the AI saw and when (restChanged), and the movements that got no look since the start.
-    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 } };
+    // plateAt, plateBusy, plateMovedAt: the plate watch (watchPlates): its last picture, one in hand, the last frame that moved.
+    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 }, plateAt: 0, plateBusy: false, plateMovedAt: 0 };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
   }
-  // Health: every worker must keep getting frames and must finish its looks.
+  for (const id of plateOnly) if (!readers.has(id)) {
+    const r = { gate: new MotionGate(), plateAt: 0, plateBusy: false, plateMovedAt: 0, lastFrameAt: 0, sampledAt: 0, since: Date.now(), restarts: 0 };
+    r.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onPlateFrame(cam, r, jpeg, g); });
+    readers.set(id, r);
+  }
+  // Health: every worker must keep getting frames and must finish its looks; every plate reader must keep getting frames.
   const now = Date.now();
-  for (const [id, w] of workers) {
+  for (const [id, w] of [...workers, ...readers]) {
     if (w.busy && now - w.lookAt > LOOK_STUCK_MS) {
       w.release?.(); w.stuck++; w.error = `A look did not end within ${LOOK_STUCK_MS / 60e3} minutes and was given up`;
       console.warn('[ai] watchdog: look given up,', db.cameras.find(c => c.id === id)?.name || id);
@@ -1671,9 +1718,14 @@ export function reconcile() {
       console.warn('[ai] watchdog: no frames, AI stream restarted,', db.cameras.find(c => c.id === id)?.name || id);
     }
   }
-  // The person check's detector runs while a camera has the check (also to learn, before it decides anything) or the
-  // person tracker.
-  wantDetector([...workers.keys()].some(id => { const cam = db.cameras.find(c => c.id === id); return !!cam && (!!checkPlan(cam) || !!trackPlan(cam)); }));
+  // The cameras reading plates now: the plate reader's models stay loaded while there are any (detector.js wantPlates),
+  // and the vehicles read lately are forgotten on the others.
+  const reading = new Set([...workers.keys(), ...readers.keys()].filter(id => { const cam = db.cameras.find(c => c.id === id); return !!cam && readsPlates(cam); }));
+  for (const id of lately.keys()) if (!reading.has(id)) lately.delete(id);
+  wantPlates(reading.size > 0);
+  // The detector runs while a camera has the person check (also to learn, before it decides anything), the person
+  // tracker, or reads plates.
+  wantDetector(reading.size > 0 || [...workers.keys()].some(id => { const cam = db.cameras.find(c => c.id === id); return !!cam && (!!checkPlan(cam) || !!trackPlan(cam)); }));
 }
 
 // After a settings or camera save (api.js): how many of the site's cameras in an alert rule (db.js camRules) are
@@ -1768,7 +1820,7 @@ export function cleanup() {
   const cuts = new Map(db.sites.map(s => [s.id, cut(s.id)])), oldest = cuts.size ? Math.min(...cuts.values()) : cut();
   const keep = new Set(db.alerts.flatMap(a => [a.frame, a.closeUp?.frame]));
   observations.items = observations.items.filter(o => o.t >= (cuts.get(o.siteId) ?? oldest) || keep.has(o.frame));
-  // The frames of the observations that stay, and their plate close-ups (a parked vehicle's looks share one for some minutes).
+  // The frames of the observations that stay, and the plate close-ups older ones carry (from when the AI read plates).
   for (const o of observations.items) { keep.add(o.frame); for (const x of o.objects || []) if (x.plateShot) keep.add(x.plateShot.frame); }
   saveObs();
   const plateCut = Date.now() - PLATE_DAYS * 864e5, visits = vehicleLog.visits.length;

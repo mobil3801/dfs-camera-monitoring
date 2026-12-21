@@ -3,12 +3,14 @@
 // one box per object and class, as fractions of the picture; and the zoomed pass on the part of the picture that
 // moved (its region, the cut, and its objects back in the whole picture), and the hands pass's regions around the
 // posed people's hands; and the cash watch's two models: the palm model's tiles and its answer read into hands, and
-// the bank note model's picture vector compared with the lines of words. The models themselves are not loaded here.
+// the bank note model's picture vector compared with the lines of words; and the plate reader's two models: the plate
+// finder's rows read into plates, the plate reader's answer into a plate's text, and a plate's cut stretched to the
+// reader's input. The models themselves are not loaded here.
 import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateInput } from '../server/detector-worker.js';
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -150,4 +152,29 @@ test('the scene pictures: the parts looked at, how much a part looks like a scen
     assert.ok(s.words.some(w => w.hit) && s.words.some(w => !w.hit), 'lines that are the scene, and look-alikes');
     for (const w of s.words) { assert.equal(w.e.length, file.size); assert.ok(Math.abs(Math.hypot(...w.e) - 1) < 0.01, `"${w.text}" is a unit vector`); }
   }
+});
+
+test('the plate reader: the plate finder\'s plates, the plate reader\'s text, and a plate cut stretched to its input', () => {
+  // The plate finder's rows ([batch, x1, y1, x2, y2, class, score], in its input's pixels) for a picture at half its
+  // size in the input: two plates, the surest first, and one too unsure (FastALPR keeps them from 0.4).
+  const rows = [0, 100, 200, 180, 230, 0, 0.6, 0, 300, 100, 400, 140, 0, 0.9, 0, 10, 10, 50, 30, 0, 0.2];
+  assert.deepEqual(platesOf(rows, 3, 0.5).map(p => [p.x, p.y, p.w, p.h, p.score]), [[600, 200, 200, 80, 0.9], [200, 400, 160, 60, 0.6]]);
+  assert.deepEqual(platesOf([], 0, 0.5), [], 'no row: no plate');
+  // The plate reader's answer: for each of its 10 places, how likely each character is. The pads at the end are left
+  // out of the text, one inside it stays (no plate: analyzer.js readPlates leaves it out); the confidence is the mean
+  // over all 10 places, as FastALPR gives it.
+  const A = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_', place = (c, p) => { const v = new Array(A.length).fill((1 - p) / (A.length - 1)); v[A.indexOf(c)] = p; return v; };
+  const answer = (text, sure) => [...text.padEnd(10, '_')].flatMap((c, i) => place(c, sure[i] ?? 1));
+  const read = plateText(answer('AB12', [0.9, 0.8, 0.9, 0.6]));
+  assert.deepEqual([read.text, read.chars, read.conf], ['AB12', [0.9, 0.8, 0.9, 0.6], 0.92]);
+  assert.equal(plateText(answer('A_1', [])).text, 'A_1', 'a pad inside the text stays');
+  assert.equal(plateText(answer('', [])).text, '', 'all pads: no text');
+  // A 4 x 2 picture, red on its left half and blue on its right, stretched to the reader's 128 x 64 input: red,
+  // green and blue of each pixel in turn. A box that runs off the picture is cut at its edges.
+  const img = { width: 4, height: 2, data: new Uint8Array(4 * 2 * 4) };
+  for (let i = 0; i < 8; i++) img.data.set(i % 4 < 2 ? [255, 0, 0, 255] : [0, 0, 255, 255], i * 4);
+  const t = plateInput(img, { x: 0, y: 0, w: 4, h: 2 });
+  assert.equal(t.length, 128 * 64 * 3);
+  assert.deepEqual([[...t.slice(0, 3)], [...t.slice(-3)]], [[255, 0, 0], [0, 0, 255]], 'the left edge red, the right edge blue');
+  assert.deepEqual([...plateInput(img, { x: -5, y: -3, w: 100, h: 50 })], [...t], 'a box past the picture: the picture');
 });

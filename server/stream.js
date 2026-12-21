@@ -281,7 +281,7 @@ class JpegSplitter {
 
 // One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
 // region: [x, y, w, h] as fractions of the picture: only that part of the source's full-size picture, at its own
-// size but at least `width` wide and at most twice that (the AI's zoomed plate read, analyzer.js zoomPlates). It
+// size but at least `width` wide and at most twice that (the plate close-up, analyzer.js readPlates). It
 // waits for a keyframe: the first frames of a stream joined mid-way decode to a gray picture.
 // A source of type 'ts' ({ chunks, ss }: compressed video the server already holds, clips.js heldVideo) is decoded
 // from memory: no connection to the camera.

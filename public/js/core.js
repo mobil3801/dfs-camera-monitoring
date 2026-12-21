@@ -10,6 +10,8 @@ export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many
 // How long ago. secs: in seconds while that is under a minute and a half (a live tile's AI tag), not "just now".
 export const ago = (ms, secs = false) => { const s = Math.round((Date.now() - ms) / 1000); if (secs && s < 90) return Math.max(0, s) + ' s ago'; if (s < 45) return 'just now'; const m = Math.round(s / 60); if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); return h < 36 ? h + ' h ago' : Math.round(h / 24) + ' d ago'; };
 export const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
+// A form field's help line, under its input (t: HTML).
+export const hint = t => `<small>${t}</small>`;
 export const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 const P = {
@@ -521,10 +523,10 @@ export function areaChart(vals, labels, { h = 220 } = {}) {
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Chart">${grid}${xl}<defs><linearGradient id="ag" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs><path d="${area}" fill="url(#ag)"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/><circle cx="${X(li)}" cy="${Y(vals[li])}" r="4.5" fill="var(--accent)"/><text x="${X(li) - 8}" y="${Y(vals[li]) - 10}" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600">${vals[li]}</text></svg>`;
 }
 
-// A stored picture shown zoomed in on one object (its box plus a margin: the plate in a plate close-up, the vehicle
-// in a frame). The browser enlarges the picture it loads anyway: no cut-out is stored and the server does nothing
-// for it. zoomImg gives the markup: the whole picture until it has loaded, and when the object has no box. pad:
-// the margin on each side, as a part of the box (a small box the AI placed roughly, such as a plate's, gets more).
+// A stored picture shown zoomed in on one object (its box plus a margin: the plate in the picture it was read on, the
+// vehicle in a frame). The browser enlarges the picture it loads anyway: no cut-out is stored and the server does
+// nothing for it. zoomImg gives the markup: the whole picture until it has loaded, and when the object has no box. pad:
+// the margin on each side, as a part of the box (a small box such as a plate's gets more).
 // Every such picture is fitted when it loads, on any page (load events do not bubble: caught on their way down).
 const ZOOM_PAD = 0.15;
 export const zoomImg = (frame, box, width, pad = ZOOM_PAD) => `<span class="zoom"${width ? ` style="width:${width}px"` : ''}><img src="${frameUrl(frame)}" alt="" loading="lazy"${box ? ` data-box="${box.join(',')}" data-pad="${pad}"` : ''}></span>`;

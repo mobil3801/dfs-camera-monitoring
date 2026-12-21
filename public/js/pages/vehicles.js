@@ -1,14 +1,15 @@
-// Vehicles: every license plate the vision model has read (the server's plate log, /api/vehicles: one entry per visit
-// of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was seen,
-// search, camera and date filters (the last 7 days at first, at most S.plateDays back; every plate they match is
+// Vehicles: every license plate the server's plate reader has read (the server's plate log, /api/vehicles: one entry
+// per visit of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was
+// seen, search, camera and date filters (the last 7 days at first, at most S.plateDays back; every plate they match is
 // listed, PER_PAGE to a page, with the pager above and below the table: core.js pager, the server's shared.js
 // paged), and a link to the plate watchlist.
-// Plates are read only on the cameras ticked in an alert rule about vehicles, while the site's License plate reading
-// switch is on (platesOn, saved as analysis.plateReading: off reads plates on no camera of the site); the switch's
-// row names the cameras reading right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license plate alone:
-// the close-up the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading without a close-up (the zoomed read was off or failed, or it
-// is from before close-ups were kept) shows the stored frame zoomed in on the vehicle. The opened plate shows the
-// plate close-up, the whole frame with the vehicle marked, and its visits (when, where, how many times).
+// Plates are read on the cameras of the Outside group (Devices: Area) and the cameras ticked in an active alert rule
+// about vehicles, while the site's License plate reading switch is on (platesOn, saved as analysis.plateReading: off
+// reads plates on no camera of the site, and the server's plate reader then reads nothing); the switch's row names the
+// cameras reading right now (the list's `reading`, server: analyzer.js readsPlates). Each row's picture is the license
+// plate alone: the picture the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading
+// without one (from before such pictures were kept) shows the stored frame zoomed in on the vehicle. The opened plate
+// shows the plate's picture, the whole frame with the vehicle marked, and its visits (when, where, how many times).
 import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField, siteCam, lastDays } from '../core.js';
 import { setTop } from '../app.js';
 
@@ -17,8 +18,8 @@ const V = { q: '', camId: 'all', from: '', to: '', page: 1, items: [] }; // from
 const oldest = () => addDays(dayOf(), 1 - S.plateDays); // the first day the plate log still holds
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
 const vehicle = v => esc([v.label, v.attributes].filter(Boolean).join(' · '));
-// The picture of a sighting, width px wide: its plate close-up zoomed in on the plate (half the plate's size as
-// margin, the AI places it roughly; the whole close-up when it gave no place), else the frame zoomed in on the vehicle.
+// The picture of a sighting, width px wide: the picture its plate was read on, zoomed in on the plate (half the
+// plate's size as margin; the whole picture when an older reading gave no place), else the frame zoomed in on the vehicle.
 const plateImg = (v, width) => v.shot ? zoomImg(v.shot.frame, v.shot.box, width, 0.5) : zoomImg(v.frame, v.box, width);
 // The switch's row: on or off, and (filled by load) which cameras read plates now.
 const plateSwitch = () => `<label class="sw"><input type="checkbox" data-chg="veh-plates" ${platesOn() ? 'checked' : ''} aria-label="License plate reading"><span></span></label>
@@ -30,7 +31,7 @@ export default {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
     lastDays(V); V.camId = siteCam(V.camId);
     view.innerHTML = `<section class="card" style="margin-bottom:14px"><div class="row" id="vplates">${plateSwitch()}</div></section>
-    <div class="note info" style="margin-bottom:14px">Plates the AI reads on vehicles, kept ${S.plateDays} days. While License plate reading is on, plates are read only on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Reading needs a camera that sees plates clearly (close, well lit, main stream). To be alerted on a plate, open it and choose <b>Add to watchlist</b>.</div>
+    <div class="note info" style="margin-bottom:14px">Plates this server's plate reader reads on vehicles, with no AI call, kept ${S.plateDays} days. While License plate reading is on, plates are read on the cameras in the Outside group (<a href="#devices">Devices</a>: Area) and on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Off: the plate reader does not run. Reading needs a camera that sees plates clearly (close, well lit). To be alerted on a plate, open it and choose <b>Add to watchlist</b>.</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
@@ -41,9 +42,9 @@ export default {
     form.addEventListener('change', () => form.requestSubmit());
     $('#vq').addEventListener('input', debounce(() => form.requestSubmit(), 300));
     await load();
-    // New plates arrive when the server has put them in the plate log (dfs:plate, after the look's zoomed reads), and
-    // the cameras that read plates change when the AI has read a saved rule's text (dfs:rule: the switch's row names
-    // them); reload at most every few seconds.
+    // New plates arrive when the server has put them in the plate log (dfs:plate, once the plate reader has read
+    // them), and the cameras that read plates change when the AI has read a saved rule's text (dfs:rule: the switch's
+    // row names them); reload at most every few seconds.
     const again = debounce(() => { if ($('#vlist')) load(); }, 3000);
     window.addEventListener('dfs:plate', again); window.addEventListener('dfs:rule', again);
     return () => { window.removeEventListener('dfs:plate', again); window.removeEventListener('dfs:rule', again); };
@@ -58,7 +59,7 @@ async function load() {
   $('#vpage').innerHTML = pages;
   const names = r.reading.map(id => camOf(id)?.name).filter(Boolean);
   $('#vreading').innerHTML = !platesOn() ? `Off for every camera of this site. Plates already read stay ${S.plateDays} days.`
-    : names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>` : '<b>No camera reads plates right now</b>: tick the cameras in an enabled rule about vehicles.';
+    : names.length ? `Reading now: <b>${names.map(esc).join(', ')}</b>` : '<b>No camera reads plates right now</b>: set a camera\'s Area to Outside (Devices), or tick the cameras in an enabled rule about vehicles.';
   $('#vlist').innerHTML = r.items.length ? `<div class="card tablewrap"><table><thead><tr><th>Snapshot</th><th>Plate</th><th>Vehicle</th><th>Camera</th><th>Last seen</th><th>First seen</th><th>Seen</th></tr></thead><tbody>${r.items.map((v, i) => `<tr data-act="veh-open" data-i="${i}" style="cursor:pointer">
       <td style="width:168px">${plateImg(v, 160)}</td>
       <td class="mono"><b>${esc(v.plate)}</b>${v.watch ? ' <span class="pill critical">Watchlist</span>' : ''}</td>
@@ -66,7 +67,7 @@ async function load() {
       <td>${esc(camOf(v.camId)?.name || 'Deleted camera')}${v.cams.length > 1 ? `<br><small class="muted">+${v.cams.length - 1} more</small>` : ''}</td>
       <td>${fmt(v.lastSeen)}<br><small class="muted">${ago(v.lastSeen)}</small></td><td>${fmt(v.firstSeen)}</td>
       <td class="mono">${v.count}×</td></tr>`).join('')}</tbody></table>${r.pages > 1 ? pages : ''}</div>`
-    : `<div class="card empty">${V.q ? 'No plates match this search.' : 'No plates read in this period. Plates the AI can read on the cameras of an alert rule about vehicles appear here.'}</div>`;
+    : `<div class="card empty">${V.q ? 'No plates match this search.' : 'No plates read in this period. Plates read on the Outside cameras and the cameras of an alert rule about vehicles appear here.'}</div>`;
 }
 
 onForm('veh', async fd => { Object.assign(V, { q: String(fd.get('q') || ''), camId: String(fd.get('camId')), from: String(fd.get('from')), to: String(fd.get('to')), page: 1 }); await load(); });

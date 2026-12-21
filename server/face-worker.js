@@ -10,7 +10,7 @@
 //               {box:[x,y,w,h] in pixels, score, frontal 0-1, blur 0-1, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
 import { parentPort, workerData } from 'node:worker_threads';
 import ort from 'onnxruntime-node';
-import { decode, encode, gridOf, motionScore, letterbox, nms } from './motion.js';
+import { decode, encode, gridOf, motionScore, letterbox, nms, sample } from './motion.js';
 
 const DET = 640;                         // YuNet's fixed input size
 const STRIDES = [8, 16, 32];
@@ -29,15 +29,6 @@ const opts = { logSeverityLevel: 3, intraOpNumThreads: 2, graphOptimizationLevel
 const det = await ort.InferenceSession.create(workerData.det, opts);
 const rec = await ort.InferenceSession.create(workerData.rec, opts);
 const scenes = new Map(); // camId -> { grid, at }
-
-// Bilinear sample of channel c at (x, y) of an RGBA image (clamped to the edges).
-function sample(img, x, y, c) {
-  const W = img.width, H = img.height, d = img.data;
-  x = Math.min(W - 1, Math.max(0, x)); y = Math.min(H - 1, Math.max(0, y));
-  const x0 = x | 0, y0 = y | 0, x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = x - x0, fy = y - y0;
-  const a = d[(y0 * W + x0) * 4 + c], b = d[(y0 * W + x1) * 4 + c], e = d[(y1 * W + x0) * 4 + c], f = d[(y1 * W + x1) * 4 + c];
-  return (a * (1 - fx) + b * fx) * (1 - fy) + (e * (1 - fx) + f * fx) * fy;
-}
 
 // YuNet output decoding, as OpenCV's FaceDetectorYN does it; boxes and landmarks in frame pixels. Its input: the
 // frame letterboxed into 640x640 with zero padding (motion.js letterbox).

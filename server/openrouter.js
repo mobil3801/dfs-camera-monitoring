@@ -7,7 +7,7 @@ import { saveDb, siteSettings, siteUsage, siteModelChecks } from './db.js';
 import { APP_NAME } from './config.js';
 import { once, digest } from './shared.js';
 import { dayOf } from '../public/js/time.js';
-import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor, providerConfig } from './providers.js';
+import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor, providerConfig, notRunning } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 const modelCache = new Map(); // siteId -> { at, list }: each site lists the models of its own providers
@@ -162,6 +162,13 @@ export async function checkPictures(siteId, provider, since = 0) {
   return { since: run, checked: batch.length, left: due.length - batch.length, ...n };
 }
 
+// The models that are quiet (send): "site model" -> { trying: whether their one call is out }. A call gets no answer
+// (noAnswer) when none comes in time, its server cannot be reached, or the server says it cannot answer now (HTTP
+// 502, 503, 504); an answer, even an error, ends the quiet.
+const silent = new Map();
+const noAnswer = e => e.name === 'TimeoutError' || [502, 503, 504].includes(e.status)
+  || (!e.status && /fetch failed|cannot be reached|ECONN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|socket/i.test(`${e.message} ${e.cause?.code || ''}`));
+
 // The day a call is counted under (siteUsage.byDay): a New York day, like every day in the project. And one camera's counters of today ({ calls, errors, tokens, cost }).
 export const usageDay = () => dayOf();
 const newCount = () => ({ calls: 0, errors: 0, tokens: 0, cost: 0 });
@@ -237,12 +244,28 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
   const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
   const label = providerLabel(provider);
   const asked = provider === 'openrouter' ? id : `${provider}:${id}`;
-  // One call to the provider, counted as it went.
+  // One call to the provider, counted as it went. None goes to a model that is not running (owner, 2026-12-20:
+  // "Never queue any calls while no model is running"): such a call is not sent and fails at once (NOT_RUNNING,
+  // providers.js notRunning), uncounted, so nothing waits for that model, here or at its server. The vision model
+  // server tells whether its model runs (providers.js sendLocal). And a model whose last call got no answer (noAnswer)
+  // is quiet (silent) until a call is answered: meanwhile it gets one call at a time (probe), and the others are not sent.
+  const gate = `${siteId} ${asked}`;
   const ask = async req => {
+    const quiet = silent.get(gate), probe = !!quiet && !quiet.trying;
     let out;
-    try { out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req); }
-    // A new error: a timeout's own (a DOMException) has a message that cannot be set.
-    catch (e) { track(siteId, null, false, camId, asked); throw Object.assign(new Error(`${label}: ${e.message}`, { cause: e }), { status: e.status, code: e.code, name: e.name }); }
+    try {
+      if (quiet && !probe) throw notRunning('its last call got no answer, and until a call is answered, one at a time goes to it');
+      if (probe) quiet.trying = true;
+      out = provider === 'openrouter' ? await sendOpenRouter(siteId, req, key) : await sendDirect(siteId, provider, req);
+    } catch (e) {
+      if (e.code !== 'NOT_RUNNING') {
+        track(siteId, null, false, camId, asked);
+        if (!noAnswer(e)) silent.delete(gate); else if (!silent.has(gate)) silent.set(gate, { trying: false });
+      }
+      // A new error: a timeout's own (a DOMException) has a message that cannot be set.
+      throw Object.assign(new Error(`${label}: ${e.message}`, { cause: e }), { status: e.status, code: e.code, name: e.name });
+    } finally { if (probe) quiet.trying = false; }
+    silent.delete(gate);
     track(siteId, out.usage, true, camId, out.model || asked);
     return out;
   };
@@ -259,7 +282,8 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
       ? ` (it used the whole reply limit${thought ? `, ${thought} of ${used} tokens on reasoning` : ''}). Switch "Thinking" off or raise "Max output tokens" in Settings → AI models, or pick a model without reasoning.`
       : ` (finish reason: ${out.finish || 'none'}). Try again or pick another vision model.`));
   }
-  return { text: out.text, usage: out.usage, model: out.model };
+  // finish: why the reply ended ('length': cut off at the reply limit), for the error of a reply that cannot be read.
+  return { text: out.text, usage: out.usage, model: out.model, finish: out.finish };
 }
 
 // thinkTokens: the most tokens the model may spend thinking, 0 = no thinking (the site's Thinking switch and limit).

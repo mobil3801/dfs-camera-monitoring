@@ -31,7 +31,7 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
     status: 'open', verdict: null, comments: [],
-    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : unseen === 'cash' ? "AI flagged it to check (the server's bank note model saw no bank notes on this camera)" : unseen ? "AI flagged it to check (the server's person detector found no person in the picture)" : check ? 'AI flagged it to check' : local ? "Detected on the server by its own detectors (no AI call)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
+    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : kind === 'plate' ? "Watchlist plate read by the server's plate reader (no AI call)" : unseen === 'cash' ? "AI flagged it to check (the server's bank note model saw no bank notes on this camera)" : unseen ? "AI flagged it to check (the server's person detector found no person in the picture)" : check ? 'AI flagged it to check' : local ? "Detected on the server by its own detectors (no AI call)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
   };
   if (check) alert.check = true;
   if (local) alert.local = true;

@@ -132,20 +132,20 @@ test('a site server answers its console only, and checks each user as the consol
 let siteId = '';
 test("the vision model server: set up with the console's certificate, added by the certificate it shows, passed on to a site server", async () => {
   const https = await import('node:https'), { execFileSync } = await import('node:child_process');
-  const { modelShare, modelMark } = await import('../server/modelserver.js');
+  const { modelShare, modelMark } = await import('../server/modelserver.js'), { LOCAL_AI_MODEL } = await import('../server/config.js');
   // Nothing is set up: the card says so, and gives the command with the console's certificate in it (no key).
   const first = (await con('GET', '/api/admin/servers/model')).data;
   assert.deepEqual([first.server, first.status.state, first.commandError], [null, 'off', '']);
   const [, port, model, parallel, cert64] = /bash -s -- (\d+) (\S+) (\d+) (\S+)$/.exec(first.command);
   const clientCert = Buffer.from(cert64, 'base64').toString();
-  assert.deepEqual([port, model, parallel, clientCert.includes('BEGIN CERTIFICATE'), first.command.includes('PRIVATE')], ['11443', 'gemma4:26b-a4b', '4', true, false]);
+  assert.deepEqual([port, model, parallel, clientCert.includes('BEGIN CERTIFICATE'), first.command.includes('PRIVATE')], ['11443', LOCAL_AI_MODEL, '4', true, false]);
   assert.match(Buffer.from(/^echo (\S+) \|/.exec(first.command)[1], 'base64').toString(), /ssl_verify_client on/);
   // A stand-in model server: https with a certificate of its own, answering only who shows the console's.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-model-test-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=stand-in', '-keyout', path.join(dir, 'k.pem'), '-out', path.join(dir, 'c.pem')], { stdio: 'ignore' });
   let has = false;
   const gpu = https.createServer({ key: fs.readFileSync(path.join(dir, 'k.pem')), cert: fs.readFileSync(path.join(dir, 'c.pem')), requestCert: true, rejectUnauthorized: true, ca: [clientCert] }, (req, res) =>
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(req.url === '/api/tags' ? { models: has ? [{ name: 'gemma4:26b-a4b' }] : [] } : { models: [{ name: 'gemma4:26b-a4b', size: 100, size_vram: 100 }] })));
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(req.url === '/api/tags' ? { models: has ? [{ name: LOCAL_AI_MODEL }] : [] } : { models: [{ name: LOCAL_AI_MODEL, size: 100, size_vram: 100 }] })));
   await new Promise(r => gpu.listen(0, '127.0.0.1', r));
   const at = gpu.address().port;
   try {
@@ -169,6 +169,45 @@ test("the vision model server: set up with the console's certificate, added by t
     assert.equal((await con('DELETE', '/api/admin/servers/model')).data.status.state, 'off');
     assert.deepEqual(await servers.ask(SERVER, 'PUT', '/api/hub/model-server', modelShare()), { state: 'off' });
   } finally { gpu.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the vision model server through Open WebUI: added with an API key of an administrator, never shown whole, passed on to a site server', async () => {
+  const http = await import('node:http'), { modelShare } = await import('../server/modelserver.js'), { LOCAL_AI_MODEL } = await import('../server/config.js');
+  // A stand-in Open WebUI: Ollama's own API under /ollama, for its keys alone; which models run, for its administrators alone.
+  const ADMIN = 'sk-' + 'a1'.repeat(16), USER = 'sk-' + 'b2'.repeat(16), seen = [];
+  const webui = http.createServer((req, res) => {
+    const key = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1], send = (code, j) => res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(j));
+    seen.push(req.url);
+    if (key !== ADMIN && key !== USER) return send(401, { detail: 'Not authenticated' });
+    if (req.url === '/ollama/api/tags') return send(200, { models: [{ name: LOCAL_AI_MODEL, model: LOCAL_AI_MODEL }] });
+    if (req.url === '/ollama/api/ps') return key === ADMIN ? send(200, { models: [{ name: LOCAL_AI_MODEL, model: LOCAL_AI_MODEL, size: 100, size_vram: 100 }] }) : send(401, { detail: 'You do not have permission to access this resource.' });
+    send(404, { detail: 'Not Found' });
+  });
+  await new Promise(r => webui.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${webui.address().port}`;
+  try {
+    // A key it does not take, and a key that is not an administrator's (not shown which models run): nothing is saved.
+    const wrong = await con('POST', '/api/admin/servers/model', { url, apiKey: 'sk-wrong' });
+    assert.equal(wrong.status, 502); assert.match(wrong.data.error, /does not take this API key/);
+    const user = await con('POST', '/api/admin/servers/model', { url: url + '/api/', apiKey: USER });
+    assert.equal(user.status, 502); assert.match(user.data.error, /administrator/);
+    assert.equal((await con('GET', '/api/admin/servers/model')).data.server, null);
+    assert.equal((await con('POST', '/api/admin/servers/model', { url: 'ftp://example.com', apiKey: ADMIN })).status, 400);
+    // An administrator's key: saved, at the address without the pasted /api; the pages see the key masked only.
+    const added = await con('POST', '/api/admin/servers/model', { url: url + '/api', apiKey: ADMIN });
+    assert.deepEqual([added.status, added.data.server?.through, added.data.server?.url, added.data.server?.key, added.data.status.state, added.data.status.running],
+      [200, 'openwebui', url, '********' + ADMIN.slice(-4), 'ready', true], JSON.stringify(added.data));
+    assert.equal(JSON.stringify(added.data).includes(ADMIN), false, 'no page gets the key');
+    assert.ok(seen.includes('/ollama/api/ps'));
+    // Changed with the key left blank: the saved key stays, for the same address.
+    assert.equal((await con('POST', '/api/admin/servers/model', { url, apiKey: '' })).status, 200);
+    // A site server takes it from its console and calls Open WebUI itself.
+    assert.deepEqual(await servers.ask(SERVER, 'PUT', '/api/hub/model-server', modelShare()), { state: 'ready' });
+  } finally {
+    await con('DELETE', '/api/admin/servers/model');
+    await servers.ask(SERVER, 'PUT', '/api/hub/model-server', modelShare()).catch(() => {});
+    webui.close();
+  }
 });
 
 test('a site on its own server: added on the console, kept on the server, used through the console', async () => {

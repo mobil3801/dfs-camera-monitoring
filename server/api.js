@@ -17,7 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, 
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel, localLast } from './providers.js';
 import { analyzeNow, reconcile, aiStatus, shadowReport, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { once, digest, sameHost, paged, clamp } from './shared.js';
+import { once, digest, sameHost, paged, clamp, masked, isMasked } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -76,10 +76,10 @@ const pubCamera = (c, a) => ({ ...(a.can('cameras.view')
 // One site's settings as the browser gets them (a: who asks), plus the server's locks.
 function pubSettings(id, a) {
   const s = structuredClone(siteSettings(id));
-  s.openrouter.apiKey = s.openrouter.apiKey ? '********' + s.openrouter.apiKey.slice(-4) : '';
-  for (const p of Object.values(s.providers)) p.apiKey = p.apiKey ? '********' + p.apiKey.slice(-4) : '';
+  s.openrouter.apiKey = masked(s.openrouter.apiKey);
+  for (const p of Object.values(s.providers)) p.apiKey = masked(p.apiKey);
   s.notifications.telegramToken = s.notifications.telegramToken ? '********' : '';
-  s.pos.token = s.pos.token ? '********' + s.pos.token.slice(-4) : ''; // shown whole once, in the answer of the save that made it (PUT /settings posToken)
+  s.pos.token = masked(s.pos.token); // shown whole once, in the answer of the save that made it (PUT /settings posToken)
   if (!a.can('notifications.view', 'notifications.configure')) s.notifications = pick(s.notifications, ['browser', 'minSeverity']); // where alerts are sent is not everyone's to read
   s.clips.retentionDays = clipDays(id); s.clips.retentionLocked = !!CLIP_DAYS_LOCK;
   return s;
@@ -1064,13 +1064,14 @@ api.delete('/plates/:id', (req, res) => {
   db.plates = db.plates.filter(x => x !== p); audit(`Plate removed from watchlist: ${p.plate}`); res.json({ ok: true });
 });
 
-// ---------- vehicles (plates the AI read) ----------
+// ---------- vehicles (plates the server's plate reader read) ----------
 // The plates seen are the plate log's (vehicles.json, analyzer.js logPlates): one entry per visit of a plate to a
-// camera (count, first and last sighting, the newest picture; shot: the newest close-up the plate was read on and
+// camera (count, first and last sighting, the newest picture; shot: the newest picture the plate was read on and
 // where the plate is in it), kept PLATE_DAYS (config.js) after its last sighting, apart from the AI's observations.
-// Plates are read only on the cameras ticked in an active alert rule about vehicles (analyzer.js readsPlates):
-// the list says which of the user's cameras those are right now (reading), so the page can name them. A plate
-// read on a camera before it left such a rule stays listed until its entry goes.
+// Plates are read only on the cameras of the Outside group and those ticked in an active alert rule about vehicles,
+// while the site's plate reading is on (analyzer.js readsPlates): the list says which of the user's cameras those are
+// right now (reading), so the page can name them. A plate read on a camera before it stopped reading plates stays
+// listed until its entry goes.
 function plateVisits(req) {
   const { siteId: site, camId, from = 0, to = Date.now() + 1 } = req.query;
   return vehicleLog.visits.filter(v => v.siteId === site && sc(req).rec(v) && (!camId || camId === 'all' || v.camId === camId) && v.lastSeen >= +from && v.firstSeen <= +to)
@@ -1188,7 +1189,7 @@ api.put('/settings', (req, res) => {
     const cams = db.cameras.filter(c => c.siteId === site.id), ownCam = id => cams.some(c => c.id === id);
     if (b.openrouter) {
       const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'thinkingTokens', 'referer']);
-      if (typeof b.openrouter.apiKey === 'string' && !b.openrouter.apiKey.startsWith('********')) o.apiKey = b.openrouter.apiKey.trim();
+      if (typeof b.openrouter.apiKey === 'string' && !isMasked(b.openrouter.apiKey)) o.apiKey = b.openrouter.apiKey.trim();
       if ('model' in o && !String(o.model || '').trim()) delete o.model; // the default vision model is never empty: every agent set to Default uses it
       Object.assign(s.openrouter, o);
       for (const k of ['model', 'chatModel', 'referer']) s.openrouter[k] = String(s.openrouter[k] ?? '').trim();
@@ -1201,7 +1202,7 @@ api.put('/settings', (req, res) => {
     if (b.providers) for (const p of Object.keys(PROVIDERS)) {
       const v = b.providers[p], t = s.providers[p]; if (!v || !t) continue; // the vision model server has no settings of a site's own
 
-      const typed = typeof v.apiKey === 'string' && !v.apiKey.startsWith('********');
+      const typed = typeof v.apiKey === 'string' && !isMasked(v.apiKey);
       if (typed) t.apiKey = v.apiKey.trim();
       if (p === 'openai') {
         const base = text(v.baseUrl).replace(/\/$/, '') || DEFAULTS.providers.openai.baseUrl;
@@ -1293,13 +1294,13 @@ const seeing = list => list.some(m => m.vision != null) ? list.filter(m => m.vis
 api.post('/ai/providers/:p/test', async (req, res) => {
   if (!ALL_PROVIDERS[req.params.p]) return bad(res, 'Unknown provider', 404);
   if (req.params.p === 'openrouter') {
-    const typed = text(req.body.apiKey), key = typed && !typed.startsWith('********') ? typed : undefined;
+    const typed = text(req.body.apiKey), key = typed && !isMasked(typed) ? typed : undefined;
     try { const list = await openRouterModels(siteId(req), key); return res.json({ ok: true, models: list.length, vision: seeing(list) }); }
     catch (e) { return res.json({ ok: false, error: e.message }); }
   }
   const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl }, has = !!providerConfig(siteId(req), req.params.p, over).apiKey;
   // A saved key (sent back masked) is used only for the address it was saved for (providers.js providerConfig).
-  if (!has && String(req.body.apiKey ?? '').startsWith('********')) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });
+  if (!has && isMasked(req.body.apiKey)) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });
   if (!has && req.params.p !== 'openai' && !PROVIDERS[req.params.p]?.keyless) return res.json({ ok: false, error: 'Enter the API key first.' });
   try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: seeing(list), sample: list.slice(0, 5).map(m => m.id) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
@@ -1317,7 +1318,7 @@ api.post('/openrouter/models/check', async (req, res) => {
   try { res.json(await checkPictures(siteId(req), p, Number(req.body.since) || 0)); } catch (e) { bad(res, e.message, 502); }
 });
 api.post('/openrouter/test', async (req, res) => {
-  const typed = text(req.body.apiKey), key = typed && !typed.startsWith('********') ? typed : undefined, site = siteId(req);
+  const typed = text(req.body.apiKey), key = typed && !isMasked(typed) ? typed : undefined, site = siteId(req);
   try {
     // A model of a direct provider (providers.js) needs no OpenRouter key: only the model's own reply is tested.
     const direct = splitModel(req.body.model || siteSettings(site).openrouter.model).provider !== 'openrouter';

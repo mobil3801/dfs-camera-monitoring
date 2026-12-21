@@ -2,17 +2,19 @@
 # Sets up the vision model server (README "Vision model server"): one machine with a graphics card (Ubuntu or
 # Debian with an NVIDIA card) that runs the vision model for every site. Nobody types this by hand: the console shows
 # the whole command under Admin Panel > Site servers > Vision model server, with its own certificate in it, to paste
-# into that machine's terminal once. Run again, it updates and keeps the certificate and the model.
+# into that machine's terminal once. Run again, it keeps the certificate and the model.
 #   sudo bash -s -- <port> <model> <looks at a time> <the console's certificate, base64>
 # What it leaves there:
-#   Ollama, answering on the machine's own address only (127.0.0.1:11434), with the model downloaded and kept loaded
+#   Ollama, answering on the machine's own address only (127.0.0.1:11434), with the model downloaded and kept loaded;
+#   installed only where none is: an Ollama already there (Hostinger's GPU servers with a model come with one, beside
+#   Open WebUI) is kept as it is, and only its settings below are added
 #   nginx on <port>, https with a certificate made here once (/etc/dfs-model), passing on only the calls the app
 #   makes, and only for a caller that shows the console's certificate: nobody else gets an answer
 # The port must be reachable from the internet: on a rented GPU server that maps ports (Hostinger: "exposed
 # services"), expose it there, and give the console the public address and port it got.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-PORT=${1:-11443}; MODEL=${2:-gemma4:26b-a4b}; PARALLEL=${3:-4}; CLIENT=${4:-}
+PORT=${1:-11443}; MODEL=${2:-nemotron-3.5-bolt:74b-a9b}; PARALLEL=${3:-4}; CLIENT=${4:-}
 [ "$(id -u)" = 0 ] || { echo "Run this as root (the command starts with sudo)."; exit 1; }
 [[ "$PORT" =~ ^[0-9]+$ && "$PARALLEL" =~ ^[0-9]+$ && "$MODEL" =~ ^[A-Za-z0-9._:/-]+$ ]] || { echo "Usage: bash -s -- <port> <model> <looks at a time> <console certificate, base64>"; exit 1; }
 [ -n "$CLIENT" ] || { echo "The console's certificate is missing: copy the whole command from Admin Panel > Site servers."; exit 1; }
@@ -24,17 +26,24 @@ grep -q "BEGIN CERTIFICATE" "$DIR/client.pem" || { echo "The console's certifica
 echo "[1/4] The model server (Ollama) and what it needs"
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates openssl nginx zstd >/dev/null
-command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1 || echo "  No working NVIDIA driver yet: the Ollama installer adds one where it can."
-curl -fsSL https://ollama.com/install.sh | sh
+if command -v ollama >/dev/null 2>&1 && systemctl cat ollama >/dev/null 2>&1; then
+  echo "  Ollama $(ollama --version 2>/dev/null | awk '{ print $NF }') is already installed here: kept as it is"
+else
+  command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1 || echo "  No working NVIDIA driver yet: the Ollama installer adds one where it can."
+  curl -fsSL https://ollama.com/install.sh | sh
+fi
 # Its settings: this machine's own address only, the model kept loaded, PARALLEL looks at a time, room for a look's
-# prompt (rules, history, three pictures) and its answer, its own models only.
+# prompt (rules, history, three pictures) and its answer, its own models only. The file is named to be read after
+# the machine's own (Hostinger's image has tuning.conf: one call at a time, the model kept 24 hours), so these win;
+# what only those set (the image's flash attention and smaller cache) stays.
 # The two HAISHARE lines matter only on a card that the host shares in time with other customers (Hostinger's GPU
 # servers: its scheduler, haishare): left alone, the model gives the card away after half a second without a look
 # and then waits out the others' turns (about 75 s, measured). With them it keeps the card through pauses of up to
 # 20 s, and through the pauses of loading the model (7 minutes to load without, 77 s with). The others' turns still
 # come: a look that falls into one waits for its end (README "Vision model server"). Elsewhere nothing reads them.
 mkdir -p /etc/systemd/system/ollama.service.d
-cat > /etc/systemd/system/ollama.service.d/dfs.conf <<EOF
+rm -f /etc/systemd/system/ollama.service.d/dfs.conf
+cat > /etc/systemd/system/ollama.service.d/zz-dfs.conf <<EOF
 [Service]
 Environment="OLLAMA_HOST=127.0.0.1:11434"
 Environment="OLLAMA_KEEP_ALIVE=-1"

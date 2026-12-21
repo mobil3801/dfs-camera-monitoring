@@ -5,8 +5,10 @@
 // here): no AI call while the picture is still, calls while it moves, one look at the still picture once the event
 // is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
-// and that a movement that goes on waits for the interval. Then license plates: read only on a camera ticked in an
-// alert rule about vehicles, on no other camera of the site; with them the AI agents: each enabled rule is one, named
+// and that a movement that goes on waits for the interval. Then license plates: read by the server's plate reader, with
+// no AI call, on a camera ticked in an alert rule about vehicles and on one of the Outside group (in no rule: no AI
+// worker), on no other camera of the site, and on none while the Vehicles page's switch is off (the plate reader
+// then reads nothing); the AI is never asked for a plate. With them the AI agents: each enabled rule is one, named
 // after it, with a sub-agent named after each camera ticked in it, and a camera's agents share each look's call while
 // they ask the same model (one call per model otherwise, each with its own agents' rules). Last, what keeps a camera busy (someone in view, a rule
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
@@ -29,18 +31,22 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-engine-test-'));
 const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
 Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, LOCAL_AI_URL: `http://127.0.0.1:${AI_PORT}/local` });
 delete process.env.APP_PASSWORD;
+// The vision model server's model (config.js LOCAL_AI_MODEL), the one the stand-in below has.
+const { LOCAL_AI_MODEL: MODEL } = await import('../server/config.js');
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
 // The person check's detector (server/detector.js): a stand-in, so no model is downloaded. It finds a person in
 // every frame while someone is true, nobody while it is false; while objects is set, what that gives (the looks on
-// cues: people who walk). Imported once DATA_DIR is set (config.js reads it).
-const detector = { someone: true, objects: null };
-(await import('../server/detector.js')).useDetector(() => detector.objects ? detector.objects() : detector.someone ? [{ label: 'person', score: 0.9, box: [0.3, 0.3, 0.2, 0.5] }] : []);
+// cues: people who walk; the license plates: a car). Its plate reader reads PLATE on every vehicle it is given and
+// counts them (plateRuns). Imported once DATA_DIR is set (config.js reads it).
+const detector = { someone: true, objects: null, plateRuns: 0 };
+(await import('../server/detector.js')).useDetector((jpeg, o) => o.plates ? (detector.plateRuns++, { plates: [{ box: [0.4, 0.6, 0.12, 0.05], score: 0.9, text: PLATE, chars: [...PLATE].map(() => 0.97), conf: 0.96 }] })
+  : detector.objects ? detector.objects() : detector.someone ? [{ label: 'person', score: 0.9, box: [0.3, 0.3, 0.2, 0.5] }] : []);
 const realLog = console.log; console.log = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- cameras whose picture the test controls ----------
 // A 640 x 360 scene of gray squares (one per cell of the motion grid), and the same scene with a bright figure
-// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg, /till.jpg, /shelf.jpg) has its own moving: the figure walks, a place
+// in one of six places. Each camera (scenes: /door.jpg, /gate.jpg, /yard.jpg, /aisle.jpg, /till.jpg, /shelf.jpg, /lot.jpg, /shop.jpg, /curb.jpg) has its own moving: the figure walks, a place
 // per snapshot; else the still scene, byte for byte.
 const picture = at => {
   const w = GW * 10, h = GH * 10, data = new Uint8Array(w * h * 4);
@@ -53,21 +59,25 @@ const picture = at => {
   return encode(data, w, h, 90);
 };
 const still = picture(null), walk = [0, 1, 2, 3, 4, 5].map(picture);
-const scenes = { door: { moving: false, n: 0 }, gate: { moving: false, n: 0 }, yard: { moving: false, n: 0 }, aisle: { moving: false, n: 0 }, till: { moving: false, n: 0 }, shelf: { moving: false, n: 0 }, hall: { moving: false, n: 0 }, nook: { moving: false, n: 0 } };
+const scenes = Object.fromEntries(['door', 'gate', 'yard', 'aisle', 'till', 'shelf', 'hall', 'nook', 'lot', 'shop', 'curb'].map(name => [name, { moving: false, n: 0 }]));
 
 // ---------- the AI provider's stand-in ----------
 // calls: one entry per request, with the camera its prompt names, the hash of the picture it carries, whether
-// the prompt asks for the vehicles' license plates, the prompt's text and the model asked.
+// the prompt names a license plate at all, the prompt's text and the model asked.
 // failing: a camera's next calls fail (left: how many of them, afterMs: how long the provider takes to say so).
-// CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, asked for it or not (as some models do).
+// CAR_CAMS: on these cameras the stand-in sees a car and gives its plate, unasked (as some models do).
 // EMPTY_CAMS: on these it sees nobody (everywhere else one person).
 // A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates,
 // one about concealing goods when its words are. ANSWERS: on these cameras the stand-in answers the first rule (R1)
 // with this verdict ({ matched, confidence }); everywhere else no rule matches. OBJECTS: the objects it gives on a camera.
 // The same stand-in is the vision model server under /local (config.js LOCAL_AI_URL: Ollama): it has the model
-// gemma4:26b-a4b, which sees pictures; a call to it (local: true) is answered after LOCAL.ms with LOCAL.answer for R1.
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, LOCAL = { ms: 400, answer: null };
-const LOCAL_GETS = { '/local/api/tags': { models: [{ name: 'gemma4:26b-a4b', model: 'gemma4:26b-a4b' }] }, '/local/api/ps': { models: [] }, '/local/api/show': { capabilities: ['completion', 'vision'] } };
+// MODEL, which sees pictures; a call to it (local: true) is answered after LOCAL.ms with LOCAL.answer for R1. The model
+// is not running there when the server starts: a chat call without messages loads it (LOCAL.loads counts them; while
+// LOCAL.loadable is false it does not load).
+// failing[cam].status: the HTTP status of the failed calls (500 when none is given).
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, LOCAL = { ms: 400, answer: null, loads: 0, loadable: true };
+const RUNNING = { models: [{ name: MODEL, model: MODEL, size: 100, size_vram: 100 }] };
+const LOCAL_GETS = { '/local/api/tags': { models: [{ name: MODEL, model: MODEL }] }, '/local/api/ps': { models: [] }, '/local/api/show': { capabilities: ['completion', 'vision'] } };
 const ai = http.createServer((req, res) => {
   if (LOCAL_GETS[req.url]) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(LOCAL_GETS[req.url]));
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -75,12 +85,14 @@ const ai = http.createServer((req, res) => {
   if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}'); // a model list (/models, /models/user): empty
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
-    const sent = JSON.parse(body), user = sent.messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
+    const sent = JSON.parse(body);
+    if (!sent.messages.length) { LOCAL.loads++; if (LOCAL.loadable) LOCAL_GETS['/local/api/ps'] = RUNNING; return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: sent.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'load' })); }
+    const user = sent.messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
     // The first picture, as base64: in the message's parts (the OpenAI format) or beside its text (the model server's own).
     const image = (typeof user === 'string' ? sent.messages.at(-1).images?.[0] : user.find(p => p.type === 'image_url')?.image_url.url.replace(/^data:image\/jpeg;base64,/, '')) || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', local = req.url.startsWith('/local/'), down = local ? null : failing[cam];
-    calls.push({ t: Date.now(), cam, local, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: text.includes('"plate": "vehicles only'), text, model: sent.model });
-    if (down?.left) { down.left--; return setTimeout(() => res.writeHead(500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
+    calls.push({ t: Date.now(), cam, local, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text), text, model: sent.model });
+    if (down?.left) { down.left--; return setTimeout(() => res.writeHead(down.status || 500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
       ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok', ...(text.includes('"local":') && { local: (n => ({ covers: n ? 'all' : 'no', number: n ? +n[1] : null, seconds: null }))(/Rule: "[^"]*?(\d+) or more people/.exec(text)) }) }
@@ -434,16 +446,24 @@ test('a failed look is made again within seconds: with its own frame when it fai
   console.warn = realWarn;
 });
 
-test('license plates are read only on the cameras ticked in an alert rule about vehicles', async () => {
-  // Two cameras in an alert rule (not about vehicles) that both show a car whose plate the model gives every time,
-  // asked for it or not.
-  const [lot, shop] = await Promise.all(CAR_CAMS.map(async name => (await admin.post('/api/cameras' + q(), { name, sourceType: 'demo', ai: { intervalSec: INTERVAL } })).data));
-  assert.ok(lot.id && shop.id, JSON.stringify([lot, shop]));
+test('license plates: the server reads them on the Outside cameras and those ticked in a rule about vehicles, on no other camera', async () => {
+  // Three cameras whose picture moves, each with a car in view (the server's detector finds one in every picture),
+  // whose plate the AI gives on two of them every time, unasked: Lot and Shop in an alert rule that is not about
+  // vehicles, and Curb in no rule at all.
+  const camera = name => admin.post('/api/cameras' + q(), { name, sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/${name.toLowerCase()}.jpg`, ai: { intervalSec: INTERVAL } }).then(r => r.data);
+  const [lot, shop, curb] = await Promise.all(['Lot', 'Shop', 'Curb'].map(camera));
+  assert.ok(lot.id && shop.id && curb.id, JSON.stringify([lot, shop, curb]));
+  let car = [0.3, 0.4, 0.3, 0.3];
+  detector.objects = () => [{ label: 'person', score: 0.9, box: [0.1, 0.3, 0.1, 0.4] }, { label: 'car', score: 0.9, box: car }];
+  for (const name of ['lot', 'shop', 'curb']) scenes[name].moving = true;
   await watch(lot.id, shop.id);
+  const started = Date.now();
   const looksOf = (name, from) => calls.filter(c => c.cam === name && c.t >= from);
   // Both cameras looked at (and their results stored) since `from`.
   const bothSeen = async from => { for (let i = 0; i < 100 && !CAR_CAMS.every(n => looksOf(n, from).length); i++) await sleep(200); await sleep(1000); };
   const vehicles = async () => (await admin.get('/api/vehicles' + q())).data;
+  // The plate log once it lists PLATE on the camera, or as it is after ms.
+  const logged = async (cam, ms = 20000) => { let v; for (const end = Date.now() + ms; !(v = await vehicles()).items.some(x => x.plate === PLATE && x.cams.includes(cam.id)) && Date.now() < end;) await sleep(300); return v; };
   const objectsOf = async cam => (await admin.get(`/api/observations${q()}&camId=${cam.id}`)).data.flatMap(o => o.objects);
   // A rule about vehicles with no camera ticked: it watches no camera, so none reads plates (both are still analyzed
   // for the other rule).
@@ -453,21 +473,30 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   for (let i = 0; i < 50 && read?.plates === undefined; i++) { await sleep(100); read = (await admin.get('/api/rules' + q())).data.find(r => r.id === rule.id).actions; }
   assert.equal(read.plates, true, `the rule's text is read as one about vehicles (${JSON.stringify(read)})`);
   await bothSeen(Date.now());
-  assert.ok(CAR_CAMS.every(n => looksOf(n, 0).every(c => !c.plate)), 'no camera is ticked: the AI is asked for no plate');
   let v = await vehicles();
-  assert.deepEqual([v.total, v.reading], [0, []], 'no plate is kept, and no camera reads plates');
-  // The rule gets one camera: that one reads plates, the other still does not.
+  assert.deepEqual([v.total, v.reading, detector.plateRuns], [0, [], 0], 'no camera is ticked: no plate is read, and no camera reads plates');
+  // The rule gets one camera: that one reads plates, with the server's plate reader; the other still does not.
+  const tickedAt = Date.now();
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { cameraIds: [lot.id] })).status, 200);
-  const ticked = Date.now() + 500;
-  await bothSeen(ticked);
-  assert.ok(looksOf('Lot', ticked).every(c => c.plate), 'the ticked camera is asked for the plates');
-  assert.ok(looksOf('Shop', 0).every(c => !c.plate), 'the other camera never is');
-  v = await vehicles();
+  const ticked = Date.now() + 500; // the looks from here carry the Vehicle rule (one on its way when it was ticked may not)
+  v = await logged(lot);
   assert.deepEqual([v.total, v.items[0]?.plate, v.items[0]?.cams, v.reading], [1, PLATE, [lot.id], [lot.id]], 'Vehicles lists the plate from the ticked camera alone, and names that camera as the one reading');
-  const seen = await objectsOf(shop);
-  assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), 'the other camera still lists the car, without the plate the model gave unasked');
-  const told = admin.events.filter(e => e.type === 'plate' && e.at >= ticked).map(e => e.data);
+  assert.ok(detector.plateRuns > 0, 'the plate was read by the server\'s plate reader');
+  const told = admin.events.filter(e => e.type === 'plate' && e.at >= tickedAt).map(e => e.data);
   assert.ok(told.length && told.every(d => d.camId === lot.id && d.plates.includes(PLATE)), 'the browsers are told when a plate is logged (an open Vehicles page reloads), for the reading camera only');
+  await bothSeen(Date.now());
+  assert.ok(CAR_CAMS.every(n => looksOf(n, started).every(c => !c.plate)), 'the AI is never asked for a plate, on the reading camera neither');
+  for (const cam of [lot, shop]) {
+    const seen = await objectsOf(cam);
+    assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), `${cam.name} still lists the car, without the plate the model gave unasked`);
+  }
+  // Curb into the Outside group: it reads plates too, in no rule and with no AI call (a plate reader of its own, no
+  // AI worker: the live tiles show no AI on it).
+  assert.equal((await admin.put(`/api/cameras/${curb.id}` + q(), { area: 'Outside' })).status, 200);
+  v = await logged(curb);
+  assert.ok(v.items[0]?.cams.includes(curb.id), `an Outside camera reads plates (${JSON.stringify(v.items)})`);
+  assert.deepEqual([[...v.reading].sort(), callsOf('Curb'), (await status()).ai.cameras[curb.id]], [[lot.id, curb.id].sort(), 0, undefined], 'named as reading, with no AI call and no AI worker');
+  assert.ok(!v.items[0].cams.includes(shop.id), 'the camera in neither still reads no plate');
   // The AI agents: each enabled rule is one, named after it, and each camera ticked in it is one of its sub-agents,
   // named after the camera. Lot's two agents ask the same (default) model, so they share each look's one call, which
   // carries both rules, each judged as its own agent's.
@@ -479,32 +508,43 @@ test('license plates are read only on the cameras ticked in an alert rule about 
   assert.ok(looksOf('Lot', ticked).every(c => c.text.includes('"Watch":') && c.text.includes('"Vehicle":') && c.text.includes('the task of its own agent')), 'Lot\'s agents share each look\'s call, with both rules in it, each its own agent\'s');
   assert.ok(looksOf('Shop', ticked).every(c => c.text.includes('"Watch":') && !c.text.includes('"Vehicle":') && c.text.includes('agent for one alert rule')), 'Shop\'s one agent judges its one rule');
   // The Vehicle agent given a model of its own: Lot's looks are then one call per model, each with its own agents'
-  // rules only, and only the Vehicle agent's call asks for the plates. Back on Default, one call a look again.
+  // rules only. Back on Default, one call a look again.
   assert.equal((await admin.put('/api/settings' + q(), { agents: { models: { [rule.id]: 'test/plates' } } })).status, 200);
   assert.deepEqual((await admin.get('/api/settings' + q())).data.agents, { models: { [rule.id]: 'test/plates' } }, 'only the agent\'s model is stored');
   const split = Date.now() + 500;
   await bothSeen(split);
   const own = looksOf('Lot', split).filter(c => c.model === 'test/plates'), shared = looksOf('Lot', split).filter(c => c.model === 'test/vision');
   assert.ok(own.length && shared.length, `a call per model (${JSON.stringify(looksOf('Lot', split).map(c => c.model))})`);
-  assert.ok(own.every(c => c.text.includes('"Vehicle":') && !c.text.includes('"Watch":') && c.plate), 'the Vehicle agent\'s call: its rule alone, with the plates');
-  assert.ok(shared.every(c => c.text.includes('"Watch":') && !c.text.includes('"Vehicle":') && !c.plate), 'the Watch agent\'s call: its rule alone, no plates');
+  assert.ok(own.every(c => c.text.includes('"Vehicle":') && !c.text.includes('"Watch":')), 'the Vehicle agent\'s call: its rule alone');
+  assert.ok(shared.every(c => c.text.includes('"Watch":') && !c.text.includes('"Vehicle":')), 'the Watch agent\'s call: its rule alone');
   assert.ok(looksOf('Shop', split).every(c => c.model === 'test/vision'), 'a camera the Vehicle agent does not watch keeps its one call');
   assert.equal((await admin.put('/api/settings' + q(), { agents: { models: { [rule.id]: '' } } })).status, 200);
   assert.deepEqual((await admin.get('/api/settings' + q())).data.agents, { models: {} }, 'Default is stored as no entry');
-  // The site's License plate reading switch (Vehicles page) off: no camera reads plates, the ticked one neither; on again: it does.
+  // The site's License plate reading switch (Vehicles page) off: no camera reads plates and the plate reader gets no
+  // picture, though a car it has not read yet drives up on every camera; on again: it reads that car.
   assert.equal((await admin.put('/api/settings' + q(), { analysis: { plateReading: false } })).status, 200);
   assert.deepEqual((await vehicles()).reading, [], 'switched off, no camera reads plates');
-  const off = Date.now() + 500;
-  await bothSeen(off);
-  assert.ok(looksOf('Lot', off).every(c => !c.plate), 'switched off, the ticked camera is not asked for plates');
+  await sleep(1500); // a plate picture on its way when the switch went off
+  car = [0.02, 0.05, 0.2, 0.2];
+  const before = detector.plateRuns;
+  await sleep(6000);
+  assert.equal(detector.plateRuns, before, 'switched off, the plate reader reads nothing, on the ticked camera and the Outside one');
+  assert.ok(looksOf('Lot', Date.now() - 6000).length, '...while the AI still looks at the ticked camera for its rules');
   assert.equal((await admin.put('/api/settings' + q(), { analysis: { plateReading: true } })).status, 200);
-  assert.deepEqual((await vehicles()).reading, [lot.id], 'switched on again, the ticked camera reads plates');
-  // The rule switched off: no camera reads plates; what was read stays.
+  assert.deepEqual([...(await vehicles()).reading].sort(), [lot.id, curb.id].sort(), 'switched on again, both cameras read plates');
+  for (let end = Date.now() + 20000; detector.plateRuns === before && Date.now() < end;) await sleep(300);
+  assert.ok(detector.plateRuns > before, 'switched on again, the plate reader reads the new car');
+  // The rule switched off: the ticked camera no longer reads plates, the Outside one does; what was read stays.
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   v = await vehicles();
-  assert.deepEqual([v.total, v.reading], [1, []], 'with the rule off no camera reads plates');
+  assert.deepEqual([v.total, v.reading], [1, [curb.id]], 'with the rule off only the Outside camera reads plates');
   ag = await agents();
   assert.ok(!(rule.id in ag) && watchRule.id in ag, 'a rule turned off has no agent; the others keep theirs');
+  // Curb back inside, the pictures still and the detector back to a person alone, for the tests after this one.
+  assert.equal((await admin.put(`/api/cameras/${curb.id}` + q(), { area: 'Inside' })).status, 200);
+  assert.deepEqual((await vehicles()).reading, [], 'back in the Inside group, no camera reads plates');
+  for (const name of ['lot', 'shop', 'curb']) scenes[name].moving = false;
+  detector.objects = null;
 });
 
 test('the person check: it learns on every look, then a movement in an empty view goes to the AI only when it finds someone', async () => {
@@ -761,7 +801,7 @@ test('the vision model server is a provider without a key; compared with the mod
   // The provider and its model, as the model server has it.
   assert.equal((await admin.get('/api/bootstrap' + q())).data.aiProviders.local?.keyless, true);
   assert.equal((await admin.get('/api/ai/local' + q())).data.state, 'ready');
-  const listed = (await admin.get('/api/openrouter/models' + q() + '&refresh=1')).data.models.find(m => m.id === 'local:gemma4:26b-a4b');
+  const listed = (await admin.get('/api/openrouter/models' + q() + '&refresh=1')).data.models.find(m => m.id === `local:${MODEL}`);
   assert.deepEqual([listed?.provider, listed?.vision], ['local', true], JSON.stringify(listed));
   const nook = (await admin.post('/api/cameras' + q(), { name: 'Nook', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/nook.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   const rule = (await admin.post('/api/rules' + q(), { name: 'Nook theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [nook.id] })).data;
@@ -772,8 +812,8 @@ test('the vision model server is a provider without a key; compared with the mod
   for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: false })).status, 200);
   await sleep(1500);
   try {
-    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ' local:gemma4:26b-a4b ' } });
-    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, 'local:gemma4:26b-a4b', JSON.stringify(set.data).slice(0, 300));
+    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ` local:${MODEL} ` } });
+    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, `local:${MODEL}`, JSON.stringify(set.data).slice(0, 300));
     // The model in use sees nothing; the compared one is sure of a match, and takes 14 s to say so: longer than the
     // second look takes to come (5 s after the first, and the time its motion strip takes).
     Object.assign(LOCAL, { ms: 14000, answer: { matched: true, confidence: 0.95 } });
@@ -784,13 +824,13 @@ test('the vision model server is a provider without a key; compared with the mod
     for (let i = 0; i < 100 && !(await rows()).rows.length; i++) await sleep(200);
     const rep = await rows(), [row] = rep.rows;
     assert.equal(rep.rows.length, 1, 'one look compared: the second came while the model was busy');
-    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, 'local:gemma4:26b-a4b', false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
+    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, `local:${MODEL}`, false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
     assert.ok(row.otherMs >= 13500 && row.ms < 5000, JSON.stringify(row));
-    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], ['local:gemma4:26b-a4b', 1, 0, 0]);
+    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], [`local:${MODEL}`, 1, 0, 0]);
     // The same request: the model it names apart, the compared call's prompt and picture are the real call's.
     const mine = calls.filter(c => c.cam === 'Nook' && c.t >= from), real = mine.find(c => !c.local), shadow = mine.filter(c => c.local);
     assert.equal(shadow.length, 1);
-    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], ['gemma4:26b-a4b', real.text, real.image]);
+    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], [MODEL, real.text, real.image]);
     // Its sure match raised nothing.
     const listedAlerts = (await admin.get('/api/alerts' + q())).data;
     assert.deepEqual((listedAlerts.items || listedAlerts).filter(a => a.ruleId === rule.id), []);
@@ -800,4 +840,37 @@ test('the vision model server is a provider without a key; compared with the mod
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
     for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: true })).status, 200);
   }
+});
+
+test('no call goes to a model that is not running: the model server is asked once to load it, and a model whose call got no answer gets one call at a time until one is answered', async () => {
+  const { checkModelServer } = await import('../server/modelserver.js'), { chat } = await import('../server/openrouter.js');
+  const ask = (model, cam, n) => chat({ siteId: site, model, messages: [{ role: 'user', content: `Camera: "${cam}" call ${n}` }] });
+  const sent = cam => calls.filter(c => c.cam === cam).length, notSent = e => e.code === 'NOT_RUNNING' && /not running/.test(e.message);
+  // When the server started the model was not running on the model server: it was asked once to load it, and runs since.
+  assert.deepEqual([LOCAL.loads, (await admin.get('/api/ai/local' + q())).data.running], [1, true]);
+  try {
+    // It stops running and does not load again: no call is sent to it, and it is asked once to load it.
+    LOCAL.loadable = false; LOCAL_GETS['/local/api/ps'] = { models: [] };
+    await checkModelServer();
+    await assert.rejects(ask(`local:${MODEL}`, 'Idle', 1), notSent);
+    for (let i = 0; i < 20 && LOCAL.loads < 2; i++) await sleep(100);
+    await sleep(300); // the check that follows the load call has read the model server
+    assert.deepEqual([sent('Idle'), LOCAL.loads], [0, 2]);
+    assert.equal((await admin.get('/api/ai/local' + q())).data.running, false);
+    // Running again: the call is sent and answered.
+    LOCAL_GETS['/local/api/ps'] = RUNNING; await checkModelServer();
+    assert.match((await ask(`local:${MODEL}`, 'Idle', 2)).text, /description/);
+    assert.equal(sent('Idle'), 1);
+    // A call that gets no answer (503: its server cannot answer now) leaves its model quiet: the next call goes to it
+    // alone, and one made meanwhile is not sent. Once that one is answered, calls go to it again as they come.
+    failing.Quiet = { left: 1, afterMs: 50, status: 503 };
+    await assert.rejects(ask('test/quiet', 'Quiet', 1), /down/);
+    const probe = ask('test/quiet', 'Quiet', 2);
+    await assert.rejects(ask('test/quiet', 'Quiet', 3), notSent);
+    assert.match((await probe).text, /description/);
+    assert.equal(sent('Quiet'), 2, 'the call without an answer and the one call after it');
+    const both = await Promise.all([ask('test/quiet', 'Quiet', 4), ask('test/quiet', 'Quiet', 5)]);
+    assert.ok(both.every(r => r.text));
+    assert.equal(sent('Quiet'), 4);
+  } finally { LOCAL.loadable = true; LOCAL_GETS['/local/api/ps'] = RUNNING; await checkModelServer(); }
 });

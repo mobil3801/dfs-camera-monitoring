@@ -76,9 +76,10 @@ export const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: p
 // every site, set up under Admin Panel → Site servers (modelserver.js). LOCAL_AI_URL names one by its plain address
 // instead, with no certificates (an Ollama on a developer's PC, the tests' stand-in); '' = none.
 export const LOCAL_AI_URL = String(process.env.LOCAL_AI_URL || '').trim().replace(/\/+$/, '');
-// The model the setup command has it download, and how many looks it answers at the same time (the setup command
-// tells the model server the same number; a server's further calls wait in its own line, providers.js sendLocal).
-export const LOCAL_AI_MODEL = String(process.env.LOCAL_AI_MODEL || '').trim() || 'gemma4:26b-a4b';
+// The model the setup command has it download (the owner's choice, 2026-12-20: NVIDIA Nemotron 3.5 Bolt 74B A9B, 24 GB,
+// on a 32 GB card), and how many looks it answers at the same time (the setup command tells the model server the same
+// number; a server's further calls wait in its own line, providers.js sendLocal).
+export const LOCAL_AI_MODEL = String(process.env.LOCAL_AI_MODEL || '').trim() || 'nemotron-3.5-bolt:74b-a9b';
 export const LOCAL_AI_PARALLEL = Math.max(1, Math.round(Number(process.env.LOCAL_AI_PARALLEL)) || 4);
 export const APP_NAME = 'DFS Camera Monitoring';
 // CLIP_DAYS=30 (set in the Dockerfile for a rented server): alert clips are kept exactly this many days, whatever

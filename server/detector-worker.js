@@ -35,8 +35,15 @@
 //               `names` in scene-words.json (flames, a spill, a blocked doorway, a weapon in a hand...), and tells how
 //               much each part looks like one of the lines that are the scene (sceneOf). Each part's vector is made
 //               once, whatever the number of scenes.
-//               {type:'cashModels', palm, clip}  the two models' files (detector.js, once they are downloaded);
-//               they are loaded at the first cash picture
+//               plates: { region? }: a plate picture instead (analyzer.js readPlates; nothing above is done for it):
+//               a vehicle cut out of a camera's full-size picture, or the AI frame with region ([x, y, w, h], 0-1)
+//               around the vehicle. FastALPR's plate finder (open-image-models' YOLOv9-t, MIT, 7.8 MB, about 80 ms a
+//               cut) finds the plates in it (platesOf) and its plate reader (fast-plate-ocr's cct_s_v2_global, MIT,
+//               5.3 MB, about 30 ms a plate) reads each of the PLATES_MAX surest (plateText).
+//               {type:'cashModels', files: [palm, clip]}  the cash watch's two models' files (detector.js, once they
+//               are downloaded); they are loaded at the first cash picture
+//               {type:'plateModels', files: [finder, reader]}  the same for the plate reader, at its first plate
+//               picture; files null: its models are freed (no camera reads plates any more)
 //               {type:'close'}        finish the current picture, free the models and end the thread
 // Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
 //               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash? }], cells: [0-1, ...] }, ms, width, height}
@@ -44,16 +51,19 @@
 //               for a scene picture: {id, objects: [], scene: { <name>: [{ box, tile, score, like }] }, ms, width, height}
 //               (per part: its box, which tile it is (0 the whole picture, 1-4 its quarters, -1 a cut around a
 //               person), how much it looks like the scene, 0-1, and the line it looks most like)
+//               for a plate picture: {id, objects: [], plates: [{ box, score, text, chars, conf }], ms, width, height}
+//               (per plate, surest first: its box in the picture, how sure the plate finder is of it, 0-1, and what the
+//               plate reader read there: plateText)
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
 //               zoomed: found by the zoomed pass or the hands pass; width, height: the picture's, in pixels; pose:
 //               { score, kp } (poseOf), on a person whose pose the model found; poses: the people it looked at,
 //               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time.
 // Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
-// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround and LABELS: the models
-// are loaded in a worker alone.
+// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText,
+// plateInput and LABELS: the models are loaded in a worker alone.
 import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
-import { decode, letterbox, nms, iou } from './motion.js';
+import { decode, letterbox, nms, iou, sample } from './motion.js';
 
 const SIZE = 640, PAD = 114, STRIDES = [8, 16, 32], NMS_IOU = 0.45;
 export const LABELS = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat', 'traffic light',
@@ -262,11 +272,60 @@ const CLIP_SIZE = 224, CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073], CLIP_STD
 // (personTiles) than from the picture's own, so the cut must not hang on it alone.
 const CASH_CUT_W = 0.11;
 const CASH_CUT = 2.5, CASH_CUT_MIN = 48, CELL_CUT = 1.4, PALM_SCORE = 0.5, PALMS_MAX = 6, SCORE_REACH = 0.12, SCORE_SIZES = 3;
-// letterbox's planes of a 224x224 input as CLIP takes it: red, green and blue planes, each value less the plane's
-// mean and divided by its spread.
-function toClipInput(planes) {
-  const n = CLIP_SIZE * CLIP_SIZE, t = new Float32Array(n * 3);
-  for (let c = 0; c < 3; c++) for (let i = 0, src = (2 - c) * n; i < n; i++) t[c * n + i] = (planes[src + i] / 255 - CLIP_MEAN[c]) / CLIP_STD[c];
+// letterbox's planes of a size x size input as CLIP (mean, std: its own) and the plate finder (none) take it: red,
+// green and blue planes of 0-1, each value less the plane's mean and divided by its spread.
+function toPlanes(planes, size, mean = [0, 0, 0], std = [1, 1, 1]) {
+  const n = size * size, t = new Float32Array(n * 3);
+  for (let c = 0; c < 3; c++) for (let i = 0, src = (2 - c) * n; i < n; i++) t[c * n + i] = (planes[src + i] / 255 - mean[c]) / std[c];
+  return t;
+}
+
+// ---------- the plate reader's picture (analyzer.js readPlates) ----------
+// The plate finder takes a 640x640 input (letterbox, grey padding, red-green-blue planes of 0-1, as open-image-models
+// prepares it) and answers rows of [batch, x1, y1, x2, y2, class, score] in input pixels, one per plate (it does its
+// own suppression). FastALPR keeps the plates from PLATE_SCORE. The plate reader takes each plate cut from the
+// picture stretched to 128x64 (plateInput) and answers, for each of a plate's OCR_SLOTS places, how likely each
+// character of PLATE_ALPHABET is there, already 0-1 (its last character, the pad, fills the places of a shorter plate).
+const PLATE_SIZE = 640, PLATE_SCORE = 0.4, PLATES_MAX = 2, OCR_W = 128, OCR_H = 64, OCR_SLOTS = 10;
+const PLATE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_', PLATE_PAD_CHAR = '_';
+// The plates in the plate finder's answer (rows: n rows of 7 numbers) of at least minScore, as boxes in the
+// picture's pixels { x, y, w, h, score } (scale: model pixels per picture pixel, letterbox), surest first.
+export function platesOf(rows, n, scale, minScore = PLATE_SCORE) {
+  const out = [];
+  for (let i = 0, o = 0; i < n; i++, o += 7) {
+    const score = rows[o + 6], x = rows[o + 1] / scale, y = rows[o + 2] / scale, w = rows[o + 3] / scale - x, h = rows[o + 4] / scale - y;
+    if (score >= minScore && w > 0 && h > 0) out.push({ x, y, w, h, score });
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+// A plate's text in the plate reader's answer (probs: OCR_SLOTS places x the alphabet's characters), as fast-plate-ocr
+// decodes it: the likeliest character of each place, the pads at the end left out. chars: how likely each character
+// of the text is (0-1); conf: the mean over all places, as FastALPR gives a reading's confidence.
+export function plateText(probs, slots = OCR_SLOTS, alphabet = PLATE_ALPHABET) {
+  const n = alphabet.length, best = [];
+  for (let k = 0; k < slots; k++) {
+    let j = 0;
+    for (let c = 1; c < n; c++) if (probs[k * n + c] > probs[k * n + j]) j = c;
+    best.push([alphabet[j], probs[k * n + j]]);
+  }
+  let len = slots; while (len > 0 && best[len - 1][0] === PLATE_PAD_CHAR) len--;
+  const r = v => Math.round(v * 100) / 100;
+  return { text: best.slice(0, len).map(b => b[0]).join(''), chars: best.slice(0, len).map(b => r(b[1])), conf: r(best.reduce((s, b) => s + b[1], 0) / slots) };
+}
+// The plate reader's input for a plate's box ({ x, y, w, h }, pixels) in a decoded picture: the box as whole pixels,
+// kept inside the picture (FastALPR's cut), stretched to OCR_W x OCR_H as OpenCV's linear resize does it, pixel by
+// pixel red, green and blue of 0-255.
+export function plateInput(img, b) {
+  const x0 = Math.max(0, Math.trunc(b.x)), y0 = Math.max(0, Math.trunc(b.y));
+  const x1 = Math.max(x0 + 1, Math.min(img.width, Math.trunc(b.x + b.w))), y1 = Math.max(y0 + 1, Math.min(img.height, Math.trunc(b.y + b.h)));
+  const sx = (x1 - x0) / OCR_W, sy = (y1 - y0) / OCR_H, t = new Uint8Array(OCR_W * OCR_H * 3);
+  for (let y = 0; y < OCR_H; y++) {
+    const py = Math.min(y1 - 1, Math.max(y0, y0 + (y + 0.5) * sy - 0.5));
+    for (let x = 0; x < OCR_W; x++) {
+      const px = Math.min(x1 - 1, Math.max(x0, x0 + (x + 0.5) * sx - 0.5)), o = (y * OCR_W + x) * 3;
+      for (let c = 0; c < 3; c++) t[o + c] = Math.round(sample(img, px, py, c));
+    }
+  }
   return t;
 }
 
@@ -302,7 +361,26 @@ if (!isMainThread) {
     return { palm: await ort.InferenceSession.create(cashFiles.palm, opts), clip: await ort.InferenceSession.create(cashFiles.clip, opts), words, scenes };
   })().catch(e => { cashModels = null; throw e; });
   // A part of a picture as the picture model's vector.
-  const vectorOf = async (clip, part) => (await clip.run({ pixel_values: new ort.Tensor('float32', toClipInput(letterbox(part, CLIP_SIZE).data), [1, 3, CLIP_SIZE, CLIP_SIZE]) })).image_embeds.data;
+  const vectorOf = async (clip, part) => (await clip.run({ pixel_values: new ort.Tensor('float32', toPlanes(letterbox(part, CLIP_SIZE).data, CLIP_SIZE, CLIP_MEAN, CLIP_STD), [1, 3, CLIP_SIZE, CLIP_SIZE]) })).image_embeds.data;
+  // The plate reader's two models, loaded at its first picture (their files come once detector.js has them), and freed
+  // when no camera reads plates any more (freePlates: after the pictures before it).
+  let plateFiles = null, plateModels = null;
+  const loadPlates = () => plateModels ||= (async () => {
+    if (!plateFiles) throw new Error('The plate reader has no models yet');
+    return { finder: await ort.InferenceSession.create(plateFiles.finder, opts), reader: await ort.InferenceSession.create(plateFiles.reader, opts) };
+  })().catch(e => { plateModels = null; throw e; });
+  const freePlates = async () => { const p = await plateModels?.catch(() => null); plateModels = null; try { await p?.finder.release(); await p?.reader.release(); } catch { /* freed with the thread */ } };
+  async function platePass(img, q) {
+    const { finder, reader } = await loadPlates(), part = q.region ? crop(img, q.region) : { ...img, region: [0, 0, 1, 1] }, r = part.region;
+    const { data, scale } = letterbox(part, PLATE_SIZE, PAD);
+    const out = (await finder.run({ [finder.inputNames[0]]: new ort.Tensor('float32', toPlanes(data, PLATE_SIZE), [1, 3, PLATE_SIZE, PLATE_SIZE]) }))[finder.outputNames[0]];
+    const k = v => Math.round(v * 1000) / 1000, plates = [];
+    for (const b of platesOf(out.data, out.dims[0], scale).slice(0, PLATES_MAX)) {
+      const read = await reader.run({ [reader.inputNames[0]]: new ort.Tensor('uint8', plateInput(part, b), [1, OCR_H, OCR_W, 3]) });
+      plates.push({ box: [k(r[0] + b.x / part.width * r[2]), k(r[1] + b.y / part.height * r[3]), k(b.w / part.width * r[2]), k(b.h / part.height * r[3])], score: Math.round(b.score * 100) / 100, ...plateText((read.plate || read[reader.outputNames[0]]).data) });
+    }
+    return plates;
+  }
   async function scenePass(img, q) {
     const { clip, scenes } = await loadCash(), vectors = {}, out = {};
     for (const name of q.names || []) {
@@ -342,6 +420,7 @@ if (!isMainThread) {
     const started = performance.now(), img = decode(Buffer.from(m.jpeg));
     if (m.cash) return { id: m.id, objects: [], cash: await cashPass(img, m.cash), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
     if (m.scene) return { id: m.id, objects: [], scene: await scenePass(img, m.scene), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
+    if (m.plates) return { id: m.id, objects: [], plates: await platePass(img, m.plates), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
     let objects = m.people ? m.people.map(box => ({ label: 'person', score: 1, box })) : await run(img, m.minScore);
     if (!m.people && m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
       const part = crop(img, m.region);
@@ -359,8 +438,13 @@ if (!isMainThread) {
   // runs (worker.terminate()) crashes the whole process.
   let current = Promise.resolve();
   parentPort.on('message', m => {
-    if (m.type === 'close') { current.finally(async () => { await session.release(); await poseSession?.release(); const c = await cashModels?.catch(() => null); await c?.palm.release(); await c?.clip.release(); parentPort.close(); }); return; }
-    if (m.type === 'cashModels') { cashFiles = { palm: m.palm, clip: m.clip }; return; }
+    if (m.type === 'close') { current.finally(async () => { await session.release(); await poseSession?.release(); const c = await cashModels?.catch(() => null); await c?.palm.release(); await c?.clip.release(); await freePlates(); parentPort.close(); }); return; }
+    if (m.type === 'cashModels') { cashFiles = { palm: m.files[0], clip: m.files[1] }; return; }
+    if (m.type === 'plateModels') {
+      plateFiles = m.files ? { finder: m.files[0], reader: m.files[1] } : null;
+      if (!m.files) current = current.then(freePlates);
+      return;
+    }
     current = current.then(() => handle(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message }));
   });
   parentPort.postMessage({ type: 'ready', pose: !!poseSession });

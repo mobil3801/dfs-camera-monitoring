@@ -1,7 +1,9 @@
 // The local AI models: face recognition (faces.js: YuNet, SFace), the person check (detector.js: YOLOX-S, with the
-// pose model MediaPipe BlazePose for the tracker's concealment gesture) and the cash watch (detector.js: MediaPipe
-// palm detection, and the picture half of CLIP ViT-B/16). They come from the OpenCV Zoo (Apache-2.0), CLIP from
-// Hugging Face at a pinned revision (MIT). All are downloaded once into the storage folder's models/ and are checked by SHA-256 before every start,
+// pose model MediaPipe BlazePose for the tracker's concealment gesture), the cash watch (detector.js: MediaPipe
+// palm detection, and the picture half of CLIP ViT-B/16) and the plate reader (detector.js: FastALPR's plate finder,
+// a YOLOv9-t of open-image-models, and its plate reader, fast-plate-ocr's cct_s_v2_global). They come from the
+// OpenCV Zoo (Apache-2.0), CLIP from Hugging Face at a pinned revision (MIT), the plate models from their authors'
+// GitHub releases (MIT). All are downloaded once into the storage folder's models/ and are checked by SHA-256 before every start,
 // so a damaged or swapped file is downloaded again, never loaded.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +21,9 @@ export const MODELS = {
   person: { file: 'object_detection_yolox_2022nov.onnx', url: `${ZOO}/object_detection_yolox/object_detection_yolox_2022nov.onnx`, sha256: 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063' },
   pose: { file: 'pose_estimation_mediapipe_2023mar.onnx', url: `${ZOO}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx`, sha256: '9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f' },
   palm: { file: 'palm_detection_mediapipe_2023feb.onnx', url: `${ZOO}/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx`, sha256: '78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c' },
-  clip: { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' }
+  clip: { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' },
+  plateDet: { file: 'yolo-v9-t-640-license-plates-end2end.onnx', url: 'https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-640-license-plates-end2end.onnx', sha256: 'c3c1026ca7d0585dd88084d68182dd897113712fa734ae1557ca70174440c076' },
+  plateOcr: { file: 'cct_s_v2_global.onnx', url: 'https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_s_v2_global.onnx', sha256: '384bbbd2cea3ef54761d3df70822ef3a349ee1a112aeafddbe0e3ba06bc6e47b' }
 };
 
 async function sha256(file) {

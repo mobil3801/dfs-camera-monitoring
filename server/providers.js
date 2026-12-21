@@ -3,14 +3,15 @@
 // Anthropic Claude. A model id "<provider>:<model>" (openai:gpt-4.1, google:gemini-2.5-flash,
 // anthropic:claude-opus-5-5) goes to that provider; any other id is an OpenRouter model (openrouter.js chat()).
 // The vision model server (modelserver.js: one machine with a graphics card for every site, README "Vision model
-// server") is one more provider, `local` (local:gemma4:26b-a4b): no key of a site's own and no cost a call.
+// server") is one more provider, `local` (local:<model>, config.js LOCAL_AI_MODEL): no key of a site's own and no
+// cost a call.
 // Every sender takes the same request and returns { text, usage, model, finish } with OpenAI-style usage, so
 // openrouter.js tracks spend and reports errors the same way for all of them.
 import Anthropic from '@anthropic-ai/sdk';
 import { siteSettings } from './db.js';
-import { sameHost } from './shared.js';
+import { sameHost, isMasked } from './shared.js';
 import { LOCAL_AI_PARALLEL } from './config.js';
-import { call, hasModelServer } from './modelserver.js';
+import { call, hasModelServer, modelRunning, modelStatus, onModelStop } from './modelserver.js';
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', keyUrl: 'https://platform.openai.com/api-keys' },
@@ -45,7 +46,7 @@ export function splitModel(model) {
 export function providerConfig(siteId, p, over = {}) {
   if (p === 'local') return LOCAL;
   const c = siteSettings(siteId).providers?.[p] || {}, own = p === 'openai';
-  const typed = over.apiKey && !String(over.apiKey).startsWith('********') ? String(over.apiKey).trim() : '';
+  const typed = over.apiKey && !isMasked(over.apiKey) ? String(over.apiKey).trim() : '';
   const baseUrl = String((own && over.baseUrl) || c.baseUrl || '').trim().replace(/\/$/, '');
   const keep = !own || sameHost(openaiBase(c), baseUrl || openaiBase(c));
   return { ...c, apiKey: typed || (keep ? c.apiKey || '' : ''), baseUrl };
@@ -116,15 +117,24 @@ async function sendCompatible({ id, messages, images, maxTokens, temperature, js
   return { text: Array.isArray(raw) ? raw.map(p => p.text || '').join('') : String(raw), usage: data.usage, model: `${c.tag || 'openai'}:${data.model || id}`, finish: choice.finish_reason };
 }
 // ---------- the vision model server (Ollama's own chat call, modelserver.js call) ----------
-// Its own call and not the OpenAI-compatible one, for what only it takes and tells: thinking switched off (Gemma 4
-// thinks before every answer when left to itself: twice the time of a look), so the reply's real limit (no
-// replyRoom), and how long the prompt and the answer each took (localLast, for Settings
-// and the log). LOCAL_AI_PARALLEL at a time, as many as the model server answers at once; this server's further
-// calls wait here, and each call's time limit starts when its turn comes.
-// localBusy: whether every place is taken (analyzer.js shadow looks ask only a free model).
+// Its own call and not the OpenAI-compatible one, for what only it takes and tells: thinking switched off (a model
+// that can think, as Nemotron 3.5 Bolt can, does so before every answer when left to itself: many times the time of
+// a look), so the reply's real limit (no replyRoom), and how long the prompt and the answer each took (localLast, for
+// Settings and the log). LOCAL_AI_PARALLEL at a time, as many as the model server answers at once; this server's
+// further calls wait here, and each call's time limit starts when its turn comes. They wait only while the model
+// runs (modelserver.js modelRunning): a call to a model that is not running is not sent, and the calls waiting for a
+// turn when it stops are not sent either (notRunning).
+// localBusy: whether a call would not be answered now: every place is taken, or the model is not running
+// (analyzer.js shadow looks ask only a free model).
 let localCalls = 0, last = null;
 const localLine = [];
-export const localBusy = () => localCalls >= LOCAL_AI_PARALLEL;
+export const localBusy = () => !modelRunning() || localCalls >= LOCAL_AI_PARALLEL;
+// A call that was not sent because its model is not running (owner, 2026-12-20: "Never queue any calls while no
+// model is running"): it fails at once and is not counted as a call (openrouter.js send).
+export const notRunning = why => Object.assign(new Error(`The model is not running (${why}): this call was not sent.`), { status: 503, code: 'NOT_RUNNING' });
+const localDown = () => { const s = modelStatus(); return s.loading ? 'it is being loaded on the vision model server' : s.state === 'ready' ? 'it is not loaded on the vision model server' : (s.error || 'no vision model server is set up').replace(/\.$/, ''); };
+onModelStop(() => { for (const w of localLine.splice(0)) w.drop(notRunning(localDown())); });
+const mustRun = () => { if (!modelRunning()) throw notRunning(localDown()); };
 export const localLast = () => last && { ...last, waiting: Math.max(0, localCalls - LOCAL_AI_PARALLEL) };
 async function askLocal({ id, messages, images, maxTokens, temperature, json }, c) {
   const msgs = messages.map(m => ({ role: m.role, content: String(m.content) }));
@@ -145,11 +155,12 @@ async function askLocal({ id, messages, images, maxTokens, temperature, json }, 
   }
 }
 async function sendLocal(req, c) {
+  mustRun();
   localCalls++;
   try {
-    if (localCalls > LOCAL_AI_PARALLEL) await new Promise(turn => localLine.push(turn));
+    if (localCalls > LOCAL_AI_PARALLEL) { await new Promise((turn, drop) => localLine.push({ turn, drop })); mustRun(); }
     return await askLocal(req, c);
-  } finally { localCalls--; localLine.shift()?.(); }
+  } finally { localCalls--; localLine.shift()?.turn(); }
 }
 
 // ---------- Google Gemini (generateContent) ----------

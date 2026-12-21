@@ -325,7 +325,16 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   movement within `PEAK_MAX_MS`), up to 2 minutes (`RETRY_MAX_MS`: a call that ran into the 90 s time limit on a
   camera that has gone still). A call that took longer to fail on a camera that still moves left old news: its
   next look goes to the newer movement, as any look does (`test/engine.test.js` shows the three cases). Not when the provider refused the picture or its own answer for its content (`REFUSED`: a
-  content filter's words in the error): the same frame is refused again, and every try is a paid call.
+  content filter's words in the error): the same frame is refused again, and every try is a paid call. Nor when
+  the call was not sent because its model is not running (`NOT_RUNNING`, next paragraph): the camera's next look
+  is made when it is due.
+  **No call goes to a model that is not running, and none waits for one** (the owner's rule, 2026-12-20). Such a
+  call fails at once and is not sent (`notRunning` in `server/providers.js`; it is not counted as a call, and the
+  failing look counts for the AI failure watch). The vision model server tells whether its model runs (`modelRunning`, see
+  *Vision model server*); any other model is quiet after a call it gave no answer to (none in time, its server
+  could not be reached, or it answered HTTP 502, 503 or 504: `noAnswer` in `server/openrouter.js`): from then on it
+  gets one call at a time, and the calls made meanwhile are not sent, until a call is answered (`silent`). So a
+  provider that stops answering never gathers a queue of looks, at this server or at its own.
   While the looks at a moving picture keep finding nothing that keeps the camera busy (`keepsBusy`: someone in view,
   a rule that matched, or an object tied to a rule such as tracked cash), the camera's interval grows with every
   such look (up to 30 s; not while the movement is strong). A rule verdict that did not match never keeps a camera
@@ -369,7 +378,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   recorder's snapshots every 5 s, keyframes only), so the next frame uses the answer instead of checking again.
   While the detector is not running (starting, downloading its model, failed: it is started again a minute later)
   and on any error or an answer later than 4 s, every look goes to the AI. The detector runs while a camera has the
-  check and stops a minute after none does. `/api/status` has each camera's `check` (learning or on, its record,
+  check, the person tracker or reads license plates, and stops a minute after none does. `/api/status` has each camera's `check` (learning or on, its record,
   and since the server started its checks, skipped looks and audits) and the detector's state
   (`engine.detector`); the camera list and the Monitoring card show them. Measured on the MOBIL site before it was
   built (2026-12-16, 20 000 looks in 37 hours): on the cameras it applies to, 17% of the looks saw nobody after a
@@ -712,43 +721,50 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   clips stay unmarked), and each rule's text lists its zones (by number, when numbered) with their corners and color
   (`zoneText`). The reading of a rule's text keeps every mention of a zone. Each rule is judged on its own, with
   its own words and its own zones, in the camera's one AI call per look. A camera without zones is judged on its
-  whole picture. The description, counts, objects, tags and plates always cover the whole frame.
+  whole picture. The description, counts, objects and tags always cover the whole frame.
   **License plate reading** is one switch per site, at the top of the Vehicles page (`settings.analysis.plateReading`,
   on by default; only someone who may configure the AI, `ai.configure`, can change it). Off, no camera of the site
-  reads plates; the plates already read stay their 30 days, the Alert Rules page shows no *Plates* pill and the rule
-  form says plate reading is off. On, **license plates** are read only on the cameras ticked in an alert rule about
-  vehicles, never on every camera of the site (`readsPlates` in `server/analyzer.js`, the one answer everything of
-  plates hangs on): the rule's
-  reading says `plates` (its text is about vehicles or asks for their plates, such as *Recognize the vehicle
-  number plate and store it to the Vehicles page*), the rule is active now (enabled, within its hours) and the
-  camera is ticked in it. On any other camera the look is not asked for plates, a plate a model gives
-  unasked is not kept, no close-up is made and the plate watchlist is not checked; its vehicles are still listed
-  as objects of the scene (description, counts, AI Search). The rule form says how many cameras read plates for
-  the rule, its card carries a *Plates* pill, and the Vehicles page names the cameras reading right now
-  (`reading` in `/api/vehicles`: the AI cameras `readsPlates` holds for).
-  On such a camera the model is asked for every vehicle's license plate (`objects[].plate`), only when every character is
-  certain and never as a guess; a reading of 4-10 letters and digits is kept, normalized (`normPlate`), on the
-  observation's object, unless it is a stand-in for a plate (`plausiblePlate`: UNREADABLE, UNKNOWN, made-up runs
-  such as X123456C), which the plate log also leaves out of older observations. In the analyzed frame (*Frame width sent to AI*) a plate is only a few dozen pixels, so with **Zoomed plate
-  reading** on (**Settings → AI models → Monitoring**, `settings.analysis.plateZoom`, on by default) each vehicle
-  the look found is cut out of the camera's full-size main picture (`grabOnce` with `region`, its box plus a
-  margin, at least 1024 px wide) and the model reads the plate from that close-up alone (`zoomPlates` in
-  `server/analyzer.js`); that reading replaces the first one, also when it is "cannot read". The model also says
-  where the plate is in the close-up, and a close-up a plate was read on is kept beside the camera's frames
-  (`objects[].plateShot`: its file and the plate's box in it; deleted with the last observation or plate log entry
-  that points to it): the
-  Vehicles page shows the plate from it. At most 2 vehicles a
-  look (the largest), one extra AI call each; a vehicle that stays in place keeps its reading for 10 minutes (3
-  when it could not be read). The close-up is of the analyzed frame's own moment where the server already holds the
-  camera's main video for its alert clips (`heldVideo` in `server/clips.js`: decoded from memory, no second
-  connection to the camera); else it is fetched over a new connection, some seconds after the analyzed frame, so a
-  vehicle driving through may have left it: then, and when the zoom fails, the first reading stays. The gain is the camera's own
-  resolution over the analyzed frame's (1.5x for a 1080p camera at 1280 px). Glare and darkness still limit what can be read.
-  Once a look's zoomed reads are in, its plates go into the **plate log** (`vehicles.json`, `logPlates` in
+  reads plates and the server's plate reader gets no picture of it (once no camera of any site has read plates for a
+  minute, its models are freed: `wantPlates` in `server/detector.js`); the plates already read stay their 30 days, the
+  Alert Rules page shows no *Plates* pill and the rule form says plate reading is off. On, **license plates** are read
+  on every camera of the **Outside** group (the camera's *Area* on the DVR / NVR & Cameras page, `cam.area`, which the
+  Live View groups by) and on every camera ticked in an alert rule about vehicles, never on the other cameras
+  (`readsPlates` in `server/analyzer.js`, the one answer everything of plates hangs on; a disabled camera never reads
+  plates): the rule's reading says `plates` (its text is about vehicles or asks for their plates, such as *Recognize
+  the vehicle number plate and store it to the Vehicles page*, a custom rule's too), the rule is active now (enabled,
+  within its hours) and the camera is ticked in it. The rule form says how many cameras read plates for the rule, its
+  card carries a *Plates* pill, and the Vehicles page names the cameras reading right now (`reading` in
+  `/api/vehicles`: the cameras `readsPlates` holds for).
+  The AI is never asked for plates (a plate a model gives unasked is not kept): **the server's own plate reader**
+  reads them, with no AI call. It is FastALPR's two models (MIT), downloaded with their checksums when a camera first
+  reads plates (`server/models.js`) and run on the detector's threads (`platePass` in `server/detector-worker.js`): a
+  plate finder (open-image-models' YOLOv9-t at 640 px, 7.8 MB, about 80 ms a picture on two cores) and a plate reader
+  (fast-plate-ocr's `cct_s_v2_global`, 5.3 MB, about 30 ms a plate). Each vehicle the server's detector finds in one of
+  the camera's pictures (a car, motorcycle, bus or truck, from a score of 0.4 and 6% of the picture wide) is cut out of
+  the camera's full-size picture (**Plate close-up**, **Settings → AI models → Monitoring**,
+  `settings.analysis.plateZoom`, on by default: its box plus a margin, at least 1024 px wide, at the frame's own moment
+  where the server already holds the camera's main video for its alert clips, `heldVideo` in `server/clips.js`, else
+  over a new connection to the camera, some seconds later; off, or when that picture does not come, the plate is read
+  from the camera's frame itself). The plate finder finds the plates in it and the plate reader reads the 2 surest
+  (`readPlates` in `server/analyzer.js`). A reading counts only when it can be a plate (4-10 letters and digits,
+  normalized by `normPlate`, and not a stand-in such as UNREADABLE or a made-up run such as X123456C: `plausiblePlate`,
+  which the plate log also holds older readings to) and the reader is sure of every one of its characters (50% at
+  least): a plate that is small, far, blurred or half hidden is no reading. The detector's pictures for it are the person
+  tracker's where it runs, else one every 2 s while the camera's picture moves (`watchPlates`, at a low priority: left
+  out while the detector is busy); a camera that reads plates and that no AI worker watches (an Outside camera in no
+  active rule, a site without an AI key) gets a plate reader of its own, which follows its AI stream for plates alone
+  (`readers` in `server/analyzer.js`). At most 2 vehicles a picture (the largest) and 2 at once on the server; a
+  vehicle that stays in place is read again after 10 minutes (3 when no plate was read on it). The full-size picture
+  gains the camera's own resolution over the analyzed frame's (1.5x for a 1080p camera at 1280 px). Glare and darkness
+  still limit what can be read. The picture a plate was read on is kept beside the camera's frames (`plateShot`, the
+  `shot` of its plate log entry: the file and the plate's box in it; deleted with the entry): the Vehicles page shows
+  the plate from it. The engine line of **Settings → AI models** says whether the plate reader runs and how many
+  pictures it read.
+  Each plate read goes into the **plate log** (`vehicles.json`, `logPlates` in
   `server/analyzer.js`), the one record of plates seen, which the **Vehicles** page shows (`/api/vehicles`,
   `/api/vehicles/:plate`). It holds one entry per visit: a plate seen again on the same camera within 10 minutes of
   its visit adds to that visit (how many times, first and last sighting, the newest sighting's frame and the newest
-  close-up), so a parked vehicle read on every look is one entry. **An entry is kept 30 days** (`PLATE_DAYS` in
+  picture it was read on), so a parked vehicle read again and again is one entry. **An entry is kept 30 days** (`PLATE_DAYS` in
   `server/config.js`) after its last sighting, with its frame and close-up, whatever the AI retention and the
   observation cap (`maxObservations`, which on a busy site holds only hours): the hourly clean-up deletes
   older entries and their pictures (`cleanup`, a `[ai]` line in the log says how many). The log holds at most
@@ -759,9 +775,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   pages a list, also the Admin Panel's users and logs), with how many there are and how many pages: every one of
   them can be paged to. `/api/vehicles/:plate` answers with every visit of the plate. Each write to the log is told
   to the browsers (the `plate` event of `/api/events`, for those who may see the camera's events): an open Vehicles
-  page reloads its list then, a few seconds at most after the look's zoomed reads. Each read plate (or, from
-  older models, the object's attributes) is also matched against the plate watchlist (`plateWatch`), on those
-  cameras only. A plate read on a camera before it left its vehicle rule stays on the Vehicles page until its entry goes.
+  page reloads its list then, a few seconds at most after the plate was read. Each read plate is also matched against
+  the plate watchlist (`plateWatch`): a plate on it raises a critical alert (`plateAlerts`, at most one per plate and
+  camera every 10 minutes; its confidence is the plate reader's). A plate read on a camera before it stopped reading
+  plates stays on the Vehicles page until its entry goes.
 - **Tracked marks** (`server/track.js`, rules whose guide has `track` in `server/rules-catalog.js`; today
   *Suspicious cash movement*): the AI is asked to mark every visible piece of cash (US dollar bills, single or in a
   stack, roll or fan) as its own object labeled `cash`, tied to the rule, whatever the rule's verdict (unless the
@@ -993,13 +1010,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   verdict, alerts and numbers: a camera in several rules has a sub-agent in each, each on its own (owner: each rule is
   handled, monitored and alerted separately by its agent and its sub-agents). What is for one rule goes only into a
   call that carries it: its zones, the bank note close-up and the cash paths (a cash rule), the motion strip (a theft
-  rule), the POS transactions (a rule about the register), the plates (a rule about vehicles), and the tracker's or POS
+  rule), the POS transactions (a rule about the register), and the tracker's or POS
   feed's reason for the look when it is about the rule (`hintFor`; in a call that carries other rules too, the reason
   names the rules it is about and says that it says nothing for or against the others). The reason keeps its cue when the camera's own
   interval makes the look before the cue's turn (`URGENT_GAP_MS`), so it still goes to the rules that cue is about. An agent given a model of its own adds a call a
   look on its cameras, with its rule alone. The answers make the look's one
   observation (`analyze`): the scene of a call whose rule matched (else the first call's), with the rule-tied objects
-  and plates of the others put on it (`readAnswer`). A call that fails leaves its rules without a verdict, and only
+  of the others put on it (`readAnswer`). A call that fails leaves its rules without a verdict, and only
   those rules are asked again (the camera's `retry.rules`); a rate limit rests that call's agents 60 s (`agentOf`),
   and the camera's other agents go on. `/api/status` (`ai.agents`) lists each agent by rule id: its name, model,
   whether it is within its hours (`active`) or resting, its sub-agents' calls added up (runs, errors, matches,
@@ -1087,14 +1104,17 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     counted; only when the second is empty too is it the error "returned an empty answer".
   - **Vision model server** (`local`, once one is set up: see *Vision model server*): the model server's own
     chat call (`/api/chat`, `askLocal`, sent by `call` in `server/modelserver.js`), with no key of the site's,
-    `LOCAL_AI_PARALLEL` calls at a time (`sendLocal`; a server's further calls wait in its line) and a 5 minute
-    limit instead of 90 s (it covers the turns of a card shared in time: see *Vision model server*). Thinking is switched off in the call (`think: false`: Gemma 4 thinks before every
-    answer when left to itself), so it writes at most the tokens the call asked for (no reply floor). Each call's times are logged and kept (`localLast`: seconds to read the prompt, seconds to write the answer, the
+    `LOCAL_AI_PARALLEL` calls at a time (`sendLocal`; a server's further calls wait in its line, only while its
+    model runs: the calls waiting when it stops are not sent) and a 5 minute
+    limit instead of 90 s (it covers the turns of a card shared in time: see *Vision model server*). Thinking is switched off in the call (`think: false`: Nemotron 3.5 Bolt thinks before every
+    answer when left to itself, 1,300 to 2,200 tokens, minutes a look), so it writes at most the tokens the call asked for (no reply floor). Each call's times are logged and kept (`localLast`: seconds to read the prompt, seconds to write the answer, the
     tokens of each, the calls waiting). Its models cost nothing a call, and what each can do comes from the model
     server (`/api/show`).
   - **OpenAI-compatible** (OpenAI, Groq, Ollama, LM Studio, vLLM… by base URL; a local server needs no key): chat
     completions with `image_url` data URLs; the server's `/models` list, which does not say which models see
-    pictures (the picture check asks them).
+    pictures (the picture check asks them). Its Base URL's help says that Open WebUI beside a model (Hostinger's GPU
+    servers) is better added as the vision model server, with its API key (see *Vision model server*): Open WebUI's
+    chat completions leave a model's thinking on.
   - **Google Gemini**: native `generateContent` with inline JPEG data and `responseMimeType: application/json`; the
     models that take `generateContent` in Google's list, which does not say which see pictures either. Google's
     "You exceeded your current quota" for a model whose free-tier limits are all 0 is said as "<model> is not in
@@ -1600,32 +1620,54 @@ server that shows another SSH host key or another certificate than at its instal
 One machine with a graphics card runs the vision model for **every site**: the console's own sites and each site
 server's. No server runs a model beside the app (the Ollama that ran on every server until 1.0.86 took about two
 minutes a look on a processor; the deploy removes it with its models: `drop_local_vlm` in `scripts/lib.sh`). The
-model is **Gemma 4 26B A4B** (the owner's choice, 2026-12-20), served by Ollama. Hosted providers stay a choice: a site uses the model server only once
+model is **NVIDIA Nemotron 3.5 Bolt 74B A9B** (`nemotron-3.5-bolt:74b-a9b`, the owner's choice, 2026-12-20), served by Ollama. Hosted providers stay a choice: a site uses the model server only once
 its model is picked, and no detector was removed for it.
 
 - **Setting one up** (**Admin Panel → Site servers → Vision model server**): rent a machine with an NVIDIA card
-  (Ubuntu; 24 GB of graphics memory or more: Gemma 4 26B A4B takes 20 GB with four looks at a time), paste the command the card shows into its terminal, make its port
+  (Ubuntu; 32 GB of graphics memory: with Nemotron 3.5 Bolt and four looks at a time the card holds 29 GB; Hostinger's GPU server
+  with this model has it already), paste the command the card shows into its terminal, make its port
   (11443) reachable from the internet (Hostinger GPU servers map ports: *exposed services*), then **Add** with the
   public address and port. The command is `scripts/setup-model-server.sh` with its arguments (`setupCommand` in
-  `server/modelserver.js`): it installs Ollama (this machine's own address only, the model kept loaded,
-  `LOCAL_AI_PARALLEL` looks at a time, default 4), downloads `LOCAL_AI_MODEL` (default `gemma4:26b-a4b`), and puts nginx
-  in front on the port, with a certificate made there once. Run again, it updates and keeps both.
+  `server/modelserver.js`; its port is always 11443, the one inside the machine, whatever public port leads to it): it installs Ollama where none is
+  installed (an Ollama already there is kept as it is: Hostinger's GPU servers with a model come with one, and
+  with Open WebUI, which goes on working), sets it to this machine's own address only, the model kept loaded and
+  `LOCAL_AI_PARALLEL` looks at a time, default 4 (its own settings file, `zz-dfs.conf`, is read after the
+  machine's, so these win), downloads `LOCAL_AI_MODEL` (default `nemotron-3.5-bolt:74b-a9b`), and puts nginx
+  in front on the port, with a certificate made there once. Run again, it keeps both.
+- **Or through Open WebUI, with an API key** (the card's **Open WebUI** button; no command): a machine with Open
+  WebUI beside its Ollama (Hostinger's GPU servers with a model come with it) is reached at Open WebUI's address,
+  which passes Ollama's own API on under `/ollama` to whoever shows one of its API keys
+  (docs.openwebui.com/reference/api; `db.modelServer` `{ url, apiKey }`, `link` in `server/modelserver.js`). The
+  same calls go there as to a model server set up with the command, thinking off and all. The key must be one of
+  an **administrator** of Open WebUI's: only they are shown which models are running (`/ollama/api/ps`). It is made
+  in Open WebUI itself (its own pages, not this website's): an administrator turns **API Keys** on in Open WebUI's
+  **Settings → Authentication** (its admin section), then makes the key in Open WebUI's **Settings → Profile**
+  (**API keys**, **Show**, **Create new secret key**; an account has one key, and a new one replaces it); where
+  Open WebUI's *API Key Endpoint Restrictions* is on, `/ollama` must be allowed. The console checks the address and
+  the key when they are added (a key Open WebUI does not take, or one that is not an administrator's, says so) and
+  keeps the saved key when the field is left blank, for the same address only. The key stays on the console and its
+  site servers; the pages see its last 4 characters (`masked` in `server/shared.js`). An `http://` address sends
+  the key and the pictures unencrypted, and the card says so.
 - **Who may call it.** nginx answers only a caller that shows **the console's certificate** (`db.modelClient`, made
   once with openssl; the command carries its public half, so no password or key is typed anywhere), and passes on
   only the four calls the app makes (`/api/chat`, `/api/tags`, `/api/ps`, `/api/show`). The console in turn accepts
   only **the certificate the machine showed when it was added** (`db.modelServer.cert`, its fingerprint is on the
   card and in the audit log); a machine set up anew is added again. It is saved only if it answers with the model.
-- **Site servers** get the model server and the console's certificate from their console
+- **Site servers** get the model server and the console's certificate (or Open WebUI's address and key) from their console
   (`PUT /api/hub/model-server`, sent whenever the mark in a site server's `/api/hub/info` differs from the
   console's: `modelMark`, `servers.js` `poll`) and then call the model server themselves: a look does not pass
   through the console.
 - **A provider like the others** (`local` in `server/providers.js`, "Vision model server"): model ids
-  `local:gemma4:26b-a4b`, in every model list of **Settings → AI models** once a model server is set up, pickable as
+  `local:nemotron-3.5-bolt:74b-a9b`, in every model list of **Settings → AI models** once a model server is set up, pickable as
   the default vision model or for single agents. Its block under *AI providers* has no key field: it shows the
-  state (ready, cannot answer and why, none set up; `checkModelServer` reads it every 30 s) and how the last call
+  state (running, not running or being loaded, cannot answer and why, none set up; `checkModelServer` reads it every 30 s) and how the last call
   from this site's server went: the seconds it took, split into reading the prompt and writing the answer, or why
-  it failed, and how many calls wait (`GET /api/ai/local`). A model server that is set up and cannot answer is a
-  warning under **Admin Panel → System**.
+  it failed, and how many calls wait (`GET /api/ai/local`). A model server that is set up and cannot answer, or
+  whose model is not running, is a warning under **Admin Panel → System**.
+- **No look while its model is not running** (`modelRunning`: the model is in its `/api/ps`). Until it runs,
+  every call to it fails at once without being sent (*How it works*: "No call goes to a model that is not running"), and
+  the console asks the model server once to load it (a chat call without messages: Ollama loads the model, and
+  the setup keeps it loaded for good; `loadModel`, at most once a check), sending nothing else meanwhile.
 - **Compare a model** (**Settings → AI models → Compare a model**, `settings.analysis.shadowModel`, off by
   default; `shadowLook` in `server/analyzer.js`): each look's request, the same prompt and the same pictures, also
   goes to the model picked there. Its answer raises no alert, no observation and no notification, and the AI
@@ -1635,20 +1677,22 @@ its model is picked, and no detector was removed for it.
   shows how many looks were compared, on how many both models gave the same answer (every rule matched for both or
   for neither), each model's average and slowest answer, and the looks they disagreed on with their pictures
   (`GET /api/ai/shadow`, `shadowReport`). `test/engine.test.js` shows it end to end.
-- **Measured on the first one (2026-12-20, Hostinger GPU server, RTX 4090, 24 GB).** Gemma 4 26B A4B sits wholly on
-  the card (`ollama ps`: 100% GPU; 20 GB with four looks at a time). A look with one picture takes 0.5 to 1 s with
-  thinking off (1.8 s with it on, which is why `askLocal` switches it off). But Hostinger shares the card in time
-  with other customers (its scheduler, *haishare*): each gets it in turns. With looks sent one after another, this
-  machine's turns lasted about 30 s and the waits between them about 70 s (1 min 10 s, three times running): 60
-  looks in a row took 152 s, median 0.9 s, two of them waited (25 s and 75 s). Sent 2 to 5 s apart, as cameras
-  send them, 10 of 70 looks waited 73 to 76 s each, and the median stayed 0.9 s. Without the scheduler's two
-  settings for serving, which the setup script sets (`HAISHARE_IDLE_RELEASE_DWELL_MS`: keep the card through
-  pauses of up to 20 s; `HAISHARE_LOAD_HOLD_MS`: keep it while the model loads), it gave the card away after half
-  a second without a look, and loading the model took 7 minutes instead of 77 s. The other customers' turns cannot
-  be switched off from the machine (the 5 minute limit of a call covers them); a card of one's own has no such
-  waits. Hostinger's own usage charts (hPanel, and the API's `gpu_instances_metrics`) showed 0 for the machine's
-  processor, memory and card throughout: what the card does is read on the machine (`nvidia-smi`, `ollama ps`) and
-  on the model server's card in the Admin Panel.
+- **Measured on Hostinger's GPU server (2026-12-20, RTX 5090, 32 GB, Ollama 0.40 and Open WebUI 0.14 already
+  there).** Nemotron 3.5 Bolt (24 GB) runs 86% on the card and the rest on the processor (`ollama ps`). With
+  thinking off, a look with one picture takes under 1 s (381 prompt tokens, 139 to 165 answer tokens at about
+  250 a second alone), and four at once take 2.3 to 3 s each. Hostinger shares the card in time with other customers
+  (its scheduler, *haishare*), so the first look after an idle spell waited about 50 s for the card. With
+  thinking on, as Open WebUI's own chat completions call (`/api/chat/completions`) leaves it, the model wrote 1,300 to
+  2,200 tokens at 8 to 11 a second through those waits, 2 to 4 minutes a look. About 20 cameras sending through
+  that call, one look at a time, built a queue whose answers came 25 to 40 minutes late, past every call's limit:
+  this was why a site's looks through Open WebUI as an OpenAI-compatible provider all failed, and why the model
+  server's own call switches thinking off. Without the scheduler's two settings for serving, which the setup
+  script sets (`HAISHARE_IDLE_RELEASE_DWELL_MS`: keep the card through pauses of up to 20 s; `HAISHARE_LOAD_HOLD_MS`:
+  keep it while the model loads), the card was given away after half a second without a look, and loading a model
+  took minutes longer. The other customers' turns cannot be switched off from the machine (the 5 minute limit of a
+  call covers them); a card of one's own has no such waits. Hostinger's own usage charts (hPanel, and the API's
+  `gpu_instances_metrics`) show 0 for the machine's processor, memory and card: what the card does is read on the
+  machine (`nvidia-smi`, `ollama ps`) and on the vision model server's card under **Admin Panel → Site servers**.
 - **Without the console's setup** (a developer's PC, the tests): `LOCAL_AI_URL` names an Ollama by its plain
   address, with no certificates.
 - `test/servers.test.js` shows the certificates, the adding and the passing on to a site server with a stand-in.
@@ -1666,9 +1710,9 @@ its model is picked, and no detector was removed for it.
 | Reports | How the alerts of the last 1, 7, 14 or 31 days were handled (see *Reports*): alerts, reviewed, confirmed, false alarms and their rate, checks, the detection funnel per rule and camera, open, on it, kept, the AI's delay and the time to the first answer, by rule, camera, shift and day; what needs attention; the POS exceptions with what the camera saw (see *POS feed*); for administrators the AI calls and cost per day and per alert; *Export CSV*. Over the cameras the user may see |
 | Watchlist | Every watchlist person of the site, grouped by their group (Employee, Blacklisted…, A to Z; the same group in other letter case is one; those with no group last), each as their Faces card (a click opens the person to change their group or take them off the watchlist; **Add photo** adds one), and the findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
 | Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with groups and severities (a face's popup marks it Employee, VIP customer, Official person, Blacklisted, Banned, Shoplifter or Dangerous in one click; each card shows the person's group), add a watchlist person from a photo, 200 people to a page (pager above and below), duplicates merged from a person's *Looks like* list, all per site; sightings kept 30 days; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, worker threads) |
-| Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does). Every plate the AI read in the last 30 days (the plate log, see *License plates*), on the cameras ticked in an alert rule about vehicles: a picture of the license plate alone (the close-up the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up when the AI gave no place for the plate; a reading without a close-up, made with *Zoomed plate reading* off or before close-ups were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days), every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its close-up, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist or remove it (after a confirmation; it removes the watchlist entry the plate matches, named when that entry's plate is only part of the one read). This is the only place plates are added and removed: a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site; the Watchlist page does not list plates; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it) |
+| Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does). Every plate the server's plate reader read in the last 30 days (the plate log, see *License plates*), on the cameras of the Outside group and the cameras ticked in an alert rule about vehicles: a picture of the license plate alone (the picture the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up for an older reading the AI gave no place for; a reading without such a picture, from before they were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days), every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its picture, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist or remove it (after a confirmation; it removes the watchlist entry the plate matches, named when that entry's plate is only part of the one read). This is the only place plates are added and removed: a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site; the Watchlist page does not list plates; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it). Off, the switch stops the plate reader on every camera of the site |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
-| Alert Rules | 14 built-in rules in 4 groups (among them *Fuel pump safety*: smoking or a flame at the pumps, fuel spilling or pooling, a drive-off with the nozzle still in; and *Blocked exit*: an exit or the way to it blocked, a fire exit propped open) plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked) |
+| Alert Rules | 14 built-in rules in 4 groups (among them *Fuel pump safety*: smoking or a flame at the pumps, fuel spilling or pooling, a drive-off with the nozzle still in; and *Blocked exit*: an exit or the way to it blocked, a fire exit propped open) plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates, with the server's plate reader (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked); the cameras of the Outside group read them in any case |
 | DVR / NVR & Cameras | Recorder wizard (test, auto-detect, channel scan with thumbnails, import), camera list with status, the alert rules each camera is in (the AI analyzes it only then; no AI switch here) and each camera's AI state (analyzing, in a motion event, idle), motion events, looks and today's AI calls, tokens and cost, a live preview (main stream) beside the name when editing a camera, its staff area (see *The staff area*), AI frames from sub/main stream or recorder snapshots, detection settings per camera (mode, motion threshold, motion sensitivity, heartbeat, minimum confidence, double-check, frame width), HTTP live stream URL (template) per recorder or camera, and which source the AI reads (RTSP, or RTSP over HTTP / HTTP while RTSP cannot be reached), ONVIF discovery, RTSP/MJPEG/snapshot/file/test-pattern sources |
 | Sidebar | The site button, the pages, and at the bottom the account block with the signed-in user's name, *My account* (name, email, password, signed-in devices) and *Sign out*, and the version the server is running (`VERSION` in `server/config.js`: `package.json` as read at start; the build is in its tooltip). It always comes from the server, see *Automatic updates* |
 | Settings | Per site (see *Sites are independent*): AI models, notifications, POS, Reports and alert clips; for the whole server: the rest. AI models (key, the vision model server's state, default and text model, *Compare a model*, an AI agent per enabled alert rule with a sub-agent named after each camera ticked in it, and each agent's model, a note on what each setting affects) and cost controls, notifications (browser, webhook, Telegram with snapshot, the alert's buttons and its clip; *Send test alert* goes to the saved channels whatever the minimum severity and says what each one answered; the browser permission button shows Allowed/Blocked and, when blocked, how to unblock in the browser's site settings, since a page cannot ask again), **POS** (the feed on or off, each register with the camera that sees it, the exceptions, how much of the register's history a look is told, the connector's address with an example, and the token: made when the feed is turned on or with *Make a new token*, shown whole once; see *POS feed*), **Reports** (the store's shifts: 1 to 6, each a name and a start time), sites (add as many as you like; "Move to…" moves a site's DVR/NVRs, cameras, alerts, cases, AI history, POS transactions, people with their face sightings and alert rules (with the moved cameras they tick) into another site; any site can be deleted, the last one too, and deleting it (after a confirmation) deletes everything of it: its settings, alert rules and watchlists, its DVR/NVRs and cameras, alerts with their frames and clips, cases, AI history, POS transactions, people and face sightings, and recordings on this PC (`server/purge.js`; data left by a site deleted before this goes at the next start); a new install starts with one "Main site"), local storage folder (usage per subfolder, move with progress), alert video clips (on/off, alert clip length, seconds before the alert, extended video on/off and length, stream, days kept), security (sign-in settings: registration, password rule, session timeout, lockout, email verification, default role, invitations, mail server), theme. A user sees only the sections their permissions cover |
@@ -1715,7 +1759,7 @@ its model is picked, and no detector was removed for it.
   rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
   two looks it has in hand, see AI worker); on motion, the
-  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people, unless the person tracker asks for a look (someone staying 2 minutes and every 5 after, a fall, a scuffle, a hand to the body after reaching out, on a camera whose rules are about them). With *The AI looks: On cues* (the default; see *Looks on cues* under AI worker) a camera on motion makes far fewer: a movement alone costs nothing, a look is made only when a cue asks for one (at most one per 8 s per camera) and for the picture at rest when it changed (at most one a minute), and a rule the server decides by itself costs no call at all. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks, second looks and plate close-ups: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. A look is
+  motion gate skips unchanged scenes, quiet cameras are looked at less often, the person check skips movements in an empty view it finds nobody in (see AI worker), a camera that no enabled alert rule ticks makes no call at all, and a still camera costs nothing (or one call per heartbeat, when one is set), after the one look at the still picture that follows a motion event whose last look saw people, unless the person tracker asks for a look (someone staying 2 minutes and every 5 after, a fall, a scuffle, a hand to the body after reaching out, on a camera whose rules are about them). With *The AI looks: On cues* (the default; see *Looks on cues* under AI worker) a camera on motion makes far fewer: a movement alone costs nothing, a look is made only when a cue asks for one (at most one per 8 s per camera) and for the picture at rest when it changed (at most one a minute), and a rule the server decides by itself costs no call at all. Real spend is in **Settings → AI models → AI usage** (what OpenRouter charged the key, and the site's calls per day, camera and model; administrators only) and in **Analytics → AI usage** (the whole site's, whatever cameras Analytics covers; administrators only, like the *Cameras* table); the calls, tokens and cost of each camera (its looks and second looks; plates cost no call: `siteUsage.byDay[day].cams`, `track` in `server/openrouter.js`) are, for today, in the camera list, and for the cameras face recognition watches also in the Analytics *Cameras* table. A look is
   one call per model a camera's agents ask: one while they share a model, however many rules watch the camera (see
   *AI agents*). The cost estimate under Monitoring counts it so.
 - Counts in Analytics are per analyzed frame (a person in several frames counts several times), on the cameras
@@ -1778,7 +1822,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 | `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), `pos.json` (POS transactions, see *POS feed*), each with a `.bak` of the previous save |
 | `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
 | `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
-| `models/` | The local AI models (face recognition, the person check and its pose model, the cash watch's palm and bank note models), downloaded on first use (`server/models.js`) |
+| `models/` | The local AI models (face recognition, the person check and its pose model, the cash watch's palm and bank note models, the plate reader's plate finder and plate reader), downloaded on first use (`server/models.js`) |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
 
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
@@ -2044,7 +2088,7 @@ server/
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
-  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, the person tracker's frames and the looks its cues ask for, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, the looks the cash tracker asks for and calls off, the motion strip on a theft rule's cameras and no alert for an item still in a hand after the frame, alerts sent the moment a look matches a rule) and its AI agents (one per enabled rule, a sub-agent per camera ticked in it, a call per model they ask), prompt, observations, rule alerts, plate reading, plate log and watchlist, retention cleanup; the looks on cues (stage 1d): no look for a movement alone, the cues that ask for one, the picture at rest, the rules decided on the server and the camera's record without a look
+  analyzer.js       AI worker (staged detection: motion gate and motion events (idle, event, idle), looks in hand for the start and the end of an event, one look at the still picture after an event that ended with people in view, the person check before a look at a movement in an empty view and its per-camera record, the person tracker's frames and the looks its cues ask for, retry of a failed look within seconds, the bank note close-up on the cash rule's cameras, the looks the cash tracker asks for and calls off, the motion strip on a theft rule's cameras and no alert for an item still in a hand after the frame, alerts sent the moment a look matches a rule) and its AI agents (one per enabled rule, a sub-agent per camera ticked in it, a call per model they ask), prompt, observations, rule alerts, the plate reader's pictures (the Outside cameras and those of a rule about vehicles; a plate reader of its own for a camera no AI worker watches), plate log and watchlist, retention cleanup; the looks on cues (stage 1d): no look for a movement alone, the cues that ask for one, the picture at rest, the rules decided on the server and the camera's record without a look
   alerts.js         Alert records and their snapshots, shared by the analyzer and face recognition; the alerts kept as evidence (heldAlerts) and the cases holding each alert (alertsOut); deletes the others after 31 days
   pos.js            The POS feed: transactions in (token, the POS's words for a type, taken once by id), each register's cameras, the register's transactions for a look's prompt, the look an exception asks for, the POS part of Reports, 31-day retention
   reports.js        Reports: a period's alerts by rule, camera, shift and day, what needs attention, the checks and the detection funnel per rule and camera, the AI cost per day (administrators)
@@ -2060,16 +2104,16 @@ server/
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
   purge.js          Deleting a site deletes everything of it: settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
-  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker threads (one for every four cores, three at most; a picture to the one with the fewest waiting), their start, stop and restarts, models' download (the cash watch's two when a camera first needs them), queue (the tracker's, the cash watch's and the scene pictures at a low priority; the hands pass only while nothing waits) and time limit
-  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json)
-  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models)
+  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker threads (one for every four cores, three at most; a picture to the one with the fewest waiting), their start, stop and restarts, models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
+  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut)
+  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's)
   hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
   servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install, Update and Remove over SSH, the pinned https requests, the health check every 10 s
   forward.js        The one place that sends a request on to a site's own server: API calls, stored pictures and clips, live tiles and live video, the far sites' part of /api/bootstrap, their events told to the console's browsers
-  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
-  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for
-  providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk), and the vision model server (local)
-  modelserver.js    The vision model server: this server's link to it (call), its state, the console's certificate and setup command, adding and removing it, and what a site server gets of it (modelShare, modelMark, takeModelShare)
+  openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking; a model that gave no answer gets one call at a time until it answers, silent), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
+  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for; masked(), isMasked(): a saved key as the pages see it
+  providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk), and the vision model server (local: its line, only while its model runs); notRunning, the call that was not sent
+  modelserver.js    The vision model server: this server's link to it (call: with the console's certificate, or through Open WebUI with its API key), its state (whether its model runs, modelRunning; loading it, loadModel), the console's certificate and setup command, adding and removing it, and what a site server gets of it (modelShare, modelMark, takeModelShare)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms); two still pictures compared with the people left out (gridChange)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows and the items in their hands (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail among them), problems reported by browsers (Admin Panel > System)
@@ -2093,12 +2137,12 @@ scripts/
   lib.sh            The setup steps both server scripts share: Docker, the time zone, the app's memory limit, the wait until the app answers, and the removal of the model server that ran beside the app until 1.0.86
   setup-site-server.sh  A site server's setup, run by the console over SSH: Docker, firewall for the console only, certificate, docker compose up
   check-server.sh   What a server offers, printed as key=value for the console's Check (it changes nothing)
-  setup-model-server.sh  The vision model server's setup, run once on the machine with the graphics card (the console shows the command): Ollama, the model, nginx with https for the console's certificate only
+  setup-model-server.sh  The vision model server's setup, run once on the machine with the graphics card (the console shows the command): Ollama (kept where one is installed), the model, nginx with https for the console's certificate only
 Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: app image and the app + Caddy (https) stack
 docker-compose.site.yml   A site server: the app alone, on the server's own network, https by itself
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer; the alert workflow (On it, kept as evidence and who may release it, cases of several alerts seen per camera, kept alerts outliving 31 days); Reports (totals, by rule, camera, shift and day, a user's cameras only, the AI cost for administrators, the shifts' checks); the POS feed (the token made, masked and replaced, refused requests, the POS's words for a type, transactions taken once, the prompt's lines for a rule about the cash only, the exceptions in Reports with the camera's look and alerts) (npm test)
-  servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, and a site on its own server end to end with a second app process as the site server (added, used through the console, its events and log lines, away, deleted)
+  servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, and a site on its own server end to end with a second app process as the site server (added, used through the console, its events and log lines, away, deleted), and the vision model server through Open WebUI (a key it does not take, one that is not an administrator's, the key masked, passed on to the site server)
   db-upgrade.test.js  An existing database upgraded on load: the built-in rules added since come to each site once, off and with no camera (a deleted one stays deleted, a second load adds nothing), a one-alert case holds its alert in alertIds, old settings get the POS and shift defaults (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
@@ -2113,7 +2157,7 @@ test/
   cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test); and the detector's threads: how many a server runs, which one a picture goes to, and when one more is refused
   closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words and the motion strip's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
-  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a rule's match below its minimum confidence raising no alert and no check (a match from it alerts, both in the Reports funnel), and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto); and the looks on cues: a movement with no AI call, a count of people alerted on by the server alone with its record and funnel count, one look for a person who came in, one at the picture at rest (npm test)
+  engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a rule's match below its minimum confidence raising no alert and no check (a match from it alerts, both in the Reports funnel), and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto); and the looks on cues: a movement with no AI call, a count of people alerted on by the server alone with its record and funnel count, one look for a person who came in, one at the picture at rest; no call to a model that is not running (the vision model server asked once to load it; a model with a call left unanswered gets one call at a time until it answers) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
   usage.test.js     AI usage end to end, with a stand-in for OpenRouter: a new site with no provider and no model (nothing listed, its AI says why it is off until it has a key and a vision model of a provider with a key), the key report passed on as it came, calls counted under the model, tokens and cost of each reply, failed calls, a model that thought its whole reply limit away asked once more without thinking (both calls counted), calls from before models were recorded, a refused key, and the picture check of an OpenAI-compatible server's models (a model that sees the picture, one the server refuses it for, one that fails, answers dropped with a changed key)
 public/

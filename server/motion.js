@@ -188,6 +188,15 @@ export function letterbox(img, size, pad = 0) {
   }
   return { data: t, scale: s };
 }
+// Bilinear sample of channel c at (x, y), in pixels, of a decoded picture (clamped to its edges): face-worker.js's
+// aligned faces and thumbnails, detector-worker.js's plate cuts.
+export function sample(img, x, y, c) {
+  const W = img.width, H = img.height, d = img.data;
+  x = Math.min(W - 1, Math.max(0, x)); y = Math.min(H - 1, Math.max(0, y));
+  const x0 = x | 0, y0 = y | 0, x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = x - x0, fy = y - y0;
+  const a = d[(y0 * W + x0) * 4 + c], b = d[(y0 * W + x1) * 4 + c], e = d[(y1 * W + x0) * 4 + c], f = d[(y1 * W + x1) * 4 + c];
+  return (a * (1 - fx) + b * fx) * (1 - fy) + (e * (1 - fx) + f * fx) * fy;
+}
 // Intersection over union of two boxes { x, y, w, h }.
 export const iou = (a, b) => {
   const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)), y = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));

@@ -47,6 +47,10 @@ export function hostOf(address) {
 // can have the secret sent to a server of their own. Asked by every place that keeps one: camera URLs (brands.js
 // unmaskUrl), recorders and AI providers (api.js, providers.js) and the mail server (admin.js).
 export const sameHost = (oldAddress, newAddress) => hostOf(oldAddress) === hostOf(newAddress);
+// A stored key as the pages see it: masked, with its last 4 characters ('' = none saved). A form that sends it back
+// so (or blank) keeps the saved one (sameHost).
+export const masked = key => key ? '********' + String(key).slice(-4) : '';
+export const isMasked = v => String(v ?? '').startsWith('********');
 
 // A whole number from a request or a setting, within lo-hi (lo when it is not a number).
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || lo));
