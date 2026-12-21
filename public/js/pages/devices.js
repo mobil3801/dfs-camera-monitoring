@@ -242,7 +242,7 @@ function detectForm(c) {
       <label class="f">Motion sensitivity${sel('d_sensitivity', d.sensitivity, [['', `Site setting (${a.motionSensitivity})`], ...SENSITIVITY_OPTS])}</label>
       <label class="f">Heartbeat (s)${num('d_heartbeatSec', d.heartbeatSec, a.heartbeatSec > 0 ? a.heartbeatSec : 'off', 'min="0"')}<small>0 = no AI call on this camera without motion.</small></label>
       <label class="f">Minimum confidence (%)${num('d_minConfidence', d.minConfidence ? Math.round(d.minConfidence * 100) : null, 'each rule\'s own', 'min="30" max="95" step="5"')}<small>No rule alerts on this camera below it. Raise it for a dark, blurry or far-away picture that gives false alarms.</small></label>
-      <label class="f">Frame width sent to AI (px)${num('d_frameWidth', d.frameWidth, a.frameWidth, 'min="320" max="1920" step="64"')}<small>Wider for a wide or distant view; narrower for a close-up saves tokens.</small></label>
+      <label class="f">Frame width sent to AI (px)${num('d_frameWidth', d.frameWidth, a.frameWidth || 'Automatic', 'min="320" max="1920" step="64"')}<small>Wider for a wide or distant view; narrower for a close-up saves tokens.</small></label>
     </div></details>`;
 }
 // Where the AI takes frames from. The sub and main streams are read live over RTSP, or over HTTP while RTSP cannot be

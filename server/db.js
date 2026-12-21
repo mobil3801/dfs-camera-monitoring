@@ -62,7 +62,8 @@ const SITE_DEFAULTS = {
     cashWatch: true,          // the cash watch: on a camera in the cash rule the server itself finds the hands and the bank notes in them a few times a second, draws them, tells the AI and checks the AI's cash marks (cash-watch.js)
     sharpPose: true,          // sharper poses: people too small in the tracker's picture for the pose model (far down an aisle) are cut from the camera's full-resolution held video and posed there (analyzer.js sharpPoses)
     shadowModel: '',          // compare a model: every look's prompt and pictures also go to this model, whose answers raise nothing and are only kept beside the real ones (analyzer.js shadowLook); '' = off
-    frameWidth: 768,
+    frameWidth: 0,            // the width of the AI's pictures: 0 = automatic, each camera's own picture width (camDetect), at most FRAME_MAX; a number = at most that wide (fewer tokens)
+    frameWidthV: 1,           // which upgrade to that was done (below)
     retentionDays: 7,
     maxObservations: 20000
   },
@@ -294,6 +295,10 @@ export const SENSITIVITIES = ['low', 'normal', 'high'];
 export const LOOK_MODES = ['cues', 'motion'];
 // A heartbeat as stored: 0 (off) or 30 s and up.
 export const cleanHeartbeat = v => { const n = Math.round(Number(v)) || 0; return n <= 0 ? 0 : Math.min(86400, Math.max(30, n)); };
+// The widest picture the AI gets, and the width of an automatic one (analysis.frameWidth 0) until its camera's first
+// picture is in. camWidths: camId -> the width of the pictures its AI stream gives now (stream.js sets it).
+export const FRAME_MAX = 1920;
+export const camWidths = new Map();
 const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], minConfidence: [0.3, 0.95], frameWidth: [320, 1920] };
 // The limits of every number in a site's settings (api.js PUT /settings keeps a saved value inside them), by section.
 // A number without an entry is not one the settings pages can set (analysis.motionGateV, heartbeatSec: cleanHeartbeat).
@@ -331,7 +336,10 @@ export function camDetect(cam) {
     motionSensitivity: d.sensitivity || a.motionSensitivity || 'normal',
     heartbeatSec: d.heartbeatSec ?? a.heartbeatSec ?? 0,
     minConfidence: d.minConfidence || 0,
-    frameWidth: d.frameWidth || a.frameWidth || 768
+    // frameCap: the most the AI's stream may give (what its ffmpeg is told). frameWidth: what its pictures are: the
+    // number set, or on automatic the camera's own picture width (at most FRAME_MAX).
+    frameCap: d.frameWidth || a.frameWidth || FRAME_MAX,
+    frameWidth: d.frameWidth || a.frameWidth || camWidths.get(cam.id) || FRAME_MAX
   };
 }
 // The alert rules a camera is in: the enabled rules of its site that have it ticked. A rule watches only the cameras
@@ -463,7 +471,12 @@ for (const site of data.sites) {
   // Upgrade to plate cameras chosen on the Vehicles page (owner, 2026-12-21): the cameras that read plates until
   // then, those of the Outside group and those ticked in an enabled rule about vehicles, are the site's list once.
   const plateCams = a && a.plateCamerasV === undefined;
+  // Upgrade to the automatic frame width (owner, 2026-12-21: the width "should automatically fill up from camera DVR
+  // setting for all existing and future sites"): every existing site's typed width becomes automatic once. A camera's
+  // own width (its Detection settings) is kept.
+  const autoWidth = a && a.frameWidthV === undefined;
   data.siteSettings[site.id] = complete(s, site.id);
+  if (autoWidth) Object.assign(data.siteSettings[site.id].analysis, { frameWidth: 0, frameWidthV: SITE_DEFAULTS.analysis.frameWidthV });
   if (plateCams) {
     const ruled = new Set(data.rules.filter(r => r.siteId === site.id && r.enabled && r.actions?.plates === true && r.actions.text === r.prompt).flatMap(r => r.cameraIds || []));
     Object.assign(data.siteSettings[site.id].analysis, { plateCameras: data.cameras.filter(c => c.siteId === site.id && (c.area === 'Outside' || ruled.has(c.id))).map(c => c.id), plateCamerasV: SITE_DEFAULTS.analysis.plateCamerasV });

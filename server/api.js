@@ -1230,9 +1230,12 @@ api.put('/settings', (req, res) => {
     // Monitoring. Every camera reads it at its next frame (db.js camDetect); only the frame width is built into a
     // running AI stream, so the streams of the cameras whose width changed are restarted (not those with their own).
     if (b.analysis) {
-      const widths = new Map(cams.map(c => [c.id, camDetect(c).frameWidth]));
-      const { motionGateV, motionOnlyV, plateCamerasV, heartbeatSec, ...input } = b.analysis; // the upgrade marks are the server's
+      const widths = new Map(cams.map(c => [c.id, camDetect(c).frameCap]));
+      const { motionGateV, motionOnlyV, plateCamerasV, frameWidthV, heartbeatSec, frameWidth, ...input } = b.analysis; // the upgrade marks are the server's
+      // The frame width: blank or 0 = automatic (each camera's own picture width), else a number within its limits.
+      if (frameWidth !== undefined) input.frameWidth = Number(frameWidth) > 0 ? frameWidth : undefined;
       mergeSection(s.analysis, DEFAULTS.analysis, input, SETTING_LIMITS.analysis);
+      if (frameWidth !== undefined && !(Number(frameWidth) > 0)) s.analysis.frameWidth = 0;
       for (const k of ['defaultIntervalSec', 'frameWidth', 'retentionDays', 'maxObservations']) s.analysis[k] = Math.round(s.analysis[k]);
       if (heartbeatSec !== undefined && heartbeatSec !== '') s.analysis.heartbeatSec = cleanHeartbeat(heartbeatSec); // 0 = no heartbeat
       if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
@@ -1240,7 +1243,7 @@ api.put('/settings', (req, res) => {
       s.analysis.shadowModel = s.analysis.shadowModel.trim().slice(0, 200);
       s.analysis.plateCameras = [...new Set(s.analysis.plateCameras)].filter(ownCam); // the Vehicles page's ticks: cameras of this site only
       if ('plateCameras' in input) after.push(() => audit(`${site.name}: license plates are read on ${s.analysis.plateCameras.length} camera${s.analysis.plateCameras.length === 1 ? '' : 's'}`));
-      after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));
+      after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameCap !== widths.get(c.id)).map(c => c.id)));
     }
     // AI agents: one per enabled alert rule of the site, made from the rules (analyzer.js). Saved is only the model each
     // asks, by rule id: '' (Default, the default vision model) is kept as no entry, and the entries of rules no longer

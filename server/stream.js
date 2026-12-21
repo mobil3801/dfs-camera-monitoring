@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { FFMPEG as ffmpegPath } from './config.js';
-import { db, siteSettings, camDetect, aiWatched } from './db.js';
+import { db, siteSettings, camDetect, aiWatched, camWidths } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, fitFrameAsync, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { once } from './shared.js';
@@ -271,6 +271,16 @@ function parseInfo(stderr) {
   return { codec: m[1], width: +m[2], height: +m[3], fps: fps ? +fps[1] : null };
 }
 
+// A JPEG's width in pixels, from its frame header (SOF: FF C0-CF but C4, C8, CC), or 0.
+export function jpegWidth(buf) {
+  for (let i = 2; i + 9 < buf.length && buf[i] === 0xff;) {
+    const m = buf[i + 1];
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return buf.readUInt16BE(i + 7);
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return 0;
+}
+
 // Split a byte stream into JPEG frames (SOI 0xFFD8 ... EOI 0xFFD9).
 // A frame comes in several chunks: they are only gathered until one can hold the frame's end, then joined and
 // searched once (joining and searching the whole frame again at every chunk kept the server's main thread busy).
@@ -453,6 +463,9 @@ class Pipeline extends EventEmitter {
     if (!this.gotFrame && this.via > 0) console.warn(`[stream] ${this.cam?.name || this.camId}: RTSP cannot be reached; the AI reads its ${this.srcVia} instead`);
     this.gotFrame = true; this.tried = []; roundErrors.delete(this.key);
     this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
+    // The width of the AI's pictures as they come (db.js camDetect: an automatic frame width is this), read from the
+    // first picture since ffmpeg started.
+    if (this.profileName === 'ai' && !this.sized) { const w = jpegWidth(buf); if (w) { camWidths.set(this.camId, w); this.sized = true; } }
     if (this.status !== 'live') this.setStatus('live');
     this.emit('frame', buf, gray);
   }
@@ -468,7 +481,7 @@ class Pipeline extends EventEmitter {
   resolve(cam) {
     const prof = { ...PROFILES[this.profileName] };
     if (this.profileName === 'ai') {
-      prof.width = camDetect(cam).frameWidth; prof.stream = cam.ai?.stream || 'sub';
+      prof.width = camDetect(cam).frameCap; prof.stream = cam.ai?.stream || 'sub';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }
     if (this.profileName === 'face') {
@@ -507,7 +520,7 @@ class Pipeline extends EventEmitter {
     const threads = prof.threads ? String(prof.threads) : '';
     const args = ['-hide_banner', '-loglevel', 'error', ...(threads ? ['-filter_complex_threads', threads, '-threads', threads] : []), ...inputArgs(src, keyOnly),
       ...(prof.copy ? [] : outputArgs(prof.fps, prof.width, prof.q, !!prof.asCome, gray, prof.threads)), ...(copy ? COPY_ARGS : [])];
-    this.startedAt = Date.now(); this.stalled = false;
+    this.startedAt = Date.now(); this.stalled = false; this.sized = false;
     // Pipes: 0 in (window sources), 1 JPEG frames, 2 messages, 3 grayscale pictures, 4 the compressed video.
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', gray ? 'pipe' : 'ignore', copy ? 'pipe' : 'ignore'] });
     let first = true; // no compressed video has come from this ffmpeg yet

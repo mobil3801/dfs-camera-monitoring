@@ -1998,6 +1998,14 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   camera below it; it raises a rule's own, never lowers it), and the frame width sent to
   the AI. Each one left empty follows the site's Monitoring setting. `camDetect` in `server/db.js` is the one place
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
+  **The frame width is automatic** (owner, 2026-12-21; `settings.analysis.frameWidth` 0, the default, and every
+  existing site's once: `frameWidthV`): the AI's pictures are as wide as the stream it reads comes from the
+  recorder (the sub or main stream picked for the camera, in its true shape: *Half-width video*), at most 1920 px
+  (`FRAME_MAX`); the server reads that width from the stream's first picture (`camWidths`, `jpegWidth` in
+  `server/stream.js`). *Frame width sent to AI* left blank in **Settings → AI models → Monitoring** is automatic; a
+  number there, or in a camera's own Detection settings, makes the pictures at most that wide. A wider picture
+  costs more tokens a look with most models: a camera whose AI reads a 1280 px main stream sends 1280 px pictures on
+  automatic, where 768 px was the default before.
   The camera form names the alert rules that have the camera ticked; after a save it says when the camera is in a
   rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
