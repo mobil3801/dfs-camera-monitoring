@@ -143,7 +143,7 @@ test('a hand that holds still is drawn when it is on a person the tracker follow
   // What the palm model takes for a hand on the counter, on nobody, is still not one.
   await see(cam, t += STEP, [{ at: [0.7, 0.6], cash: 0.03 }, { at: [0.1, 0.1] }], opts([]));
   assert.deepEqual(marksAt(cam, t).filter(o => o.hand).map(o => o.label), ['hand 1']);
-  // The look's picture gets the hand as it stood then (analyzer.js watchMarks draws it for the AI).
+  // The look's picture gets the hand as it stood then (analyzer.js lookDrawn draws it for the AI).
   assert.deepEqual(watchAt(cam, t).map(o => [o.label, o.pct]), [['hand 1', 3]]);
   assert.deepEqual(watchAt(cam, t - 60e3), [], 'nothing from long before');
 });

@@ -88,11 +88,17 @@ export const RULES_ADDED = { pumps: 2, exit: 2 };
 //          local: { by, asks, rest }: what of the rule the server decides by itself there, with no AI call
 //          (local-rules.js): by 'count' (a number of people in view), 'presence' (a person in a zone marked for the
 //          rule on the camera, staff apart), 'unattended' (a customer waiting, nobody in the camera's staff area),
+//          'empty' (nobody in the rule's zone for its time: unattended's second form, `or`),
 //          'left' (a bag standing alone) or 'fall' (the person tracker's fall cue); asks: that situation in plain
 //          words, for the reading of the rule's own text, which says whether the rule is all that, partly that or
 //          not that at all, and gives its number (analyzer.js readRuleText local, localOf): only a rule whose words
 //          are that situation is decided on the server; rest: true when the detector can never cover all of the
-//          rule (a package it does not know, a fight), so the AI always judges the rule too }
+//          rule (a package it does not know, a fight), so the AI always judges the rule too; or: { by, asks, yes,
+//          no }: a second situation operators write the same rule as (an unattended counter is "a customer waits and
+//          no employee is there" for one and "nobody has been in the marked zone for 5 minutes" for another): the
+//          reading says which of the two the rule's words are (local.which), the server decides that one ('empty':
+//          the rule's zone with no person in it for the rule's time), and the AI, where it still judges the rule, is
+//          given that situation's yes and no instead of the guide's (analyzer.js formOf) }
 export const RULE_GUIDES = {
   shoplift: {
     yes: 'a store item you can see, in a hand, going into a pocket, waistband, sleeve, jacket, bag, backpack or stroller instead of a basket or cart, and the hand coming away without it; an item being pushed under clothing; tags or packaging being removed; a person passing the exit or doors with goods in hand or a full bag while not having been at the register',
@@ -192,7 +198,9 @@ export const RULE_GUIDES = {
     history: false,
     cues: ['dwell'],
     atRest: true,
-    local: { by: 'unattended', asks: 'a customer waiting while no employee is at the counter (seconds: how long the customer must have waited, when the rule says)' }
+    local: { by: 'unattended', asks: 'a customer waiting while no employee is at the counter (seconds: how long the customer must have waited, when the rule says)',
+      or: { by: 'empty', asks: 'the marked zone, the counter or the register area left with no person in it, staff or customer, whether or not anyone is waiting (seconds: how long it must have had nobody in it, when the rule says)',
+        yes: 'the marked zone or the counter area with no person in it at all', no: 'any person in the zone or at the counter, standing, sitting, bent down or partly hidden, staff or customer: someone there means it is attended' } }
   },
   spill: {
     yes: 'a puddle or pool of liquid on the floor (shiny, wet patch with an edge), broken glass or bottle shards, spilled food or product loose on the floor of a walkway',

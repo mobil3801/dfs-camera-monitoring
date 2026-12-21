@@ -115,6 +115,23 @@ test('zones are numbered 1, 2, 3 only when numbering is on; the words of the rul
   assert.equal(zoneText(null), '');
 });
 
+test('a zone is filled with a light tint of its color, like a mask; a mark on a motion strip sits on its own moment', () => {
+  const W = 800, H = 600, frame = encode(new Uint8Array(W * H * 4).fill(128), W, H, 90);
+  const px = (img, x, y) => [...img.data.slice((Math.round(y) * img.width + Math.round(x)) * 4, (Math.round(y) * img.width + Math.round(x)) * 4 + 3)];
+  const img = decode(outlineZones(frame, [{ zones: [[[0.2, 0.2], [0.6, 0.2], [0.6, 0.7], [0.2, 0.7]]], rgb: [255, 230, 0] }]));
+  const inside = px(img, 0.4 * W, 0.45 * H), outside = px(img, 0.8 * W, 0.45 * H);
+  assert.ok(inside[0] > 145 && inside[1] > 140 && inside[2] < 112, `inside: yellowish, a light tint (${inside})`);
+  assert.ok(inside[0] < 190, `the picture still shows through (${inside})`);
+  assert.ok(outside.every(v => Math.abs(v - 128) < 12), `outside the zone: the picture as it was (${outside})`);
+  // A strip of 3 x 2 moments with 4 px between them: a mark of the fifth moment (tile 4) is drawn inside that one.
+  const SW = 620, SH = 244, strip = encode(new Uint8Array(SW * SH * 4).fill(128), SW, SH, 90);
+  const out = decode(outlineZones(strip, [], [{ box: [0.25, 0.25, 0.5, 0.5], rgb: [255, 80, 80], text: 'A', tile: 4 }], { cols: 3, rows: 2, pad: 4 }));
+  const tw = (SW - 8) / 3, th = (SH - 4) / 2, tx = tw + 4, ty = th + 4, red = c => c[0] > 180 && c[1] < 140 && c[2] < 150;
+  assert.ok(red(px(out, tx + 0.5 * tw, ty + 0.25 * th)), `the box's top edge, in the second row's middle moment (${px(out, tx + 0.5 * tw, ty + 0.25 * th)})`);
+  assert.ok(px(out, 0.5 * tw, 0.25 * th).every(v => Math.abs(v - 128) < 12), 'the first moment is untouched');
+  assert.ok(px(out, 0.5 * SW, 0.5 * th).every(v => Math.abs(v - 128) < 12), 'no box across the whole strip');
+});
+
 test('overlapping detections: the surest stays; one of another class stays when classes do not compete', () => {
   const a = { x: 0, y: 0, w: 10, h: 10, score: 0.9, cls: 0 }, b = { x: 1, y: 1, w: 10, h: 10, score: 0.8, cls: 0 };
   const c = { ...b, score: 0.7, cls: 2 }, d = { x: 50, y: 50, w: 10, h: 10, score: 0.5, cls: 0 };

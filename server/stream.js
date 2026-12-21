@@ -290,8 +290,9 @@ class JpegSplitter {
 // from memory: no connection to the camera.
 // strip: { frames, seconds, cols }: instead of one picture, `frames` pictures evenly over `seconds` of the video (from
 // its start), each the region `width` wide, laid out left to right and top to bottom, `cols` to a row, in one JPEG
-// (the motion strip, analyzer.js motionStrip). Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
+// (the motion strip, analyzer.js motionStrip), STRIP_PAD white pixels between them. Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
 // the server already has, one per moment) is tiled the same way, each picture one moment.
+export const STRIP_PAD = 4; // white pixels between a strip's pictures
 export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null, strip = null } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
   if (src.type === 'jpegs') return ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, Buffer.concat(src.jpegs), region, strip);
@@ -327,7 +328,7 @@ function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = 
     const crop = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
     // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
     // wide, tiled (the last row is padded when the video ends sooner).
-    const size = strip ? `${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=4:color=white`
+    const size = strip ? `${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
       : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src, !!region).filter(a => a !== '-re'),
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];

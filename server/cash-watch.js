@@ -61,7 +61,7 @@ const GONE_MS = 2500;          // not found this long: the hand is gone (two mis
 const MIN_SIDE = 0.044, MATCH = 0.95, STEP_MS = 700, POS = 1 / 4, VEL = 1 / 8;
 const HANDS = { high: 0, low: 0, square: true, minSide: MIN_SIDE, buffer: 1, match: MATCH, lowMatch: MATCH, step: STEP_MS, lostMs: GONE_MS, coastMs: STEP_MS * 2, minHits: 1, maxTracks: 30, pos: POS, vel: VEL };
 const SHOW_MS = 1500;          // a hand not found this long is no longer drawn (one missed picture)
-const BOX = 1.8;               // the cash box around a hand that holds cash: this many times the palm's box
+const BOX = 1.4;               // the cash box around a hand that holds cash: this many times the palm's box (bills stick out of a hand; 1.8 was larger than them: owner, 2026-12-21)
 const TAKE_MS = 15e3;          // it held cash inside a register zone this recently: what it holds came from there
 const HANDOVER_MS = 2500, HANDOVER_R = 0.15, REFIND_R = 0.06; // cash lost: another hand shows cash this soon, this near; the same hand found again within REFIND_R
 const LOST_MS = 5000, STORED_MS = 3000; // how long the state says "lost" / "into register" after the cash went
@@ -151,6 +151,7 @@ function update(camId, c, found, t, aspect) {
     if (f.cash !== undefined) {
       const was = h.hot;
       h.cash = h.cash === null ? f.cash : h.cash * 0.3 + f.cash * 0.7; h.scoredAt = t;
+      h.like = f.like || ''; // what it holds, by name, as the picture model sees it in this picture (detector-worker.js heldOf)
       h.sure = f.cash >= HOLD ? h.sure + 1 : 0;
       h.hot = h.cash >= (was ? COLD : HOLD);
       if (h.hot && !was) c.counts.held++;
@@ -223,14 +224,15 @@ function stateOf(camId, c, t) {
 }
 
 // The marks, for the live tiles and the clips (public/js/core.js drawBoxes): each hand in view with its number and,
-// once scored, its cash score in percent (hand; hot: it holds cash); around a hand that holds cash, the cash's box
+// once scored, its cash score in percent (hand; hot: it holds cash; holds: what else it holds, by name, when the
+// picture model can tell: a lottery ticket, a scratch card, coins, a phone...); around a hand that holds cash, the cash's box
 // (cash, with the score); and the state (state, with its words in note; its label is the cash rules' label, so the
 // tiles leave out the last AI look's own cash marks while the watch is on: public/js/video.js marksOf).
 function publish(camId, c, t) {
   const { rules, label } = c.opts, state = c.state = stateOf(camId, c, t), objects = [];
   for (const h of c.hands.filter(x => shown(x, t))) {
     const pct = h.cash === null ? undefined : Math.round(h.cash * 100);
-    objects.push({ hand: true, id: `h${h.n}`, label: `hand ${h.n}`, box: h.box, rules, ...(pct !== undefined && { pct }), ...(h.hot && { hot: true }) });
+    objects.push({ hand: true, id: `h${h.n}`, label: `hand ${h.n}`, box: h.box, rules, ...(pct !== undefined && { pct }), ...(h.hot && { hot: true }), ...(!h.hot && h.like && h.like !== 'cash' && { holds: h.like }) });
     if (h.hot) {
       const [cx, cy] = h.at, w = Math.min(1, h.box[2] * BOX), hh = Math.min(1, h.box[3] * BOX);
       objects.push({ cash: true, id: `c${h.n}`, label, note: `${pct}%`, box: [Math.max(0, cx - w / 2), Math.max(0, cy - hh / 2), w, hh].map(r3), rules });
@@ -251,7 +253,7 @@ export function watchText(camId, now = Date.now()) {
   if (!seen.length && !events.length) return '';
   const place = h => `at the ${where(h.at)}${zoned ? (h.zone >= 0 ? ', inside a register zone' : ', outside the register zones') : ''}`;
   const hands = [...held.map(h => `${handName(h.n, h.who)} holds bank notes (${Math.round(h.cash * 100)}% like bank notes to the server's model) ${place(h)}`),
-    ...seen.filter(h => !h.hot).map(h => `${handName(h.n, h.who)}, ${place(h)}, holds no bank notes the model can see (what is in and around it is ${Math.round(h.cash * 100)}% like bank notes: something else, or nothing)`)];
+    ...seen.filter(h => !h.hot).map(h => `${handName(h.n, h.who)}, ${place(h)}, holds no bank notes the model can see (what is in and around it is ${Math.round(h.cash * 100)}% like bank notes: ${h.like && h.like !== 'cash' ? `it looks most like ${h.like} to the model, a guess` : 'something else, or nothing'})`)];
   return `Hands and bank notes the server's own detector sees on this camera (a palm detector and a bank note model on the server look at its pictures about once a second; places and times are measured${zoned ? ", and the register zones are the cash rule's zones the operator marked: the register or the cash drawer" : ''}). ${hands.length ? `Now: ${hands.join('; ')}. ` : 'Now: no hand in view shows bank notes. '}${seen.length && !held.length && !events.length ? 'It has seen no bank notes in any hand here in the last half minute: cash "moved" or "taken" by one of these hands would have shown in it. ' : ''}${events.length ? `Before: ${events.map(e => eventWords(e, now)).join('. ')}. ` : ''}Bank notes in a closed or turned hand are out of this detector's sight, and a hand's number changes when it is lost and found again. These measurements say where hands and bank notes were, not why: they are no evidence by themselves.`;
 }
 

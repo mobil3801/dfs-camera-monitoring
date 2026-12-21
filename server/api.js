@@ -726,8 +726,10 @@ function readRule(r) {
     cur.actions = actions; saveDb(); broadcast('rule', cur);
   });
 }
-// Shortly after the start: enabled rules whose reading an older version made are read again, once.
-setTimeout(() => db.rules.filter(r => r.enabled && staleReading(r) && hasKey(r.siteId)).forEach(readRule), 8000).unref();
+// Enabled rules whose reading an older version made are read again, once: shortly after the start, and when a site's
+// AI keys are saved (a site that had no key at the start has its old readings until then).
+const rereadStale = () => db.rules.filter(r => r.enabled && staleReading(r) && hasKey(r.siteId)).forEach(readRule);
+setTimeout(rereadStale, 8000).unref();
 api.get('/rules', (req, res) => res.json(db.rules.filter(r => r.siteId === siteId(req))));
 api.post('/rules', (req, res) => {
   const site = needSite(req, res); if (!site) return;
@@ -1212,7 +1214,7 @@ api.put('/settings', (req, res) => {
         t.baseUrl = base; t.label = text(v.label).slice(0, 40);
       }
     }
-    if (b.openrouter || b.providers) after.push(() => resetModels(site.id));
+    if (b.openrouter || b.providers) after.push(() => resetModels(site.id), rereadStale);
     // Monitoring. Every camera reads it at its next frame (db.js camDetect); only the frame width is built into a
     // running AI stream, so the streams of the cameras whose width changed are restarted (not those with their own).
     if (b.analysis) {

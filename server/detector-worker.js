@@ -46,8 +46,9 @@
 //               picture; files null: its models are freed (no camera reads plates any more)
 //               {type:'close'}        finish the current picture, free the models and end the thread
 // Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
-//               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash? }], cells: [0-1, ...] }, ms, width, height}
-//               (cash: how much like bank notes, 0-1, on the hands that were looked at; cells: the same per cell)
+//               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash?, like? }], cells: [0-1, ...] }, ms, width, height}
+//               (cash: how much like bank notes, 0-1, on the hands that were looked at; like: what such a hand holds, by
+//               name, when the picture model can tell: heldOf; cells: the bank note score per cell)
 //               for a scene picture: {id, objects: [], scene: { <name>: [{ box, tile, score, like }] }, ms, width, height}
 //               (per part: its box, which tile it is (0 the whole picture, 1-4 its quarters, -1 a cut around a
 //               person), how much it looks like the scene, 0-1, and the line it looks most like)
@@ -68,7 +69,7 @@
 // converted by OpenCV (cv.js Picture.input). The models whose numbers must stay as they were run at full precision
 // (f32): the pose model, the picture model (CLIP); the others at the engine's own choice for the processor.
 // Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
-// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText,
+// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, heldOf, sceneOf, sceneCuts, cutAround, platesOf, plateText,
 // plateRect and LABELS: the models (and OpenCV) are loaded in a worker alone.
 import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
@@ -239,15 +240,31 @@ export const cutAround = (cx, cy, side) => { const s = Math.max(8, Math.round(si
 // against each line ([{ <flag>?, text, e }], unit vectors), as CLIP scores them (100 x the cosine, then a softmax over
 // the lines): { share: the share of the flagged lines, like: the flagged line it looks most like }.
 function likeness(vector, words, flag) {
+  const p = shares(vector, words);
+  let best = -1;
+  words.forEach((w, i) => { if (w[flag] && (best < 0 || p[i] > p[best])) best = i; });
+  return { share: Math.round(words.reduce((a, w, i) => a + (w[flag] ? p[i] : 0), 0) * 100) / 100, like: best < 0 ? '' : words[best].text || '' };
+}
+// Each line's share of a cut (the softmax over the lines, likeness above), in the lines' order.
+function shares(vector, words) {
   const n = Math.hypot(...vector) || 1;
   const z = words.map(w => { let d = 0; for (let i = 0; i < vector.length; i++) d += vector[i] * w.e[i]; return 100 * d / n; });
   const top = Math.max(...z), p = z.map(v => Math.exp(v - top)), sum = p.reduce((a, b) => a + b, 0);
-  let best = -1;
-  words.forEach((w, i) => { if (w[flag] && (best < 0 || p[i] > p[best])) best = i; });
-  return { share: Math.round(words.reduce((a, w, i) => a + (w[flag] ? p[i] : 0), 0) / sum * 100) / 100, like: best < 0 ? '' : words[best].text || '' };
+  return p.map(v => v / sum);
 }
-// How much a cut looks like bank notes, 0-1 (cash-words.json: the lines with cash).
-export const cashOf = (vector, words) => likeness(vector, words, 'cash').share;
+// How much a cut looks like bank notes, 0-1 (cash-words.json: the lines with cash). The lines that are only there
+// for a name (extra: heldOf) do not count: the score stays as it was measured.
+export const cashOf = (vector, words) => likeness(vector, words.filter(w => !w.extra), 'cash').share;
+// What a hand holds, as the picture model names it: the name of the line its cut looks most like among all the lines
+// (cash-words.json name: 'lottery ticket', 'scratch card', 'coins', 'phone', 'receipt', 'card', 'cigarettes',
+// 'merchandise', 'paper', 'cash'), when that line has one and the lines of that name together are at least HELD_SHARE
+// of the softmax; else '' (an empty hand, a counter, or nothing it can tell). A name is the model's best guess of a
+// small cut, never a measurement: the words on a box say what to look at, not what is true.
+const HELD_SHARE = 0.5;
+export function heldOf(vector, words) {
+  const p = shares(vector, words), name = words[p.indexOf(Math.max(...p))]?.name;
+  return name && words.reduce((a, w, i) => a + (w.name === name ? p[i] : 0), 0) >= HELD_SHARE ? name : '';
+}
 // How much a part of a picture looks like a scene, { score: 0-1, like: the line it looks most like }
 // (scene-words.json: the scene's lines with hit).
 export const sceneOf = (vector, words) => { const { share, like } = likeness(vector, words, 'hit'); return { score: share, like }; };
@@ -387,6 +404,8 @@ if (!isMainThread) {
       found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, PALM_SCORE));
     }
     const looksLike = async rect => cashOf(await vectorOf(clip, pic, rect), words);
+    // A hand's cut: how much it looks like bank notes, and what it holds by name (heldOf), from the one vector.
+    const holds = async h => { const v = await vectorOf(clip, pic, around(h)); h.cash = cashOf(v, words); const like = heldOf(v, words); if (like) h.like = like; };
     const r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
     const hands = nms(found, PALM_NMS).slice(0, PALMS_MAX).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r((f.x + f.w) / W) - r(f.x / W), r((f.y + f.h) / H) - r(f.y / H)].map(v => Math.round(v * 1000) / 1000), px: f }));
     // The hands to look at: the nearest one to each place asked for (where the hand was a picture ago: it may have
@@ -397,9 +416,9 @@ if (!isMainThread) {
     for (const { p, h } of pairs.sort((a, b) => a.d - b.d)) {
       if (done.has(p) || h.cash !== undefined) continue;
       done.add(p);
-      h.cash = await looksLike(around(h));
+      await holds(h);
     }
-    if (q.all) for (const h of hands) if (h.cash === undefined) h.cash = await looksLike(around(h));
+    if (q.all) for (const h of hands) if (h.cash === undefined) await holds(h);
     const cells = [];
     for (const [x, y, w, h] of q.cells || []) cells.push(await looksLike(cutAround((x + w / 2) * W, (y + h / 2) * H, Math.max(CASH_CUT_MIN, CELL_CUT * Math.max(w * W, h * H)))));
     return { hands: hands.map(({ px, ...h }) => h), cells };

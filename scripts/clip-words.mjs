@@ -1,7 +1,8 @@
 // Makes the lines of words the server's picture model (server/detector-worker.js: CLIP ViT-B/16, the picture half only
 // on the server) compares a cut of a camera picture against, each with its vector:
 //  - server/cash-words.json, for the cash watch (cashOf): each line of CASH is something a hand at a store counter may
-//    hold or a register zone may show; the ones with true are bank notes.
+//    hold or a register zone may show; the ones with true are bank notes, and a line can carry the name of what the
+//    hand holds (heldOf: a lottery ticket, a scratch card, coins, a phone...).
 //  - server/scene-words.json, for the scene cues (sceneOf; analyzer.js watchScene): per alert rule that has one
 //    (rules-catalog.js `scene`), what the rule is about (true) and what looks like it or is simply there (the lines
 //    without, and COMMON, which every scene gets), and how the picture is cut for it: 'tiles' (the whole picture
@@ -17,11 +18,15 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const MODEL = 'Xenova/clip-vit-base-patch16';
+// Each line: [text, bank notes?, the name of what a hand holds when its cut looks most like this line (heldOf: the
+// word on the hand's box, for the AI's picture and the live tiles), only a name?]. The lines that are only a name
+// (extra) do not count in the bank note score (cashOf): that score stays as it was measured.
 const CASH = [
-  ['paper money', true], ['dollar bills in a hand', true], ['a stack of banknotes', true],
-  ['an empty hand'], ['a phone'], ['a paper receipt'], ['a credit card'], ['a touchscreen'], ['a glove'], ['a counter'],
-  ['a keyboard'], ['bottles and cans'], ['the floor'], ['a cash register'], ['a sheet of paper'], ['a lottery ticket'],
-  ['a pack of cigarettes'],
+  ['paper money', true, 'cash'], ['dollar bills in a hand', true, 'cash'], ['a stack of banknotes', true, 'cash'],
+  ['an empty hand'], ['a phone', false, 'phone'], ['a paper receipt', false, 'receipt'], ['a credit card', false, 'card'], ['a touchscreen'], ['a glove'], ['a counter'],
+  ['a keyboard'], ['bottles and cans', false, 'merchandise'], ['the floor'], ['a cash register'], ['a sheet of paper', false, 'paper'], ['a lottery ticket', false, 'lottery ticket'],
+  ['a pack of cigarettes', false, 'cigarettes'],
+  ['coins in a hand', false, 'coins', true], ['a scratch-off lottery card', false, 'scratch card', true],
 ];
 const COMMON = ['an empty store aisle', 'shelves full of products', 'a store counter', 'a clean floor', 'people walking in a store', 'a parking lot with cars', 'a gas station', 'a ceiling with lights', 'a wall and a door', 'a dark empty room at night'];
 const SCENES = {
@@ -64,7 +69,7 @@ const write = (name, data) => fs.writeFileSync(new URL(`../server/${name}`, impo
 
 if (which !== 'scene') {
   const { size, list } = await vectors(CASH.map(w => w[0]));
-  write('cash-words.json', { model: MODEL, size, words: CASH.map(([text, cash], i) => ({ text, ...(cash && { cash: true }), e: list[i] })) });
+  write('cash-words.json', { model: MODEL, size, words: CASH.map(([text, cash, name, extra], i) => ({ text, ...(cash && { cash: true }), ...(name && { name }), ...(extra && { extra: true }), e: list[i] })) });
   console.log(`${CASH.length} lines of ${size} numbers -> server/cash-words.json`);
 }
 if (which !== 'cash') {

@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
 process.env.DATA_DIR = DATA;
-const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteIncident, noteAlert } = await import('../server/track.js');
+const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, noteIncident, noteAlert } = await import('../server/track.js');
 await (await import('../server/cv.js')).loadCv(); // the template matching is OpenCV's: loaded first, so a look's marks are taken at once
 const { follow, forgetPeople } = await import('../server/people.js');
 const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
@@ -153,6 +153,21 @@ test('on a camera without register zones, a mark that moves far is reported, and
   assert.equal(r[1].text, 'marked 3 s ago at the middle left (20%, 50%); then went out of sight just now at the middle center (40%, 50%)', 'no zones: nothing said about them');
 });
 
+test('where the tracker had the people at a moment: between two of its pictures they are on the way; the held items and the hands nearest it', () => {
+  const cam = 'c_at', at = k => T0 + 900e3 + k * 1000;
+  notePeople(cam, at(0), [{ id: 'A', since: at(0), box: [0.1, 0.3, 0.1, 0.4] }, { id: 'B', since: at(0), box: [0.7, 0.3, 0.1, 0.4], staff: true }]);
+  notePeople(cam, at(1), [{ id: 'A', since: at(0), box: [0.2, 0.3, 0.1, 0.4] }]);
+  assert.deepEqual(peopleAt(cam, at(0.4)).map(p => [p.id, p.box[0]]), [['A', 0.14], ['B', 0.7]], 'on the way; one who is in one picture only stays as that one had them');
+  assert.deepEqual(peopleAt(cam, at(0.25)).map(p => p.box[0]), [0.125, 0.7]);
+  assert.equal(peopleAt(cam, at(0.9)).length, 1, 'nearer the picture without B: B is not there');
+  assert.deepEqual(peopleAt(cam, at(0)).find(p => p.id === 'B').staff, true, 'staff are known as staff');
+  assert.deepEqual(peopleAt(cam, at(1.4), 500).map(p => p.box[0]), [0.2], 'after the last picture: as it had them, while near enough');
+  assert.deepEqual(peopleAt(cam, at(3), 500), [], 'too far from any picture');
+  noteItems(cam, at(1), [{ label: 'Merchandise: bottle · A', name: 'Merchandise', who: 'A', box: [0.2, 0.5, 0.02, 0.05] }, { label: 'Merchandise: can in pocket? · A', name: 'Merchandise', who: 'A', box: [0.2, 0.6, 0.02, 0.05], hidden: 'waist' }]);
+  assert.deepEqual(itemsAt(cam, at(1.2)).map(i => [i.name, i.who]), [['Merchandise', 'A']], 'the held one, not the one out of sight');
+  assert.deepEqual(itemsAt(cam, at(9)), []);
+});
+
 test('an alert\'s incident in its clips: a caption at its moment, the person it is about followed by the tracker, a still thing held', () => {
   const cam = 'c_incident', at = k => T0 + 500e3 + k * 1000;
   // Person A walks to the right, person B stands elsewhere; the tracker has a picture of them every second.
@@ -168,7 +183,7 @@ test('an alert\'s incident in its clips: a caption at its moment, the person it 
   for (const m of marks) {
     const people = m.objects.filter(o => o.person), k = sec(m);
     // Person A alone, red with the rule's name, where the tracker had them: before the look too, and after it.
-    assert.deepEqual(people, [{ label: 'person A', box: boxA(k).map(v => Math.round(v * 1000) / 1000), person: true, alert: true, note: 'Shoplifting detection' }], `second ${k}`);
+    assert.deepEqual(people, [{ label: 'Person A', box: boxA(k).map(v => Math.round(v * 1000) / 1000), person: true, alert: true, note: 'Shoplifting detection' }], `second ${k}`);
     assert.ok(!m.objects.some(o => o.label === 'person'), 'the tracker\'s box takes the place of the AI\'s own');
     // The caption from the alert's moment; the spill held from its look on.
     assert.equal(m.objects.some(o => o.state === 'alert' && o.note === 'Shoplifting detection'), k >= 3, `caption, second ${k}`);

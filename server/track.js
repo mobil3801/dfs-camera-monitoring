@@ -31,13 +31,16 @@
 // The cash watch (cash-watch.js: the hands and the cash in them, found on the server a few times a second) gives its
 // marks here too (noteWatch): they go out with the tracked ones, in the same 'track' event and the same timeline,
 // and its reports reach the analyzer the same way (signal).
+// The same histories say where things were at a moment (peopleAt, itemsAt, watchNear): the marks on the pictures a
+// look gives the AI, its frame and each moment of its motion strip (look-marks.js, analyzer.js lookDrawn, markStrip).
 import { follow } from './stream.js';
 import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { loadCv, cvReady, GrayPicture } from './cv.js';
 import { broadcast } from './events.js';
 import { inZone, where } from './zones.js';
 import { hands, dur, SIDES } from './people.js';
-import { overlap } from '../public/js/boxes.js';
+import { overlap, between } from '../public/js/boxes.js';
+import { personName } from './look-marks.js';
 
 const W = TRACK_W, H = TRACK_H; // the grayscale working picture (the AI frame and the tracked frames; sub-stream
                                // pipelines make it themselves: stream.js PROFILES gray)
@@ -94,7 +97,7 @@ const round = b => b.map(v => Math.round(v * 1000) / 1000);
 // the live tiles draw them; the cash watch's hands, cash and state as it gave them). Kept HISTORY_MS.
 // A snapshot that says what the one before it said, less than SAME_MS after it, is not kept (a camera whose watch
 // sees nothing new several times a second: the clip player holds a snapshot two seconds anyway).
-const WATCH_KEYS = ['hand', 'hot', 'pct', 'cash', 'state'], SAME_MS = 1000;
+const WATCH_KEYS = ['hand', 'hot', 'pct', 'holds', 'cash', 'state'], SAME_MS = 1000;
 const isWatch = o => !!(o.hand || o.cash || o.state);
 const stored = o => ({ label: o.label, ...(o.box && { box: round(o.box) }), rules: o.rules, ...(o.still && { still: true }), ...((o.tracked || o.hand || o.cash) && { id: o.id }), ...(o.note && { note: o.note }), ...(o.held && { held: true }), ...(o.dash && { dash: true }), ...(o.at && { at: o.at }), ...Object.fromEntries(WATCH_KEYS.filter(k => o[k] !== undefined).map(k => [k, o[k]])) });
 function noteMarks(camId, t, objects) {
@@ -104,17 +107,18 @@ function noteMarks(camId, t, objects) {
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The items in people's hands the person tracker follows (people.js itemMarks, after each of its pictures: analyzer.js
-// trackPeople), for alert clips: drawn red there (item), dashed once out of sight (dash).
+// trackPeople), for alert clips: drawn red there (item), dashed once out of sight (dash). name and who (its kind and
+// its person's letter) are for the AI's picture (itemsAt).
 export function noteItems(camId, t, items) {
   const h = itemHistory.get(camId) || itemHistory.set(camId, []).get(camId);
-  h.push({ t, objects: items.map(o => ({ label: o.label, box: round(o.box), item: true, ...(o.hidden && { dash: true }) })) });
+  h.push({ t, objects: items.map(o => ({ label: o.label, box: round(o.box), item: true, ...(o.hidden && { dash: true }), ...(o.name && { name: o.name, who: o.who }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The people the person tracker follows on a camera (people.js peopleMarks, after each of its pictures: analyzer.js
 // trackPeople), for the incidents in alert clips: each with a key of their own (the tracker's letters are used again).
 export function notePeople(camId, t, people) {
   const h = peopleHistory.get(camId) || peopleHistory.set(camId, []).get(camId);
-  h.push({ t, people: people.map(p => ({ key: `${p.id}${p.since}`, id: p.id, box: round(p.box) })) });
+  h.push({ t, people: people.map(p => ({ key: `${p.id}${p.since}`, id: p.id, box: round(p.box), ...(p.staff && { staff: true }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
   const who = suspects.get(camId);
   if (who) for (const k of [...who.keys()]) if (!h.some(e => e.people.some(p => p.key === k))) who.delete(k);
@@ -123,9 +127,29 @@ export function notePeople(camId, t, people) {
 // name, and tied these people to it (boxes: the AI's, [x, y, w, h]). Each is the person the tracker had there at that
 // moment (the most overlapping one, INCIDENT_OVERLAP at least): the clips draw that person as the incident's,
 // before the look and after it (marksBetween), and the tracker's box takes the place of the AI's own one there.
-export function noteIncident(camId, t, name, boxes) {
+// The snapshot of a camera's history (h: [{ t, ... }]) nearest the moment t, no farther from it than within; or null.
+function nearest(h, t, within) {
   let snap = null;
-  for (const e of peopleHistory.get(camId) || []) if (Math.abs(e.t - t) <= INCIDENT_MS && (!snap || Math.abs(e.t - t) < Math.abs(snap.t - t))) snap = e;
+  for (const e of h || []) if (Math.abs(e.t - t) <= within && (!snap || Math.abs(e.t - t) < Math.abs(snap.t - t))) snap = e;
+  return snap;
+}
+// The people the person tracker had on a camera at the moment t ([{ key, id, box, staff? }]), for the marks on the
+// pictures a look gives the AI (look-marks.js): between two of its pictures (about a second apart) each person is
+// where they were on the way from the one to the other, so a box on a moment of the motion strip is on the person,
+// not where they stood half a second before; with a picture on one side only (within ms of t at most), as that one has them.
+export function peopleAt(camId, t, within = INCIDENT_MS) {
+  let a = null, b = null;
+  for (const e of peopleHistory.get(camId) || []) { if (e.t <= t) { if (t - e.t <= within) a = e; } else { if (e.t - t <= within) b = e; break; } }
+  if (!a || !b) return (a || b)?.people || [];
+  const k = (t - a.t) / (b.t - a.t), [near, far] = k < 0.5 ? [a, b] : [b, a];
+  return near.people.map(p => { const q = far.people.find(x => x.key === p.key); if (!q) return p; const [from, to] = near === a ? [p, q] : [q, p]; return { ...p, box: round(between(from.box, to.box, k)) }; });
+}
+// The items in people's hands at the moment t (the tracker's picture nearest t: the held ones, not those out of sight).
+export const itemsAt = (camId, t, within = INCIDENT_MS) => (nearest(itemHistory.get(camId), t, within)?.objects || []).filter(o => !o.dash);
+// The cash watch's hands and cash nearest the moment t (within ms of it at most), for a moment of the motion strip.
+export const watchNear = (camId, t, within) => (nearest((history.get(camId) || []).filter(e => e.objects.some(isWatch)), t, within)?.objects || []).filter(o => o.box && (o.hand || o.cash));
+export function noteIncident(camId, t, name, boxes) {
+  const snap = nearest(peopleHistory.get(camId), t, INCIDENT_MS);
   if (!snap) return;
   const who = suspects.get(camId) || suspects.set(camId, new Map()).get(camId);
   for (const box of boxes) {
@@ -164,7 +188,7 @@ export function marksBetween(camId, from, to) {
   const plain = held.length ? looks.map(m => ({ t: m.t, objects: m.objects.filter(o => !o.still) })) : looks;
   const who = suspects.get(camId);
   const people = !who?.size ? [] : part(peopleHistory.get(camId) || [], JOIN_MS)
-    .map(m => ({ t: m.t, objects: m.people.filter(p => who.has(p.key)).map(p => ({ label: `person ${p.id}`, box: p.box, person: true, alert: true, note: [...who.get(p.key)].join(', ') })) }))
+    .map(m => ({ t: m.t, objects: m.people.filter(p => who.has(p.key)).map(p => ({ label: `${personName(p.staff)} ${p.id}`, box: p.box, person: true, alert: true, note: [...who.get(p.key)].join(', ') })) }))
     .filter(m => m.objects.length);
   const titles = new Map();
   for (const a of alertHistory.get(camId) || []) if (a.t >= from && a.t <= to) for (let t = a.t; t < a.t + ALERT_SHOW_MS; t += JOIN_MS) titles.set(t, [...(titles.get(t) || []), a.title]);

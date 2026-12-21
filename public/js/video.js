@@ -6,8 +6,8 @@
 //  - jpeg: one shared /ws WebSocket carries JPEG frames for every other tile, and for any relay tile
 //    that fails (codec the browser cannot play, recorder unreachable); those retry the relay later.
 // Nothing streams while the browser tab is hidden.
-import { centerIn } from './boxes.js';
-import { $$, esc, S, camOf, drawBoxes, ruleMarks, withTrails, TRAIL_S, PERSON_LABEL, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
+import { centerIn, overlap } from './boxes.js';
+import { $$, esc, S, camOf, drawBoxes, ruleMarks, withTrails, markKey, markBetween, markMoved, TRAIL_S, PERSON_LABEL, ago, ic, aiInterval, aiOnMotion, report } from './core.js';
 
 let ws = null, wantMsg = '', retry = 0;
 const lastUrl = new Map();             // key -> blob url
@@ -199,34 +199,89 @@ export function retryRelay(root) { for (const el of root.querySelectorAll('.vid[
 const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
 // The people the server's person tracker follows (server/people.js peopleMarks: about once a second while a camera
-// may have someone in view) and the items in their hands (itemMarks, on a camera a theft rule watches): camId ->
-// { at (received), people, items }. While fresh each person is drawn where the tracker last found them, dashed, with
-// its letter and how long it has been in view (and stood still, or lies, or runs, or put a hand to the body after
-// reaching out), and its pose on a camera a theft rule watches (the pose model's); each item red, from the moment it
-// is seen moving with a hand until it is put down or back, dashed on its person once out of sight at a bag or the
-// body ('bottle in bag? · B'). A person mark of the last look whose middle is inside one of them is drawn as that one
-// (its words lead the label, and it moves with the person); the look's others stay (someone too small or hidden for
-// the detector).
+// may have someone in view), the items in their hands (itemMarks, on a camera a theft rule watches) and the vehicles
+// and bags its detector found in that picture (things: server/look-marks.js thingMarks): camId ->
+// { at (received), people, items, things }. While fresh each person is drawn where the tracker last found them,
+// dashed, with what they are ('Person', or 'Employee' for staff, in the employees' color), their letter and how long
+// they have been in view (and stood still, or lie, or run, or put a hand to the body after reaching out), and their
+// pose on a camera a theft rule watches (the pose model's); each item red, from the moment it is seen moving with a
+// hand until it is put down or back, dashed on its person once out of sight at a bag or the body ('Merchandise:
+// bottle in bag? · B'); each vehicle and bag by its name ('Car · ABC1234'). A person mark of the last look whose
+// middle is inside one of them is drawn as that one (what the AI called them follows the label, and it moves with
+// the person), a look's mark of a vehicle or bag that is one of the things as that one; the look's others stay
+// (someone too small or hidden for the detector). Every box is the detector's own: as large as what it found.
 const lastPeople = new Map();
 const PEOPLE_FRESH_MS = 4000;
 const mmss = s => s < 60 ? `${s}s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const peopleNote = p => p.tuck !== undefined ? ' · hand to body' : p.lying ? ' · lying' : p.fast ? ' · fast' : p.stillSec >= 30 ? ` · still ${mmss(p.stillSec)}` : '';
+const SAME_THING = 0.5; // a look's mark and a thing of the detector's are the same thing from this much overlap
 function withPeople(marks, camId) {
   const pp = lastPeople.get(camId);
-  if (!pp || !(pp.people.length || pp.items.length) || Date.now() - pp.at >= PEOPLE_FRESH_MS) return marks;
+  if (!pp || !(pp.people.length || pp.items.length || pp.things.length) || Date.now() - pp.at >= PEOPLE_FRESH_MS) return marks;
   const taken = new Set(), people = pp.people.map(p => {
     const ai = marks.find(m => m.box && !taken.has(m) && PERSON_LABEL.test(m.label) && centerIn(m.box, p.box));
     if (ai) taken.add(ai);
-    return { box: p.box, dash: true, person: true, kp: p.kp, label: `${ai ? ai.label + ' · ' : ''}${p.id} ${mmss(p.inSec)}${peopleNote(p)}` };
+    const said = ai && !/^(a |the )?(person|employee|staff|customer)$/i.test(ai.label.trim()) ? ` · ${ai.label}` : ''; // what the AI called them, when that says more
+    return { key: `p${p.id}${p.since}`, box: p.box, dash: true, person: true, staff: !!p.staff, kp: p.kp, label: `${p.name || 'Person'} ${p.id} ${mmss(p.inSec)}${peopleNote(p)}${said}` };
   });
-  const items = pp.items.map(i => ({ box: i.box, item: true, dash: !!i.hidden, label: i.label }));
-  return [...marks.filter(m => !taken.has(m)), ...people, ...items];
+  const items = pp.items.map(i => ({ key: `i${i.id}`, box: i.box, item: true, dash: !!i.hidden, label: i.label }));
+  const things = pp.things.map((x, n, all) => {
+    const ai = marks.find(m => m.box && !m.id && !taken.has(m) && !PERSON_LABEL.test(m.label) && overlap(m.box, x.box) >= SAME_THING);
+    if (ai) taken.add(ai);
+    return { key: all.filter(y => y.label === x.label).length === 1 ? `t${x.label}` : '', box: x.box, thing: true, label: x.label };
+  });
+  return [...marks.filter(m => !taken.has(m)), ...things, ...people, ...items];
+}
+// The marks glide (owner, 2026-12-21: boxes, points, hands, cash and merchandise "should accurately and smoothly
+// moves with movements"). The server finds a person about once a second and a hand a few times a second, and a mark
+// drawn only where it was last found jumps from place to place while the video between runs on. So a mark that is
+// the same mark as before (core.js markKey: a person, an item, a hand, the cash, a vehicle) moves from where it is
+// drawn to where it was found now in the time the last step took (GLIDE_MIN_MS to GLIDE_MAX_MS), box, pose, hand ring
+// and the tip of its trail together, and the tile is drawn again each frame while one of its marks is on its way
+// (glideLoop). A new mark appears where it was found; one that is gone is gone at once.
+// Where it was found is already behind by the time it is drawn there: someone walking would have their box a step
+// behind them all the time. So the glide aims a little ahead, LEAD of the mark's last step further (never more than
+// the box's own size), which is about where it is when the next place comes; one that stops is back on its place a
+// step later.
+// glides: camId -> key -> { from (the mark as drawn when its newest place came), to (the mark, where it was found),
+// lead ([dx, dy] past it), sig (to's box), t0, dur }.
+const glides = new Map(), gliding = new Set();
+const GLIDE_MIN_MS = 80, GLIDE_MAX_MS = 1200, LEAD = 0.6;
+const limit = (v, max) => Math.max(-max, Math.min(max, v));
+let glideFrame = 0;
+function glided(camId, marks, now) {
+  const st = glides.get(camId) || glides.set(camId, new Map()).get(camId), seen = new Set();
+  const out = marks.map(m => {
+    const key = m.box && markKey(m);
+    if (!key || seen.has(key)) return m;
+    seen.add(key);
+    const sig = m.box.join(), g = st.get(key);
+    if (!g) { st.set(key, { from: m, to: m, lead: [0, 0], sig, t0: now, dur: 0 }); return m; }
+    const part = () => g.dur ? Math.min(1, (now - g.t0) / g.dur) : 1;
+    if (g.sig !== sig) {
+      const at = markBetween(markMoved(g.to, ...g.lead), g.from, 1 - part()), was = g.to.box, b = m.box;
+      const lead = [limit((b[0] + b[2] / 2 - was[0] - was[2] / 2) * LEAD, b[2]), limit((b[1] + b[3] / 2 - was[1] - was[3] / 2) * LEAD, b[3])];
+      Object.assign(g, { from: { ...at, trail: undefined }, to: m, lead, sig, dur: Math.min(GLIDE_MAX_MS, Math.max(GLIDE_MIN_MS, now - g.t0)), t0: now });
+    } else g.to = m;
+    const k = part();
+    if (k < 1) gliding.add(camId);
+    // m's own words, pose points and trail, drawn where it is on the way: the trail ends where the mark is drawn (its
+    // newest place is where m was found).
+    return markBetween(markMoved(m.trail ? { ...m, trail: m.trail.slice(0, -1) } : m, ...g.lead), g.from, 1 - k);
+  });
+  for (const k of st.keys()) if (!seen.has(k)) st.delete(k);
+  return out;
+}
+function glideLoop() {
+  glideFrame = 0;
+  const cams = [...gliding]; gliding.clear();
+  for (const id of cams) paintOverlays(id);
 }
 function marksOf(el, o, show) {
   const tr = lastTrack.get(el.dataset.cam), live = S.overlay && tr && Date.now() - tr.at < TRACK_FRESH_MS;
   let marks = show ? ruleMarks(o.objects, o.camId) : [];
   if (live) { const labels = new Set(tr.objects.map(x => x.label)); marks = [...marks.filter(x => !labels.has(x.label)), ...ruleMarks(withTrails(tr.objects, tr.history, tr.at / 1000), el.dataset.cam)]; }
-  return S.overlay ? withPeople(marks, el.dataset.cam) : marks;
+  return S.overlay ? glided(el.dataset.cam, withPeople(marks, el.dataset.cam), Date.now()) : marks;
 }
 
 // Each camera's state as its AI worker has it (the server's 'motion' event, events.js motionState):
@@ -280,6 +335,7 @@ export function paintOverlays(camId) {
     drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
     paintTag(el, cam, o);
   }
+  if (gliding.size && !glideFrame) glideFrame = requestAnimationFrame(glideLoop); // a mark is on its way: the next frame draws it further
 }
 
 // m: a camera's new state. None: a new event stream begins (app.js), and the server names the cameras that are in
@@ -291,7 +347,7 @@ export function noteMotion(m) {
 }
 
 export function notePeople(m) {
-  lastPeople.set(m.camId, { at: Date.now(), people: m.people || [], items: m.items || [] });
+  lastPeople.set(m.camId, { at: Date.now(), people: m.people || [], items: m.items || [], things: m.things || [] });
   paintOverlays(m.camId);
 }
 

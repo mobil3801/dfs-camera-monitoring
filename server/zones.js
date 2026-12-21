@@ -9,8 +9,9 @@
 // 1, 2, 3... in the order they were drawn, and the words can name them by number ("zone 1 is the register")
 // (owner, 2026-12-16). A camera without zones is judged on its whole picture. The analyzer outlines the zones (when
 // numbered, each with its number in a box at its top corner) on the copy of the frame it sends to the model (each
-// distinct set of zones in its own color) and names that color in the rule's text; stored frames and clips stay
-// unmarked.
+// distinct set of zones in its own color), fills each with a light tint of that color like a mask (owner, 2026-12-21:
+// "Fill the light color of the zone area": the whole area of a zone shows, not only its edge) and names that color in
+// the rule's text; stored frames and clips stay unmarked.
 import { decode, encode, imageWork } from './motion.js';
 
 const MAX_ZONES = 8, MAX_POINTS = 40;
@@ -48,12 +49,19 @@ export function zoneGroups(rules, camId) {
 const labelAt = z => z.reduce((a, p) => p[1] < a[1] ? p : a);
 
 // Digits 0-9 as 3x5 pixel glyphs (rows top to bottom), for the zone numbers on the model's frame; and the letters of
-// the words on the boxes drawn there (HAND, CASH: outlineZones marks) with the percent sign. A character without a
-// glyph is a gap.
+// the names on the boxes drawn there (PERSON A, EMPLOYEE B, MERCHANDISE A, HAND 3 CASH 90%, CAR ABC1234: outlineZones
+// marks; look-marks.js) with the percent sign, the question mark and the dash. A character without a glyph is a gap.
 const GLYPHS = {
-  A: ['010', '101', '111', '101', '101'], C: ['011', '100', '100', '100', '011'], D: ['110', '101', '101', '101', '110'],
-  H: ['101', '101', '111', '101', '101'], N: ['110', '101', '101', '101', '101'], S: ['011', '100', '010', '001', '110'],
-  '%': ['101', '001', '010', '100', '101'],
+  A: ['010', '101', '111', '101', '101'], B: ['110', '101', '110', '101', '110'], C: ['011', '100', '100', '100', '011'],
+  D: ['110', '101', '101', '101', '110'], E: ['111', '100', '110', '100', '111'], F: ['111', '100', '110', '100', '100'],
+  G: ['011', '100', '101', '101', '011'], H: ['101', '101', '111', '101', '101'], I: ['111', '010', '010', '010', '111'],
+  J: ['001', '001', '001', '101', '010'], K: ['101', '101', '110', '101', '101'], L: ['100', '100', '100', '100', '111'],
+  M: ['101', '111', '111', '101', '101'], N: ['110', '101', '101', '101', '101'], O: ['010', '101', '101', '101', '010'],
+  P: ['110', '101', '110', '100', '100'], Q: ['010', '101', '101', '111', '011'], R: ['110', '101', '110', '101', '101'],
+  S: ['011', '100', '010', '001', '110'], T: ['111', '010', '010', '010', '010'], U: ['101', '101', '101', '101', '111'],
+  V: ['101', '101', '101', '101', '010'], W: ['101', '101', '111', '111', '101'], X: ['101', '101', '010', '101', '101'],
+  Y: ['101', '101', '010', '010', '010'], Z: ['111', '001', '010', '100', '111'],
+  '%': ['101', '001', '010', '100', '101'], '?': ['110', '001', '010', '000', '010'], '-': ['000', '000', '111', '000', '000'],
   0: ['111', '101', '101', '101', '111'], 1: ['010', '110', '010', '010', '111'], 2: ['111', '001', '111', '100', '111'],
   3: ['111', '001', '111', '001', '111'], 4: ['101', '101', '111', '001', '001'], 5: ['111', '100', '111', '001', '111'],
   6: ['111', '100', '111', '101', '111'], 7: ['111', '001', '010', '010', '010'], 8: ['111', '101', '111', '101', '111'],
@@ -81,14 +89,42 @@ function plate(img, text, x, y, s, rgb) {
 // A mark: a box ([x, y, w, h], fractions of the picture) outlined in its color on a black edge, with its words on a
 // plate over its top left corner (under the box where there is no room over it). Small: the things marked are (a hand
 // is 20 to 80 px of the frame), and the plate must not hide what is beside them.
-function mark(img, { box, rgb, text }) {
-  const t = Math.max(1, Math.round(img.width / 500)), s = Math.max(1, Math.round(img.width / 400));
-  const x0 = box[0] * img.width, y0 = box[1] * img.height, x1 = (box[0] + box[2]) * img.width, y1 = (box[1] + box[3]) * img.height;
+// r: the part of the picture the box is a fraction of ([x, y, w, h] in pixels: one moment of a motion strip, tileRects);
+// the whole picture without. The line and the letters go by that part's width (letters at least 2 px a dot there).
+function mark(img, { box, rgb, text }, r = null) {
+  const [rx, ry, rw, rh] = r || [0, 0, img.width, img.height];
+  const t = Math.max(1, Math.round(rw / 500)), s = Math.max(r ? 2 : 1, Math.round(rw / 400));
+  const x0 = rx + box[0] * rw, y0 = ry + box[1] * rh, x1 = rx + (box[0] + box[2]) * rw, y1 = ry + (box[1] + box[3]) * rh;
   const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
   for (const [w, c] of [[t + 2, [0, 0, 0]], [t, rgb]]) corners.forEach((p, i) => line(img, p, corners[(i + 1) % 4], w, c));
   if (!text) return;
   const h = plateSize(text, s)[1], over = y0 - h - t - 2;
   plate(img, text, x0 - t, over >= 1 ? over : y1 + t + 2, s, rgb);
+}
+
+// A zone's area under a light tint of its color (TINT of the color over the picture, like a see-through mask): each
+// row of the picture between the zone's edges (even-odd, as inZone below reads a zone).
+const TINT = 0.22;
+function tint(img, z, rgb) {
+  const pts = z.map(p => [p[0] * img.width, p[1] * img.height]), ys = pts.map(p => p[1]);
+  for (let y = Math.max(0, Math.floor(Math.min(...ys))); y <= Math.min(img.height - 1, Math.ceil(Math.max(...ys))); y++) {
+    const yc = y + 0.5, xs = [];
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > yc) !== (yj > yc)) xs.push(xi + (yc - yi) * (xj - xi) / (yj - yi));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) for (let x = Math.max(0, Math.round(xs[k])); x < Math.min(img.width, Math.round(xs[k + 1])); x++) {
+      const o = (y * img.width + x) * 4;
+      for (let c = 0; c < 3; c++) img.data[o + c] = Math.round(img.data[o + c] * (1 - TINT) + rgb[c] * TINT);
+    }
+  }
+}
+// The parts of a tiled picture (a motion strip: cols x rows pictures with pad pixels between them, stream.js
+// STRIP_PAD), each as [x, y, w, h] in pixels, left to right and top to bottom.
+function tileRects(img, { cols, rows, pad = 0 }) {
+  const w = (img.width - (cols - 1) * pad) / cols, h = (img.height - (rows - 1) * pad) / rows;
+  return Array.from({ length: cols * rows }, (_, i) => [(i % cols) * (w + pad), Math.floor(i / cols) * (h + pad), w, h]);
 }
 
 function line(img, [x0, y0], [x1, y1], t, rgb) {
@@ -98,19 +134,22 @@ function line(img, [x0, y0], [x1, y1], t, rgb) {
   }
 }
 
-// The frame with every group's zones outlined in its color (on a black edge, so it shows on any background), each
-// with its number when the group's zones are numbered; and with the marks drawn on it ([{ box, rgb, text }]: what the
-// server's own detectors found in the frame, such as the cash watch's hands and cash: analyzer.js watchMarks), in the
-// same pass over the picture.
+// The frame with every group's zones filled with a light tint of its color (tint) and outlined in it (on a black
+// edge, so it shows on any background), each with its number when the group's zones are numbered; and with the marks
+// drawn on it ([{ box, rgb, text, tile? }]: what the server's own detectors found in the frame, each with its name:
+// look-marks.js), in the same pass over the picture.
+// tiles: the picture is a tiled one ({ cols, rows, pad }: a motion strip), and a mark with a tile (its number, from 0)
+// has its box as fractions of that part.
 // Without zones and marks, or when the frame cannot be decoded, the frame itself. Runs in image-worker.js (drawZones).
-export function outlineZones(jpeg, groups, marks = []) {
+export function outlineZones(jpeg, groups, marks = [], tiles = null) {
   if (!groups.length && !marks.length) return jpeg;
   try {
-    const img = decode(jpeg), t = Math.max(2, Math.round(img.width / 320));
+    const img = decode(jpeg), t = Math.max(2, Math.round(img.width / 320)), parts = tiles ? tileRects(img, tiles) : [];
+    for (const g of groups) for (const z of g.zones) tint(img, z, g.rgb);
     const edges = (rgb, w) => { for (const g of groups) for (const z of g.zones) z.forEach((p, i) => { const q = z[(i + 1) % z.length]; line(img, [p[0] * img.width, p[1] * img.height], [q[0] * img.width, q[1] * img.height], w, rgb || g.rgb); }); };
     edges([0, 0, 0], t + 2); edges(null, t);
     for (const g of groups) if (g.numbered) g.zones.forEach((z, i) => label(img, z, i + 1, g.rgb));
-    for (const m of marks) mark(img, m);
+    for (const m of marks) mark(img, m, parts[m.tile] || null);
     return encode(img.data, img.width, img.height, 88);
   } catch { return jpeg; }
 }
@@ -118,11 +157,11 @@ export function outlineZones(jpeg, groups, marks = []) {
 // outlineZones off the main thread (motion.js imageWork): decoding and encoding a 1280 px JPEG in JavaScript takes
 // about half a second, and every AI look at a camera with zones needs one, which kept the whole server (pages, API)
 // waiting. Should the worker fail, the outline is drawn here.
-export async function drawZones(jpeg, groups, marks = []) {
+export async function drawZones(jpeg, groups, marks = [], tiles = null) {
   if (!groups.length && !marks.length) return jpeg;
   const plain = groups.map(g => ({ zones: g.zones, rgb: g.rgb, numbered: g.numbered }));
-  const out = await imageWork({ jpeg, groups: plain, marks });
-  return out?.jpeg ? Buffer.from(out.jpeg) : outlineZones(jpeg, plain, marks);
+  const out = await imageWork({ jpeg, groups: plain, marks, tiles });
+  return out?.jpeg ? Buffer.from(out.jpeg) : outlineZones(jpeg, plain, marks, tiles);
 }
 
 // Where a point ([x, y], fractions of the picture) is, in words for the model: "middle left (20%, 50%)" (the cash
@@ -153,8 +192,8 @@ export function zoneText(g, reading = '') {
   if (!g) return '';
   const n = g.zones.length, many = n > 1, num = g.numbered, corners = z => z.map(p => `(${p[0]}, ${p[1]})`).join(' ');
   const marked = num
-    ? `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} on the picture, numbered ${g.zones.map((z, i) => i + 1).join(', ')} in ${g.name} boxes at ${many ? 'their' : 'its'} top corner${many ? 's' : ''} (corners as x, y fractions of the picture: ${g.zones.map((z, i) => `zone ${i + 1}: ${corners(z)}`).join('; ')})`
-    : `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} on the picture (corners as x, y fractions of the picture: ${g.zones.map(corners).join('; ')})`;
+    ? `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} and filled with a light ${g.name} tint on the picture, numbered ${g.zones.map((z, i) => i + 1).join(', ')} in ${g.name} boxes at ${many ? 'their' : 'its'} top corner${many ? 's' : ''} (corners as x, y fractions of the picture: ${g.zones.map((z, i) => `zone ${i + 1}: ${corners(z)}`).join('; ')})`
+    : `${many ? `${n} zones` : 'a zone'} for this rule on this camera, outlined in ${g.name} and filled with a light ${g.name} tint on the picture (corners as x, y fractions of the picture: ${g.zones.map(corners).join('; ')})`;
   const named = num ? `by its number, such as "zone 1", or by what it is, such as "the register zone"` : `by what it is, such as "the register zone"`;
   const them = many ? 'them' : 'it', zs = `zone${many ? 's' : ''}`;
   const asWords = `use the ${zs} exactly as the words say: that is where that thing or place is, and the rule's conditions about ${them} hold there.`;

@@ -1,6 +1,7 @@
 // Shared helpers, app state, API client, actions registry, modal/toast/popover. Every page imports from here.
 // Dates and times: New York time, from the one module the server uses too (fmt, fmtT, fmtD, dayOf, dayStart, ...).
 import { fmt, fmtHM, fmtDayLong, dayOf, addDays } from './time.js';
+import { between, handBox } from './boxes.js';
 export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -373,15 +374,38 @@ export function clipView(c, poster = '', caption = '', full = false) {
 }
 // The marks of the video shown as it plays (its marks: [{ s, objects }]): at each moment the last snapshot at or before it, for
 // at most MARK_HOLD_S (a mark the tracker lost is not left hanging), each tracked mark with its trail (withTrails).
-const MARK_HOLD_S = 2;
+// A mark that is in the next snapshot too (markKey; GLIDE_GAP_S later at most) is drawn on its way there, so it moves
+// with what it marks instead of jumping from one snapshot's place to the next (owner, 2026-12-21: marks "should
+// accurately and smoothly moves with movements").
+const MARK_HOLD_S = 2, GLIDE_GAP_S = 1.5;
+// A mark moved by (dx, dy) of the picture: its box, its pose and the hand that holds it.
+export const markMoved = (o, dx, dy) => !o.box || !(dx || dy) ? o : { ...o, box: [o.box[0] + dx, o.box[1] + dy, o.box[2], o.box[3]], ...(o.kp && { kp: o.kp.map(p => p && [p[0] + dx, p[1] + dy, p[2]]) }), ...(o.at && { at: [o.at[0] + dx, o.at[1] + dy] }) };
+// What makes a mark the same mark in a later snapshot: the id the server follows it under, else (a person, an item in
+// a hand) its words. '' for a mark that is nobody's twice (the AI's own).
+export const markKey = o => o.key || o.id || ((o.item || o.person) && o.label) || '';
+// Mark a, a part k (0-1) of its way to where b (the same mark, later or earlier) has it: its box, its pose and the
+// hand that holds it move; its words stay a's. With a trail, the trail ends where the mark is drawn.
+export function markBetween(a, b, k) {
+  if (!a.box || !b?.box) return a;
+  const k1 = Math.min(1, Math.max(0, k)), lerp = (p, q) => p + (q - p) * k1, box = between(a.box, b.box, k1);
+  return { ...a, box,
+    ...(a.kp && b.kp?.length === a.kp.length && { kp: a.kp.map((p, i) => p && b.kp[i] ? [lerp(p[0], b.kp[i][0]), lerp(p[1], b.kp[i][1]), p[2]] : p) }),
+    ...(a.at && b.at && { at: [lerp(a.at[0], b.at[0]), lerp(a.at[1], b.at[1])] }),
+    ...(a.trail && { trail: [...a.trail, [box[0] + box[2] / 2, box[1] + box[3] / 2]] }) };
+}
 export function clipMarks(root, c, full = false) {
   const v = root?.querySelector('video.clip'), cv = root?.querySelector('canvas.clipov'), marks = clipPart(c, full)?.marks || [];
   if (!v || !cv || !marks.length) return;
   let raf = 0;
   const paint = () => {
-    const t = v.currentTime; let m = null;
-    for (const x of marks) { if (x.s > t + 0.05) break; m = x; }
-    drawBoxes(cv, m && t - m.s <= MARK_HOLD_S ? withTrails(m.objects, marks, t + 0.05) : [], v.videoWidth || 16, v.videoHeight || 9);
+    const t = v.currentTime; let m = null, next = null;
+    for (const x of marks) { if (x.s > t + 0.05) { next = x; break; } m = x; }
+    let now = m && t - m.s <= MARK_HOLD_S ? withTrails(m.objects, marks, t + 0.05) : [];
+    if (now.length && next && next.s - m.s <= GLIDE_GAP_S && t > m.s) {
+      const k = (t - m.s) / (next.s - m.s), later = new Map(next.objects.map(o => [markKey(o), o]));
+      now = now.map(o => { const key = markKey(o); return key && later.get(key) ? markBetween(o, later.get(key), k) : o; });
+    }
+    drawBoxes(cv, now, v.videoWidth || 16, v.videoHeight || 9);
   };
   const loop = () => { paint(); raf = v.paused || v.ended || !v.isConnected ? 0 : requestAnimationFrame(loop); };
   v.addEventListener('play', () => { if (!raf) loop(); });
@@ -441,23 +465,28 @@ export function withTrails(objects, history, s) {
 }
 // Draw AI boxes from an observation on a canvas laid over a video/image element. A mark with dash (a person the
 // server's tracker follows, an item out of sight, cash out of sight in a hand or gone) is drawn with a dashed line;
-// one with person, in the people color whatever its label; one with item (an item in a person's hand:
+// one with person, in the people color whatever its label (staff: in the employees' color); one with thing (a vehicle
+// or a bag the server's detector found: server/look-marks.js thingMarks), in the vehicles' color; one with item (an item in a person's hand:
 // server/people.js itemMarks) or held (cash in a hand: server/track.js), red with a thicker line; one with kp, with
 // its pose (the points the pose model sees well: visibility of at least a half). A mark the server follows (an id)
 // has a cross at its middle and, with a trail (withTrails), the line of where it went; one with at, a ring where the
 // hand that holds it is; one with note, that after its label ("cash · A right hand", "cash · into register").
-// The cash watch's marks (server/cash-watch.js): a hand (hand) has no box drawn: a dot at its middle, its trail and
-// over it its number and, once scored, how much it looks like it holds cash ("hand 3 62%"), blue, red once it does
+// The cash watch's marks (server/cash-watch.js): a hand (hand) has its box (boxes.js handBox: the palm's, a little
+// larger), a dot at its middle, its trail and over it its number and, once scored, what it holds when the server's
+// picture model can name it ("hand 3 · lottery ticket": holds) or how much it looks like it holds cash ("hand 3 62%"), blue, red once it does
 // (hot; its label is then under the dot); the cash in a hand (cash), a green box with its trail; the state of the camera's cash (state, its words in
 // note), a caption at the top of the picture in the state's color.
 // The incident of an alert, in its clips (server/track.js marksBetween): the alert itself (state 'alert', its title
 // in note), a red caption in a row of its own under the cash state's; the person it is about (alert), red with a
 // thicker line and the rule's name after the label.
-const HAND_COLOR = '#3b82f6', HOT_COLOR = '#ef4444', CASH_COLOR = '#22c55e', HAND_BOX = 1.5;
+const HAND_COLOR = '#3b82f6', HOT_COLOR = '#ef4444', CASH_COLOR = '#22c55e', STAFF_COLOR = '#f472b6', THING_COLOR = '#fbbf24';
 const STATE_COLORS = { alert: HOT_COLOR, inside: CASH_COLOR, view: CASH_COLOR, stored: CASH_COLOR, outside: '#fbbf24', lost: HOT_COLOR, idle: '#9ca3af' };
 export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
   const r = canvas.getBoundingClientRect(); const dpr = devicePixelRatio || 1;
-  canvas.width = Math.max(1, r.width * dpr); canvas.height = Math.max(1, r.height * dpr);
+  // The canvas is sized only when its place changed: a tile whose marks glide is drawn many times a second.
+  const cw = Math.max(1, Math.round(r.width * dpr)), ch = Math.max(1, Math.round(r.height * dpr));
+  if (canvas.width !== cw) canvas.width = cw;
+  if (canvas.height !== ch) canvas.height = ch;
   const x = canvas.getContext('2d'); x.clearRect(0, 0, canvas.width, canvas.height);
   if (!objects?.length) return;
   // Account for object-fit: contain letterboxing.
@@ -481,17 +510,17 @@ export function drawBoxes(canvas, objects, imgW = 16, imgH = 9) {
     if (o.state) { const lab = o.state === 'alert' ? `Alert: ${o.note}` : `‹ ${o.note || o.state} ›`; tag(lab, ox + (w - x.measureText(lab).width) / 2 - pad, oy + Math.round(4 * dpr) + (o.state === 'alert' ? fs + pad * 2 : 0), STATE_COLORS[o.state] || STATE_COLORS.idle); continue; }
     if (!o.box) continue;
     if (o.hand) {
-      // A hand: its box (the palm's, HAND_BOX times as large: around the whole hand, not across it), a dot at its
+      // A hand: its box (boxes.js handBox: the palm's, a little larger, around the hand and no more), a dot at its
       // middle, where it went, and its label over the box (under it while it holds cash: the cash's label is over).
       const col = o.hot ? HOT_COLOR : HAND_COLOR, cx = ox + (o.box[0] + o.box[2] / 2) * w, cy = oy + (o.box[1] + o.box[3] / 2) * h, k = 2 * dpr;
-      const bw = o.box[2] * w * HAND_BOX, bh = o.box[3] * h * HAND_BOX, lab = o.pct === undefined ? o.label : `${o.label} ${o.pct}%`;
+      const hb = handBox(o.box), bw = hb[2] * w, bh = hb[3] * h, lab = o.holds ? `${o.label} · ${o.holds}` : o.pct === undefined ? o.label : `${o.label} ${o.pct}%`;
       if (o.trail) trail(o.trail, col);
       x.strokeStyle = col; x.lineWidth = 1.5 * dpr; x.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh); x.lineWidth = dpr;
       x.fillStyle = col; x.beginPath(); x.arc(cx, cy, k, 0, 2 * Math.PI); x.fill();
       tag(lab, cx - bw / 2, o.hot ? cy + bh / 2 + pad : cy - bh / 2 - fs - pad * 2, col);
       continue;
     }
-    const [bx, by, bw, bh] = o.box; const col = o.cash ? CASH_COLOR : o.item || o.held || o.alert ? HOT_COLOR : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : /car|truck|vehicle|bus|motor|van/.test(o.label) ? '#fbbf24' : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
+    const [bx, by, bw, bh] = o.box; const col = o.cash ? CASH_COLOR : o.item || o.held || o.alert ? HOT_COLOR : o.staff ? STAFF_COLOR : o.person || PERSON_LABEL.test(o.label) ? '#8b84ff' : o.thing || /car|truck|vehicle|bus|motor|van/.test(o.label) ? THING_COLOR : /weapon|gun|knife|fire|smoke|face/.test(o.label) ? '#ef4444' : '#2dd4bf';
     const X = ox + bx * w, Y = oy + by * h;
     x.lineWidth = o.item || o.held || o.alert ? 2 * dpr : dpr;
     x.strokeStyle = col; x.setLineDash(o.dash ? [4 * dpr, 3 * dpr] : []); x.strokeRect(X, Y, bw * w, bh * h); x.setLineDash([]); x.lineWidth = dpr;

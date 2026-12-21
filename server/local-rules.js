@@ -10,6 +10,13 @@
 //  - presence: a person in a zone marked for the rule on the camera, staff apart (by face or the camera's staff area).
 //  - unattended: a person who is not staff has stood still for the rule's wait while the camera's staff area (the
 //    camera form's "Staff area") has had nobody in it for as long.
+//  - empty: nobody has been in the rule's zone on the camera (in the whole picture, when it has none there) for the
+//    rule's time: no person the tracker follows and none the detector found in any picture of that time (owner,
+//    2026-12-21: "Human detected at the counter still it send unattended counter alert": a vision model took the
+//    clerk standing in the zone for a waiting customer, and cannot measure five minutes from one picture). One person
+//    in one picture starts the time again, staff or customer, sure of them or not, moved or not: when in doubt the
+//    zone is attended. It needs no staff area. The analyzer gives it a picture every few seconds while the camera is
+//    still too (analyzer.js watchEmpty), since nothing else looks at a picture in which nothing moves.
 //  - left: a bag, a backpack or a suitcase that came into view after the camera's first pictures and has stood in one
 //    place with no person near it for the rule's time.
 //  - the fall is the tracker's own cue (people.js: upright to lying, or lying for 10 s): fallMatch words it.
@@ -26,7 +33,13 @@ import { ByteTrack } from './bytetrack.js';
 // they were first found (a poster, a mannequin or a coat on a hook the detector takes for a person never has).
 export const SURE = 0.4;
 const SEEN_MS = 2500, HOLD_MS = 5000, PRESENCE_MS = 2000, REPEAT_MS = 30 * 60e3;
-export const WAIT_MS = 30e3, LEFT_MS = 60e3; // the waits a rule's own words replace (its reading's seconds), never under MIN_WAIT_MS
+export const WAIT_MS = 30e3, LEFT_MS = 60e3, EMPTY_MS = 120e3; // the waits a rule's own words replace (its reading's seconds), never under MIN_WAIT_MS
+// The empty zone: its time counts only over pictures that follow each other (one more than EMPTY_GAP_MS after the last
+// begins it anew: the rule's hours began, the camera was away), and from EMPTY_PICTURES of them with nobody. How sure
+// such a match is: EMPTY_SURE (nobody in any picture of the whole time; a detector that misses a person in one picture
+// finds them in the next).
+export const EMPTY_GAP_MS = 60e3;
+const EMPTY_PICTURES = 5, EMPTY_SURE = 0.9;
 const MIN_WAIT_MS = 10e3;
 // Things that stand (bags, vehicles), each kind followed by its own ByteTrack (bytetrack.js): a box that overlaps where
 // one should be now by SAME is that one, whatever the detector calls it this time and however unsure it is (a parked
@@ -72,13 +85,28 @@ export function seen(st, tracker, objects, t) {
   });
 }
 
+// Whether a person stands in one of the zones (anywhere, without zones): their feet are inside one, or the lower half
+// of their box reaches into one (a clerk behind a counter has no feet in the picture).
+export const standsIn = (box, zones) => !zones?.length || zones.some(z => inZone([box[0] + box[2] / 2, box[1] + box[3]], z) || touches([box[0], box[1] + box[3] / 2, box[2], box[3] / 2], z));
 // One rule decided on one picture of the person tracker. loc: { by, number, seconds, zones } (analyzer.js localOf:
 // zones, the rule's own on the camera); facts: { t, people (people.js peopleFacts), bags (the detector's bags in the
-// picture), staffZones (the camera's staff area) }. Returns null, or the match to raise:
+// picture), staffZones (the camera's staff area), persons (the boxes of the people the detector found in this picture,
+// whether or not the tracker follows them: for 'empty') }. Returns null, or the match to raise:
 // { confidence, summary, boxes (the people it is about, for the alert's clips), objects (for the alert's marks) }.
-export function decideLocal(st, key, loc, { t, people: all = [], bags = [], staffZones = [] }) {
+export function decideLocal(st, key, loc, { t, people: all = [], bags = [], staffZones = [], persons = [] }) {
   st.t0 ||= t;
   const person = p => ({ label: 'person', attributes: '', box: p.box, rules: [key] });
+  if (loc.by === 'empty') {
+    const s = st.on[key] ||= { since: 0, toldAt: 0 }, wait = waitOf(loc.seconds, EMPTY_MS);
+    const someone = [...all.map(p => p.box), ...persons].some(b => standsIn(b, loc.zones));
+    if (someone || !s.since || t - s.lastAt > EMPTY_GAP_MS) Object.assign(s, { since: t, toldAt: 0, pictures: 0 });
+    s.lastAt = t;
+    if (someone) return null;
+    s.pictures++;
+    if (t - s.since < wait || s.pictures < EMPTY_PICTURES || (s.toldAt && t - s.toldAt < REPEAT_MS)) return null;
+    s.toldAt = t;
+    return { confidence: EMPTY_SURE, summary: `Nobody has been ${loc.zones?.length ? 'in the marked zone' : 'in view'} for ${secs(t - s.since)}.`, boxes: [], objects: [] };
+  }
   if (loc.by === 'count') {
     const who = all.filter(p => real(p) && inZones(p.feet, loc.zones));
     if (!(loc.number > 0) || !begins(st, key, who.length >= loc.number, t, HOLD_MS)) return null;

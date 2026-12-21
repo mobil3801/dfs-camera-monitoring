@@ -41,6 +41,7 @@
 import { where, inZone } from './zones.js';
 import { ByteTrack } from './bytetrack.js';
 import { CHECK_SCORE, FAINT_SCORE } from './detector.js';
+import { personName, itemKind } from './look-marks.js';
 
 const LOST_MS = 8000;          // a person not found again for this long has gone (left, or hidden for good); one hidden a moment behind a shelf keeps their track
 const MAX_TRACKS = 20;         // per camera
@@ -478,12 +479,13 @@ function itemsText(cam, tr, now) {
 
 // The people to draw on the camera's live tiles (analyzer.js sends them to the browsers after each tracker picture,
 // public/js/video.js draws them): everyone found within MARK_MS, at their last place, except the doubted (the AI saw
-// nobody there). since: when the tracker began to follow them (with the letter, who they are: track.js notePeople); inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast; kp: their pose
+// nobody there). name: what they are called on the tile, 'Person' or 'Employee' (staff: by face or the camera's staff
+// area; look-marks.js personName); since: when the tracker began to follow them (with the letter, who they are: track.js notePeople); inSec: in view; stillSec: standing still; lying: the outline; fast: moving fast; kp: their pose
 // when the detector gave one (detector-worker.js POSE_POINTS); tuck: a hand to the body after reaching out (the
 // gesture), seconds ago, while recent.
 export function peopleMarks(camId, now = Date.now()) {
   return peopleFacts(camId, now).map(p => ({
-    id: p.id, since: p.since, box: p.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round(p.inMs / 1000),
+    id: p.id, since: p.since, name: personName(p.staff), ...(p.staff && { staff: true }), box: p.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round(p.inMs / 1000),
     stillSec: Math.round(p.stillMs / 1000), lying: p.lying, fast: p.fast,
     ...(p.kp && { kp: p.kp }), ...(p.tuckMs <= TUCK_MARK_MS && { tuck: Math.round(p.tuckMs / 1000) })
   }));
@@ -504,11 +506,14 @@ export function peopleFacts(camId, now = Date.now()) {
 // The items in people's hands to draw (analyzer.js sends them with the people; public/js/video.js draws them red,
 // track.js keeps them for alert clips): each held one where it is (where its hand holds it while the detector does
 // not see it, for UNSEEN_MS), each hidden one on its person where it was last seen, for as long as the person is
-// drawn. label: the tile's words ('bottle · B', 'bottle in bag? · B'); hidden: where it went out of sight.
+// drawn. label: the tile's words ('Merchandise: bottle · B', 'Merchandise: bottle in bag? · B', 'Item · B' for a phone
+// or a remote, likely the person's own: look-marks.js itemKind); name and who: its kind and its person's letter, for
+// the AI's picture (look-marks.js); hidden: where it went out of sight.
 export function itemMarks(camId, now = Date.now()) {
   return itemsNow(camId, now).map(it => {
     const p = it.tr.box, ob = it.onBody, box = it.state === 'hidden' ? [p[0] + ob[0] * p[2], p[1] + ob[1] * p[3], ob[2] * p[2], ob[3] * p[3]] : it.box;
-    return { id: it.id, label: `${itemName(it)}${it.state === 'hidden' ? ' ' + HIDDEN_MARK[it.where] : ''} · ${it.tr.id}`, box: box.map(v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000), ...(it.state === 'hidden' && { hidden: it.where }) };
+    const own = OWN.has(it.label), kind = itemKind(own);
+    return { id: it.id, name: kind, who: it.tr.id, label: `${own ? kind : `${kind}: ${it.label}`}${it.state === 'hidden' ? ' ' + HIDDEN_MARK[it.where] : ''} · ${it.tr.id}`, box: box.map(v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000), ...(it.state === 'hidden' && { hidden: it.where }) };
   });
 }
 // Whether someone on the camera holds an item the tracker follows (or one it may: not yet seen moving with the hand):
@@ -555,5 +560,7 @@ export function peopleStatus(camId, now = Date.now()) {
 // A look at the camera's frame taken at t saw nobody: the people the tracker followed then are doubted (no cues, not
 // in the prompt). Someone it began to follow after that frame, or finds later, is a new track, and trusted.
 export function doubtPeople(camId, t, now = Date.now()) { for (const tr of cams.get(camId)?.tracks || []) if (tr.first <= t && now - tr.last <= LOST_MS) tr.doubted = true; }
+// Where the doubted people of a camera are (their boxes): a look's picture does not box them (look-marks.js).
+export const doubtedBoxes = (camId, now = Date.now()) => (cams.get(camId)?.tracks || []).filter(tr => tr.doubted && now - tr.last <= LOST_MS).map(tr => tr.box);
 // The camera's AI worker stopped: its people are forgotten.
 export const forgetPeople = camId => { cams.delete(camId); };

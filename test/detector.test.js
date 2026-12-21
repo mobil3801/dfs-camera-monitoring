@@ -10,7 +10,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateRect } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, heldOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateRect } from '../server/detector-worker.js';
 import { loadCv, Picture } from '../server/cv.js';
 
 await loadCv();
@@ -129,6 +129,14 @@ test('the cash watch: how much a cut looks like bank notes is the share of the c
   assert.equal(cashOf([3, 0, 0], words), 1);          // along a cash line (the vector's length does not matter)
   assert.equal(cashOf([0, 0, 2], words), 0);          // along another thing's line
   assert.equal(cashOf([0, 0, 0], words), 0.5);        // nothing to go by: two of the four lines are cash
+  // A line that only names a thing (extra) is no part of that score; the thing a cut is most like is named when the
+  // lines of that name carry at least half.
+  const named = [{ cash: true, name: 'cash', e: [1, 0, 0] }, { name: 'phone', e: [0, 1, 0] }, { name: 'lottery ticket', e: [0, 0, 1] }, { name: 'scratch card', extra: true, e: [0, 0.6, 0.8] }];
+  assert.equal(cashOf([0, 0, 0], named), 0.33, 'three lines score, not four');
+  assert.equal(heldOf([0, 5, 0], named), 'phone');
+  assert.equal(heldOf([4, 0, 0], named), 'cash');
+  assert.equal(heldOf([0, 0, 0], named), '', 'nothing to go by: no name');
+  assert.equal(heldOf([0, 5, 0], words), '', 'lines without names name nothing');
   const mid = cashOf([0.4875, 1, 0], words);         // a little nearer another thing's line than a cash line
   assert.ok(mid > 0.2 && mid < 0.4, `between the two: ${mid}`);
   // The cut of a hand: a square around its middle, black where it reaches past the picture.

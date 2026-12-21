@@ -1,10 +1,11 @@
 // The rules the server decides by itself (server/local-rules.js), on recorded tracks: a count of people, a person in a
-// marked zone, a customer waiting with nobody in the staff area, a bag left alone, a fall; the things standing in
+// marked zone, a customer waiting with nobody in the staff area, a zone nobody has been in for the rule's time, a bag
+// left alone, a fall; the things standing in
 // view and a vehicle that arrives. No model and no camera: the people and objects are given as the tracker and the
 // detector would give them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { localState, decideLocal, fallMatch, vehicleCue, vehiclesNow, seen, SURE, WAIT_MS, LEFT_MS } from '../server/local-rules.js';
+import { localState, decideLocal, standsIn, fallMatch, vehicleCue, vehiclesNow, seen, SURE, WAIT_MS, LEFT_MS, EMPTY_MS, EMPTY_GAP_MS } from '../server/local-rules.js';
 
 const T0 = 1_800_000_000_000;
 // A person as people.js peopleFacts gives them: followed for inMs, standing still for stillMs.
@@ -50,6 +51,33 @@ test('a person in a marked zone: anyone but staff, and only where a zone is mark
   assert.deepEqual(run(localState(), { by: 'presence', zones: [] }, 0, 10, () => ({ people: [person(0.2)] })), [], 'no zone marked: not decided here');
   // They leave and someone comes again: a new match.
   assert.deepEqual(run(localState(), loc, 0, 20, s => ({ people: s > 5 && s < 10 ? [] : [person(0.2)] })).map(m => m.s), [2, 12]);
+});
+
+test('an empty zone: nobody in the rule\'s zone for its time; one person in one picture, staff or not, starts the time again', () => {
+  const loc = { by: 'empty', seconds: 300, zones: [COUNTER] };
+  // Nobody at all for five minutes: one match, told again only half an hour later.
+  let got = run(localState(), loc, 0, 400, () => ({ people: [] }));
+  assert.deepEqual(got.map(m => m.s), [300]);
+  assert.match(got[0].summary, /^Nobody has been in the marked zone for 5 minutes\.$/);
+  assert.equal(got[0].confidence, 0.9);
+  // The clerk stands in the zone the whole time: never (the alert the owner got with the clerk at the counter).
+  assert.deepEqual(run(localState(), loc, 0, 900, () => ({ people: [person(0.8, { staff: true })] })), []);
+  // A person the tracker does not follow but the detector found in the picture counts the same; so does one who never
+  // moved or is unsure, and one whose feet are out of the picture but whose body reaches into the zone.
+  assert.deepEqual(run(localState(), loc, 0, 900, () => ({ people: [], persons: [[0.8, 0.3, 0.06, 0.3]] })), []);
+  assert.deepEqual(run(localState(), loc, 0, 900, () => ({ people: [person(0.8, { moved: false, score: 0.2, inMs: 0 })] })), []);
+  assert.ok(standsIn([0.66, 0.3, 0.1, 0.9], [COUNTER]) && !standsIn([0.2, 0.3, 0.1, 0.4], [COUNTER]) && standsIn([0.2, 0.3, 0.1, 0.4], []));
+  // A customer on the other side of the shop does not attend the counter; someone steps in at 200 s: the time starts again.
+  assert.deepEqual(run(localState(), loc, 0, 400, () => ({ people: [person(0.2)] })).map(m => m.s), [300]);
+  assert.deepEqual(run(localState(), loc, 0, 600, s => ({ people: s === 200 ? [person(0.8)] : [] })).map(m => m.s), [500]);
+  // Pictures that stop (the rule's hours ended, the camera was away) do not count as empty time.
+  const st = localState(), gap = EMPTY_GAP_MS / 1000;
+  assert.deepEqual(run(st, loc, 0, 200, () => ({ people: [] })), []);
+  assert.deepEqual(run(st, loc, 200 + gap + 5, 400 + gap, () => ({ people: [] })), [], 'the time began anew after the gap');
+  // Without a time in the rule's words: the default; without a zone: the whole view.
+  assert.deepEqual(run(localState(), { by: 'empty', zones: [COUNTER] }, 0, 300, () => ({ people: [] })).map(m => m.s), [EMPTY_MS / 1000]);
+  assert.match(run(localState(), { by: 'empty', seconds: 20, zones: [] }, 0, 30, () => ({ people: [] }))[0].summary, /^Nobody has been in view for 20 seconds\.$/);
+  assert.deepEqual(run(localState(), { by: 'empty', seconds: 20, zones: [] }, 0, 30, () => ({ people: [person(0.2)] })), []);
 });
 
 test('an unattended counter: a customer who has waited while the staff area has had nobody in it', () => {

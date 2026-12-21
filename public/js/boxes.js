@@ -20,6 +20,14 @@ const PAST = 0.05;
 const quad = b => Array.isArray(b) && b.length === 4 && b.every(n => typeof n === 'number' && Number.isFinite(n)) ? b.map(n => Math.max(0, Math.min(1, n > 1 ? n / 1000 : n))) : null;
 const runsPast = q => q[0] + q[2] > 1 + PAST || q[1] + q[3] > 1 + PAST;
 const asCorners = q => q[2] > q[0] && q[3] > q[1];
+// A box a part k (0-1) of the way from box a to box b: where a mark is drawn between two of its places (the live
+// tiles' glide and the clips: core.js markBetween; the AI's motion strip: server/track.js peopleAt).
+export const between = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+// A hand's box as it is drawn (the live tiles and clips: core.js drawBoxes; the AI's picture: server/look-marks.js):
+// the palm detector's box is the palm's alone, so the drawn one is HAND_BOX times as large around the same middle,
+// enough for the fingers and no more (owner, 2026-12-21: a box is as large as what it marks; it was 1.5).
+export const HAND_BOX = 1.2;
+export const handBox = ([x, y, w, h], k = HAND_BOX) => [x + w / 2 - w * k / 2, y + h / 2 - h * k / 2, w * k, h * k];
 export function normBox(b, corners = false) {
   const q = quad(b);
   return !q ? null : asCorners(q) && (corners || runsPast(q)) ? [q[0], q[1], q[2] - q[0], q[3] - q[1]] : q;
