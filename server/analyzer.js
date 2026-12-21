@@ -38,7 +38,8 @@
 //     they hold (peopleText). The AI still decides every alert, but for the rules the server decides by itself (1d).
 //  1d. Looks on cues (settings.analysis.lookMode 'cues', the default, on a camera on motion with the person tracker
 //     on: cueMode; 'motion' is every stage as written above and below, a look every interval while a movement goes
-//     on). A movement alone gets no look. The AI is asked only when something on the server asks for it: a cue of
+//     on, with one rule still the server's own: the zone nobody has been in for a time, localOf). A movement alone
+//     gets no look. The AI is asked only when something on the server asks for it: a cue of
 //     the person tracker one of the camera's rules is about (as in 1c), the cash watch and the POS feed (as before),
 //     someone who has come into view (people.js arrive) or a vehicle that has arrived and stays (local-rules.js
 //     vehicleCue), for the rules that ask for those (lookKinds), a knife or a bat the detector finds, a part of the
@@ -1074,9 +1075,11 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   // The AI's boxes of people, vehicles and bags, as large as the detector found them in the same frame (look-marks.js
   // fitBoxes: a model's box is often loose); the cash it marked keeps its own box (no detector of the server boxes it).
   fitBoxes(objects.filter(o => !followed.has(o)), found, label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'vehicle' : BAG.test(label) ? 'bag' : '', label => label === 'person' ? 'person' : VEHICLES.has(label) ? 'vehicle' : BAGS.has(label) ? 'bag' : '');
-  // A rule that is "nobody in its zone for a time" (formOf: empty) cannot be met while the detector finds a person
-  // standing in that zone in this very frame (owner, 2026-12-21: an unattended counter alert with the clerk at the
-  // counter): such a match is no match and no alert (attended), whatever the model saw.
+  // A rule that is "nobody in its zone for a time" (formOf: empty) is the AI's to judge only where the server does
+  // not measure it (aiRules: the detector not running, or words that ask for more than the empty zone). There it
+  // cannot be met while the detector finds a person standing in that zone in this very frame (owner, 2026-12-21: an
+  // unattended counter alert with the clerk at the counter): such a match is no match and no alert (attended),
+  // whatever the model saw.
   const standing = (found || []).filter(o => o.label === 'person').map(o => o.box);
   for (const v of verdicts) if (v.matched && formOf(v.rule)?.by === 'empty' && standing.some(b => standsIn(b, v.rule.zones?.[cam.id]))) { v.matched = false; v.attended = true; }
   // The cash the AI marked, checked by the server's own bank note model on the same frame (cash-watch.js cashScores,
@@ -1138,8 +1141,9 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
 
 // Manual "Analyze now" from the UI: one look per camera, whoever asks. Users who press it for the same camera at the
 // same moment (or within MANUAL_REUSE_MS of its answer) all get that one look's result; its observation reaches
-// every other browser as an event, like any look's.
-export const analyzeNow = cam => once(`look:${cam.id}`, async () => analyze(cam, await latestFrame(cam, { width: camDetect(cam).frameWidth }), { manual: true }), MANUAL_REUSE_MS);
+// every other browser as an event, like any look's. It asks about every rule of the camera but an empty zone's the
+// server measures there (aiRules: one picture cannot show how long nobody has been in the zone).
+export const analyzeNow = cam => once(`look:${cam.id}`, async () => analyze(cam, await latestFrame(cam, { width: camDetect(cam).frameWidth }), { manual: true, rules: aiRules(cam, rulesFor(cam), false) }), MANUAL_REUSE_MS);
 
 // Seconds between two looks at a camera, at most: its interval (camDetect).
 const camIntervalSec = cam => camDetect(cam).intervalSec;
@@ -1228,6 +1232,10 @@ function asksFor(r, cue) {
 // on the reading of the rule's own words (readRuleText local) and on what the decider needs on the camera: a number
 // of people in the words (count), a zone marked for the rule (presence), the camera's staff area (unattended; its
 // second form, nobody in the rule's zone for a time (empty: formOf), needs none).
+// The empty form is the server's alone ('all', whatever the reading says of the rest), and on every camera the
+// detector runs for, also one looked at on motion (localOf): its time cannot be seen in a look's pictures. MOBIL,
+// which looks on motion, got the alert from the AI at 100 % the moment the clerk stepped out of the zone, with its
+// rule asking for 5 minutes (2026-12-21, the first minutes of 1.0.91).
 function localPlan(rule, cam) {
   const loc = formOf(rule); if (!loc) return null;
   const act = ruleActions(rule), read = act?.local, zones = rule.zones?.[cam.id] || [];
@@ -1235,11 +1243,11 @@ function localPlan(rule, cam) {
     : loc.by === 'count' && !read.number ? 'its words give no number of people'
     : loc.by === 'presence' && !zones.length ? 'no zone is marked for it on this camera'
     : loc.by === 'unattended' && !cam.ai?.staffZones?.length ? 'this camera has no staff area marked' : '';
-  return why ? { why } : { by: loc.by, covers: loc.rest || read.covers !== 'all' ? 'part' : 'all', number: read.number, seconds: read.seconds, zones };
+  return why ? { why } : { by: loc.by, covers: loc.by !== 'empty' && (loc.rest || read.covers !== 'all') ? 'part' : 'all', number: read.number, seconds: read.seconds, zones };
 }
-const localOf = (rule, cam, cueing) => { const p = cueing ? localPlan(rule, cam) : null; return p?.by ? p : null; };
-// The rules of a camera the AI judges at its looks: all of them, but on cues those the server decides wholly by itself.
-const aiRules = (cam, rules, cueing) => cueing ? rules.filter(r => localOf(r, cam, true)?.covers !== 'all') : rules;
+const localOf = (rule, cam, cueing) => { const p = localPlan(rule, cam); return p?.by && (cueing || (p.by === 'empty' && detectorReady())) ? p : null; };
+// The rules of a camera the AI judges at its looks: all of them, but those the server decides wholly by itself there.
+const aiRules = (cam, rules, cueing) => rules.filter(r => localOf(r, cam, cueing)?.covers !== 'all');
 
 function trackPlan(cam, d = camDetect(cam), rules = rulesFor(cam)) {
   if (!d.personTrack) return null;
@@ -1298,6 +1306,7 @@ function trackPeople(cam, w, jpeg, at, d) {
     w.itemsDrawn = items.length > 0;
     const shotOf = c => (c.t && w.trackShots.find(s => s.t === c.t)) || { t: at, jpeg };
     if (cueing) cues.push(...localWork(cam, w, rules, ai, objects, cues, shotOf, at));
+    else decideEmpty(cam, w, rules, objects, { t: at, jpeg });
     for (const c of cues) {
       // A fall is not asked of the AI for a rule whose falls the server alerts on by itself.
       if (!cueWatched(c.kind === 'fall' ? ai.filter(r => localOf(r, cam, cueing)?.by !== 'fall') : ai, cam.id, c)) continue;
@@ -1344,17 +1353,22 @@ function localWork(cam, w, rules, ai, objects, cues, shotOf, at) {
 // such a rule is decided on, a frame goes to the detector every EMPTY_TICK_MS while the tracker took none for as long
 // (at a low priority: refused while the detector is busy, the next frame tries again), and the rule is decided on what
 // it finds, with the people the tracker still follows. So the time with nobody is measured over pictures the detector
-// really looked at, and the alert's own picture is one of them.
+// really looked at, and the alert's own picture is one of them. On every camera such a rule is decided on, however
+// its looks are made (localOf).
 const EMPTY_TICK_MS = 5000;
+const emptyOf = (rule, cam) => { const loc = localOf(rule, cam, false); return loc?.by === 'empty' ? loc : null; };
 function watchEmpty(cam, w, jpeg, at, rules) {
-  if (w.tracking || w.emptyBusy || at - Math.max(w.trackAt || 0, w.emptyAt || 0) < EMPTY_TICK_MS || !detectorReady()) return;
-  const mine = rules.filter(r => localOf(r, cam, true)?.by === 'empty'); if (!mine.length) return;
+  if (w.tracking || w.emptyBusy || at - Math.max(w.trackAt || 0, w.emptyAt || 0) < EMPTY_TICK_MS || !rules.some(r => emptyOf(r, cam))) return;
   w.emptyAt = at; w.emptyBusy = true;
-  detect(jpeg, CHECK_SCORE, { low: true }).then(objects => {
-    if (workers.get(cam.id) !== w) return;
-    const facts = { t: at, people: peopleFacts(cam.id, at), persons: objects.filter(o => o.label === 'person').map(o => o.box) };
-    for (const rule of mine) { const m = decideLocal(w.local, rule.id, localOf(rule, cam, true), facts); if (m) localAlert(cam, rule, m, { t: at, jpeg }, w.eventAt); }
-  }, () => {}).catch(e => console.warn('[empty]', cam.name, e.message)).finally(() => { w.emptyBusy = false; });
+  detect(jpeg, CHECK_SCORE, { low: true }).then(objects => { if (workers.get(cam.id) === w) decideEmpty(cam, w, rules, objects, { t: at, jpeg }); }, () => {})
+    .catch(e => console.warn('[empty]', cam.name, e.message)).finally(() => { w.emptyBusy = false; });
+}
+// A camera's empty-zone rules decided on one picture the detector looked at (objects: what it found there; shot: the
+// picture): watchEmpty's, and the person tracker's on a camera looked at on motion (on cues localWork decides them
+// with the other rules of the server's own).
+function decideEmpty(cam, w, rules, objects, shot) {
+  const facts = { t: shot.t, people: peopleFacts(cam.id, shot.t), persons: objects.filter(o => o.label === 'person').map(o => o.box) };
+  for (const rule of rules) { const loc = emptyOf(rule, cam), m = loc && decideLocal(w.local, rule.id, loc, facts); if (m) localAlert(cam, rule, m, shot, w.eventAt); }
 }
 // A rule the server decided by itself matched on a camera (m: local-rules.js: { confidence, summary, boxes, objects };
 // shot: its picture): the rule's alert, raised and sent at once, as a look's is (analyze), out of the rule's cooldown
@@ -1542,7 +1556,7 @@ function onFrame(cam, w, jpeg, g) {
   else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) endEvent(cam.id, w);
   // The person tracker follows the people in view (stage 1c), also on a still picture (not on one with no picture);
   // then the plate watch, which takes a picture of its own when the tracker took none.
-  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) { watchScene(cam, w, jpeg, at, ai); watchEmpty(cam, w, jpeg, at, rules); } if (readsPlates(cam, rules)) watchPlates(cam, w, jpeg, at); }
+  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) watchScene(cam, w, jpeg, at, ai); watchEmpty(cam, w, jpeg, at, rules); if (readsPlates(cam, rules)) watchPlates(cam, w, jpeg, at); }
   // An idle camera's frame ends here: on motion, with nothing moved since the last look and no look owed (a failed
   // one, the still look after its event), asked for (the tracker) or set (a heartbeat), there is nothing to decide,
   // and nothing more is worked out.
@@ -1842,7 +1856,7 @@ export function applyReport(siteId) {
 // camera of the site ticked in the rule, by camera id, named after the camera (owner, 2026-12-20), each with its own numbers since the server started (runs, errors,
 // matches, avgMs, lastAt: its last call, lastError) and off when the camera is disabled. A rule turned off has no agent.
 // how: how the rule is judged on a camera now (stage 1d): 'local' (the server decides it by itself, the AI is not
-// asked), 'part' (the server alerts on what it can measure and the AI judges the rule at its looks on cues), 'cues'
+// asked: on cues, and an empty zone's rule wherever the detector runs), 'part' (the server alerts on what it can measure and the AI judges the rule at its looks on cues), 'cues'
 // (the AI, at looks on cues) or 'looks' (the AI, at every look of a movement: the site looks on motion, the camera
 // is continuous, or the detectors are not running); why: for a rule a detector could decide but does not there, what
 // is missing (localPlan). The agent's own how is its cameras' (the disabled apart): theirs when they agree, else
@@ -1850,7 +1864,7 @@ export function applyReport(siteId) {
 function agentsOf(siteId, now = Date.now()) {
   const blank = { busy: 0, runs: 0, errors: 0, matches: 0, avgMs: 0, lastAt: 0, lastError: '' }, sum = (list, k) => list.reduce((n, x) => n + x[k], 0);
   const cueing = new Map(db.cameras.filter(c => c.siteId === siteId).map(c => [c.id, cueMode(c)]));
-  const howOf = (r, c) => { const p = cueing.get(c.id) ? localPlan(r, c) : null; return { how: !cueing.get(c.id) ? 'looks' : !p?.by ? 'cues' : p.covers === 'all' ? 'local' : 'part', ...(p?.why && { why: p.why }) }; };
+  const howOf = (r, c) => { const cue = cueing.get(c.id), loc = localOf(r, c, cue), why = cue && !loc && localPlan(r, c)?.why; return { how: loc ? (loc.covers === 'all' ? 'local' : 'part') : cue ? 'cues' : 'looks', ...(why && { why }) }; };
   return Object.fromEntries(db.rules.filter(r => r.siteId === siteId && r.enabled).map(r => {
     const cameras = Object.fromEntries(db.cameras.filter(c => c.siteId === siteId && r.cameraIds?.includes(c.id))
       .map(c => [c.id, { name: c.name, ...(subs.get(`${r.id}|${c.id}`) || blank), ...howOf(r, c), ...(c.enabled === false && { off: true }) }]));

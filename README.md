@@ -612,8 +612,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   needs no staff area. Since the tracker takes no picture of a camera where nothing moves, such a camera gives the
   detector a frame every 5 s while it is still (`watchEmpty`), so the time is measured over pictures that were
   looked at; a gap of over a minute in them (the rule's hours began, the camera was away) begins it anew. Its
-  alert says "Nobody has been in the marked zone for 5 minutes." at 90 %. Where the AI still judges such a rule
-  (the reading says *part*, or the site's looks are not on cues), its help text is that situation's own (any person
+  alert says "Nobody has been in the marked zone for 5 minutes." at 90 %. This one rule is the server's alone
+  wherever its detector runs, whatever the reading says of the rest of the words (*all* or *part*) and however the
+  site's looks are made (`localOf`, `decideEmpty`): on cues, and on a site that looks on motion too, where it is
+  the only rule decided on the server. The AI is not asked about it there, at a look or at Analyze now
+  (`aiRules`), since a look's pictures cannot show how long the zone has been empty. MOBIL looks on motion, and in
+  the first minutes of 1.0.91, which measured the rule on cues only, the AI raised the alert at 100 % the moment
+  the clerk stepped out of the zone. Where the AI does judge such a rule (the detector is not running, or the
+  reading says its words ask for more than the empty zone), its help text is that situation's own (any person
   in the zone means attended), and a match is refused while the detector finds a person standing in the zone in
   that very frame (`attended` in the look's verdicts, counted with the matches outside the rule's zones). A match
   is raised once when it begins and again only every 30 minutes while it lasts. Its alert goes the way every alert goes (`localAlert`: snapshot, clip, notifications, the
@@ -629,7 +635,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   wear or carry, so AI Search finds less by description on a site that looks on cues: it searches such a record
   by its objects and tags only, never by its fixed sentence (`/api/search` in `server/api.js`), and there is one a
   minute where a look every interval left one each. The AI's prompt history leaves these records out.
-  **Where it shows**: each enabled rule's card on **Alerts → Manage Alerts** says *Local*, *Local + AI on cues*,
+  **Where it shows**: each enabled rule's card on **Alerts → Manage Alerts** says *Local* (on a site that looks on
+  motion too, for an empty zone's rule), *Local + AI on cues*,
   *AI on cues* or *AI every look* (`agentsOf`: `how`, per camera and per agent), the rule form's *The AI
   understood* says how the rule is decided and what is missing; **Reports → Detection funnel** counts the looks by
   the cue that asked for them and the matches *Decided on the server* (`countLook`: `local`).
@@ -2205,7 +2212,7 @@ server/
   cash-watch.js     The cash watch: on a cash rule's cameras the hands and the bank notes in them, found on the server about once a second (palm detector and bank note model in the detector's threads; a picture the detector had no time for offered again), the hands followed with ByteTrack, each hand's cash score, the state of the camera's cash (inside or outside the register zones, into the register, lost), a look at once when cash taken from a register zone goes out of sight outside it, its words for the looks' prompts, the check of the AI's own cash marks, and whether the server saw bank notes at all before a cash rule's match becomes an alert
   cash-words.json   The lines of words the bank note model compares a cut with, each with its vector (made by scripts/clip-words.mjs)
   scene-words.json  The lines of words per scene (fire, spill, blocked exit, fuel pumps, weapon, grazing) the same model compares parts of a picture with, for the looks on cues (made by scripts/clip-words.mjs)
-  local-rules.js    The rules the server decides by itself on a site that looks on cues: a count of people, a person in a marked zone, a customer waiting with the staff area empty, a bag left alone, a fall, and a zone nobody has been in for the rule's time (the unattended counter's second form); the things standing in view and the vehicle that arrives (bags and vehicles followed with ByteTrack)
+  local-rules.js    The rules the server decides by itself on a site that looks on cues: a count of people, a person in a marked zone, a customer waiting with the staff area empty, a bag left alone, a fall, and a zone nobody has been in for the rule's time (the unattended counter's second form, decided on a site that looks on motion too); the things standing in view and the vehicle that arrives (bags and vehicles followed with ByteTrack)
   look-marks.js     The marks on the pictures a look gives the AI: every detection of the server's own as a box with its name (Person A, Employee B, Merchandise A, Hand 3 Cash 90%, Car and its plate) on the look's frame and on the motion strip's moments, the words that say what the boxes are, the AI's own boxes fit to the detector's size, and the names the tiles use too
   people.js         The person tracker: people the detector finds followed from frame to frame (ByteTrack, the faint ones keeping a track), their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer

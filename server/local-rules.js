@@ -1,5 +1,6 @@
 // The alert rules the server decides by itself, with no AI call, on a site whose AI looks on cues
-// (settings.analysis.lookMode 'cues'; analyzer.js trackPeople calls these at every picture of the person tracker). A
+// (settings.analysis.lookMode 'cues'; analyzer.js trackPeople calls these at every picture of the person tracker), and
+// one of them, the empty zone, on every site its detector runs for (analyzer.js localOf, decideEmpty). A
 // rule is decided here only when the catalog says a detector can (rules-catalog.js `local`) and the reading of the
 // rule's own words says the rule is that situation (analyzer.js localOf): the operator's text stays what the rule means.
 // Everything here works on what the server already measures: the people the person tracker follows (people.js
@@ -16,7 +17,8 @@
 //    clerk standing in the zone for a waiting customer, and cannot measure five minutes from one picture). One person
 //    in one picture starts the time again, staff or customer, sure of them or not, moved or not: when in doubt the
 //    zone is attended. It needs no staff area. The analyzer gives it a picture every few seconds while the camera is
-//    still too (analyzer.js watchEmpty), since nothing else looks at a picture in which nothing moves.
+//    still too (analyzer.js watchEmpty), since nothing else looks at a picture in which nothing moves. The AI is
+//    never asked about it where the server measures it, on cues or on motion: a look's pictures cannot show the time.
 //  - left: a bag, a backpack or a suitcase that came into view after the camera's first pictures and has stood in one
 //    place with no person near it for the rule's time.
 //  - the fall is the tracker's own cue (people.js: upright to lying, or lying for 10 s): fallMatch words it.

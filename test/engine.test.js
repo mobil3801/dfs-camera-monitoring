@@ -71,6 +71,9 @@ const scenes = Object.fromEntries(['door', 'gate', 'yard', 'aisle', 'till', 'she
 // A call that asks the model COMPARE.model (compare: true; Settings → AI models → Compare a model) is answered after
 // COMPARE.ms with COMPARE.answer for R1.
 // failing[cam].status: the HTTP status of the failed calls (500 when none is given).
+// PLATE_TOLD: the one place a look's prompt may speak of plates: where it says that a vehicle's box drawn on the
+// picture carries the plate the server's own reader read (look-marks.js legend). That tells the AI a plate; it asks for none.
+const PLATE_TOLD = /and followed by its license plate when the server's plate reader read it/;
 const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, COMPARE = { model: 'test/compare', ms: 400, answer: null };
 const ai = http.createServer((req, res) => {
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
@@ -83,7 +86,7 @@ const ai = http.createServer((req, res) => {
     // The first picture, as base64, in the message's parts (the OpenAI format).
     const image = (typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url.replace(/^data:image\/jpeg;base64,/, '')) || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', compare = sent.model === COMPARE.model, down = compare ? null : failing[cam];
-    calls.push({ t: Date.now(), cam, compare, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text), text, model: sent.model });
+    calls.push({ t: Date.now(), cam, compare, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text.replace(PLATE_TOLD, '')), text, model: sent.model });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(down.status || 500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
@@ -410,6 +413,9 @@ test('a failed look is made again within seconds: with its own frame when it fai
   for (let i = 0; i < 100 && !(await state())?.lastFrameAt; i++) await sleep(200);
   assert.ok((await state())?.lastFrameAt, 'its AI stream sends frames');
   await sleep(3000);
+  // The pictures are compared as sent: without the server's marks on them, which are drawn anew for each call from
+  // what the person tracker knows of the frame's moment by then (more at the second call than at the first).
+  assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookMarks: false } })).status, 200);
   // The provider refuses the first look at once: its frame is looked at again 3 s later, though the picture moves on.
   failing.Yard = { left: 1, afterMs: 0 }; scenes.yard.moving = true;
   let ls = await until(2, 12000);
@@ -434,6 +440,7 @@ test('a failed look is made again within seconds: with its own frame when it fai
   assert.ok(await frameOf('the closing look made again') < ls[4].t, '...with its own frame, as nothing moved since');
   const st = await state();
   assert.deepEqual([st.runs, st.errors], [3, 3], 'three looks failed, and each was made good by the look after it');
+  assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookMarks: true } })).status, 200);
   console.warn = realWarn;
 });
 
