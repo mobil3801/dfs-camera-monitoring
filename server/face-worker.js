@@ -79,7 +79,8 @@ function faceShape(f) {
 const VERIFY_PX = 320, VERIFY_SPAN = 2.5;
 // The square of side `side` around (cx, cy) of the picture, zoomed to px x px: each new pixel's middle maps onto the
 // picture (OpenCV's inverse map), its edge pixels going on past it, or `fill` there.
-const zoom = (pic, cx, cy, side, px, fill = null) => { const step = side / px; return pic.warp([step, 0, cx - side / 2 + 0.5 * step - 0.5, 0, step, cy - side / 2 + 0.5 * step - 0.5], px, px, { inverse: true, fill }); };
+// sharp: a picture for people (cv.js Picture.warp), not the detector's input.
+const zoom = (pic, cx, cy, side, px, fill = null, sharp = false) => { const step = side / px; return pic.warp([step, 0, cx - side / 2 + 0.5 * step - 0.5, 0, step, cy - side / 2 + 0.5 * step - 0.5], px, px, { inverse: true, fill, sharp }); };
 async function verify(pic, f, minScore) {
   const side = Math.max(f.w, f.h) * VERIFY_SPAN, step = side / VERIFY_PX, part = zoom(pic, f.x + f.w / 2, f.y + f.h / 2, side, VERIFY_PX);
   const mid = VERIFY_PX / 2, size = Math.max(f.w, f.h) / step;
@@ -142,12 +143,16 @@ async function embed(pic, lm) {
 
 // The saved face picture: only the face (its box, FACE_MARGIN around it), zoomed to FACE_PX square, and how blurred
 // it is (blurOf). A face at the edge of the frame keeps its place in the square; the part outside the frame is grey.
+// A face is often 40-60 pixels wide in the frame (MOBIL, 2026-12-21: 1280 x 720 frames), so the zoom is 4 to 6 times:
+// the saved picture is the sharp zoom (cv.js Picture.warp: bicubic, compression noise flattened, crisper edges), which
+// shows what the camera recorded more clearly and invents nothing. Its blur is still measured on the plain linear
+// zoom, the picture faces.js BLUR_CLEAR and BLUR_MAX were measured on: sharpening must not let a smeared face pass.
 function thumb(pic, f) {
-  const part = zoom(pic, f.x + f.w / 2, f.y + f.h / 2, Math.max(f.w, f.h) * (1 + 2 * FACE_MARGIN), FACE_PX, [128, 128, 128]);
-  let out;
-  try { out = part.rgba().data; } finally { part.free(); }
-  const jpeg = encode(out, FACE_PX, FACE_PX, 90);
-  return { thumb: jpeg, blur: blurOf(decode(jpeg).data, FACE_PX) }; // the saved JPEG, as its blur was measured (faces.js BLUR_MAX)
+  const jpegOf = sharp => {
+    const part = zoom(pic, f.x + f.w / 2, f.y + f.h / 2, Math.max(f.w, f.h) * (1 + 2 * FACE_MARGIN), FACE_PX, [128, 128, 128], sharp);
+    try { return encode(part.rgba().data, FACE_PX, FACE_PX, 90); } finally { part.free(); }
+  };
+  return { thumb: jpegOf(true), blur: blurOf(decode(jpegOf(false)).data, FACE_PX) }; // blur: of the JPEG, as it was measured (faces.js BLUR_MAX)
 }
 
 async function handle(m) {

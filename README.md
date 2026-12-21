@@ -1554,8 +1554,17 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   snapshot and clips, until it is released. POS transactions (`pos.json`) are kept 31 days too (`cleanupPos` in
   `server/pos.js`). Face crops live in
   `images/faces/<person>/`: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
-  zoomed to 224 px square (`face-worker.js thumb`); watchlist face alerts keep the whole camera frame as their
-  snapshot. **A face sighting is kept 30 days** (`FACE_DAYS` in `server/config.js`, the same for every site and
+  zoomed to 224 px square (`face-worker.js thumb`). A face is often only 40-60 pixels wide in the frame (MOBIL,
+  2026-12-21: its face frames are 1280 × 720), so the zoom is 4 to 6 times and the picture can never be sharper than
+  those pixels. Since 2026-12-21 the zoom is the sharp one (`Picture.warp` `sharp` in `server/cv.js`: OpenCV's bicubic
+  resize, the video's compression noise flattened where there is no edge, edges drawn crisper), about 10 ms a face;
+  it shows what the camera recorded more clearly and invents nothing, and no face-restoring AI model is used, as one
+  would draw features the camera never saw. Blur is still measured on the plain linear zoom, so the limits above
+  hold. Pictures saved before are as they were. More real detail comes only from more pixels: *Picture width* in
+  Faces → Settings (`settings.faces.frameWidth`, 1280 or 1920; a wider frame costs the face threads about as much
+  more CPU as it has more pixels, and gives nothing when the camera's video is no wider: the field shows the sizes the
+  engine gets now), a higher main stream resolution on the recorder, or a camera nearer the faces. Watchlist face
+  alerts keep the whole camera frame as their snapshot. **A face sighting is kept 30 days** (`FACE_DAYS` in `server/config.js`, the same for every site and
   person; no setting), counted from its end: every hour the older ones go with their pictures (`cleanup` in
   `server/faces.js`). A person nobody has named, grouped, noted, put on the watchlist or added from a photo goes with
   their last sighting; one who stays has their cover taken again from a sighting kept when it is older than that, and
@@ -1602,7 +1611,7 @@ pictures, and the person tracker, the cash watch and the server's own rules each
   that starts again loads them in a fraction of the time.
 - **OpenCV** (`@techstark/opencv-js` 5.0, the OpenCV project's WebAssembly build, Apache-2.0; loaded in each thread
   that needs it, about 110-140 MB there) makes the models' pictures (`Picture` in `server/cv.js`: decoded, scaled and
-  padded to each model's input, and the turned and scaled cuts of the pose and face models), follows the AI's cash
+  padded to each model's input, the turned and scaled cuts of the pose and face models, and the sharp zoom of the saved face pictures), follows the AI's cash
   marks on the gray frames (`GrayPicture`: `matchTemplate`) and reads the camera health pictures (`healthOf`).
 - **ByteTrack** (the algorithm of Zhang et al., ECCV 2022, MIT; written anew in `server/bytetrack.js`) follows the
   people (the person tracker), the bags and vehicles the server's own rules watch (`server/local-rules.js`) and the
@@ -2282,7 +2291,7 @@ server/
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread (its models on OpenVINO, inference.js; their pictures made with OpenCV, cv.js): YOLOX-S object detection (people, vehicles, everyday goods, and the faint people that keep a track), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut), the camera health readings (cv.js healthOf) and the CPU tuning's runs
   inference.js      The one engine of the server's own models: OpenVINO on the CPU (load a model with its threads, precision and compiled-model cache; run it)
-  cv.js             OpenCV (WebAssembly) for the models' pictures (Picture: decode, scale and pad to a model's input, turned and scaled cuts), the cash marks' template matching (GrayPicture) and the camera health reading (healthOf)
+  cv.js             OpenCV (WebAssembly) for the models' pictures (Picture: decode, scale and pad to a model's input, turned and scaled cuts, the sharp zoom of a saved face picture), the cash marks' template matching (GrayPicture) and the camera health reading (healthOf)
   bytetrack.js      ByteTrack, the one tracker of what the detectors find (people, hands, bags, vehicles): Kalman filter per box, two rounds of the Hungarian assignment (sure boxes, then faint ones), tracks that cover the same thing made one
   tuning.js         The CPU tuning: the layouts worth measuring (memoryWorkers: what the memory holds), the choice, tuning.json per processor
   camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json, with its last picture's time and the notices sent, kept over a restart), notices and audit lines, the System tab's table and warnings

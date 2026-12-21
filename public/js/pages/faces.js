@@ -215,6 +215,7 @@ onAct('face-settings', () => {
     <div class="row" style="margin-top:-6px"><button type="button" class="btn sm" data-act="face-cams" data-v="1">Select all</button><button type="button" class="btn sm" data-act="face-cams" data-v="">Clear</button><span class="muted small">All ticked also covers cameras you add later.</span></div>
     <div class="formgrid">
       <label class="f">Video stream<select name="stream"><option value="main" ${f.stream !== 'sub' ? 'selected' : ''}>Main (sharper faces)</option><option value="sub" ${f.stream === 'sub' ? 'selected' : ''}>Sub (less CPU)</option></select></label>
+      <label class="f">Picture width (pixels) <small>${esc(sizesNow())}</small><select name="frameWidth">${[...new Set([1280, 1920, f.frameWidth])].sort((x, y) => x - y).map(w => `<option value="${w}" ${w === f.frameWidth ? 'selected' : ''}>${w}${w === 1280 ? ' (less CPU)' : w === 1920 ? ' (sharper faces when the camera sends more than 1280)' : ''}</option>`).join('')}</select></label>
       <label class="f">Frames per second per camera<input type="number" name="fps" min="0.2" max="5" step="0.1" value="${f.fps}"></label>
       <label class="f">Smallest face (pixels)<input type="number" name="minFacePx" min="20" max="200" value="${f.minFacePx}"></label>
       <label class="f">Match strictness <small id="fmt">${Math.round(f.matchThreshold * 100)}%</small><input type="range" name="matchThreshold" min="0.3" max="0.7" step="0.01" value="${f.matchThreshold}" oninput="fmt.textContent=Math.round(this.value*100)+'%'"></label>
@@ -223,6 +224,9 @@ onAct('face-settings', () => {
     <p class="muted small" style="margin:0">Stricter matching means fewer wrong matches but more duplicate entries for the same person (merge them on their page: it lists the people who look most like them). Sightings are kept ${S.faceDays} days, then deleted with their pictures; an unknown person goes with their last sighting, while named, grouped and watchlist people are kept until you delete them.</p>
     <div class="row"><button class="btn primary">Save</button></div></form>`);
 });
+// The picture sizes the face engine gets now ('now 1280×720'): a camera never sends more than its own video has, so
+// a size under the picture width picked is all that camera has.
+const sizesNow = () => { const sizes = [...new Set((lastStatus?.cameras || []).filter(c => c.w).map(c => `${c.w}×${c.h}`))]; return sizes.length ? `now ${sizes.join(', ')}` : ''; };
 // Why a camera may not suit faces: switched off, or frames too small (as last measured by the face engine).
 function camHint(c) {
   const info = lastStatus?.cameras?.find(x => x.id === c.id);
@@ -234,6 +238,6 @@ onForm('face-settings', async (fd, f) => {
   const cams = fd.getAll('cam');
   if (!cams.length) throw new Error('Tick at least one camera, or turn face recognition off on the Faces page.');
   // Every camera ticked is saved as "all", so cameras added later are watched too.
-  const r = await saveFaces({ cameraIds: cams.length === camsOfSite().length ? [] : cams, stream: fd.get('stream'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), workers: fd.get('workers') });
+  const r = await saveFaces({ cameraIds: cams.length === camsOfSite().length ? [] : cams, stream: fd.get('stream'), frameWidth: fd.get('frameWidth'), fps: fd.get('fps'), minFacePx: fd.get('minFacePx'), matchThreshold: fd.get('matchThreshold'), alertCooldownSec: fd.get('alertCooldownSec'), workers: fd.get('workers') });
   savedToast('Face recognition settings saved.', r.notes, f); closeModal();
 });

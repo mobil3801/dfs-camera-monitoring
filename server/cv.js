@@ -17,6 +17,10 @@ function using(fn) {
   try { return fn(keep); } finally { for (const m of made) m.delete(); }
 }
 
+// A zoomed-up picture made for people (Picture.warp sharp): how much crisper its edges are drawn, and how far apart
+// two colors (0-255) may be and still be flattened as compression noise.
+const SHARP_AMOUNT = 1, SHARP_SMOOTH = 18;
+
 export class Picture {
   // img: a decoded picture, or an OpenCV RGBA Mat this Picture takes over.
   constructor(img) {
@@ -82,11 +86,26 @@ export class Picture {
   // The picture warped by an affine map m ([a, b, c, d, e, f]: x' = a x + b y + c, y' = d x + e y + f) into a w x h
   // Picture of its own (free it). inverse: m maps the new picture's pixels onto this one's instead. fill: the color
   // ([r, g, b]) where the map reaches past the picture; none: its edge pixels go on (replicate).
-  warp(m, w, h, { inverse = false, fill = null } = {}) {
+  // sharp: a picture for people to look at, not a model's input (a model takes the linear one it was trained with).
+  // A part zoomed up `zoom` times (new pixels per pixel of this picture) is scaled with OpenCV's bicubic resize, the
+  // video's compression noise is flattened where there is no edge (bilateral filter), and its edges are drawn
+  // crisper (unsharp mask: `amount` of the difference from the picture blurred over about one old pixel). It shows
+  // what the camera saw more clearly; it adds no detail the camera did not record. Zoomed down, it is as without.
+  warp(m, w, h, { inverse = false, fill = null, sharp = null } = {}) {
     const c = need(), out = new c.Mat();
     using(keep => {
-      const M = keep(c.matFromArray(2, 3, c.CV_64F, m));
-      c.warpAffine(this.mat, out, M, new c.Size(w, h), c.INTER_LINEAR | (inverse ? c.WARP_INVERSE_MAP : 0), fill ? c.BORDER_CONSTANT : c.BORDER_REPLICATE, fill ? new c.Scalar(...fill, 255) : new c.Scalar());
+      const M = keep(c.matFromArray(2, 3, c.CV_64F, m)), zoom = sharp ? (inverse ? 1 / Math.hypot(m[0], m[3]) : Math.hypot(m[0], m[3])) : 1, up = zoom > 1.2;
+      c.warpAffine(this.mat, out, M, new c.Size(w, h), (up ? c.INTER_CUBIC : c.INTER_LINEAR) | (inverse ? c.WARP_INVERSE_MAP : 0), fill ? c.BORDER_CONSTANT : c.BORDER_REPLICATE, fill ? new c.Scalar(...fill, 255) : new c.Scalar());
+      if (!up) return;
+      const { amount = SHARP_AMOUNT, smooth = SHARP_SMOOTH } = sharp === true ? {} : sharp;
+      const rgb = keep(new c.Mat()), sigma = Math.min(4, Math.max(1, zoom * 0.6));
+      c.cvtColor(out, rgb, c.COLOR_RGBA2RGB);
+      let base = rgb;
+      if (smooth) { base = keep(new c.Mat()); c.bilateralFilter(rgb, base, 5, smooth, sigma, c.BORDER_DEFAULT); }
+      const soft = keep(new c.Mat()), crisp = keep(new c.Mat());
+      c.GaussianBlur(base, soft, new c.Size(0, 0), sigma, sigma, c.BORDER_DEFAULT);
+      c.addWeighted(base, 1 + amount, soft, -amount, 0, crisp);
+      c.cvtColor(crisp, out, c.COLOR_RGB2RGBA);
     });
     return new Picture(out);
   }
