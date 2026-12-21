@@ -3,7 +3,7 @@
 // face watchlist, uploaded reference photos, and the face recognition settings. A watchlist person raises a critical
 // alert when seen again. A person's page lists the people who look most like them (possible duplicates) to merge with
 // one click.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, dayOf, addDays, dayStart, dayEnd, dayTime, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can, dateField } from '../core.js';
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, dayOf, addDays, dayStart, dayEnd, dayTime, onAct, onChange, onForm, modal, closeModal, toast, confirmBox, cap, debounce, saveSettings, savedToast, pager, can, dateField } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const PER_PAGE = 300;
@@ -181,12 +181,12 @@ onForm('face', async (fd, f) => {
   closeModal(); toast('Saved'); redraw();
 });
 onAct('face-group', async t => { const g = await markAs(t.dataset.id, t.dataset.v); closeModal(); toast(`${g.name}: ${groupEffect(g)}`); redraw(); });
-onAct('face-del', async t => { if (!confirm('Delete this person, their face signatures and all their sightings?')) return; await api('/faces/' + t.dataset.id, { method: 'DELETE' }); closeModal(); redraw(); });
+onAct('face-del', async t => { if (!await confirmBox('Delete this person, their face signatures and all their sightings?', { ok: 'Delete', danger: true })) return; await api('/faces/' + t.dataset.id, { method: 'DELETE' }); closeModal(); redraw(); });
 // Merge into a person of the Looks like list (data-into), or into the one whose number was typed.
 onAct('face-merge', async t => {
   const num = Number($('#fmerge')?.value), body = t.dataset.into ? { into: t.dataset.into } : { intoNum: num };
   if (!t.dataset.into && !(num > 0)) return toast('Type the number of the person this one is (Person #N).', 'error');
-  if (!confirm(`Merge this person into "${t.dataset.label || `Person #${num}`}"? Their sightings and face signatures move there.`)) return;
+  if (!await confirmBox(`Merge this person into "${t.dataset.label || `Person #${num}`}"? Their sightings and face signatures move there.`, { ok: 'Merge' })) return;
   try { const p = await api(`/faces/${t.dataset.id}/merge`, { body }); toast('Merged'); redraw(); openPerson(p.id); } catch (e) { toast(e.message, 'error'); }
 });
 onAct('face-sight-del', async t => { await api(`/faces/${t.dataset.id}/sightings/${t.dataset.t}`, { method: 'DELETE' }); t.closest('.sight').remove(); redraw(); });

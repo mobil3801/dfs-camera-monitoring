@@ -1,7 +1,7 @@
 // App shell: sidebar, top bar, router, live events (SSE), Ask AI drawer, notifications. Staying on the server's
 // version is update.js. The screens before the
 // console (sign in, first setup) are auth.js.
-import { $, $$, esc, ic, S, TAB, api, writing, reload, report, debounce, onAct, onForm, onChange, modal, closeModal, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile, aiOff } from './core.js';
+import { $, $$, esc, ic, S, TAB, api, writing, reload, pickedSite, report, debounce, onAct, onForm, onChange, modal, closeModal, confirmBox, overlayOpen, toast, popover, siteOf, camOf, camsOfSite, frameUrl, alertItem, sevPill, pref, camOptions, can, canPage, fileStamp, fmtWD, fmtHMZ, ZONE_NAME, saveFile, aiOff } from './core.js';
 import { showAuth, hasAuthLink } from './auth.js';
 import { BUILD, watchUpdates, serverBuild, onWake, restoreScroll } from './update.js';
 import { sync, noteObservation, noteTrack, notePeople, noteMotion } from './video.js';
@@ -147,7 +147,7 @@ let dirty = false;
 document.addEventListener('input', e => { if (e.target.closest?.('#view form, #modalroot')) dirty = true; }, true);
 window.addEventListener('dfs:saved', () => { dirty = false; });
 // An unsaved form counts in a background tab too (as in working below): its values must not be drawn over.
-const editing = () => dirty || (!document.hidden && (!!$('#modalroot').firstChild || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)));
+const editing = () => dirty || (!document.hidden && (overlayOpen() || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)));
 // Settings, cameras or rules were changed in another tab, browser or device (the server's 'config' event): this
 // page loads them and draws itself again, so every browser shows what the server runs with. Someone who is editing
 // finishes first: until then the page keeps the values it was filled from, and the server refuses a settings save
@@ -167,7 +167,7 @@ function syncConfig(d) {
 // video and a playing alert clip count while the page is on screen.
 let typed = 0;
 document.addEventListener('keydown', () => { typed = Date.now(); }, true);
-const working = () => dirty || writing() || (!document.hidden && (!!$('#modalroot').firstChild || !!$('#drawer').firstChild
+const working = () => dirty || writing() || (!document.hidden && (overlayOpen() || !!$('#drawer').firstChild
   || Date.now() - typed < 30000 || !!document.fullscreenElement || $$('video.clip').some(v => !v.paused && !v.ended)));
 function alertToast(a) {
   const cam = camOf(a.camId);
@@ -231,9 +231,10 @@ onAct('nav-close', closeNav);
 document.addEventListener('click', e => { if (e.target.closest('#nav a')) closeNav(); });
 onAct('side-collapse', () => { document.body.classList.toggle('side-mini'); pref('mini', document.body.classList.contains('side-mini')); });
 onAct('site-menu', t => popover(t, S.sites.map(s => `<button class="it ${s.id === S.site ? 'on' : ''}" data-act="site-set" data-id="${s.id}">${ic('site', 'sm')}<span style="flex:1">${esc(s.name)}<br><small class="muted">${camsOfSite(s.id).length} cameras</small></span></button>`).join('') + (can('settings.view') ? `<hr style="border:0;border-top:1px solid var(--line)"><a class="it" href="#settings/sites">${ic('settings', 'sm')}Manage sites</a>` : '')));
-// Another site: its own rules, settings, AI status and counts are loaded before the page is drawn again.
+// Another site: its own rules, settings, AI status and counts are loaded before the page is drawn again. It is this
+// tab's site from then on, across reloads of the page, and the one a new tab starts with (core.js pickedSite).
 export async function setSite(id) {
-  S.site = id; await reload(); drawShell();
+  S.site = id; await reload(); pickedSite(); drawShell();
   // Ask AI talks about the site on screen: a talk about a camera of the other site ends.
   if (chat.camId && camOf(chat.camId)?.siteId !== id) { chat = { camId: '', history: [] }; if ($('#drawer').firstChild) openAsk(); }
   return render();
@@ -247,7 +248,7 @@ onAct('bell', async t => {
 // (data-severity, data-rule, data-cam). data-n: how many that is, for the question.
 onAct('resolve-all', async t => {
   const d = t.dataset, n = Number(d.n) || 0;
-  if (!confirm(`Resolve ${n} open alert${n === 1 ? '' : 's'}? They move to Playback.`)) return;
+  if (!await confirmBox(`Resolve ${n} open alert${n === 1 ? '' : 's'}? They move to Playback.`, { ok: 'Resolve' })) return;
   const r = await api('/alerts/resolve-all', { body: { severity: d.severity, ruleId: d.rule, camId: d.cam } });
   toast(`${r.resolved} alert${r.resolved === 1 ? '' : 's'} resolved`); await countOpen(); refresh();
 });

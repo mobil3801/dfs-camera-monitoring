@@ -2,7 +2,7 @@
 // (its evidence, shown as a strip of snapshots): each one is kept as evidence, with its snapshot and video, for as long
 // as a case holds it (server: alerts.js heldAlerts). Alerts join a case from the alert's popup (Add to case,
 // Generate report) or start one here (Draft report).
-import { esc, ic, S, api, camOf, fmt, ago, frameUrl, sevPill, onAct, onForm, modal, closeModal, toast, can } from '../core.js';
+import { esc, ic, S, api, camOf, fmt, ago, frameUrl, sevPill, onAct, onForm, modal, closeModal, toast, confirmBox, can } from '../core.js';
 import { setTop } from '../app.js';
 
 const T = { report: ['Reports', 'Document and track individual incidents'], investigation: ['Investigations', 'Group related alerts and reports and track progress'], suspect: ['Suspects', 'Manage known individuals of interest'] };
@@ -42,6 +42,6 @@ onForm('case', async (fd, f) => {
   closeModal(); again();
 });
 onAct('case-close', async t => { await api('/cases/' + t.dataset.id, { method: 'PUT', body: { status: t.dataset.v } }); again(); });
-onAct('case-del', async t => { if (confirm('Delete this case? Its alerts stay, and each goes after the usual days unless it is kept otherwise.')) { await api('/cases/' + t.dataset.id, { method: 'DELETE' }); again(); } });
-onAct('case-unlink', async t => { if (confirm('Take this alert out of the case?')) { await api('/cases/' + t.dataset.id, { method: 'PUT', body: { removeAlerts: [t.dataset.alert] } }); again(); } });
+onAct('case-del', async t => { if (await confirmBox('Delete this case? Its alerts stay, and each goes after the usual days unless it is kept otherwise.', { ok: 'Delete', danger: true })) { await api('/cases/' + t.dataset.id, { method: 'DELETE' }); again(); } });
+onAct('case-unlink', async t => { if (await confirmBox('Take this alert out of the case?', { ok: 'Take out' })) { await api('/cases/' + t.dataset.id, { method: 'PUT', body: { removeAlerts: [t.dataset.alert] } }); again(); } });
 onAct('case-from-alert', async t => { t.disabled = true; t.innerHTML = '<span class="spin"></span> Writing…'; try { await api(`/alerts/${t.dataset.id}/report`, { body: {} }); tab = 'report'; again(); } catch (e) { toast(e.message, 'error'); } });

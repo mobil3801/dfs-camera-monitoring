@@ -3,7 +3,7 @@
 // It opens on the list of its sections, one card each (core.js hubList, as Settings does); a section shows under a
 // way back to the list. Each section needs its own permission; the sign-in settings are Settings → Security
 // (settings.js), listed here as a card too.
-import { $, esc, ic, S, api, can, hubList, backLink, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload, busy, DETECTOR_STATES } from '../core.js';
+import { $, esc, ic, S, api, can, hubList, backLink, onAct, onChange, onForm, modal, closeModal, toast, confirmBox, promptBox, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload, busy, DETECTOR_STATES } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 // [key, title, who sees it (any of these permissions), icon, description]
@@ -259,8 +259,8 @@ onAct('srv-check', t => modal(`Check ${srvOf(t.dataset.id).name}`, `<form data-f
 onForm('srv-check', async (fd, f) => { const s = await api(`/admin/servers/${f.dataset.id}/check`, { body: Object.fromEntries(fd) }); closeModal(); toast(s.verdict.ok ? 'The server fits.' : 'The server does not fit yet: see its card.', s.verdict.ok ? undefined : 'error'); });
 onAct('srv-install', async t => {
   const s = srvOf(t.dataset.id);
-  if (!confirm(s.state === 'installed' ? `Send this console's build to ${s.name} and build it there again? Its site is away for a few minutes; its data and settings stay.`
-    : `Install the app on ${s.name}? The console installs Docker when it is missing, closes the server's firewall to everyone but this console (SSH too), builds and starts the app, and downloads the detector models. It takes a few minutes; the steps show on its card.`)) return;
+  if (!await confirmBox(s.state === 'installed' ? `Send this console's build to ${s.name} and build it there again? Its site is away for a few minutes; its data and settings stay.`
+    : `Install the app on ${s.name}? The console installs Docker when it is missing, closes the server's firewall to everyone but this console (SSH too), builds and starts the app, and downloads the detector models. It takes a few minutes; the steps show on its card.`, { ok: s.state === 'installed' ? 'Send and build' : 'Install' })) return;
   await api(`/admin/servers/${s.id}/install`, { body: {} });
 });
 onAct('srv-del', t => {
@@ -346,14 +346,14 @@ onForm('user', async (fd, f) => {
   if (r.mail && !r.mail.sent) linkModal('Invitation link', r.mail, r.user.username); else toast(r.mail ? `Invitation emailed to ${r.user.email}` : 'User added');
 });
 onAct('user-suspend', async t => {
-  const u = pickUser(t), reason = prompt(`Suspend ${u.username}? They are signed out at once and cannot sign in until reactivated.\n\nReason (optional):`, '');
+  const u = pickUser(t), reason = await promptBox(`Suspend ${u.username}? They are signed out at once and cannot sign in until reactivated.`, { label: 'Reason (optional)', ok: 'Suspend', danger: true });
   if (reason === null) return;
   try { await api(`/admin/users/${u.id}/suspend`, { body: { reason } }); toast(`${u.username} suspended`); refresh(); } catch (e) { toast(e.message, 'error'); }
 });
 onAct('user-reactivate', async t => { try { await api(`/admin/users/${t.dataset.id}/reactivate`, { body: {} }); toast('Account reactivated'); refresh(); } catch (e) { toast(e.message, 'error'); } });
 onAct('user-del', async t => {
   const u = pickUser(t);
-  if (!confirm(`Delete the account ${u.username}? This cannot be undone. To keep the account but block it, suspend it instead.`)) return;
+  if (!await confirmBox(`Delete the account ${u.username}? This cannot be undone. To keep the account but block it, suspend it instead.`, { ok: 'Delete', danger: true })) return;
   try { await api('/admin/users/' + u.id, { method: 'DELETE' }); toast(`${u.username} deleted`); refresh(); } catch (e) { toast(e.message, 'error'); }
 });
 onAct('user-reset', t => {
@@ -402,7 +402,7 @@ onAct('role-del', async t => {
   if (r.users) return modal(`Delete ${r.name}`, `<form data-form="role-del" data-id="${r.id}" class="stack"><p style="margin:0"><b>${r.users}</b> user${r.users === 1 ? ' has' : 's have'} this role. Pick the role they get instead:</p>
     <select name="reassign" required aria-label="Role instead">${meta.roles.filter(x => x !== r && (x.id !== meta.adminRole || S.me.admin)).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select>
     <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn danger">Move users and delete</button></div></form>`);
-  if (!confirm(`Delete the role ${r.name}?`)) return;
+  if (!await confirmBox(`Delete the role ${r.name}?`, { ok: 'Delete', danger: true })) return;
   try { await api('/admin/roles/' + r.id, { method: 'DELETE' }); toast('Role deleted'); refresh(); } catch (e) { toast(e.message, 'error'); }
 });
 onForm('role-del', async (fd, f) => { await api(`/admin/roles/${f.dataset.id}?reassign=${encodeURIComponent(fd.get('reassign'))}`, { method: 'DELETE' }); closeModal(); toast('Role deleted'); refresh(); });

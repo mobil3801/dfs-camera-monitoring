@@ -1,7 +1,7 @@
 // DVR / NVR & Cameras: connect recorders (from the address and login alone: the server finds the rest; or by hand with brand templates and ONVIF), scan and import
 // channels, add standalone cameras (RTSP, MJPEG, snapshot URL, file, test pattern), per-camera AI settings
 // (whether the AI analyzes a camera is decided only by the alert rules that tick it: core.js camRules; AI frames from the sub/main stream, live over RTSP or else HTTP, or the recorder's HTTP snapshots for remote or slow links).
-import { $, esc, ic, S, api, reload, storedDiff, savedToast, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy, aiInterval, camRules, aiWatched, SENSITIVITY_OPTS } from '../core.js';
+import { $, esc, ic, S, api, reload, storedDiff, savedToast, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, confirmBox, ago, busy, aiInterval, camRules, aiWatched, SENSITIVITY_OPTS } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { vidTile, sync } from '../video.js';
 import { openZones, zoneField, zonePic, zoneShow, zonesOut } from '../zoneedit.js';
@@ -136,7 +136,7 @@ onForm('rec', async (fd, f) => {
 });
 onAct('rec-del', async t => {
   const r = S.recorders.find(x => x.id === t.dataset.id), n = S.cameras.filter(c => c.recorderId === r.id).length;
-  if (!confirm(n ? `Delete ${r.name} and its ${n} cameras?` : `Delete ${r.name}?`)) return;
+  if (!await confirmBox(n ? `Delete ${r.name} and its ${n} cameras?` : `Delete ${r.name}?`, { ok: 'Delete', danger: true })) return;
   await api(`/recorders/${r.id}${n ? '?cameras=delete' : ''}`, { method: 'DELETE' }); again();
 });
 onAct('rec-scan', t => scan(t.dataset.id));
@@ -276,7 +276,7 @@ onForm('cam', async (fd, f) => {
     idle ? `It is in an alert rule but not analyzed now: ${idle.reason}.` : '');
   closeModal(); again();
 });
-onAct('cam-del', async t => { const c = camOf(t.dataset.id); if (!confirm(`Delete camera ${c.name}? Its alerts stay.`)) return; await api('/cameras/' + c.id, { method: 'DELETE' }); again(); });
+onAct('cam-del', async t => { const c = camOf(t.dataset.id); if (!await confirmBox(`Delete camera ${c.name}? Its alerts stay.`, { ok: 'Delete', danger: true })) return; await api('/cameras/' + c.id, { method: 'DELETE' }); again(); });
 onAct('cam-demo', async () => { await api('/cameras', { body: { name: 'Test pattern ' + (S.cameras.filter(c => c.sourceType === 'demo').length + 1), siteId: S.site, sourceType: 'demo', area: 'Inside' } }); toast('Test camera added'); await reload(); drawShell(); location.hash = '#live'; });
 
 // ---------- ONVIF discovery ----------
