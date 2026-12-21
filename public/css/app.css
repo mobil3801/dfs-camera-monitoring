@@ -160,6 +160,12 @@ label.f input,label.f select,label.f textarea,div.f .mono{color:var(--ink);font-
 .datef>span{position:absolute;inset:1px 34px 1px 11px;display:flex;align-items:center;pointer-events:none;color:var(--ink);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 label.f small{font-weight:400}
 label.ck{display:flex;align-items:center;gap:8px;cursor:pointer}
+label.ck>input{flex:none}
+label.ck:has(>.more.open){align-items:flex-start} /* an opened explanation: its switch stays at the first line */
+/* The Monitoring card's fields: every field of a row has its name, its box and its help line on the same three
+   lines, so a name that takes two lines does not push its box below its neighbours'. */
+#moncard .formgrid>label.f{display:grid;grid-template-rows:subgrid;grid-row:span 3;grid-template-columns:minmax(0,1fr);min-width:0;row-gap:5px;align-items:end}
+#moncard .formgrid>label.f>small{align-self:start}
 .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
 .formgrid .wide{grid-column:1/-1}
 fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0;min-width:0}
