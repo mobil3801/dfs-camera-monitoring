@@ -1,28 +1,30 @@
 // Face recognition worker thread (started by faces.js). Runs off the main thread so JPEG decoding and model
-// inference never stall video or the API. Models (OpenCV Zoo, Apache-2.0):
-//   YuNet  face_detection_yunet_2023mar.onnx   finds faces and 5 landmarks (eyes, nose, mouth corners)
-//   SFace  face_recognition_sface_2021dec.onnx turns an aligned 112x112 face into a 128-number signature;
-//          two signatures of the same person have a high cosine similarity.
+// inference never stall video or the API. Both models are InsightFace's (models.js: its model packs):
+//   SCRFD-500M  det_500m.onnx   finds faces and 5 landmarks (eyes, nose, mouth corners)
+//   ArcFace     w600k_r50.onnx  turns an aligned 112x112 face into a 512-number signature (ResNet-50, WebFace600K);
+//               two signatures of the same person have a high cosine similarity.
 // Messages in:  {type:'frame', id, camId, jpeg, opts}  a camera frame (skipped when the scene did not change)
-//               {type:'image', id, jpeg, opts}         an uploaded photo (always processed)
+//               {type:'image', id, jpeg, opts, pad}    a photo (always processed): an uploaded one, or with pad a saved
+//                                                      face picture, which is all face (framed first)
 //               {type:'close'}                         finish the current job, free the models and end the thread
 // Messages out: {type:'ready'} | {type:'error', error} | {type:'result', id, camId, skipped, width, height, faces:[
-//               {box:[x,y,w,h] in pixels, score, frontal 0-1, blur 0-1, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
+//               {box:[x,y,w,h] in pixels, score, frontal 0-1, blur 0-1, emb: Float32Array(512) unit length, thumb: JPEG bytes}]}
 // Both models run on the detection engine (inference.js: OpenVINO) at full precision (f32), so a signature is the
-// same number it was (saved faces still match), and OpenCV cuts, scales and aligns their input (cv.js).
+// same number on every server (saved faces still match after a site moves), and OpenCV cuts, scales and aligns their
+// input (cv.js), as InsightFace's own code does.
 import { parentPort, workerData } from 'node:worker_threads';
 import { decode, encode, gridOf, motionScore, nms } from './motion.js';
 import { loadCv, Picture } from './cv.js';
 import { load } from './inference.js';
 
-const DET = 640;                         // YuNet's fixed input size
-const STRIDES = [8, 16, 32];
-const NMS_IOU = 0.3;
+const DET = 640;                         // the detector's input size (InsightFace's det_size)
+const STRIDES = [8, 16, 32], ANCHORS = 2; // SCRFD: 2 anchors in every cell of each stride's grid
+const NMS_IOU = 0.4;
 // A frame in which under STILL_PCT % of the picture changed is skipped, and a still scene is re-checked every
 // STILL_RECHECK_MS. A face that turns or nods changes only a few of the grid's cells, and a customer standing still at
 // the counter gives the clearest faces: at 1.5 % and 10 s (until 2026-12-18) four of five frames were skipped.
 const STILL_PCT = 0.4, STILL_RECHECK_MS = 3000;
-// Where the 5 landmarks of a 112x112 aligned face belong (the ArcFace template SFace was trained with).
+// Where the 5 landmarks of a 112x112 aligned face belong (ArcFace's template).
 const TEMPLATE = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
 // Saved face pictures: the face alone, zoomed to FACE_PX square. The square is the detected face box's longer side
 // plus FACE_MARGIN on each side: the forehead and chin fit, the hair, neck and background mostly do not.
@@ -30,27 +32,31 @@ const FACE_PX = 224, FACE_MARGIN = 0.1;
 
 await loadCv();
 const opts = { threads: workerData.threads || 2, precision: 'f32', cache: workerData.cache || '' };
-const det = await load(workerData.det, opts);
-const rec = await load(workerData.rec, opts);
+const det = await load(workerData.det, { ...opts, shape: [1, 3, DET, DET] }); // the file takes any size: fixed, it runs faster
+const rec = await load(workerData.rec, { ...opts, shape: [1, 3, 112, 112] });
 const scenes = new Map(); // camId -> { grid, at }
 
-// YuNet output decoding, as OpenCV's FaceDetectorYN does it; boxes and landmarks in frame pixels. Its input: the
-// picture (a cv.js Picture) letterboxed into 640x640 with zero padding, blue-green-red planes of 0-255.
+// SCRFD output decoding, as InsightFace's detector does it; boxes and landmarks in frame pixels. Its input: the
+// picture (a cv.js Picture) letterboxed into 640x640 with zero padding, red-green-blue planes of (byte - 127.5) / 128.
+// Its 9 outputs, for each stride: the scores (1 number an anchor), the boxes (4: the distances from a cell's corner
+// to the box's four sides, in strides) and the landmarks (10: their offsets from it, in strides). They are told
+// apart by their shape: the file names them with numbers, which say nothing and do not keep their order.
 async function detect(pic, minScore) {
-  const { data, scale } = pic.input({ size: DET, order: 'bgr' });
-  const out = await det.run(data, [1, 3, DET, DET]);
+  const { data, scale } = pic.input({ size: DET, scale: 1 / 128, mean: [127.5 / 128, 127.5 / 128, 127.5 / 128] });
+  const out = Object.values(await det.run(data, [1, 3, DET, DET]));
   const found = [];
-  for (const st of STRIDES) {
-    const cols = DET / st, cls = out[`cls_${st}`].data, obj = out[`obj_${st}`].data, bb = out[`bbox_${st}`].data, kp = out[`kps_${st}`].data;
-    for (let idx = 0; idx < cls.length; idx++) {
-      const score = Math.sqrt(Math.min(1, Math.max(0, cls[idx])) * Math.min(1, Math.max(0, obj[idx])));
+  STRIDES.forEach(st => {
+    const cols = DET / st, of = n => out.find(o => o.dims.at(-1) === n && o.data.length === n * ANCHORS * cols * cols).data;
+    const sc = of(1), bb = of(4), kp = of(10);
+    for (let idx = 0; idx < sc.length; idx++) {
+      const score = sc[idx];
       if (score < minScore) continue;
-      const r = Math.floor(idx / cols), c = idx % cols;
-      const cx = (c + bb[idx * 4]) * st, cy = (r + bb[idx * 4 + 1]) * st, w = Math.exp(bb[idx * 4 + 2]) * st, h = Math.exp(bb[idx * 4 + 3]) * st;
-      const lm = [0, 1, 2, 3, 4].map(n => [(kp[idx * 10 + 2 * n] + c) * st / scale, (kp[idx * 10 + 2 * n + 1] + r) * st / scale]);
-      found.push({ x: (cx - w / 2) / scale, y: (cy - h / 2) / scale, w: w / scale, h: h / scale, score, lm });
+      const cell = Math.floor(idx / ANCHORS), cx = (cell % cols) * st, cy = Math.floor(cell / cols) * st;
+      const x = cx - bb[idx * 4] * st, y = cy - bb[idx * 4 + 1] * st, w = cx + bb[idx * 4 + 2] * st - x, h = cy + bb[idx * 4 + 3] * st - y;
+      const lm = [0, 1, 2, 3, 4].map(k => [(cx + kp[idx * 10 + 2 * k] * st) / scale, (cy + kp[idx * 10 + 2 * k + 1] * st) / scale]);
+      found.push({ x: x / scale, y: y / scale, w: w / scale, h: h / scale, score, lm });
     }
-  }
+  });
   return nms(found, NMS_IOU);
 }
 
@@ -74,8 +80,7 @@ function faceShape(f) {
 
 // Second look: the area around the detection (VERIFY_SPAN times the face box) zoomed to VERIFY_PX and run through
 // the detector again. A real face is found again near the middle with about the same box; the top of a head, a
-// hand, lights or a pattern that fooled the detector in the small picture usually is not (on store frames, at the default
-// 0.75 confidence, it dropped 10 of 11 such detections and kept the clear face). Returns the second score or 0.
+// hand, lights or a pattern that fooled the detector in the small picture usually is not. Returns the second score or 0.
 const VERIFY_PX = 320, VERIFY_SPAN = 2.5;
 // The square of side `side` around (cx, cy) of the picture, zoomed to px x px: each new pixel's middle maps onto the
 // picture (OpenCV's inverse map), its edge pixels going on past it, or `fill` there.
@@ -128,14 +133,13 @@ function blurOf(rgba, S) {
   return Math.round(worst * 1000) / 1000;
 }
 
-// Aligned 112x112 face (the similarity transform onto TEMPLATE, by OpenCV's warpAffine), RGB planes, 0-255 (SFace's
-// input), then its unit-length signature.
+// Aligned 112x112 face (the similarity transform onto TEMPLATE, by OpenCV's warpAffine), RGB planes of
+// (byte - 127.5) / 127.5 (ArcFace's input), then its unit-length signature.
 async function embed(pic, lm) {
   const { a, b, tx, ty } = similarity(lm), S = 112, face = pic.warp([a, -b, tx, b, a, ty], S, S);
   let t;
-  try { t = face.input({ size: S }).data; } finally { face.free(); }
-  const out = await rec.run(t, [1, 3, S, S]);
-  const e = Float32Array.from(out.fc1.data);
+  try { t = face.input({ size: S, scale: 1 / 127.5, mean: [1, 1, 1] }).data; } finally { face.free(); }
+  const e = Float32Array.from(Object.values(await rec.run(t, [1, 3, S, S]))[0].data);
   let n = 0; for (const x of e) n += x * x; n = Math.sqrt(n) || 1;
   for (let i = 0; i < e.length; i++) e[i] /= n;
   return e;
@@ -155,6 +159,22 @@ function thumb(pic, f) {
   return { thumb: jpegOf(true), blur: blurOf(decode(jpegOf(false)).data, FACE_PX) }; // blur: of the JPEG, as it was measured (faces.js BLUR_MAX)
 }
 
+// The faces of a picture, each with its signature and saved picture.
+async function facesIn(pic, minPx, minScore) {
+  const found = [], faces = [];
+  for (const f of await detect(pic, minScore)) {
+    if (Math.min(f.w, f.h) < minPx || (f.frontal = faceShape(f)) < 0) continue;
+    if (!(await verify(pic, f, minScore))) continue; // the second look must be as sure as the first
+    found.push(f);
+  }
+  for (const f of found) faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(pic, f.lm), ...thumb(pic, f) });
+  return faces;
+}
+// A picture that is all face (a saved face picture, a close portrait) in the middle of a grey square twice its size,
+// at most FRAMED_PX: the detector was trained on faces with a head's surroundings and misses one that fills its picture.
+const FRAMED_PX = 1280;
+const framed = pic => { const side = 2 * Math.max(pic.width, pic.height); return zoom(pic, pic.width / 2, pic.height / 2, side, Math.min(side, FRAMED_PX), [128, 128, 128]); };
+
 async function handle(m) {
   const img = decode(Buffer.from(m.jpeg));
   const base = { type: 'result', id: m.id, camId: m.camId, width: img.width, height: img.height, faces: [] };
@@ -164,15 +184,14 @@ async function handle(m) {
     scenes.set(m.camId, { grid: g, at: now });
   }
   const o = m.opts || {};
-  const minPx = m.type === 'image' ? 24 : o.minFacePx || 40;
-  const minScore = o.detectScore || 0.75, found = [], pic = new Picture(img);
+  const minPx = m.type === 'image' ? 24 : o.minFacePx || 40, minScore = o.detectScore || 0.5;
+  let pic = new Picture(img);
+  const frame = () => { const p = framed(pic); pic.free(); pic = p; };
   try {
-    for (const f of await detect(pic, minScore)) {
-      if (Math.min(f.w, f.h) < minPx || (f.frontal = faceShape(f)) < 0) continue;
-      if (!(await verify(pic, f, minScore))) continue; // the second look must be as sure as the first
-      found.push(f);
-    }
-    for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(pic, f.lm), ...thumb(pic, f) });
+    if (m.pad) frame();
+    base.faces = await facesIn(pic, minPx, minScore);
+    // An uploaded photo with no face found: perhaps it is all face. Its boxes are then the framed picture's.
+    if (!base.faces.length && m.type === 'image' && !m.pad) { frame(); base.faces = await facesIn(pic, minPx, minScore); }
   } finally { pic.free(); }
   return base;
 }

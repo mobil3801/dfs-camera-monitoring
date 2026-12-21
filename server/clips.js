@@ -196,6 +196,13 @@ export const heldStream = camId => { const b = buffers.get(camId); return b?.ts 
 // The moment, as an AI frame's time, up to which that video is held (0 when none is): a cut that takes in the moments
 // after a frame just taken waits for it (the motion strip). It runs HELD_LAG_MS ahead of the AI's frames.
 export const heldUntil = camId => { const b = buffers.get(camId); return b?.ts && b.frames.length ? b.frames.at(-1).t + HELD_LAG_MS : 0; };
+// The camera's newest picture from that video (a source for stream.js grabOnce, as heldVideo), or null when none is
+// held or it is older than maxAgeMs: a picture without a new connection to the camera (the zone editors, api.js).
+const HELD_NOW_MS = 3000; // how much of the video's end is given: it starts at the keyframe before that
+export function heldNow(camId, maxAgeMs = 60000) {
+  const until = heldUntil(camId);
+  return until && Date.now() - until < maxAgeMs ? heldVideo(camId, until - HELD_NOW_MS, heldStream(camId), until) : null;
+}
 // The marks of a recording's cut from t0 to t1 (its video's own times), each at its second in the cut. Compressed
 // video is timed HELD_LAG_MS ahead of the AI's frames, whose times the marks carry: a mark goes on the picture it
 // was made on, not a second after it (seen on MOBIL, GROCERY-03, 2026-12-18: the alert's box was drawn where the

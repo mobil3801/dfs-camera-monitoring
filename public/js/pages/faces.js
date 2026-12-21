@@ -3,7 +3,7 @@
 // face watchlist, uploaded reference photos, and the face recognition settings. A watchlist person raises a critical
 // alert when seen again. A person's page lists the people who look most like them (possible duplicates) to merge with
 // one click.
-import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, dayOf, addDays, dayStart, dayEnd, dayTime, onAct, onChange, onForm, modal, closeModal, toast, cap, debounce, saveSettings, savedToast, pager, can, dateField } from '../core.js';
+import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, dayOf, addDays, dayStart, dayEnd, dayTime, onAct, onChange, onForm, modal, closeModal, toast, confirmBox, cap, debounce, saveSettings, savedToast, pager, can, dateField } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const PER_PAGE = 300;
@@ -87,6 +87,7 @@ function statusCard(st) {
       <b>Face recognition</b><span class="pill ${st.status === 'ready' ? 'ok' : st.status === 'error' ? 'critical' : ''}">${STATUS[st.status] || esc(st.status)}</span>
       <span class="sp"></span><span class="muted small">${f.enabled ? `Watching ${watching}${st.workers ? ` with ${st.workers} thread${st.workers === 1 ? '' : 's'}` : ''} · ${st.frames} frames checked · ${st.detections} faces found${st.lastFaceAt ? ` · last ${ago(st.lastFaceAt)}` : ''}` : 'Turn on to start finding faces on your cameras.'} · ${st.people} people, ${st.watched} on the watchlist · sightings kept ${st.faceDays} days</span></div>
     ${st.error ? `<div class="note err" style="margin-top:10px">${esc(st.error)}</div>` : ''}
+    ${st.remaking ? `<div class="note" style="margin-top:10px"><b>Reading the saved faces again:</b> ${st.remaking.done} of ${st.remaking.total} people done. The face models changed, so each saved person gets a new signature from their saved pictures; the cameras' faces are read again when it is finished (a few minutes).</div>` : ''}
     ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Use these cameras' main stream.</div>` : ''}</section>`;
 }
 
@@ -180,12 +181,12 @@ onForm('face', async (fd, f) => {
   closeModal(); toast('Saved'); redraw();
 });
 onAct('face-group', async t => { const g = await markAs(t.dataset.id, t.dataset.v); closeModal(); toast(`${g.name}: ${groupEffect(g)}`); redraw(); });
-onAct('face-del', async t => { if (!confirm('Delete this person, their face signatures and all their sightings?')) return; await api('/faces/' + t.dataset.id, { method: 'DELETE' }); closeModal(); redraw(); });
+onAct('face-del', async t => { if (!await confirmBox('Delete this person, their face signatures and all their sightings?', { ok: 'Delete', danger: true })) return; await api('/faces/' + t.dataset.id, { method: 'DELETE' }); closeModal(); redraw(); });
 // Merge into a person of the Looks like list (data-into), or into the one whose number was typed.
 onAct('face-merge', async t => {
   const num = Number($('#fmerge')?.value), body = t.dataset.into ? { into: t.dataset.into } : { intoNum: num };
   if (!t.dataset.into && !(num > 0)) return toast('Type the number of the person this one is (Person #N).', 'error');
-  if (!confirm(`Merge this person into "${t.dataset.label || `Person #${num}`}"? Their sightings and face signatures move there.`)) return;
+  if (!await confirmBox(`Merge this person into "${t.dataset.label || `Person #${num}`}"? Their sightings and face signatures move there.`, { ok: 'Merge' })) return;
   try { const p = await api(`/faces/${t.dataset.id}/merge`, { body }); toast('Merged'); redraw(); openPerson(p.id); } catch (e) { toast(e.message, 'error'); }
 });
 onAct('face-sight-del', async t => { await api(`/faces/${t.dataset.id}/sightings/${t.dataset.t}`, { method: 'DELETE' }); t.closest('.sight').remove(); redraw(); });

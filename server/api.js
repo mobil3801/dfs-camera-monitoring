@@ -5,7 +5,7 @@ import express from 'express';
 import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
-import { clipDays } from './clips.js';
+import { clipDays, heldNow } from './clips.js';
 import { BRANDS, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps, typedAddress } from './brands.js';
 import { findRecorder, tcpCheck } from './find-recorder.js';
 import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
@@ -698,7 +698,7 @@ api.post('/cameras/test', async (req, res) => {
 api.get('/cameras/:id/snapshot', async (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
   const ai = req.query.ai === '1';
-  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280, ...(ai && { maxAgeMs: 60000, stream: 'ai' }) }); res.type('image/jpeg').send(jpeg); }
+  try { const jpeg = await latestFrame(cam, { width: Number(req.query.w) || 1280, ...(ai && { maxAgeMs: 60000, stream: 'ai', held: heldNow(cam.id) }) }); res.type('image/jpeg').send(jpeg); }
   catch (e) { bad(res, e.message, 502); }
 });
 api.post('/cameras/:id/analyze', async (req, res) => {

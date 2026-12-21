@@ -8,7 +8,7 @@
 // case: server alerts.js heldAlerts). Each row has a tick box (alerts.edit or alerts.delete): the ticked alerts are
 // marked Not suspicious or Suspicious together, or deleted together, from the bar over the list; a row's own delete
 // button and the batch's Delete are for who may delete alerts (alerts.delete: administrators).
-import { $, esc, ic, S, api, camOf, siteOf, siteCam, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, modal, closeModal, camOptions, cap, copyText, can, keptAlert, aiTroubleNote } from '../core.js';
+import { $, esc, ic, S, api, camOf, siteOf, siteCam, alertItem, sevPill, frameUrl, clipView, clipMarks, fmt, ago, fmtT, drawBoxes, alertMarks, onAct, onChange, onForm, toast, confirmBox, promptBox, modal, closeModal, camOptions, cap, copyText, can, keptAlert, aiTroubleNote } from '../core.js';
 import { setTop, setSite, refresh, countOpen } from '../app.js';
 import { faceCard, markAs } from './faces.js';
 
@@ -161,7 +161,7 @@ async function facesAround(a) {
     <div class="sights">${items.map(p => `<div class="sight">${faceCard(p, '#faces/' + p.id, p.at)}${can('watchlist.edit') && !p.watch ? `<button class="btn sm" data-act="al-face-watch" data-id="${p.id}">Watchlist as Shoplifter</button>` : ''}</div>`).join('')}</div>`;
 }
 onAct('al-face-watch', async t => {
-  if (!confirm('Put this person on the face watchlist as a Shoplifter? A critical alert is raised whenever face recognition sees them again.')) return;
+  if (!await confirmBox('Put this person on the face watchlist as a Shoplifter? A critical alert is raised whenever face recognition sees them again.', { ok: 'Add to watchlist' })) return;
   await markAs(t.dataset.id, 'Shoplifter');
   around.delete(AF.sel); toast('On the watchlist as a Shoplifter'); detail();
 });
@@ -195,7 +195,7 @@ onAct('al-reopen', async () => { replace(await api('/alerts/' + AF.sel, { method
 // Delete: a row's own button (its alert) or the popup's (the open alert).
 onAct('al-del', async t => {
   const id = t.closest('.arow')?.dataset.id || AF.sel, a = list.find(x => x.id === id);
-  if (!a || !confirm(keptAlert(a) ? 'This alert is kept as evidence. Delete it and its record anyway (it also leaves its cases)?' : 'Delete this alert and its record?')) return;
+  if (!a || !await confirmBox(keptAlert(a) ? 'This alert is kept as evidence. Delete it and its record anyway (it also leaves its cases)?' : 'Delete this alert and its record?', { title: 'Delete this alert?', ok: 'Delete', danger: true })) return;
   await api('/alerts/' + id, { method: 'DELETE' }); if (AF.sel === id) AF.sel = null;
   countOpen(); refresh(); /* the list stays where it was */
 });
@@ -205,13 +205,13 @@ onChange('al-pick-all', t => pickAll(t.checked));
 onAct('al-pick-none', () => pickAll(false));
 onAct('al-batch-verdict', async t => {
   const ids = [...AF.picked], sus = t.dataset.v === 'suspicious', name = sus ? 'Suspicious' : 'Not suspicious';
-  if (!ids.length || !confirm(`Mark ${plural(ids.length)} ${name}?${sus ? ' They are kept as evidence.' : ''}${decided() ? '' : ' They move to Playback.'}`)) return;
+  if (!ids.length || !await confirmBox(`Mark ${plural(ids.length)} ${name}?${sus ? ' They are kept as evidence.' : ''}${decided() ? '' : ' They move to Playback.'}`, { ok: 'Mark' })) return;
   const r = await api('/alerts/mark', { body: { ids, verdict: t.dataset.v } });
   AF.picked.clear(); toast(`${plural(r.marked)} marked ${name}`); countOpen(); refresh();
 });
 onAct('al-batch-del', async () => {
   const picked = list.filter(a => AF.picked.has(a.id)), kept = picked.filter(keptAlert).length;
-  if (!picked.length || !confirm(`Delete ${plural(picked.length)} and their records?${kept ? ` ${kept} of them ${kept === 1 ? 'is' : 'are'} kept as evidence and will leave their cases.` : ''} This cannot be undone.`)) return;
+  if (!picked.length || !await confirmBox(`Delete ${plural(picked.length)} and their records?${kept ? ` ${kept} of them ${kept === 1 ? 'is' : 'are'} kept as evidence and will leave their cases.` : ''} This cannot be undone.`, { ok: 'Delete', danger: true })) return;
   const r = await api('/alerts/delete', { body: { ids: picked.map(a => a.id) } });
   AF.picked.clear(); toast(`${plural(r.deleted)} deleted`); countOpen(); refresh();
 });
@@ -229,11 +229,11 @@ onForm('al-comment', async fd => { const a = await api(`/alerts/${AF.sel}/commen
 onAct('al-ack', async t => replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { ack: !!t.dataset.v } })));
 // Evidence: kept by hand (with a reason) or released (alerts.delete: a released alert goes after the usual days).
 onAct('al-keep', async () => {
-  const why = prompt('Keep this alert as evidence. Why? (optional, e.g. "police report 4471")', ''); if (why === null) return;
+  const why = await promptBox(`Keep this alert as evidence? It stays with its snapshot and video past the usual ${S.alertDays} days, until it is released.`, { label: 'Why (optional)', placeholder: 'For example: police report 4471', ok: 'Keep' }); if (why === null) return;
   replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { keep: true, why } }));
 });
 onAct('al-release', async () => {
-  const a = cur(); if (!confirm(`Release this alert from evidence? It is then deleted after ${S.alertDays} days${a.cases?.length ? ' once no case holds it' : ''}, with its snapshot and video.`)) return;
+  const a = cur(); if (!await confirmBox(`Release this alert from evidence? It is then deleted after ${S.alertDays} days${a.cases?.length ? ' once no case holds it' : ''}, with its snapshot and video.`, { ok: 'Release' })) return;
   replace(await api('/alerts/' + AF.sel, { method: 'PUT', body: { keep: false } }));
 });
 // Add to case: an open case of the site (cases.edit) or a new investigation (cases.create), in the popup.

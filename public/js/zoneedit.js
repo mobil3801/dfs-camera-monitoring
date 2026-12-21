@@ -3,8 +3,9 @@
 // dialog each): an alert rule's zones, per camera, numbered or not (pages/rules.js, rule.zones and rule.zoneNums),
 // and a camera's staff area (pages/devices.js, camera.ai.staffZones: people.js names who stands in it staff).
 // openZones starts a form's copy (Z: zones by camera; cam, the camera being marked; draft, the corners of the zone
-// being drawn; nums, the cameras whose zones are numbered 1, 2, 3; snaps, each camera's picture, fetched once per open
-// form so switching cameras is instant); zoneField draws the fieldset (#zonefs) for the cameras given, zonePic and
+// being drawn; nums, the cameras whose zones are numbered 1, 2, 3; snaps, each camera's picture ({ url } or { error }:
+// why the server has none), fetched once per open form so switching cameras is instant, one that failed asked for
+// again when its camera is picked); zoneField draws the fieldset (#zonefs) for the cameras given, zonePic and
 // zoneShow fill it in, zonesOut gives what to save.
 import { $, esc, onAct, onChange, toast, camOf } from './core.js';
 
@@ -12,16 +13,26 @@ let Z = { zones: {}, cam: '', draft: [], nums: new Set(), snaps: {}, opts: {} };
 // opts: { cams(ids): the cameras the field offers, for the ids the form has; numbering: offer "Number the zones";
 // legend, help: the fieldset's title and how-to; none: shown when it offers no camera }.
 export function openZones(zones = {}, nums = [], opts = {}) {
-  Object.values(Z.snaps).forEach(p => p.then(u => u && URL.revokeObjectURL(u)));
+  Object.values(Z.snaps).forEach(p => p.then(s => s.url && URL.revokeObjectURL(s.url)));
   Z = { zones: structuredClone(zones), cam: '', draft: [], nums: new Set(nums), snaps: {}, opts };
 }
 export const zoneCams = ids => Z.opts.cams?.(ids) || [];
 const zoneLabel = c => { const n = Z.zones[c.id]?.length || 0; return c.name + (n ? ` · ${n} zone${n === 1 ? '' : 's'}` : ''); };
 const zoneSnap = id => Z.snaps[id] ||= fetch(`/api/cameras/${id}/snapshot?w=960&ai=1`)
-  .then(r => r.ok ? r.blob() : Promise.reject()).then(b => URL.createObjectURL(b)).catch(() => { delete Z.snaps[id]; return ''; });
-// Show the marked camera's picture (and start fetching the other cameras' pictures meanwhile).
+  .then(async r => r.ok ? { url: URL.createObjectURL(await r.blob()) } : Promise.reject(new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`)))
+  .catch(e => { delete Z.snaps[id]; return { error: e.message }; });
+// Show the marked camera's picture (and start fetching the other cameras' pictures meanwhile). While it is fetched,
+// and when the server has none, the field says so (#zonemsg) instead of staying black.
 export function zonePic(ids) {
-  if (Z.cam) zoneSnap(Z.cam).then(url => { const img = $('#zonefs img'); if (url && img && img.dataset.cam === Z.cam) img.src = url; });
+  const id = Z.cam, say = (text, err) => { const m = $('#zonemsg'); if (m && $('#zonefs img')?.dataset.cam === id) { m.textContent = text; m.hidden = !text; m.classList.toggle('err', !!err); m.classList.toggle('info', !err); } };
+  if (id) {
+    say('Getting this camera\'s picture…');
+    zoneSnap(id).then(s => {
+      const img = $('#zonefs img'); if (!img || img.dataset.cam !== id) return;
+      if (s.url) { img.src = s.url; say(''); }
+      else say(`The server has no picture of ${camOf(id)?.name || 'this camera'} right now, so its zones cannot be placed by eye: ${s.error} Zones already marked are kept. Pick the camera again to retry.`, true);
+    });
+  }
   ids.forEach(zoneSnap);
 }
 export function zoneField(ids) {
@@ -32,7 +43,8 @@ export function zoneField(ids) {
   return `<fieldset id="zonefs"><legend>${o.legend || 'Zones'}</legend>${cams.length ? `<div class="stack">
     <div class="row">${pick}
       <button type="button" class="btn sm" data-act="zone-close">Close zone</button><button type="button" class="btn sm" data-act="zone-undo">Undo</button><button type="button" class="btn sm" data-act="zone-clear">Clear</button></div>
-    <div class="zoneed"><img data-cam="${Z.cam}" alt="Current picture of the camera"><canvas data-act="zone-pt"></canvas></div>
+    <div class="zoneed"><img data-cam="${Z.cam}" alt=""><canvas data-act="zone-pt"></canvas></div>
+    <div class="note small" id="zonemsg" hidden></div>
     ${o.numbering ? '<label class="ck" id="zonenum" hidden><input type="checkbox" data-chg="zone-num"> Number the zones on this camera 1, 2, 3 (in the order they were drawn)</label>' : ''}
     <div class="chips" id="zonelist"></div>
     <small class="muted">${o.help || ''}</small></div>`

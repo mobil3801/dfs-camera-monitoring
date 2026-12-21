@@ -12,7 +12,7 @@
 // plate alone: the picture the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading
 // without one (from before such pictures were kept) shows the stored frame zoomed in on the vehicle. The opened plate
 // shows the plate's picture, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, camChecks, platesOn, plateCams, saveSettings, pager, dateField, quickDays, siteCam, lastDays, more } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, confirmBox, debounce, drawBoxes, camOptions, camChecks, platesOn, plateCams, saveSettings, pager, dateField, quickDays, siteCam, lastDays, more } from '../core.js';
 import { setTop } from '../app.js';
 
 const LATEST = 100, PER_PAGE = 20; // the table: the latest 100 plates, 20 to a page
@@ -116,7 +116,7 @@ onAct('veh-watch', async t => {
   $('#vwatch').innerHTML = watchCell(t.dataset.plate, w); toast(`${t.dataset.plate} added to the watchlist`); load();
 });
 onAct('veh-unwatch', async t => {
-  if (!confirm(`Remove ${t.dataset.watch} from the watchlist? It no longer raises an alert when it is read.`)) return;
+  if (!await confirmBox(`Remove ${t.dataset.watch} from the watchlist? It no longer raises an alert when it is read.`, { ok: 'Remove', danger: true })) return;
   try { await api('/plates/' + t.dataset.id, { method: 'DELETE' }); } catch (e) { return toast(e.message, 'error'); }
   $('#vwatch').innerHTML = watchCell(t.dataset.plate, null); toast(`${t.dataset.watch} removed from the watchlist`); load();
 });

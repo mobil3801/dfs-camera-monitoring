@@ -62,7 +62,7 @@ const SITE_DEFAULTS = {
     cashWatch: true,          // the cash watch: on a camera in the cash rule the server itself finds the hands and the bank notes in them a few times a second, draws them, tells the AI and checks the AI's cash marks (cash-watch.js)
     sharpPose: true,          // sharper poses: people too small in the tracker's picture for the pose model (far down an aisle) are cut from the camera's full-resolution held video and posed there (analyzer.js sharpPoses)
     shadowModel: '',          // compare a model: every look's prompt and pictures also go to this model, whose answers raise nothing and are only kept beside the real ones (analyzer.js shadowLook); '' = off
-    frameWidth: 0,            // the width of the AI's pictures: 0 = automatic, each camera's own picture width (camDetect), at most FRAME_MAX; a number = at most that wide (fewer tokens)
+    frameWidth: 0,            // the width of the AI's pictures: 0 = automatic, each camera's own picture width (camDetect), at most FRAME_MAX (1280); a number = at most that wide (fewer tokens)
     frameWidthV: 1,           // which upgrade to that was done (below)
     retentionDays: 7,
     maxObservations: 20000
@@ -75,8 +75,9 @@ const SITE_DEFAULTS = {
     frameWidth: 1280,
     workers: 0,               // face worker threads; 0 = automatic (a quarter of the CPU cores, 1-4). One pool serves every site: the largest value wins
     minFacePx: 40,            // smaller faces are ignored: too few pixels to recognize reliably
-    detectScore: 0.75,        // face detector confidence (0-1)
-    matchThreshold: 0.4,      // cosine similarity that counts as the same person (SFace: 0.36 and up)
+    detectScore: 0.5,         // face detector confidence (0-1; InsightFace's SCRFD: 0.5 is its own default)
+    matchThreshold: 0.45,     // cosine similarity that counts as the same person (InsightFace's ArcFace)
+    modelV: 1,                // which face models those two numbers were set for (the upgrade below): 1 = InsightFace's
     alertCooldownSec: 300,    // one watchlist alert per person per this many seconds
     sightingGapSec: 60        // a person seen again on the same camera within this time is the same visit
   },
@@ -295,9 +296,12 @@ export const SENSITIVITIES = ['low', 'normal', 'high'];
 export const LOOK_MODES = ['cues', 'motion'];
 // A heartbeat as stored: 0 (off) or 30 s and up.
 export const cleanHeartbeat = v => { const n = Math.round(Number(v)) || 0; return n <= 0 ? 0 : Math.min(86400, Math.max(30, n)); };
-// The widest picture the AI gets, and the width of an automatic one (analysis.frameWidth 0) until its camera's first
-// picture is in. camWidths: camId -> the width of the pictures its AI stream gives now (stream.js sets it).
-export const FRAME_MAX = 1920;
+// The widest picture the AI gets on automatic (analysis.frameWidth 0), and its width until the camera's first picture
+// is in; a typed width may go up to DETECT_LIMITS' 1920. Live on MOBIL, 2026-12-21: automatic without this limit gave
+// the 13 cameras whose AI reads a 1920 x 1080 main stream pictures of that size, six times the pixels of the 768 px
+// they had, and the server's CPU went from about 40 % to 60-70 % with its main thread held up to 650 ms at a time.
+// camWidths: camId -> the width of the pictures its AI stream gives now (stream.js sets it).
+export const FRAME_MAX = 1280;
 export const camWidths = new Map();
 const DETECT_LIMITS = { motionThreshold: [0.1, 50], heartbeatSec: [30, 86400], minConfidence: [0.3, 0.95], frameWidth: [320, 1920] };
 // The limits of every number in a site's settings (api.js PUT /settings keeps a saved value inside them), by section.
@@ -475,7 +479,12 @@ for (const site of data.sites) {
   // setting for all existing and future sites"): every existing site's typed width becomes automatic once. A camera's
   // own width (its Detection settings) is kept.
   const autoWidth = a && a.frameWidthV === undefined;
+  // Upgrade to InsightFace's face models (owner, 2026-12-21): the detector's confidence and the match strictness were
+  // set on the old models' scales (YuNet, SFace), which mean nothing on the new ones: every existing site starts at
+  // the new defaults once. Both stay changeable in Faces → Settings.
+  const faceModels = s.faces && s.faces.modelV === undefined;
   data.siteSettings[site.id] = complete(s, site.id);
+  if (faceModels) Object.assign(data.siteSettings[site.id].faces, { detectScore: SITE_DEFAULTS.faces.detectScore, matchThreshold: SITE_DEFAULTS.faces.matchThreshold });
   if (autoWidth) Object.assign(data.siteSettings[site.id].analysis, { frameWidth: 0, frameWidthV: SITE_DEFAULTS.analysis.frameWidthV });
   if (plateCams) {
     const ruled = new Set(data.rules.filter(r => r.siteId === site.id && r.enabled && r.actions?.plates === true && r.actions.text === r.prompt).flatMap(r => r.cameraIds || []));
