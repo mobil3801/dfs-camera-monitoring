@@ -110,8 +110,10 @@ export const pref = (k, v) => { const key = 'dfs.' + k; if (v === undefined) { t
 // server/permissions.js). The server checks each request itself; here the same permissions only decide what is
 // shown. can(): any one of the listed permissions.
 export const can = (...perms) => perms.some(p => S.me?.perms.includes(p));
-// The site's license plate reading switch (the Vehicles page; server: analysis.plateReading, analyzer.js readsPlates).
+// The site's license plate reading switch and the cameras ticked for it (the Vehicles page; server:
+// analysis.plateReading and analysis.plateCameras, analyzer.js readsPlates).
 export const platesOn = () => S.settings?.analysis?.plateReading !== false;
+export const plateCams = () => (S.settings?.analysis?.plateCameras || []).filter(id => camOf(id));
 const CAM_SETUP = ['cameras.create', 'cameras.edit'];
 // The permission each page needs (any one; null = every signed-in user). The sidebar, the dashboard's shortcuts
 // and the router read it.
@@ -144,7 +146,7 @@ const CONTROL_PERMS = {
   form: {
     'al-comment': ['alerts.edit'], 'al-case': ['cases.create', 'cases.edit'], case: ['cases.create', 'cases.edit'], rec: CAM_SETUP, 'rec-import': ['cameras.create'], cam: CAM_SETUP,
     face: ['watchlist.edit'], 'face-enroll': ['watchlist.create'], 'face-settings': ['watchlist.configure'], rule: ['ai.create', 'ai.edit'],
-    'set-ai': ['ai.configure'], 'set-notif': ['notifications.configure'], 'set-clips': ['recordings.configure'], 'set-pos': ['ai.configure'], 'set-shifts': ['alerts.configure'], site: ['settings.create', 'settings.edit'], 'site-move': ['settings.configure'],
+    'set-ai': ['ai.configure'], 'set-notif': ['notifications.configure'], 'set-clips': ['recordings.configure'], 'set-pos': ['ai.configure'], 'veh-cams': ['ai.configure'], 'set-shifts': ['alerts.configure'], site: ['settings.create', 'settings.edit'], 'site-move': ['settings.configure'],
     'storage-move': ['settings.configure'], 'set-auth': ['security.configure'], user: ['users.create', 'users.edit'], 'user-reset': ['users.manage'], role: ['roles.create', 'roles.edit'],
     'role-perms': ['roles.edit'], 'role-del': ['roles.delete']
   },

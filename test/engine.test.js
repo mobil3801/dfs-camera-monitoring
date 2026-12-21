@@ -6,8 +6,8 @@
 // is over and none after it, with every browser told when the event and each look begin and end; and, on a camera with a long
 // interval, that the start and the end of a movement are looked at at once with the looks the camera has in hand,
 // and that a movement that goes on waits for the interval. Then license plates: read by the server's plate reader, with
-// no AI call, on a camera ticked in an alert rule about vehicles and on one of the Outside group (in no rule: no AI
-// worker), on no other camera of the site, and on none while the Vehicles page's switch is off (the plate reader
+// no AI call, on the cameras ticked on the Vehicles page (one in no rule: no AI
+// worker), whatever a rule about vehicles ticks, on no other camera of the site, and on none while the Vehicles page's switch is off (the plate reader
 // then reads nothing); the AI is never asked for a plate. With them the AI agents: each enabled rule is one, named
 // after it, with a sub-agent named after each camera ticked in it, and a camera's agents share each look's call while
 // they ask the same model (one call per model otherwise, each with its own agents' rules). Last, what keeps a camera busy (someone in view, a rule
@@ -444,7 +444,7 @@ test('a failed look is made again within seconds: with its own frame when it fai
   console.warn = realWarn;
 });
 
-test('license plates: the server reads them on the Outside cameras and those ticked in a rule about vehicles, on no other camera', async () => {
+test('license plates: the server reads them on the cameras ticked on the Vehicles page, on no other camera, whatever the rules are', async () => {
   // Three cameras whose picture moves, each with a car in view (the server's detector finds one in every picture),
   // whose plate the AI gives on two of them every time, unasked: Lot and Shop in an alert rule that is not about
   // vehicles, and Curb in no rule at all.
@@ -473,10 +473,17 @@ test('license plates: the server reads them on the Outside cameras and those tic
   await bothSeen(Date.now());
   let v = await vehicles();
   assert.deepEqual([v.total, v.reading, detector.plateRuns], [0, [], 0], 'no camera is ticked: no plate is read, and no camera reads plates');
-  // The rule gets one camera: that one reads plates, with the server's plate reader; the other still does not.
-  const tickedAt = Date.now();
+  // The rule gets one camera: a rule about vehicles makes no camera read plates.
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { cameraIds: [lot.id] })).status, 200);
   const ticked = Date.now() + 500; // the looks from here carry the Vehicle rule (one on its way when it was ticked may not)
+  await bothSeen(ticked);
+  v = await vehicles();
+  assert.deepEqual([v.total, v.reading, detector.plateRuns], [0, [], 0], 'a camera ticked in a rule about vehicles reads no plate');
+  // That camera ticked on the Vehicles page (with a camera of no site, which is not kept): it reads plates, with
+  // the server's plate reader; the other still does not.
+  const tickedAt = Date.now();
+  const plateCams = async ids => { const r = await admin.put('/api/settings' + q(), { analysis: { plateCameras: ids } }); assert.equal(r.status, 200); return r.data.analysis.plateCameras; };
+  assert.deepEqual(await plateCams([lot.id, 'no-such-camera', lot.id]), [lot.id], 'the list keeps the site\'s own cameras, each once');
   v = await logged(lot);
   assert.deepEqual([v.total, v.items[0]?.plate, v.items[0]?.cams, v.reading], [1, PLATE, [lot.id], [lot.id]], 'Vehicles lists the plate from the ticked camera alone, and names that camera as the one reading');
   assert.ok(detector.plateRuns > 0, 'the plate was read by the server\'s plate reader');
@@ -488,11 +495,13 @@ test('license plates: the server reads them on the Outside cameras and those tic
     const seen = await objectsOf(cam);
     assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), `${cam.name} still lists the car, without the plate the model gave unasked`);
   }
-  // Curb into the Outside group: it reads plates too, in no rule and with no AI call (a reader of its own, no
-  // AI worker: the live tiles show no AI on it).
+  // Curb into the Outside group: the group makes no camera read plates. Ticked on the Vehicles page it reads them
+  // too, in no rule and with no AI call (a reader of its own, no AI worker: the live tiles show no AI on it).
   assert.equal((await admin.put(`/api/cameras/${curb.id}` + q(), { area: 'Outside' })).status, 200);
+  assert.deepEqual((await vehicles()).reading, [lot.id], 'an Outside camera that is not ticked reads no plates');
+  await plateCams([lot.id, curb.id]);
   v = await logged(curb);
-  assert.ok(v.items[0]?.cams.includes(curb.id), `an Outside camera reads plates (${JSON.stringify(v.items)})`);
+  assert.ok(v.items[0]?.cams.includes(curb.id), `a ticked camera in no rule reads plates (${JSON.stringify(v.items)})`);
   assert.deepEqual([[...v.reading].sort(), callsOf('Curb'), (await status()).ai.cameras[curb.id]], [[lot.id, curb.id].sort(), 0, undefined], 'named as reading, with no AI call and no AI worker');
   assert.ok(!v.items[0].cams.includes(shop.id), 'the camera in neither still reads no plate');
   // The AI agents: each enabled rule is one, named after it, and each camera ticked in it is one of its sub-agents,
@@ -526,21 +535,23 @@ test('license plates: the server reads them on the Outside cameras and those tic
   car = [0.02, 0.05, 0.2, 0.2];
   const before = detector.plateRuns;
   await sleep(6000);
-  assert.equal(detector.plateRuns, before, 'switched off, the plate reader reads nothing, on the ticked camera and the Outside one');
+  assert.equal(detector.plateRuns, before, 'switched off, the plate reader reads nothing, on either ticked camera');
   assert.ok(looksOf('Lot', Date.now() - 6000).length, '...while the AI still looks at the ticked camera for its rules');
   assert.equal((await admin.put('/api/settings' + q(), { analysis: { plateReading: true } })).status, 200);
   assert.deepEqual([...(await vehicles()).reading].sort(), [lot.id, curb.id].sort(), 'switched on again, both cameras read plates');
   for (let end = Date.now() + 20000; detector.plateRuns === before && Date.now() < end;) await sleep(300);
   assert.ok(detector.plateRuns > before, 'switched on again, the plate reader reads the new car');
-  // The rule switched off: the ticked camera no longer reads plates, the Outside one does; what was read stays.
+  // The rule switched off: both cameras go on reading plates; what was read stays.
   assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   v = await vehicles();
-  assert.deepEqual([v.total, v.reading], [1, [curb.id]], 'with the rule off only the Outside camera reads plates');
+  assert.deepEqual([v.total, [...v.reading].sort()], [1, [lot.id, curb.id].sort()], 'with the rule off the ticked cameras still read plates');
   ag = await agents();
   assert.ok(!(rule.id in ag) && watchRule.id in ag, 'a rule turned off has no agent; the others keep theirs');
   // Curb back inside, the pictures still and the detector back to a person alone, for the tests after this one.
   assert.equal((await admin.put(`/api/cameras/${curb.id}` + q(), { area: 'Inside' })).status, 200);
-  assert.deepEqual((await vehicles()).reading, [], 'back in the Inside group, no camera reads plates');
+  assert.deepEqual([...(await vehicles()).reading].sort(), [lot.id, curb.id].sort(), 'back in the Inside group, it still reads plates');
+  assert.deepEqual(await plateCams([]), [], 'no camera ticked');
+  assert.deepEqual((await vehicles()).reading, [], 'with none ticked, no camera reads plates');
   for (const name of ['lot', 'shop', 'curb']) scenes[name].moving = false;
   detector.objects = null;
 });

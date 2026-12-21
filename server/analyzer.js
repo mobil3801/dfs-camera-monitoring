@@ -66,10 +66,10 @@
 //     and is sent the moment the reply is in (owner, 2026-12-16: "Send alerts immediately and instantly when rules
 //     meet"; the second look that double-checked a match before its alert, and held it back 10-35 s, is gone).
 // License plates are no part of a look: the server's own plate reader reads them, with no AI call (readPlates;
-// detector.js: FastALPR's plate finder and plate reader), on every camera of the Outside group and every camera an
-// active rule about vehicles watches, while the site's plate reading is on (readsPlates: the Vehicles page's switch).
+// detector.js: FastALPR's plate finder and plate reader), on the cameras ticked on the Vehicles page, while the site's
+// plate reading is on (readsPlates: that page's switch), whatever the alert rules are.
 // A camera with no worker that the server still reads gets a reader of its own (readers): one an active rule watches
-// on a site whose AI is not set up, and one that reads plates (an Outside camera no rule watches, or one of a site whose
+// on a site whose AI is not set up, and one that reads plates (a camera no rule watches, or one of a site whose
 // AI is not set up). Its frames go to the camera health service and, on a camera that reads plates, the plate watch.
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
 // camDetect). A camera that keeps moving with nothing in view that keeps it busy (keepsBusy) is looked at less often
@@ -284,7 +284,7 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 
 // What the operator's rule text asks for, read once when the rule is saved (api.js): the situation to detect, what to
 // mark on the video, which channels to notify, whether to alert at all, and whether it is a rule about vehicles
-// (plates: its ticked cameras read license plates, readsPlates). Kept with the text it was read from, so
+// (plates: a vehicle counts as much as a person for its looks, checkPlan and lookKinds). Kept with the text it was read from, so
 // a stale reading (text changed since) is never used. Throws when there is no key or the model fails.
 // check: for a built-in rule a detector of the server can decide (rules-catalog.js local.asks), that situation in
 // plain words: the reading then says whether the rule's words are that situation (local: { covers: 'all' | 'part' |
@@ -420,17 +420,15 @@ export function scheduleActive(rule, now = Date.now()) {
 export const rulesFor = cam => camRules(cam).filter(r => scheduleActive(r));
 // Whether the AI analyzes a camera now: it is enabled and an alert rule watches it.
 const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
-// Whether license plates are read on this camera (owner, 2026-12-20: on "all cameras that configured Vehicle Alerts
-// Rules or any other Vehicle Related future custom rules and Outside camera group", and "When ever toggle button
-// turned off in the Vehicle Page, Don't run the detector and plate reader"): only while the camera is enabled and its
-// site's plate reading is on (analysis.plateReading, the Vehicles page's switch: off reads plates on no camera of the
-// site), and the camera is in the Outside group (its area, the Devices page) or a rule about vehicles (its text's
-// reading says so: readRuleText, plates) that is active now (rules: rulesFor) has it ticked. Everything of plates hangs
-// on this one answer: the detector's pictures for them and the plate reader (watchPlates, readPlates), the plate log,
-// the plate watchlist, a camera's own reader (reconcile: readers), and the Vehicles page's list of reading
-// cameras (api.js).
-export const readsPlates = (cam, rules = rulesFor(cam)) => cam.enabled !== false && siteSettings(cam.siteId).analysis.plateReading !== false
-  && (cam.area === 'Outside' || rules.some(r => ruleActions(r)?.plates === true));
+// Whether license plates are read on this camera: it is enabled, its site's plate reading is on
+// (analysis.plateReading, the Vehicles page's switch: off reads plates on no camera of the site) and it is one of the
+// cameras ticked on the Vehicles page (analysis.plateCameras). Owner, 2026-12-21: "Camera configuration should done
+// from here", with no AI call: no alert rule decides it (until then the Outside group and the cameras of a rule
+// about vehicles read plates, and such a rule is an AI agent that costs calls; db.js moved those cameras into the
+// list once). Everything of plates hangs on this one answer: the detector's pictures for them and the plate reader
+// (watchPlates, readPlates), the plate log, the plate watchlist, a camera's own reader (reconcile: readers), and the
+// Vehicles page's list of reading cameras (api.js).
+export const readsPlates = cam => { const a = siteSettings(cam.siteId).analysis; return cam.enabled !== false && a.plateReading !== false && a.plateCameras.includes(cam.id); };
 
 // rules: the rules the call judges, those of the look's sub-agents that share it (askAgents), or none (Analyze now on
 // a camera in no rule).
@@ -1291,7 +1289,7 @@ function trackPeople(cam, w, jpeg, at, d) {
     return sharpPoses(cam, w, sure, at, plan).then(objects => ({ objects, faint: all.filter(o => o.faint) }));
   }).then(({ objects, faint }) => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
-    if (readsPlates(cam, rules)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
+    if (readsPlates(cam)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
     const things = plan.items ? objects.filter(o => ITEMS.has(o.label) || BAGS.has(o.label)) : [];
     const cues = followPeople(cam.id, [...objects.filter(o => o.label === 'person'), ...faint], at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
@@ -1556,7 +1554,7 @@ function onFrame(cam, w, jpeg, g) {
   else if (w.eventAt && !w.busy && !w.retry && w.motion < gate && at - w.lastMotionAt > EVENT_END_MS) endEvent(cam.id, w);
   // The person tracker follows the people in view (stage 1c), also on a still picture (not on one with no picture);
   // then the plate watch, which takes a picture of its own when the tracker took none.
-  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) watchScene(cam, w, jpeg, at, ai); watchEmpty(cam, w, jpeg, at, rules); if (readsPlates(cam, rules)) watchPlates(cam, w, jpeg, at); }
+  if (!blank) { trackPeople(cam, w, jpeg, at, d); watchCash(cam, w, jpeg, at); if (cueing) watchScene(cam, w, jpeg, at, ai); watchEmpty(cam, w, jpeg, at, rules); if (readsPlates(cam)) watchPlates(cam, w, jpeg, at); }
   // An idle camera's frame ends here: on motion, with nothing moved since the last look and no look owed (a failed
   // one, the still look after its event), asked for (the tracker) or set (a heartbeat), there is nothing to decide,
   // and nothing more is worked out.
@@ -1735,7 +1733,7 @@ function restChanged(cam, w, cur, d, at) {
 }
 
 // The cameras the server reads with no worker (reconcile): one an active rule watches on a site whose AI is not set
-// up, and one that reads plates (an Outside camera that no active rule watches, or one of a site whose AI is not set
+// up, and one that reads plates (a camera that no active rule watches, or one of a site whose AI is not set
 // up). A reader follows the camera's AI stream (no AI call, no tracker) for the camera health service and, when the
 // camera reads plates, the plate watch, with a motion gate of its own for when the picture moves.
 const readers = new Map(); // camId -> { unsub, gate, plateAt, plateBusy, plateMovedAt, lastFrameAt, sampledAt, since, restarts }

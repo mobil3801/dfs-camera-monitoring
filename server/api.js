@@ -638,6 +638,7 @@ function unlinkCameras(camIds, rules = true) {
   if (rules) db.rules.forEach(r => { r.cameraIds = (r.cameraIds || []).filter(keep); for (const id of ids) delete r.zones?.[id]; if (r.zoneNums) r.zoneNums = r.zoneNums.filter(keep); });
   for (const s of Object.values(db.siteSettings)) {
     s.faces.cameraIds = (s.faces.cameraIds || []).filter(keep);
+    s.analysis.plateCameras = (s.analysis.plateCameras || []).filter(keep);
     s.pos.registers = (s.pos?.registers || []).filter(r => keep(r.camId));
   }
 }
@@ -1071,8 +1072,8 @@ api.delete('/plates/:id', (req, res) => {
 // The plates seen are the plate log's (vehicles.json, analyzer.js logPlates): one entry per visit of a plate to a
 // camera (count, first and last sighting, the newest picture; shot: the newest picture the plate was read on and
 // where the plate is in it), kept PLATE_DAYS (config.js) after its last sighting, apart from the AI's observations.
-// Plates are read only on the cameras of the Outside group and those ticked in an active alert rule about vehicles,
-// while the site's plate reading is on (analyzer.js readsPlates): the list says which of the user's cameras those are
+// Plates are read only on the cameras ticked on the Vehicles page (the site's analysis.plateCameras), while the
+// site's plate reading is on (analyzer.js readsPlates): the list says which of the user's cameras those are
 // right now (reading), so the page can name them. A plate read on a camera before it stopped reading plates stays
 // listed until its entry goes.
 function plateVisits(req) {
@@ -1221,13 +1222,15 @@ api.put('/settings', (req, res) => {
     // running AI stream, so the streams of the cameras whose width changed are restarted (not those with their own).
     if (b.analysis) {
       const widths = new Map(cams.map(c => [c.id, camDetect(c).frameWidth]));
-      const { motionGateV, motionOnlyV, heartbeatSec, ...input } = b.analysis; // the upgrade marks are the server's
+      const { motionGateV, motionOnlyV, plateCamerasV, heartbeatSec, ...input } = b.analysis; // the upgrade marks are the server's
       mergeSection(s.analysis, DEFAULTS.analysis, input, SETTING_LIMITS.analysis);
       for (const k of ['defaultIntervalSec', 'frameWidth', 'retentionDays', 'maxObservations']) s.analysis[k] = Math.round(s.analysis[k]);
       if (heartbeatSec !== undefined && heartbeatSec !== '') s.analysis.heartbeatSec = cleanHeartbeat(heartbeatSec); // 0 = no heartbeat
       if (!SENSITIVITIES.includes(s.analysis.motionSensitivity)) s.analysis.motionSensitivity = old.analysis.motionSensitivity;
       if (!LOOK_MODES.includes(s.analysis.lookMode)) s.analysis.lookMode = old.analysis.lookMode;
       s.analysis.shadowModel = s.analysis.shadowModel.trim().slice(0, 200);
+      s.analysis.plateCameras = [...new Set(s.analysis.plateCameras)].filter(ownCam); // the Vehicles page's ticks: cameras of this site only
+      if ('plateCameras' in input) after.push(() => audit(`${site.name}: license plates are read on ${s.analysis.plateCameras.length} camera${s.analysis.plateCameras.length === 1 ? '' : 's'}`));
       after.push(() => restartProfile('ai', cams.filter(c => camDetect(c).frameWidth !== widths.get(c.id)).map(c => c.id)));
     }
     // AI agents: one per enabled alert rule of the site, made from the rules (analyzer.js). Saved is only the model each

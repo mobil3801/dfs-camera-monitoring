@@ -50,7 +50,9 @@ const SITE_DEFAULTS = {
     heartbeatSec: 0,          // on motion: an idle camera is analyzed this often anyway; 0 = never (AI calls only in a motion event)
     motionOnlyV: 2,           // which upgrade to AI calls on motion only was done (below)
     lookMode: 'cues',         // on motion: 'cues' = the AI looks only when something on the server asks for it (a tracker's cue, someone or a vehicle arriving, a part of the picture that looks like what a rule describes, the cash watch, the POS feed, the still picture after a movement), and the rules a detector can decide are decided on the server with no AI call (local-rules.js); 'motion' = every interval for as long as a movement goes on (analyzer.js cueMode)
-    plateReading: true,       // license plate reading, by the server's plate reader, on the Outside cameras and the cameras ticked in a vehicle rule; off = on none, and the plate reader does not run (analyzer.js readsPlates; the Vehicles page's switch)
+    plateCameras: [],         // the cameras that read license plates (ticked on the Vehicles page); no alert rule and no camera group decides it (analyzer.js readsPlates)
+    plateCamerasV: 1,         // which upgrade to that list was done (below)
+    plateReading: true,       // license plate reading, by the server's plate reader, on the cameras of plateCameras; off = on none, and the plate reader does not run (analyzer.js readsPlates; the Vehicles page's switch)
     plateZoom: true,          // the plate reader reads each vehicle's plate from a cut of the full-size picture; off = from the frame (analyzer.js readPlates)
     cashZoom: true,           // bank note close-up: a look at a camera in the cash rule also gets the cash area at full resolution (analyzer.js cashCloseUp)
     motionStrip: true,        // motion strip: a look with someone in view on a camera in a theft rule also gets six moments from 1.25 s before its frame to 1.25 s after it, cut sharp around the people (analyzer.js motionStrip)
@@ -428,7 +430,14 @@ for (const site of data.sites) {
   // with a heartbeat of its own, follows its site. All of it stays changeable under Settings → AI models →
   // Monitoring and in a camera's Detection settings.
   const motionOnly = a && (a.motionOnlyV || 0) < SITE_DEFAULTS.analysis.motionOnlyV;
+  // Upgrade to plate cameras chosen on the Vehicles page (owner, 2026-12-21): the cameras that read plates until
+  // then, those of the Outside group and those ticked in an enabled rule about vehicles, are the site's list once.
+  const plateCams = a && a.plateCamerasV === undefined;
   data.siteSettings[site.id] = complete(s, site.id);
+  if (plateCams) {
+    const ruled = new Set(data.rules.filter(r => r.siteId === site.id && r.enabled && r.actions?.plates === true && r.actions.text === r.prompt).flatMap(r => r.cameraIds || []));
+    Object.assign(data.siteSettings[site.id].analysis, { plateCameras: data.cameras.filter(c => c.siteId === site.id && (c.area === 'Outside' || ruled.has(c.id))).map(c => c.id), plateCamerasV: SITE_DEFAULTS.analysis.plateCamerasV });
+  }
   if (motionOnly) {
     Object.assign(data.siteSettings[site.id].analysis, { motionGate: true, heartbeatSec: 0, motionOnlyV: SITE_DEFAULTS.analysis.motionOnlyV });
     for (const c of data.cameras) if (c.siteId === site.id && c.ai?.detect) { if (c.ai.detect.mode === 'continuous') delete c.ai.detect.mode; delete c.ai.detect.heartbeatSec; }
