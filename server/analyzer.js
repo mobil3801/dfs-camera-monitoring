@@ -67,8 +67,9 @@
 // License plates are no part of a look: the server's own plate reader reads them, with no AI call (readPlates;
 // detector.js: FastALPR's plate finder and plate reader), on every camera of the Outside group and every camera an
 // active rule about vehicles watches, while the site's plate reading is on (readsPlates: the Vehicles page's switch).
-// A camera that reads plates and has no worker (an Outside camera no rule watches, a site whose AI is not set up) gets
-// a plate reader of its own (readers): its frames go to the plate watch alone.
+// A camera with no worker that the server still reads gets a reader of its own (readers): one an active rule watches
+// on a site whose AI is not set up, and one that reads plates (an Outside camera no rule watches, or one of a site whose
+// AI is not set up). Its frames go to the camera health service and, on a camera that reads plates, the plate watch.
 // A camera's detection settings are its site's Monitoring settings with the camera's own in their place (db.js
 // camDetect). A camera that keeps moving with nothing in view that keeps it busy (keepsBusy) is looked at less often
 // (QUIET_MAX_MS).
@@ -414,7 +415,7 @@ const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
 // site), and the camera is in the Outside group (its area, the Devices page) or a rule about vehicles (its text's
 // reading says so: readRuleText, plates) that is active now (rules: rulesFor) has it ticked. Everything of plates hangs
 // on this one answer: the detector's pictures for them and the plate reader (watchPlates, readPlates), the plate log,
-// the plate watchlist, a camera's own plate reader (reconcile: readers), and the Vehicles page's list of reading
+// the plate watchlist, a camera's own reader (reconcile: readers), and the Vehicles page's list of reading
 // cameras (api.js).
 export const readsPlates = (cam, rules = rulesFor(cam)) => cam.enabled !== false && siteSettings(cam.siteId).analysis.plateReading !== false
   && (cam.area === 'Outside' || rules.some(r => ruleActions(r)?.plates === true));
@@ -596,7 +597,7 @@ function plateAlerts(cam, o, jpeg) {
 // A camera's own pictures for its plates, while the person tracker takes none of them (its pictures go to readPlates
 // themselves: trackPeople): one every PLATE_MS while the picture moves (s.plateMovedAt: its last frame that moved, no
 // longer than PLATE_MOVE_MS ago), to the detector at a low priority. A vehicle that drives in, parks or leaves moves; a
-// parked one, once read, is left alone. s: the camera's worker, or its plate reader (readers).
+// parked one, once read, is left alone. s: the camera's worker, or its reader (readers).
 const PLATE_MS = 2000, PLATE_MOVE_MS = 3000;
 function watchPlates(cam, s, jpeg, at) {
   if (s.plateBusy || at - s.plateAt < PLATE_MS || at - s.plateMovedAt > PLATE_MOVE_MS || at - (s.trackAt || 0) < PLATE_MS || !detectorReady() || !platesReady()) return;
@@ -1664,13 +1665,15 @@ function restChanged(cam, w, cur, d, at) {
   return gridChange(w.restRef.g, cur, SENSITIVITY[d.motionSensitivity], [...w.restRef.people, ...restPeople(cam, at)]) >= REST_CHANGE;
 }
 
-// The cameras that read plates and have no worker (reconcile): an Outside camera that no active rule watches, or one of
-// a site whose AI is not set up. A plate reader follows the camera's AI stream for the plate watch alone (no AI call,
-// no tracker), with a motion gate of its own for when the picture moves.
+// The cameras the server reads with no worker (reconcile): one an active rule watches on a site whose AI is not set
+// up, and one that reads plates (an Outside camera that no active rule watches, or one of a site whose AI is not set
+// up). A reader follows the camera's AI stream (no AI call, no tracker) for the camera health service and, when the
+// camera reads plates, the plate watch, with a motion gate of its own for when the picture moves.
 const readers = new Map(); // camId -> { unsub, gate, plateAt, plateBusy, plateMovedAt, lastFrameAt, sampledAt, since, restarts }
-function onPlateFrame(cam, r, jpeg, g) {
+function onReaderFrame(cam, r, jpeg, g) {
   const at = r.lastFrameAt = Date.now();
-  if ((!g && at - r.sampledAt < NO_GRID_MS) || !readsPlates(cam)) return; // the switch turned off: no picture until reconcile ends the reader
+  healthFrame(cam.id, jpeg, g, at); // the camera health service (camera-health.js) goes by these frames
+  if ((!g && at - r.sampledAt < NO_GRID_MS) || !readsPlates(cam)) return; // no plates here (or the switch turned off)
   r.sampledAt = at;
   const d = camDetect(cam);
   let m;
@@ -1682,14 +1685,18 @@ function onPlateFrame(cam, r, jpeg, g) {
 
 // Start/stop workers so they match the current settings: a camera runs while an alert rule watches it (monitored: a
 // rule's hours start and end it) and its site's AI is set up: a provider's key and a default vision model of a
-// provider with a key (openrouter.js aiMissing). A camera that reads plates (readsPlates) and has no worker gets a plate
-// reader (readers). Called on a timer and after changes.
+// provider with a key (openrouter.js aiMissing). A camera with no worker that an active rule watches (its site's AI is
+// not set up) or that reads plates (readsPlates) gets a reader (readers). The camera health service watches the
+// cameras of both (camera-health.js). Called on a timer and after changes.
 export function reconcile() {
   const on = new Map(db.sites.map(s => [s.id, hasKey(s.id)]));
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
-  const plateOnly = new Set(db.cameras.filter(c => !want.has(c.id) && readsPlates(c)).map(c => c.id));
-  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); forgetHealth(id); motionState(id, false, Date.now(), false); }
-  for (const [id, r] of readers) if (!plateOnly.has(id)) { r.unsub(); readers.delete(id); }
+  const own = new Set(db.cameras.filter(c => !want.has(c.id) && (monitored(c) || readsPlates(c))).map(c => c.id));
+  // A camera that the server reads no more leaves the camera health service (one that only changes from a worker to a
+  // reader, or back, stays watched: a site's AI set up or taken away).
+  const unwatch = id => { if (!want.has(id) && !own.has(id)) forgetHealth(id); };
+  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); unwatch(id); motionState(id, false, Date.now(), false); }
+  for (const [id, r] of readers) if (!own.has(id)) { r.unsub(); readers.delete(id); unwatch(id); }
   for (const id of want) if (!workers.has(id)) {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
     // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
@@ -1706,12 +1713,13 @@ export function reconcile() {
     workers.set(id, w);
     watchHealth(id); // the camera health service (camera-health.js): offline from here if no frame comes
   }
-  for (const id of plateOnly) if (!readers.has(id)) {
+  for (const id of own) if (!readers.has(id)) {
     const r = { gate: new MotionGate(), plateAt: 0, plateBusy: false, plateMovedAt: 0, lastFrameAt: 0, sampledAt: 0, since: Date.now(), restarts: 0 };
-    r.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onPlateFrame(cam, r, jpeg, g); });
+    r.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onReaderFrame(cam, r, jpeg, g); });
     readers.set(id, r);
+    watchHealth(id);
   }
-  // Health: every worker must keep getting frames and must finish its looks; every plate reader must keep getting frames.
+  // Health: every worker must keep getting frames and must finish its looks; every reader must keep getting frames.
   const now = Date.now();
   for (const [id, w] of [...workers, ...readers]) {
     if (w.busy && now - w.lookAt > LOOK_STUCK_MS) {

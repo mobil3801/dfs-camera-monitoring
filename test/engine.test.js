@@ -481,7 +481,7 @@ test('license plates: the server reads them on the Outside cameras and those tic
     const seen = await objectsOf(cam);
     assert.ok(seen.some(o => o.label === 'car') && seen.every(o => !o.plate), `${cam.name} still lists the car, without the plate the model gave unasked`);
   }
-  // Curb into the Outside group: it reads plates too, in no rule and with no AI call (a plate reader of its own, no
+  // Curb into the Outside group: it reads plates too, in no rule and with no AI call (a reader of its own, no
   // AI worker: the live tiles show no AI on it).
   assert.equal((await admin.put(`/api/cameras/${curb.id}` + q(), { area: 'Outside' })).status, 200);
   v = await logged(curb);
@@ -845,4 +845,34 @@ test('no call goes to a model that is not running: a model whose call got no ans
     assert.ok(both.every(r => r.text));
     assert.equal(sent('Quiet'), 4);
   } finally { delete failing.Quiet; }
+});
+
+test('the site\'s AI not set up: the cameras of an active rule are still read for the camera health service, with no AI worker and no AI call', async () => {
+  const health = async () => (await admin.get('/api/admin/system')).data.cameraHealth;
+  const ruled = (await admin.get('/api/cameras' + q())).data.filter(c => watchRule.cameraIds.includes(c.id) && c.enabled !== false).map(c => c.id);
+  assert.ok(cams.every(c => ruled.includes(c.id)), JSON.stringify(ruled));
+  let ids = (await health()).map(c => c.camId);
+  assert.deepEqual([ruled.filter(id => !ids.includes(id)), ids.includes(spare.id)], [[], false], 'every camera the AI watches is watched for its health; the one in no rule is not');
+  try {
+    // The site's key taken away: its AI cannot be called, so none of its cameras has an AI worker.
+    assert.equal((await admin.put('/api/settings' + q(), { openrouter: { apiKey: '' } })).status, 200);
+    let st;
+    for (let i = 0; i < 60 && (st = await status()).ai.engine.workers > 0; i++) await sleep(200);
+    assert.equal(st.ai.engine.workers, 0, 'no AI worker');
+    await sleep(1500);
+    const n = calls.length, from = Date.now();
+    await sleep(INTERVAL * 1000 + 1000);
+    assert.equal(calls.length, n, 'no AI call');
+    const list = await health();
+    st = await status();
+    ids = list.map(c => c.camId);
+    assert.deepEqual([ruled.filter(id => !ids.includes(id)), ids.includes(spare.id)], [[], false], 'still watched, each of them, and still not the one in no rule');
+    for (const c of cams) {
+      assert.ok(list.find(x => x.camId === c.id).lastAt >= from, `${c.name}: its frames still come to the camera health service`);
+      assert.equal(st.pipelines.filter(p => p.key === `${c.id}:ai`).length, 1, `${c.name}: its AI stream, read for that alone`);
+    }
+    assert.ok(!st.pipelines.some(p => p.key === `${spare.id}:ai`), 'no stream opened for the camera in no rule');
+  } finally {
+    assert.equal((await admin.put('/api/settings' + q(), { openrouter: { apiKey: 'test-key', model: 'test/vision' } })).status, 200);
+  }
 });

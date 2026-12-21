@@ -1,6 +1,8 @@
-// The camera health service (README "Camera health"): whether each camera the AI watches still shows what it should,
-// from the frames the server takes of it anyway (the AI's frames: analyzer.js onFrame). It opens no stream of its own:
-// a recorder allows a few connections only, and a store's internet connection carries every stream. Per camera:
+// The camera health service (README "Camera health"): whether each camera the server reads still shows what it should
+// (analyzer.js reconcile: a camera the AI watches, one an active rule watches on a site whose AI is not set up, and one
+// that reads plates), from its AI stream's frames (analyzer.js onFrame, onReaderFrame). It reads no stream but that one,
+// the AI's own: a recorder allows a few connections only, and a store's internet connection carries every stream. Per
+// camera:
 //  - offline: no frame for OFFLINE_MS (the camera, its recorder or the way to it is down), also one that has sent none
 //    since it was first watched;
 //  - slow: under SLOW_SHARE of its own usual frame rate for SLOW_MS (the recorder or the store's connection is
@@ -15,7 +17,9 @@
 // The usual sharpness and outline are learned per camera, by day and by night apart (an infrared picture has no color
 // and looks nothing like the day's), from its pictures while nothing is wrong: from LEARN pictures on they count. They
 // are kept in DATA_DIR/camera-health.json, so a restart does not learn them anew. A camera's picture is read about
-// every LOOK_MS on the detector's threads (detector.js detect's health, at a low priority, while the detector runs).
+// every LOOK_MS on the detector's threads (detector.js detect's health, at a low priority) while the detector runs for
+// the person check, the person tracker or the plate reader: this service starts it for none of its own (the other
+// checks go by the frames alone).
 // A problem that begins is told to the site's notification channels (Settings → Notifications, from their minimum
 // severity) and written to the audit log, at most every NOTICE_GAP_MS per camera and problem (one that comes and goes
 // is told once), and so is the end of one that was told; while it lasts it is a warning on Admin Panel → System, which
@@ -72,7 +76,8 @@ function usualOf(c, mode) {
 const camOf = (id, t = Date.now()) => cams.get(id) || cams.set(id, { id, since: t, lastAt: 0, frames: [], fpsUsual: 0, fpsN: 0, jpeg: null, sameSince: 0, blankSince: 0, readAt: 0, reading: false, usual: {}, last: null, problems: {}, told: {} }).get(id);
 
 // ---------- what the analyzer gives it ----------
-// A camera the AI watches from now on (analyzer.js reconcile): offline once it sends no frame for OFFLINE_MS.
+// A camera the server reads from now on (analyzer.js reconcile: by a worker or a reader): offline once it sends no
+// frame for OFFLINE_MS.
 export const watchHealth = (camId, t = Date.now()) => { camOf(camId, t); };
 // One AI frame of a camera (its JPEG, the motion grid ffmpeg made of it: stream.js), taken at t.
 export function healthFrame(camId, jpeg, grid, t = Date.now()) {
@@ -199,7 +204,9 @@ export function cameraHealth(sees = () => true, t = Date.now()) {
     const cam = camera(c);
     if (!cam || !sees(cam.siteId)) continue;
     const problems = Object.entries(c.problems).filter(([, p]) => p.on).map(([kind, p]) => ({ kind, name: KINDS[kind].name, since: p.since, text: KINDS[kind].says(cam.name, p) }));
-    const l = c.last, learning = !l || l.learned < LEARN;
+    // Learning: its usual look is learned from its pictures read; one not read yet is so while the detector runs (else
+    // only its frames are checked, and it is well when they are).
+    const l = c.last, learning = l ? l.learned < LEARN : detectorReady();
     out.push({ camId: c.id, name: cam.name, siteId: cam.siteId, state: problems.length ? 'problem' : learning ? 'learning' : 'ok', problems, fps: t - c.since >= FPS_MS ? Math.round(c.frames.filter(x => t - x <= FPS_MS).length / (FPS_MS / 1000) * 100) / 100 : null, lastAt: c.lastAt,
       sharpness: l?.sharpRatio ?? null, view: l?.view ?? null, mode: l?.mode || null, light: l?.light ?? null, learned: l?.learned || 0 });
   }

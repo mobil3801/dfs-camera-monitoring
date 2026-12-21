@@ -85,18 +85,21 @@ function detectionCard(d, of) {
     <div class="bars" style="margin-top:8px">${d.models.map(m => `<div><span>${MODEL_NAMES[m.key] || esc(m.key)}</span><span class="mono small muted">${m.here ? `${(m.size / 1e6).toFixed(m.size < 1e7 ? 1 : 0)} MB` : 'not downloaded'}</span></div>`).join('')}</div>
     ${missing.length ? `<p class="muted small" style="margin:8px 0 0">Not downloaded yet: ${missing.length} of ${d.models.length}. Each is fetched once a camera needs it.</p>` : ''}</section>`;
 }
-// The cameras the AI watches, as the camera health service sees them (server/camera-health.js).
+// The cameras the server reads, as the camera health service sees them (server/camera-health.js). d: the server's
+// detection engine, whose threads read the pictures (none: a site server on an older build).
 const HEALTH_STATE = { ok: ['Well', 'ok'], learning: ['Learning its view', 'info'], problem: ['Needs a look', 'critical'] };
-function healthCard(list) {
+function healthCard(list, d) {
   const bad = list.filter(c => c.state === 'problem').length, pctOf = v => v == null ? '—' : Math.round(v * 100) + ' %';
+  const idle = d && !d.tuning && (d.status === 'off' || d.status === 'error');
   return `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('cameras', 'sm')} Camera health</h3><span class="muted small">${bad ? `${bad} of ${list.length} need a look` : `${list.length} camera${list.length === 1 ? '' : 's'} watched`}: offline, slow, frozen, no picture, blurred or turned</span></div>
     ${list.length ? `<div class="tablewrap"><table class="rtable"><thead><tr><th>Camera</th><th>State</th><th>Pictures a second</th><th>Sharpness</th><th>View</th><th>Last picture</th></tr></thead><tbody>${list.map(c => {
       const [label, cls] = HEALTH_STATE[c.state];
       return `<tr><td data-l="Camera">${esc(c.name)}</td><td data-l="State"><span class="pill ${cls}">${label}</span>${c.problems.map(p => `<div class="small" style="color:var(--crit)">${esc(p.text)}</div>`).join('')}</td>
         <td data-l="Pictures a second" class="mono">${c.fps ?? '—'}</td><td data-l="Sharpness" class="mono" title="Of its usual sharpness${c.mode ? ` (${c.mode})` : ''}">${pctOf(c.sharpness)}</td><td data-l="View" class="mono" title="Of its usual outline still in place">${pctOf(c.view)}</td>
         <td data-l="Last picture" class="small">${c.lastAt ? ago(c.lastAt, true) : 'none yet'}</td></tr>`;
-    }).join('')}</tbody></table></div>` : '<div class="empty">No camera is watched by the AI on this server.</div>'}
-    <p class="muted small" style="margin:10px 0 0">Measured on the pictures the AI takes anyway, about one a minute a camera on the detector; each camera's usual sharpness and outline are learned by day and by night apart. A problem that begins, and its end, also go to the site's notification channels (Settings → Notifications).</p></section>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty">No camera on this server is in an active alert rule or reads plates.</div>'}
+    ${idle && list.length ? `<p class="small" style="margin:10px 0 0">The detector is ${esc(DETECTOR_STATES[d.status] || d.status)} now, so sharpness and view are not read: it runs for the person check, the person tracker or the plate reader.</p>` : ''}
+    <p class="muted small" style="margin:10px 0 0">Measured on each camera's AI stream, also while its site's AI is off: offline, slow, frozen and no picture from its frames; sharpness and view from about one picture a minute, read on the detector while it runs, each learned by day and by night apart. A problem that begins, and its end, also go to the site's notification channels (Settings → Notifications).</p></section>`;
 }
 // of: a site server's id (#admin/system/<id>), whose numbers are shown with this same page; none = this console's.
 async function system(el, of = '') {
@@ -134,7 +137,7 @@ async function system(el, of = '') {
             ${a.lastError && Date.now() - a.lastErrorAt < 3600e3 ? `<div class="small" style="color:var(--crit);overflow-wrap:anywhere">${esc(a.lastError)} (${ago(a.lastErrorAt)})</div>` : ''}</div>`).join('') || '<div class="empty">No site.</div>'}</section>
       </div>
       ${s.detection ? `<div class="dgrid" style="margin-top:14px">${detectionCard(s.detection, of)}</div>` : ''}
-      ${s.cameraHealth ? healthCard(s.cameraHealth) : ''}
+      ${s.cameraHealth ? healthCard(s.cameraHealth, s.detection) : ''}
       <section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('log', 'sm')} Reported by browsers</h3><span class="muted small">script errors and live video trouble on phones, tablets and PCs</span></div>
         ${s.reports.length ? `<div class="tablewrap"><table class="rtable"><thead><tr><th>Time</th><th>Kind</th><th>User</th><th>What</th><th>Browser</th></tr></thead><tbody>${s.reports.slice(0, 30).map(r => `<tr><td data-l="Time" class="mono small" title="${fmt(r.t)}">${ago(r.t)}</td><td data-l="Kind"><span class="pill ${r.kind === 'video' ? 'warning' : 'critical'}">${r.kind === 'video' ? 'Video' : 'Error'}</span></td><td data-l="User">${esc(r.user)}</td><td data-l="What">${esc(r.msg)} <span class="muted">${esc(r.page)}</span></td><td data-l="Browser" class="small muted">${esc(browserName(r.ua))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No browser has reported a problem since the server started.</div>'}</section>
       <p class="muted small" style="margin:10px 2px">${esc(h.name)} · ${esc(h.platform)} · ${esc(h.cpuModel)}. A summary of these numbers goes to the server log every 10 minutes.</p>`;

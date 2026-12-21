@@ -2,7 +2,7 @@
 // nothing is offline, and well again once it does; one that repeats its picture byte for byte is frozen; a "No video"
 // screen is no picture; one far slower than its usual rate is slow; a blurred picture and a turned camera are told
 // against its own usual look, which a lasting new view becomes; what is told goes to the audit log once; and the
-// detector reads a camera's picture about once a minute. Run with: npm test
+// detector, while it runs, reads a camera's picture about once a minute. Run with: npm test
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -104,9 +104,11 @@ test('blurred and turned: against the camera\'s own usual look, learned first; a
 
 test('the detector reads a camera\'s picture about once a minute, while it runs; a camera no longer watched goes', async () => {
   for (const id of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) forgetHealth(id);
+  play('h7', 0, 0);
+  assert.equal(stateOf('h7').state, 'ok', 'no detector running: only its frames are checked, and they are fine');
   let asked = 0;
   useDetector((frame, { health }) => { if (health) asked++; return { health: { sharp: 300, light: 100, color: 50, edges: new Uint8Array(EDGE_W * EDGE_H), near: new Uint8Array(EDGE_W * EDGE_H) } }; });
-  play('h7', 0, 0);
+  assert.equal(stateOf('h7').state, 'learning', 'with the detector: its usual look is learned first');
   healthTick(T0 + 5000); await new Promise(r => setTimeout(r, 20));
   assert.equal(asked, 1);
   healthTick(T0 + 30e3); await new Promise(r => setTimeout(r, 20));
