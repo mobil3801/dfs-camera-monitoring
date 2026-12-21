@@ -11,10 +11,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 WORKDIR /app
 
-# Face recognition and the person check run on the CPU: skip onnxruntime-node's optional download of the CUDA libraries.
-ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip ONNXRUNTIME_NODE_INSTALL=skip
+# The detectors and face recognition run on OpenVINO, on the CPU: openvino-node's install fetches its runtime for this
+# system (package.json allowScripts lets it; its script runs again here in case this npm skipped it, and does nothing
+# when the runtime is there), and the build stops if the runtime does not load (README "Detection engine").
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-fund --no-audit && npm cache clean --force
+RUN npm ci --omit=dev --no-fund --no-audit \
+  && node node_modules/openvino-node/scripts/download-runtime.js --ignore-if-exists \
+  && node -e "require('openvino-node').addon" \
+  && npm cache clean --force
 
 # go2rtc (MIT, https://github.com/AlexxIT/go2rtc): server/relay.js looks for it in bin/. TARGETARCH is amd64 or arm64.
 ARG TARGETARCH=amd64

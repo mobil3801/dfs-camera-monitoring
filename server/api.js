@@ -22,6 +22,7 @@ import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
 import { noteReport, systemStatus } from './metrics.js';
+import { retune } from './detector.js';
 import { findServer, adoptSite, pushSite, emptyServer } from './servers.js';
 import { withRemoteSites } from './forward.js';
 import { ensureModels } from './models.js';
@@ -108,7 +109,7 @@ const ANY = null; // every signed-in user; the route itself answers by scope
 const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configure', 'watchlist.configure', 'recordings.configure', 'notifications.configure', 'alerts.configure'];
 const ROUTES = [
   ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
-  ['GET', '/hub/info', ANY], ['POST', '/hub/models', ANY], // a site server's own, for its console alone (hubOnly below)
+  ['GET', '/hub/info', ANY], ['POST', '/hub/models', ANY], ['POST', '/hub/tune', ANY], // a site server's own, for its console alone (hubOnly below)
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
   ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/import', ['cameras.create']],
@@ -196,16 +197,20 @@ api.get('/bootstrap', async (req, res) => {
 // Answered on a site server only, and only to its console itself (hub.js SYSTEM), never to a user's request sent on.
 const hubOnly = (req, res, next) => (SITE_SERVER && req.auth.system ? next() : bad(res, 'Not found', 404));
 // What the console's health check reads every few seconds (servers.js poll): the code this server runs, the site it
-// holds, its cameras (the console knows a camera of this site by them), its numbers, and its audit lines since
-// ?since=, which the console's own log repeats.
+// holds, its cameras (the console knows a camera of this site by them), its numbers, what it detects with
+// (detection: detector.js engineStatus), and its audit lines since ?since=, which the console's own log repeats.
 api.get('/hub/info', hubOnly, (req, res) => {
   const st = systemStatus(() => true), since = Number(req.query.since) || 0;
   res.json({ build: BUILD, version: VERSION, site: pick(db.sites[0] || {}, ['id', 'name', 'address']), cameras: db.cameras.map(c => pick(c, ['id', 'name'])),
-    now: st.now, warnings: st.warnings, cores: st.host.cores, memTotal: st.host.memTotal, disk: st.host.disk, audit: db.audit.filter(x => x.t > since).slice(0, 200) });
+    now: st.now, warnings: st.warnings, cores: st.host.cores, memTotal: st.host.memTotal, disk: st.host.disk, detection: st.detection, audit: db.audit.filter(x => x.t > since).slice(0, 200) });
 });
 // Every detector model downloaded and checked now (models.js), so the first alert does not wait for one: the
 // install's last step.
 api.post('/hub/models', hubOnly, async (req, res) => res.json(await ensureModels()));
+// The server's CPU tuning measured and saved now (detector.js retune: tuning.js): the install's "CPU tuning" step,
+// and Tune on Admin Panel → System for this server.
+// again: false (an install's step): the tuning measured before is kept when there is one.
+api.post('/hub/tune', hubOnly, async (req, res) => { try { res.json(await retune({ again: req.body?.again !== false })); } catch (e) { bad(res, e.message, 409); } });
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
   usage: siteTotals(req, siteId(req)) }));
 // A site's AI calls, tokens and cost (its usage counters), as a page may show them: the administrators' only.

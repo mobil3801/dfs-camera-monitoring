@@ -39,9 +39,20 @@
 // the hand afterwards was not hidden.
 // Runs on the main thread: a few boxes a second per camera, no pictures.
 import { where, inZone } from './zones.js';
+import { ByteTrack } from './bytetrack.js';
+import { CHECK_SCORE, FAINT_SCORE } from './detector.js';
 
 const LOST_MS = 8000;          // a person not found again for this long has gone (left, or hidden for good); one hidden a moment behind a shelf keeps their track
 const MAX_TRACKS = 20;         // per camera
+// Who is who from picture to picture (bytetrack.js): the person check's sure people (CHECK_SCORE) first, then its
+// faint ones (FAINT_SCORE: one half behind a shelf or blurred), which only keep a track that was found in the picture
+// before; a person counts from their first picture (the check's own score is the bar: a poster it takes for a person
+// is doubted after a look that saw nobody, doubtPeople), and keeps their track while lost for LOST_MS. The pictures
+// come about a second apart: the boxes overlap when grown by 0.75 of their size (more after a longer gap), a box is
+// matched as the square of the body's length, so a fall is the same person, and a person's place and speed may change
+// by a quarter and an eighth of their size from picture to picture (five and twenty times ByteTrack's own, made for 30
+// frames a second, with which someone who breaks into a run was followed half way and lost in the next picture).
+const PEOPLE_TRACK = { high: CHECK_SCORE, low: FAINT_SCORE, buffer: 0.75, square: true, step: 1000, lostMs: LOST_MS, coastMs: 2000, minHits: 1, maxTracks: MAX_TRACKS * 2, pos: 1 / 4, vel: 1 / 8 };
 const PATH_MS = 10e3;          // the recent places kept per person (speed)
 const SPEED_MS = 3000;         // speed: over about this long
 const STILL_MOVE = 0.5;        // moved more than this many of their own lengths from where they stood: no longer still
@@ -102,7 +113,7 @@ export const SIDES = ['left', 'right'];
 const HIDDEN_AT = { bag: 'at a bag', waist: 'at the waist or a pocket', chest: 'at the chest or the inside of a jacket' };
 const HIDDEN_MARK = { bag: 'in bag?', waist: 'in pocket?', chest: 'in jacket?' };
 
-const cams = new Map(); // camId -> { tracks, faces, fallAt, scuffleAt, concealAt, items, itemSeq, itemCueAt, found }
+const cams = new Map(); // camId -> { tracker (bytetrack.js), tracks, faces, fallAt, scuffleAt, concealAt, items, itemSeq, itemCueAt, found }
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // "45 s", "4 min 10 s", "1 h 5 min".
@@ -156,9 +167,9 @@ function speedOf(tr) {
   return !first || first === last ? 0 : dist(first.c, last.c) / Math.max(1e-6, last.s) / ((last.t - first.t) / 1000);
 }
 
-// The people the detector found in a camera's frame taken at t (detector objects labeled person; aspect: the frame's
-// width / height; zoneSets: the camera's rule zones, analyzer.js zoneGroups): each is matched to the person it
-// most likely is (near where that one was, for the time that passed, and about as large), or starts a new track.
+// The people the detector found in a camera's frame taken at t (detector objects labeled person, the faint ones too:
+// faint; aspect: the frame's width / height; zoneSets: the camera's rule zones, analyzer.js zoneGroups): each is the
+// person ByteTrack matches it to (PEOPLE_TRACK), or starts a new one.
 // things: the detector's other objects in the frame (items and bags: ITEMS, BAGS), for the items in hand (followItems).
 // opts: { staffZones: the camera's staff area (polygons), tillZones: the cash rule's zones on the camera, pocket:
 // the pocket cue is wanted (a cash rule watches the camera), arrive: the arrive cue is wanted, as the zones a
@@ -167,26 +178,20 @@ function speedOf(tr) {
 // t? }], an item's first (t: the frame the cue is about, when not this one).
 export function follow(camId, people, t, aspect = 16 / 9, zoneSets = [], things = [], opts = {}) {
   const o = { staffZones: [], tillZones: [], pocket: false, arrive: null, ...opts };
-  const cam = cams.get(camId) || cams.set(camId, { tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0, runAt: 0, arriveAt: 0, items: [], itemSeq: 0, itemCueAt: 0, found: { goods: 0, inHand: 0, shelf: 0, followed: 0, held: 0, hidden: 0 } }).get(camId);
-  cam.tracks = cam.tracks.filter(tr => t - tr.last <= LOST_MS);
-  const found = people.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0).map(o => ({ ...place(o.box, aspect), kp: o.pose?.kp || null, aspect, score: o.score ?? 1 }));
-  // Every pair that could be the same person, nearest first (in their own heights), each track and person once.
-  const pairs = [];
-  for (const tr of cam.tracks) for (const p of found) {
-    const now = tr.path.at(-1), s = Math.max(now.s, p.s), d = dist(now.c, p.c), secs = Math.min(3, (t - tr.last) / 1000);
-    if (p.s / now.s < 0.5 || p.s / now.s > 2 || d > s * (0.6 + 1.5 * secs)) continue;
-    pairs.push({ tr, p, cost: d / s });
-  }
-  const taken = new Set(), cues = [];
-  for (const { tr, p } of pairs.sort((a, b) => a.cost - b.cost)) {
-    if (taken.has(tr) || taken.has(p)) continue;
-    taken.add(tr); taken.add(p);
+  const cam = cams.get(camId) || cams.set(camId, { tracker: new ByteTrack(PEOPLE_TRACK), tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0, runAt: 0, arriveAt: 0, items: [], itemSeq: 0, itemCueAt: 0, found: { goods: 0, inHand: 0, shelf: 0, followed: 0, held: 0, hidden: 0 } }).get(camId);
+  const spot = d => ({ ...place(d.box, aspect), kp: d.pose?.kp || null, aspect, score: d.score });
+  const r = cam.tracker.update(people.map(o => ({ box: o.box, score: o.score ?? 1, pose: o.pose })), t, aspect), gone = new Set(r.ended.map(x => x.data));
+  cam.tracks = cam.tracks.filter(tr => !gone.has(tr) && t - tr.last <= LOST_MS);
+  const cues = [];
+  for (const { track, det } of r.matched) {
+    let tr = track.data;
+    const p = spot(det);
+    if (!tr) {
+      if (cam.tracks.length >= MAX_TRACKS) continue;
+      tr = track.data = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, staffMs: 0, doubted: false, kp: null, body: null, arms: [], armsNow: [], reachAt: [0, 0], tillAt: [0, 0], lastReach: [0, 0], tucked: null, gesture: null, ran: false, known: '', score: p.score, arrived: false };
+      cam.tracks.push(tr);
+    }
     step(cam, tr, p, t, zoneSets, cues, o);
-  }
-  for (const p of found) {
-    if (taken.has(p) || cam.tracks.length >= MAX_TRACKS) continue;
-    const tr = { id: letter(new Set(cam.tracks.map(x => x.id))), first: t, last: t, path: [], anchor: p.c, stillSince: t, upright: null, lyingSince: 0, fell: false, down: false, nextDwell: DWELL_FIRST_MS, zones: {}, staffMs: 0, doubted: false, kp: null, body: null, arms: [], armsNow: [], reachAt: [0, 0], tillAt: [0, 0], lastReach: [0, 0], tucked: null, gesture: null, ran: false, known: '', score: p.score, arrived: false };
-    cam.tracks.push(tr); step(cam, tr, p, t, zoneSets, cues, o);
   }
   nameTracks(cam);
   // Two people close together (their middles within SCUFFLE_NEAR of the larger one's size), both moving fast.
@@ -532,7 +537,7 @@ export function hands(camId, now = Date.now()) {
   return out;
 }
 // Whether the tracker has someone in view on the camera now (found within LOST_MS).
-export const hasPeople = (camId, now = Date.now()) => !!cams.get(camId)?.tracks.some(tr => now - tr.last <= LOST_MS);
+export const hasPeople = (camId, now = Date.now()) => !!cams.get(camId)?.tracker.tracks.some(tr => now - tr.last <= LOST_MS); // one found once too: the next picture tells
 // For /api/status: the people in view now, the longest of them in view (seconds) and the items in their hands
 // (drawn: held, or hidden at a bag or the body), or null when the tracker has not followed anyone on the camera since
 // the server started.

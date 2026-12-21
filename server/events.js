@@ -112,19 +112,28 @@ export function motionState(camId, on, t, busy) {
 // Resolves to what was tried: [{ channel: 'webhook' | 'telegram', ok, error }] (the test alert shows it).
 export async function notifyAlert(alert, cam, site, jpeg, only = null) {
   const n = siteSettings(alert.siteId).notifications;
-  if (!only && sevRank(alert.severity) < sevRank(n.minSeverity)) return [];
   const text = `[${alert.check ? 'CHECK' : alert.severity.toUpperCase()}] ${alert.title}\n${site?.name || ''} · ${cam?.name || ''}\n${fmtFull(alert.time)}\n${alert.summary || ''}`;
   const stored = db.alerts.includes(alert), extra = { ...(alert.check && { disable_notification: true }), ...(stored && { reply_markup: alertButtons(alert) }) };
+  // The message Telegram stored is kept on the alert (telegram.js noteSent): its buttons and clip go with it.
+  const kept = r => { if (r.ok && stored) r.clone().json().then(j => noteSent(alert, n.telegramChatId, j), () => {}); return r; };
+  return sendNotice(alert.siteId, { text, jpeg, severity: only ? null : alert.severity, only, extra, kept, type: 'alert', body: { alert, camera: cam && { id: cam.id, name: cam.name }, site: site && { id: site.id, name: site.name } } });
+}
+// One message to a site's notification channels (Settings → Notifications): its webhook (JSON: type, text and what
+// body adds) and its Telegram chat (text, with the picture when there is one: extra, Telegram's message options; kept
+// gets Telegram's answer). severity: nothing is sent under the channels' minimum severity (null: sent anyway). only:
+// these channels alone ({ webhook, telegram }). The alerts' notices (notifyAlert) and the camera health service's
+// (camera-health.js) go this way. Returns each channel's outcome: [{ channel, ok, error }].
+export async function sendNotice(siteId, { text, jpeg = null, severity = null, only = null, extra = {}, kept = r => r, type, body = {} }) {
+  const n = siteSettings(siteId).notifications;
+  if (severity && sevRank(severity) < sevRank(n.minSeverity)) return [];
   const jobs = [], channels = [];
   const send = (channel, job) => { channels.push(channel); jobs.push(job); };
   if (n.webhookUrl && (!only || only.webhook)) send('webhook', fetch(n.webhookUrl, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
-    body: JSON.stringify({ type: 'alert', text, alert, camera: cam && { id: cam.id, name: cam.name }, site: site && { id: site.id, name: site.name } })
+    body: JSON.stringify({ type, text, ...body })
   }));
   if (n.telegramToken && n.telegramChatId && (!only || only.telegram)) {
     const base = `https://api.telegram.org/bot${n.telegramToken}`;
-    // The message Telegram stored is kept on the alert (telegram.js noteSent): its buttons and clip go with it.
-    const kept = r => { if (r.ok && stored) r.clone().json().then(j => noteSent(alert, n.telegramChatId, j), () => {}); return r; };
     if (jpeg) {
       const fd = new FormData();
       fd.append('chat_id', n.telegramChatId); fd.append('caption', text.slice(0, 1000));

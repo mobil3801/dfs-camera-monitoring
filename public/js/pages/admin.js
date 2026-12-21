@@ -1,7 +1,7 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, the security and audit log (server/admin.js), the
 // server's health and the site servers (server/servers.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload, busy, DETECTOR_STATES } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
@@ -69,6 +69,35 @@ const gb = n => (n == null ? '—' : (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB
 const upTime = ms => { const m = Math.round(ms / 60e3); return m < 90 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
 const browserName = ua => `${/iPhone|iPad/.test(ua) ? 'iOS ' : /Android/.test(ua) ? 'Android ' : /Windows/.test(ua) ? 'Windows ' : /Mac OS/.test(ua) ? 'Mac ' : ''}${/Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'browser'}`;
 let sysTimer = null, sysChart = 'cpu';
+// The detection engine of a server (server/detector.js engineStatus): what it runs and the layout of its detector
+// threads, as tuned to its processor (server/tuning.js) or by its cores. Its line on a site server's card, and the
+// System tab's card (detectionCard) with the models and the Tune button (Admin Panel → System; servers.create).
+const MODEL_NAMES = { person: 'People and objects (YOLOX-S)', pose: 'Poses (BlazePose)', palm: 'Hands (palm detector)', clip: 'Bank notes and scenes (CLIP)', plateDet: 'Plate finder', plateOcr: 'Plate reader', faceDet: 'Faces (YuNet)', faceRec: 'Face signatures (SFace)' };
+const layoutText = d => `${d.workers} detector thread${d.workers === 1 ? '' : 's'} of ${d.threads} processor thread${d.threads === 1 ? '' : 's'}`;
+const tunedText = d => d.tuning ? 'being tuned now' : d.tuned ? `tuned ${ago(d.tuned.at)}: ${d.tuned.perSecond} pictures a second, ${d.tuned.ms} ms each` : 'by its cores (not tuned yet)';
+const detectionLine = d => `${esc(d.engine)} · ${esc(d.opencv)} · ${esc(d.tracker)} · ${layoutText(d)}, ${tunedText(d)}`;
+function detectionCard(d, of) {
+  const missing = d.models.filter(m => !m.here);
+  return `<section class="card"><div class="hd"><h3>${ic('zap', 'sm')} Detection engine</h3><span class="pill ${d.status === 'ready' ? 'ok' : d.status === 'error' ? 'critical' : ''}">${esc(DETECTOR_STATES[d.status] || d.status)}</span><span class="sp"></span>
+      ${can('servers.create') ? `<button class="btn sm" data-act="sys-tune" data-v="${esc(of)}"${d.tuning ? ' disabled' : ''} title="Measure the detector on this processor (a minute or two: the person check pauses meanwhile) and keep the fastest layout">Tune</button>` : ''}</div>
+    <div class="small">${esc(d.engine)} runs the models on the processor, ${esc(d.opencv)} prepares their pictures and follows the AI's cash marks, ${esc(d.tracker)} follows what they find, and ${esc(d.ffmpeg)} decodes the cameras.</div>
+    <div class="small" style="margin-top:6px"><b>${layoutText(d)}</b>, ${tunedText(d)}. ${esc(d.cpu)} · ${d.cores} cores.</div>
+    <div class="bars" style="margin-top:8px">${d.models.map(m => `<div><span>${MODEL_NAMES[m.key] || esc(m.key)}</span><span class="mono small muted">${m.here ? `${(m.size / 1e6).toFixed(m.size < 1e7 ? 1 : 0)} MB` : 'not downloaded'}</span></div>`).join('')}</div>
+    ${missing.length ? `<p class="muted small" style="margin:8px 0 0">Not downloaded yet: ${missing.length} of ${d.models.length}. Each is fetched once a camera needs it.</p>` : ''}</section>`;
+}
+// The cameras the AI watches, as the camera health service sees them (server/camera-health.js).
+const HEALTH_STATE = { ok: ['Well', 'ok'], learning: ['Learning its view', 'info'], problem: ['Needs a look', 'critical'] };
+function healthCard(list) {
+  const bad = list.filter(c => c.state === 'problem').length, pctOf = v => v == null ? '—' : Math.round(v * 100) + ' %';
+  return `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('cameras', 'sm')} Camera health</h3><span class="muted small">${bad ? `${bad} of ${list.length} need a look` : `${list.length} camera${list.length === 1 ? '' : 's'} watched`}: offline, slow, frozen, no picture, blurred or turned</span></div>
+    ${list.length ? `<div class="tablewrap"><table class="rtable"><thead><tr><th>Camera</th><th>State</th><th>Pictures a second</th><th>Sharpness</th><th>View</th><th>Last picture</th></tr></thead><tbody>${list.map(c => {
+      const [label, cls] = HEALTH_STATE[c.state];
+      return `<tr><td data-l="Camera">${esc(c.name)}</td><td data-l="State"><span class="pill ${cls}">${label}</span>${c.problems.map(p => `<div class="small" style="color:var(--crit)">${esc(p.text)}</div>`).join('')}</td>
+        <td data-l="Pictures a second" class="mono">${c.fps ?? '—'}</td><td data-l="Sharpness" class="mono" title="Of its usual sharpness${c.mode ? ` (${c.mode})` : ''}">${pctOf(c.sharpness)}</td><td data-l="View" class="mono" title="Of its usual outline still in place">${pctOf(c.view)}</td>
+        <td data-l="Last picture" class="small">${c.lastAt ? ago(c.lastAt, true) : 'none yet'}</td></tr>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty">No camera is watched by the AI on this server.</div>'}
+    <p class="muted small" style="margin:10px 0 0">Measured on the pictures the AI takes anyway, about one a minute a camera on the detector; each camera's usual sharpness and outline are learned by day and by night apart. A problem that begins, and its end, also go to the site's notification channels (Settings → Notifications).</p></section>`;
+}
 // of: a site server's id (#admin/system/<id>), whose numbers are shown with this same page; none = this console's.
 async function system(el, of = '') {
   const far = can('servers.view') ? (await api('/admin/servers').catch(() => ({ servers: [] }))).servers.filter(x => x.health) : [];
@@ -104,6 +133,8 @@ async function system(el, of = '') {
             <div class="muted small">${a.calls.toLocaleString()} calls · ${a.errors} failed · $${a.cost.toFixed(2)}${a.avgMs ? ` · ${(a.avgMs / 1000).toFixed(1)} s a call` : ''} · ${a.inFlight} running now</div>
             ${a.lastError && Date.now() - a.lastErrorAt < 3600e3 ? `<div class="small" style="color:var(--crit);overflow-wrap:anywhere">${esc(a.lastError)} (${ago(a.lastErrorAt)})</div>` : ''}</div>`).join('') || '<div class="empty">No site.</div>'}</section>
       </div>
+      ${s.detection ? `<div class="dgrid" style="margin-top:14px">${detectionCard(s.detection, of)}</div>` : ''}
+      ${s.cameraHealth ? healthCard(s.cameraHealth) : ''}
       <section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('log', 'sm')} Reported by browsers</h3><span class="muted small">script errors and live video trouble on phones, tablets and PCs</span></div>
         ${s.reports.length ? `<div class="tablewrap"><table class="rtable"><thead><tr><th>Time</th><th>Kind</th><th>User</th><th>What</th><th>Browser</th></tr></thead><tbody>${s.reports.slice(0, 30).map(r => `<tr><td data-l="Time" class="mono small" title="${fmt(r.t)}">${ago(r.t)}</td><td data-l="Kind"><span class="pill ${r.kind === 'video' ? 'warning' : 'critical'}">${r.kind === 'video' ? 'Video' : 'Error'}</span></td><td data-l="User">${esc(r.user)}</td><td data-l="What">${esc(r.msg)} <span class="muted">${esc(r.page)}</span></td><td data-l="Browser" class="small muted">${esc(browserName(r.ua))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No browser has reported a problem since the server started.</div>'}</section>
       <p class="muted small" style="margin:10px 2px">${esc(h.name)} · ${esc(h.platform)} · ${esc(h.cpuModel)}. A summary of these numbers goes to the server log every 10 minutes.</p>`;
@@ -114,6 +145,12 @@ async function system(el, of = '') {
 }
 onAct('sys-chart', t => { sysChart = t.dataset.v; window.dispatchEvent(new Event('hashchange')); });
 onAct('sys-server', t => { location.hash = '#admin/system' + (t.dataset.v ? '/' + t.dataset.v : ''); });
+// Tune: the detector measured on the server's processor (server/admin.js POST /admin/system/tune; ?server: a site server's).
+onAct('sys-tune', async t => {
+  const of = t.dataset.v, r = await busy(t, () => api('/admin/system/tune' + (of ? `?server=${encodeURIComponent(of)}` : ''), { method: 'POST' }));
+  if (r) toast(`Tuned: ${layoutText(r)}, ${r.perSecond} pictures a second.`);
+  window.dispatchEvent(new Event('hashchange'));
+});
 
 // ---------- site servers (server/servers.js; README "Site servers") ----------
 // A server of its own for a site: this console installs the app on it over SSH with its own key, and the site's
@@ -135,6 +172,7 @@ function serverCard(s) {
     ${n && !down ? `<div class="kpis">${kpi('CPU', n.cpu + '%', `${h.cores} cores`, { bad: n.cpu >= 90 })}${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)}`, { bad: n.mem >= 92 })}
       ${kpi('Storage disk', h.disk?.size ? gb(h.disk.free) : '—', h.disk?.size ? `free of ${gb(h.disk.size)}` : 'not readable', { bad: h.disk?.size && h.disk.free / h.disk.size < 0.08 })}
       ${kpi('Cameras', h.cameras, `${n.live}/${n.pipelines} video streams delivering`, { bad: n.failing > 0 })}</div>` : ''}
+    ${h?.detection && !down ? `<div class="small muted">${ic('zap', 'sm')} ${detectionLine(h.detection)}</div>` : ''}
     ${down ? `<div class="note err">${esc(h.error || 'It does not answer.')}${h.t ? ` Last answer ${ago(h.t)}.` : ''} Its own detection, alerts and notifications go on if it is running.</div>` : ''}
     ${!down ? (h?.warnings || []).map(w => `<div class="note err">${esc(w)}</div>`).join('') : ''}
     ${s.error ? `<div class="note err" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(s.error)}</div>` : ''}

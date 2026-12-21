@@ -82,7 +82,7 @@ test("what a server offers: the check's lines, its verdict and the camera estima
     `time=${now / 1000}`, 'outbound=1', 'registry=1', 'address=203.0.113.10', 'console=198.51.100.7', 'recorder=1', 'Welcome to Ubuntu', ''].join('\n'));
   assert.deepEqual([good.os, good.cores, good.memMb, good.docker, good.address, good.recorder], ['ubuntu 24.04', 4, 16000, '', '203.0.113.10', 1]);
   assert.deepEqual(judge(good, now), { ok: true, fails: [], warnings: [], cameras: 10 }); // 4 cores: 10 cameras; Docker missing is no fault where apt can install it
-  assert.equal(judge({ ...good, cores: 8, memMb: 3600 }, now).cameras, 13, 'memory is the limit');
+  assert.equal(judge({ ...good, cores: 8, memMb: 3600 }, now).cameras, 4, 'memory is the limit: one detector thread (1.7 GB) and the app leave 0.9 GB');
   const bad = judge({ ...good, root: 0, arch: 'armv7l', memMb: 2000, diskGb: 8, apt: 0, portBusy: 1, outbound: 0 }, now);
   assert.equal(bad.ok, false); assert.equal(bad.fails.length, 7);
   assert.equal(judge({ ...good, portBusy: 1, installed: 1 }, now).ok, true, 'its own app holds the port');

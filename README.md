@@ -33,9 +33,11 @@ npm start
 
 Open http://localhost:8080 and create the administrator account (see *Security*). Requirements: Node.js 20+ (the `ffmpeg-static` package downloads its own ffmpeg
 binary during `npm install`; if your npm blocks install scripts, run `npm install-scripts approve ffmpeg-static`
-and `npm rebuild ffmpeg-static`). Face recognition and the person check use `onnxruntime-node` (about 300 MB installed, prebuilt for
-Windows, macOS and Linux); its install script only fetches optional Linux GPU files, so it is denied in
-`allowScripts` and is not needed.
+and `npm rebuild ffmpeg-static`). The server's own models (the person check, the pose and hand models, the plate reader,
+face recognition) run on OpenVINO (`openvino-node`, Apache-2.0): its install script downloads the OpenVINO runtime
+for the system (about 100 MB, from storage.openvinotoolkit.org), so it is allowed in `allowScripts`; if your npm blocks
+it, run `npm rebuild openvino-node`. OpenCV is `@techstark/opencv-js` (WebAssembly, nothing to build). See
+*Detection engine*.
 
 For smooth live video, also run `npm run get-go2rtc` (Windows; on other systems put the go2rtc binary in `bin/`
 or on `PATH`) and restart. Without it, live view still works with JPEG frames.
@@ -346,11 +348,11 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   behaviour, weapon, crowd; and rules about vehicles, for which a vehicle counts as much as a person), a movement
   seen while the camera's last look saw nobody goes to the AI only when a detector on the server finds a person (or
   a vehicle) in the frame the look would be given: YOLOX-S (OpenCV Zoo, Apache-2.0, 36 MB, downloaded once into
-  `models/` and checked by SHA-256 like the face models, `server/models.js`) on worker threads with two cores each
-  (`poolSize` in `server/detector.js`: one thread for every four cores of the server, three at most, so 2 on 8
-  cores and 1 below that; a picture goes to the thread with the fewest waiting, `pickThread`; one thread, measured
-  on MOBIL's 16 cameras on 2026-12-20, was busy 59 % of the time and still refused 43 % of the tracker's pictures),
-  about a quarter of a second a picture, counting objects it is at least 25% sure of (`CHECK_SCORE`). When the
+  `models/` and checked by SHA-256 like the face models, `server/models.js`) on the detector's worker threads (as
+  many as the server's CPU tuning found best, each with its own processor threads: *Detection engine*; a picture
+  goes to the thread with the fewest waiting, `pickThread`), about 40 ms a picture on the VPS's processor (OpenVINO,
+  2026-12-20; 66 ms on ONNX Runtime before), counting objects it is at least 25% sure of (`CHECK_SCORE` in
+  `server/detector.js`). When the
   whole picture shows nobody it looks once more at the part that moved, enlarged to the model's input (the zoomed
   pass, `zoomRegion` in `server/detector-worker.js`: the movement grown by half its size on each side, at least 30%
   of the picture each way, none when that is more than 36% of the picture): a person far down an aisle is a few
@@ -390,8 +392,10 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   motion event, people the tracker follows, or a look that saw someone in the last 2 minutes), the person check's
   detector finds the people in one of its AI frames a second, at a low priority: such a picture is refused while two
   others wait at every thread (`LOW_QUEUE` in `server/detector.js`), so the check never waits behind the tracker and
-  a thread never uses more than its two cores. The tracker follows each person from frame to frame (near where they were for
-  the time that passed, and about as large; one hidden for up to 8 s behind a shelf keeps their track) and measures
+  a thread never uses more than its own processor threads. The tracker follows each person from frame to frame with
+  ByteTrack (*Detection engine*: where they were heading, and about as large; a person the detector is only 10-25%
+  sure of for a moment, half behind a shelf, keeps their track, `FAINT_SCORE`, and starts none; one hidden for up to
+  8 s keeps their track) and measures
   how long they have been in view and stood still, how fast they move (in their own body lengths a second), whether
   their outline is upright or lying (not when the box is cut off by the edge of the picture), and how long their
   feet stood in each zone of the camera's active rules, and on a camera a theft rule watches the items in each
@@ -424,7 +428,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   *conceal*: *Shoplifting detection*, and a rule of the operator's own that says conceal, shoplift, steal, theft,
   pocket...), the tracker's pictures also go to a pose model in the same worker thread: MediaPipe BlazePose (OpenCV
   Zoo `pose_estimation_mediapipe_2023mar`, Apache-2.0, 5.6 MB, downloaded with the detector's model and checked the
-  same way; about 6-15 ms a person). It looks at each person at least 72 pixels tall (the four tallest), on a square
+  same way; about 4 ms a person on the VPS's processor, OpenVINO at full precision: *Detection engine*). It looks at each person at least 72 pixels tall (the four tallest), on a square
   cut around them, and gives 13 of its 33 body points (nose, shoulders, elbows, wrists, hips, knees, ankles). The
   tracker reads each arm by the torso (`arms` in `server/people.js`, in torso lengths from the hips): *reaching out*
   (the arm nearly straight, the elbow open past 140°, with the wrist more than 0.7 torso lengths beyond the side of
@@ -736,8 +740,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   The AI is never asked for plates (a plate a model gives unasked is not kept): **the server's own plate reader**
   reads them, with no AI call. It is FastALPR's two models (MIT), downloaded with their checksums when a camera first
   reads plates (`server/models.js`) and run on the detector's threads (`platePass` in `server/detector-worker.js`): a
-  plate finder (open-image-models' YOLOv9-t at 640 px, 7.8 MB, about 80 ms a picture on two cores) and a plate reader
-  (fast-plate-ocr's `cct_s_v2_global`, 5.3 MB, about 30 ms a plate). Each vehicle the server's detector finds in one of
+  plate finder (open-image-models' YOLOv9-t at 640 px, 7.8 MB, about 16 ms a picture on the VPS's processor) and a plate reader
+  (fast-plate-ocr's `cct_s_v2_global`, 5.3 MB, about 6 ms a plate; OpenVINO, 2026-12-20: *Detection engine*). Each vehicle the server's detector finds in one of
   the camera's pictures (a car, motorcycle, bus or truck, from a score of 0.4 and 6% of the picture wide) is cut out of
   the camera's full-size picture (**Plate close-up**, **Settings → AI models → Monitoring**,
   `settings.analysis.plateZoom`, on by default: its box plus a margin, at least 1024 px wide, at the frame's own moment
@@ -783,7 +787,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   rule's text says to mark nothing or names other things to mark; other labels the model uses for it, such as
   money or banknote, are renamed `cash`; a cash register, drawer or box is not one). After each look the server
   follows those marks on the camera's `sub` frames
-  (5 a second, a 480×270 gray picture made by the `sub` pipeline's ffmpeg, normalized cross-correlation of the mark's template within 48 px of its last
+  (5 a second, a 480×270 gray picture made by the `sub` pipeline's ffmpeg, OpenCV's normalized cross-correlation,
+  `matchTemplate` with `TM_CCOEFF_NORMED` in `GrayPicture` of `server/cv.js`, of the mark's template within 48 px of its last
   place; at most 4 marks per camera, dropped after 4 frames without a match or 90 s without the AI seeing them
   again) and broadcasts their positions (`track` event); the live view draws them in place of that label's last
   AI marks (`marksOf` in `public/js/video.js`), so the mark moves with the cash.
@@ -838,7 +843,8 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   follows (`personTiles`: a clerk across the room under a ceiling camera has hands of 20 px in a 768 px frame, which
   the picture's own tiles do not show the model large enough; in the square around the clerk it found them at 0.67
   to 0.79), and the picture half of CLIP ViT-B/16 (OpenAI, MIT; the 8-bit ONNX of
-  `Xenova/clip-vit-base-patch16` on Hugging Face, pinned to one revision, 87 MB) says how much the cut around a hand
+  `Xenova/clip-vit-base-patch16` on Hugging Face, pinned to one revision, 87 MB; OpenVINO runs its weights at full
+  size: about 130 ms a cut and 1.2 GB of memory a detector thread) says how much the cut around a hand
   looks like bank notes: its picture vector against 17 lines of words, three of them cash (paper money, dollar bills
   in a hand, a stack of banknotes) and the rest what else is at a counter (an empty hand, a phone, a paper receipt, a
   credit card, a touchscreen, a lottery ticket...), whose vectors `scripts/clip-words.mjs` made once with the model's
@@ -849,7 +855,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   hand and a strip of paper (the same hand with bills: 20 % in a 48 px cut of a 768 px frame, 80-92 % in 77 to 95
   px; a phone, a knee and a pack of cigarettes stay under 13 % at every size). Both models are downloaded when
   a camera first needs them and checked by SHA-256 like the others. Per camera the watch keeps:
-  the hands (each with a number while it is followed, a new one when it is lost and found again; drawn, and scored,
+  the hands (followed with ByteTrack, *Detection engine*: the same hand about 12 % of the frame width from where it
+  was heading, or about three times its own size; each with a number while it is followed, a new one when it is lost
+  and found again; drawn, and scored,
   once it has moved 2.5 % of the frame width, lies on a person the person tracker follows (within their box and a
   tenth: a clerk's hands holding a phone still for a minute are hands) or the palm model is sure of it, since what
   that model takes for a hand on a still thing never moves and is on nobody), each hand's cash score smoothed over its readings (it holds cash from 50 %, until
@@ -912,8 +920,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   held cash and not one look asked for, since a hand is followed only from one picture to the next. The cameras take turns: a camera refused a picture (the watch's share is used up, or the
   detector is busy) gets the next one before a camera that just had one (live on MOBIL the camera with the most
   frames took most of them, COUNTER-GAS&REG got one every ten seconds, and a hand seen that seldom is a new hand
-  each time, never followed and never drawn). Measured on a development PC: about 50-90 ms a picture for the hands, about 70 ms more per hand
-  scored. `/api/status` has `ai.cameras[id].watch` (`watchStatus`: the state, the hands followed now, and since
+  each time, never followed and never drawn). Measured on the VPS's processor (OpenVINO, 2026-12-20: *Detection
+  engine*): about 2 ms a tile for the palm model, about 130 ms more per hand scored (on a development PC with ONNX
+  Runtime before: 50-90 ms a picture for the hands, 70 ms per hand scored). `/api/status` has `ai.cameras[id].watch` (`watchStatus`: the state, the hands followed now, and since
   the server started its pictures, hands, hands that held cash, cash into the register, handed over, lost, looks
   asked for, AI marks dropped and pictures refused) and the detector's `cash`, `cashRuns` and `cashMs`. It cannot see bank notes in a
   closed fist, and it knows bank notes only as well as the picture shows them (a small, dark or blurred picture
@@ -1139,7 +1148,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
     model, camera, day and model, or all three.
 - **Face recognition** (`server/faces.js`, `server/face-worker.js`): off until turned on in **Faces**. Needs no
   AI key and sends nothing out: the models (OpenCV Zoo YuNet face detector and SFace recognizer, Apache-2.0,
-  about 40 MB) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256 (`server/models.js`). Each watched camera
+  about 40 MB, run on OpenVINO at full precision: *Detection engine*) are downloaded once from GitHub into the storage folder's `models/` and checked by SHA-256 (`server/models.js`). Each watched camera
   (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
   a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips frames in which under 0.4 % of the picture changed (a still scene is re-checked every 3 s; at 1.5 % and 10 s, until 2026-12-18, four of five frames were skipped, often the ones of a customer standing at the counter), finds faces, aligns each one on its
   eyes, nose and mouth, and turns it into a 128-number signature. Faces narrower than *Smallest face* (40 px) are
@@ -1403,12 +1412,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
   the user may see), says in plain words what needs attention (`warnings`: CPU, memory, disk, a slow thread, streams
-  that deliver nothing, a site whose AI looks mostly fail (see *AI failure watch*), and that the AI follows movement on keyframes only, on every stream for now because the CPU was full or on the costliest ones because of the budget: `easeLoad` and `watchMotionCost` under *Streams*), writes a `[health]` line to the log when that changes (with the name and
+  that deliver nothing, a site whose AI looks mostly fail (see *AI failure watch*), that the AI follows movement on keyframes only, on every stream for now because the CPU was full or on the costliest ones because of the budget: `easeLoad` and `watchMotionCost` under *Streams*, and a camera that is offline, frozen, blank, blurred, turned or slow: *Camera health*), writes a `[health]` line to the log when that changes (with the name and
   error of each stream that delivers nothing) and a summary line
   every 10 minutes. **Browsers report their own trouble** (`report` in `public/js/core.js`, `POST
   /api/client-report`): a script error, or smooth video that did not start or kept stopping on a phone, tablet or
   PC, with the user, page and browser; at most 10 a page load and 20 a minute per user, the newest 100 are shown on
-  the System tab and each goes to the log as `[browser]`. Neither request keeps an idle session alive.
+  the System tab and each goes to the log as `[browser]`. Neither request keeps an idle session alive. The tab also
+  has the server's **Detection engine** and **Camera health** cards (*Detection engine*, *Camera health*).
   **At its start the server logs what its storage holds** (`[data]`, `server/index.js`): each site with its cameras,
   rules, alerts and enrolled people, and the number of user accounts, so the log shows after an update or a move
   that the right data is in place.
@@ -1452,6 +1462,96 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   asks again until it answers. Two drawings of a page under way at once (a page asked for while another still loads)
   leave only the newest one's page and listeners (`render` in `public/js/app.js`). A browser that stops reading its
   event stream is cut off once 4 MB wait for it (`STALLED_BYTES` in `server/events.js`) and connects again by itself.
+
+## Detection engine
+
+Every model the server runs itself runs on one engine, its pictures go through one picture library, and what it
+follows from picture to picture goes through one tracker (`server/inference.js`, `server/cv.js`,
+`server/bytetrack.js`; since 1.0.90: before it ONNX Runtime ran the models, the app's own JavaScript scaled and cut their
+pictures, and the person tracker, the cash watch and the server's own rules each matched their things their own way):
+
+- **OpenVINO** (`openvino-node`, Apache-2.0, on the CPU) runs YOLOX-S (the person check, the person tracker, the
+  items in hand), BlazePose (the concealment gesture, the cash path), the palm model and CLIP's picture half (the
+  cash watch, the scene words), the plate finder and reader, and face recognition's YuNet and SFace. Measured against
+  ONNX Runtime on the store's server (AMD EPYC 9355P, 8 cores, 200 of MOBIL's saved frames, 2026-12-20; the median
+  time of one run): YOLOX-S 38 ms instead of 66, with the same 190 people found from 25 %; the pose model 4.2 ms
+  instead of 8.5; the palm model 2.3 instead of 7.3; the plate finder 15.5 instead of 26.5 and the reader 6.4 instead
+  of 12.2; the face recognizer 4.9 instead of 13.2 (the face detector 4.9 instead of 4.1); the person check's pictures
+  a second with 1, 2 and 3 detector threads 26.5, 45 and 46 instead of 12, 24.5 and 25.5. On a processor that
+  computes bf16 itself, as that EPYC does, OpenVINO runs the models in bf16, except those whose numbers must stay as
+  they were, which run in full precision (`precision: 'f32'`): the pose model (bf16 moved 17 of 150 people's poses),
+  CLIP (the cash and scene thresholds were set on its numbers: its picture vectors stay within 0.968 cosine of ONNX
+  Runtime's, and no cash decision on 395 frames changed) and the face models (saved signatures must still match).
+  CLIP costs more on OpenVINO, which runs its 8-bit weights at full size: about 130 ms a cut instead of 69, and about
+  1.2 GB of memory in each detector thread instead of 136 MB. OpenVINO keeps the models it compiled in
+  `models/engine-cache` of the storage folder (`engineCache` in `server/models.js`, emptied past 2 GB), so a thread
+  that starts again loads them in a fraction of the time.
+- **OpenCV** (`@techstark/opencv-js` 5.0, the OpenCV project's WebAssembly build, Apache-2.0; loaded in each thread
+  that needs it, about 110-140 MB there) makes the models' pictures (`Picture` in `server/cv.js`: decoded, scaled and
+  padded to each model's input, and the turned and scaled cuts of the pose and face models), follows the AI's cash
+  marks on the gray frames (`GrayPicture`: `matchTemplate`) and reads the camera health pictures (`healthOf`).
+- **ByteTrack** (the algorithm of Zhang et al., ECCV 2022, MIT; written anew in `server/bytetrack.js`) follows the
+  people (the person tracker), the bags and vehicles the server's own rules watch (`server/local-rules.js`) and the
+  cash watch's hands, each with its own settings: every box has a Kalman filter, so a thing that moves is looked for
+  where it was heading (its noise set for pictures up to a second apart: a person's and a hand's place and speed may
+  change five and twenty times as much from picture to picture as ByteTrack's own, made for 30 frames a second, allow),
+  and a picture's boxes are matched in two rounds, the sure ones first and then the faint ones
+  with the tracks still unmatched (a person the detector is only 10-25 % sure of for a moment, half behind a shelf,
+  keeps their track and starts none). Two tracks that cover the same thing become one. `test/bytetrack.test.js`
+  shows it on made-up boxes.
+- **FFmpeg** (`ffmpeg-static`) still takes every frame from the cameras.
+
+**The CPU tuning** (`server/tuning.js`; `benchmark` and `retune` in `server/detector.js`). How many detector threads
+a server runs, and how many processor threads one model run uses, is measured on the server itself. The tuning runs
+the person check's model in every layout worth measuring (1, 2 or 4 processor threads a run; 1 detector thread or
+more, at most the server's cores less two in all, and no more detector threads than half its memory holds at 1.7 GB
+each: `memoryWorkers`), all threads at once for 3 s each on a grey picture (the time does not depend on what the
+picture shows), and keeps the layout with the most pictures a second (of those within 5 % of the most, the quickest
+picture, then the fewest threads). It is saved in `tuning.json` of the data folder for that processor and number of
+cores. A server not tuned, or moved to another processor, runs the default: a detector thread for every four cores,
+three at most, of two processor threads each (`poolSize`), never more than its memory holds. Tuning takes a minute
+or two, and meanwhile the person check stops (every look goes to the AI, as while the detector starts). A site
+server is tuned at its install (the step *CPU tuning*: *Site servers*), and any server again with **Tune** on its
+**Detection engine** card (**Admin Panel → System**, `POST /api/admin/system/tune`, the permission *Site servers →
+Add*; a site server's on its own System page, through the picker, `?server=`). The card shows the engine and the versions of OpenVINO, OpenCV and FFmpeg, the
+tracker, the processor, the layout it runs and when it was tuned (pictures a second, the time of a picture), the
+detector's state and the model files on the server with their sizes; a site server's card on **Admin Panel → Site
+servers** has the same in one line. `test/tuning.test.js` shows the layouts and the choice.
+
+## Camera health
+
+The server watches whether each camera the AI watches still shows what it should (`server/camera-health.js`), from
+the AI frames it takes anyway: it opens no stream of its own (a recorder allows a few connections only, and a store's
+connection carries every stream). Per camera:
+
+- **Offline**: no frame for 2 minutes (the camera, its recorder or the way to it is down), also a camera that has
+  sent none since it was first watched.
+- **Frozen**: the same picture, byte for byte, for 2 minutes (a recorder repeats the last frame of a camera it lost;
+  a camera's own picture always has some noise).
+- **No picture**: black, grey or one color for a minute (a recorder's "No video" screen: `blankFrame` in
+  `server/motion.js`).
+- **Blurred**: its sharpness (how much fine detail it shows, the variance of its Laplacian) under 35 % of its usual
+  for 10 minutes (a dirty, fogged or sprayed lens, or one knocked out of focus).
+- **View changed**: under 35 % of its usual outline (its strongest edges) still where it was for 10 minutes (the
+  camera was turned, moved or covered). A new view that stays 2 hours becomes its usual one.
+- **Slow**: under a quarter of its own usual frame rate for 5 minutes (the recorder or the store's connection is
+  overloaded); never while the server itself takes only the camera's keyframes to spare its CPU (`thinned` in
+  `server/stream.js`).
+
+The usual sharpness and outline are learned per camera, by day and by night apart (an infrared picture has no color
+and looks nothing like the day's), from its pictures while nothing is wrong, and count from 30 pictures on; they are
+kept in `camera-health.json` of the data folder, so a restart does not learn them anew. A camera's picture is read
+about once a minute on the detector's threads, at a low priority (`healthOf` in `server/cv.js`), while the detector
+runs. A problem that begins is told to the site's notification channels (as an alert's severity: offline, frozen, no
+picture and a changed view high, blurred medium, slow low; the channels' minimum severity applies; on Telegram as
+`[CAMERA]` with the problem's name, and the picture for a frozen, blurred or changed view; the webhook gets `type:
+'camera-health'`, `text`, `state` (`problem`, `well` or `learned`), `problem`, `camera` and `site`: `sendNotice` in
+`server/events.js`, the one sender of the alerts' notices too) and written to the audit log, at most once every 6
+hours per camera and problem, and so is its end (*Back to normal*, or *View learned*). While it lasts it is a warning on **Admin Panel →
+System**, whose **Camera health** card lists every watched camera: its state (*Learning its view*, *Well*, or
+*Needs a look* with its problems), pictures a second, sharpness and view against its usual, and when its last
+picture came. `test/camera-health.test.js`
+shows every problem on made-up frames.
 
 ## Sites are independent
 
@@ -1541,7 +1641,8 @@ requests that carry the console's signed word.
    (not root, another processor type, under 4 GB of memory, under 20 GB of free disk, no Docker and no apt, a
    Docker without compose, the port taken by something else, no internet), what is only a warning (another system
    than Ubuntu or Debian, fewer than 4 cores, no AVX2, a clock more than 90 s off, the recorder not answering) and
-   **about how many cameras it carries**: 2.5 a core, and 200 MB a camera past the first GB, whichever is less.
+   **about how many cameras it carries**: 2.5 a core, and 200 MB a camera of the memory the app (1 GB) and its
+   detector threads (1.7 GB each, as many as it would run: *Detection engine*) leave, whichever is less.
    That number is an estimate from this console's own load, not measured on a site server: on 2026-12-20 the
    console's server (8 cores) ran 16 AI cameras at 52% of its processor on average and 80% at most in an hour,
    which is 2.5 cameras a core at the busiest, with about 4 GB of memory. It grows with the cores without an upper
@@ -1557,7 +1658,10 @@ requests that carry the console's signed word.
    network so the firewall holds for it, https by itself). The console then keeps the certificate, connects, and
    has the server download **every detector model** with its checksum (`MODELS` and `ensureModels` in
    `server/models.js`), so the first camera does not wait for a download. A model that fails to download is a warning: it is
-   fetched again on first use. A failed install shows the step and its output and can be run again.
+   fetched again on first use. Last, the console has the server **tune its detector to its processor** (the step
+   *CPU tuning*, `/api/hub/tune`: *Detection engine*; a server tuned before on the same processor keeps its tuning, so an update or
+   a second install does not measure again; a tuning that fails is a warning, and the detector runs on the default
+   layout until it is tuned on **Admin Panel → System**). A failed install shows the step and its output and can be run again.
 5. **Add the site**: **Settings → Sites → Add site → Runs on** lists the installed servers that hold no site yet.
    The site takes the id it has on its server (`adoptSite`); the console stores only its name, address and server.
    The **DVR / NVR & Cameras** page of such a site names the server's address, which is the one to allow on the
@@ -1585,7 +1689,8 @@ build it is (`/api/setup/whoami`, `/api/version`, which the start lock and the h
 connector that has the site's token.
 
 **Health.** The console asks every site server every 10 s (`/api/hub/info`): whether it answers, its build, CPU,
-memory, disk, cameras and its own warnings, shown on its card; **Admin Panel → System** has a picker that draws
+memory, disk, cameras, its own warnings (its cameras' health among them: *Camera health*) and its detection engine
+(the engine, its threads and pictures a second: *Detection engine*), shown on its card; **Admin Panel → System** has a picker that draws
 a site server's whole System page from that server. Three missed answers make it *Not answering*: its card and
 the Sites list say so, System warns, and the site's pages answer with what happened, while the console and every
 other site go on. A site server that is cut off from the console keeps detecting, alerting and sending its
@@ -1608,7 +1713,7 @@ server that shows another SSH host key or another certificate than at its instal
 
 No server runs a vision model of its own, and none needs a graphics card: every look goes to a provider's model
 through the site's own key (*AI providers* under *Settings → AI models*), and the detectors run on the processor
-(ONNX Runtime, CPU). The Ollama that ran beside the app until 1.0.86 is removed by the deploy with its models
+(OpenVINO, CPU: *Detection engine*). The Ollama that ran beside the app until 1.0.86 is removed by the deploy with its models
 (`drop_local_vlm` in `scripts/lib.sh`), and so is the vision model server of 1.0.87-1.0.88: a site whose default,
 compared or agent's model was one of its (`local:…`) has none picked after the upgrade (`complete` in
 `server/db.js`), and picks another in **Settings → AI models**.
@@ -1706,20 +1811,20 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   for the pre-roll (one ffmpeg that decodes all day and up to 450 MB of memory per camera on the main stream, 2 GB
   for all cameras together). Every alert costs CPU for a few seconds (decoding its seconds and H.264 encoding) and takes about 3–10 MB per 30 s of HD video on the
   local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). Every camera that can raise an alert keeps a pre-roll buffer, whatever *Seconds before the alert* says: its alert clip starts where the incident began.
-- The person check costs CPU, not money: about a quarter of a second of two cores per checked picture (the frames
-  the AI gets, at *Frame width sent to AI*, JPEG decoding included; measured live at about 90 ms on the rented
-  server), twice that when the zoomed pass runs, memory for the model while it runs, and a 36 MB model in
-  `models/`. The person tracker adds a picture a second per camera that may have someone in view, at a low priority:
-  however many cameras, a detector thread never uses more than its two cores (a server with 8 cores runs two
-  threads, so up to four cores while every camera is busy; 16 cameras kept one thread busy 59 % of the time, so
-  expect about 15 % more of an 8-core server's CPU with the second: not measured live yet), and the tracker's
-  pictures are the ones left out when it is busy (the Monitoring card says how many). On a site that looks on cues, a camera in a rule
+- The person check costs CPU, not money: about 40 ms of the processor threads the tuning gives a model run per
+  checked picture on the VPS (the frames the AI gets, at *Frame width sent to AI*; OpenVINO, 2026-12-20: 66 ms on ONNX
+  Runtime before; JPEG decoding comes on top), twice that when the zoomed pass runs, memory for the models while they
+  run (about 1.7 GB a detector thread with every model loaded, most of it CLIP's: *Detection engine*), and a 36 MB
+  model in `models/`. The person tracker adds a picture a second per camera that may have someone in view, at a low
+  priority: however many cameras, the detector threads never use more processor threads than the tuning gave them
+  (*Detection engine*), and the tracker's pictures are the ones left out when they are busy (the Monitoring card says
+  how many). On a site that looks on cues, a camera in a rule
   with a scene (fire, spill, blocked exit, fuel pumps, weapon, grazing) also gives the picture model one picture
   every 10 s while something goes on there: five runs of the model for the whole picture and its quarters, or one
   per person for up to three people, at the same low priority (the Monitoring card says how many pictures and how
   long each took; not measured on the rented server yet). On cameras a theft rule watches the pose model adds
-  about 6-15 ms per person in those pictures (and a 5.6 MB model), and the hands pass one or two more runs of the
-  detector (about 100 ms each), only while it has nothing else waiting; while someone holds an item the camera's
+  about 4 ms per person in those pictures (and a 5.6 MB model), and the hands pass one or two more runs of the
+  detector (about 40 ms each), only while it has nothing else waiting; while someone holds an item the camera's
   tracker pictures come twice a second, still within the detector's threads. The cash watch, on the cash rule's
   cameras while someone may be in view, takes at most 30 % of a thread's time over all cameras, also at the low
   priority (a 3.9 MB and an 87 MB model in `models/`, loaded when a camera first needs them). Its looks at once (a long stay, a
@@ -2020,28 +2125,33 @@ server/
   reports.js        Reports: a period's alerts by rule, camera, shift and day, what needs attention, the checks and the detection funnel per rule and camera, the AI cost per day (administrators)
   telegram.js       Telegram's alert buttons (Suspicious, Not suspicious, On it): their presses read by long polling per bot token, the alert clip sent as a reply
   clips.js          Alert video clips: pre-roll buffers (compressed video cut at keyframes, or JPEG frames), record around an alert, alert clip and extended video, encode to MP4, marks timeline (on the picture they were made on), held video for the close-ups and the motion strip, retention
-  track.js          Tracked marks (cash): follow AI marks between looks and the hands that hold them (the cash path), where each went (into the register, out of sight in a hand or elsewhere) in words for the looks' prompts and as the reason for a look at once, the marks the live tiles draw (with the cash watch's), marks timeline for clips (with the items in people's hands, and each alert's incident: its caption, the person it is about as the person tracker follows them, a still thing's mark held)
-  cash-watch.js     The cash watch: on a cash rule's cameras the hands and the bank notes in them, found on the server about once a second (palm detector and bank note model in the detector's threads; a picture the detector had no time for offered again), each hand's cash score, the state of the camera's cash (inside or outside the register zones, into the register, lost), a look at once when cash taken from a register zone goes out of sight outside it, its words for the looks' prompts, the check of the AI's own cash marks, and whether the server saw bank notes at all before a cash rule's match becomes an alert
+  track.js          Tracked marks (cash): follow AI marks between looks (OpenCV's template matching on the gray frames) and the hands that hold them (the cash path), where each went (into the register, out of sight in a hand or elsewhere) in words for the looks' prompts and as the reason for a look at once, the marks the live tiles draw (with the cash watch's), marks timeline for clips (with the items in people's hands, and each alert's incident: its caption, the person it is about as the person tracker follows them, a still thing's mark held)
+  cash-watch.js     The cash watch: on a cash rule's cameras the hands and the bank notes in them, found on the server about once a second (palm detector and bank note model in the detector's threads; a picture the detector had no time for offered again), the hands followed with ByteTrack, each hand's cash score, the state of the camera's cash (inside or outside the register zones, into the register, lost), a look at once when cash taken from a register zone goes out of sight outside it, its words for the looks' prompts, the check of the AI's own cash marks, and whether the server saw bank notes at all before a cash rule's match becomes an alert
   cash-words.json   The lines of words the bank note model compares a cut with, each with its vector (made by scripts/clip-words.mjs)
   scene-words.json  The lines of words per scene (fire, spill, blocked exit, fuel pumps, weapon, grazing) the same model compares parts of a picture with, for the looks on cues (made by scripts/clip-words.mjs)
-  local-rules.js    The rules the server decides by itself on a site that looks on cues: a count of people, a person in a marked zone, a customer waiting with the staff area empty, a bag left alone, a fall; the things standing in view and the vehicle that arrives
-  people.js         The person tracker: people the detector finds followed from frame to frame, their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
+  local-rules.js    The rules the server decides by itself on a site that looks on cues: a count of people, a person in a marked zone, a customer waiting with the staff area empty, a bag left alone, a fall; the things standing in view and the vehicle that arrives (bags and vehicles followed with ByteTrack)
+  people.js         The person tracker: people the detector finds followed from frame to frame (ByteTrack, the faint ones keeping a track), their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
   purge.js          Deleting a site deletes everything of it: settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people
-  face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (onnxruntime-node)
-  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass): its worker threads (one for every four cores, three at most; a picture to the one with the fewest waiting), their start, stop and restarts, models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
-  detector-worker.js  The person check's worker thread: YOLOX-S object detection (people, vehicles, everyday goods; onnxruntime-node), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut)
-  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's)
+  face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (OpenVINO at full precision, inference.js)
+  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
+  detector-worker.js  The person check's worker thread (its models on OpenVINO, inference.js; their pictures made with OpenCV, cv.js): YOLOX-S object detection (people, vehicles, everyday goods, and the faint people that keep a track), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut), the camera health readings (cv.js healthOf) and the CPU tuning's runs
+  inference.js      The one engine of the server's own models: OpenVINO on the CPU (load a model with its threads, precision and compiled-model cache; run it)
+  cv.js             OpenCV (WebAssembly) for the models' pictures (Picture: decode, scale and pad to a model's input, turned and scaled cuts), the cash marks' template matching (GrayPicture) and the camera health reading (healthOf)
+  bytetrack.js      ByteTrack, the one tracker of what the detectors find (people, hands, bags, vehicles): Kalman filter per box, two rounds of the Hungarian assignment (sure boxes, then faint ones), tracks that cover the same thing made one
+  tuning.js         The CPU tuning: the layouts worth measuring (memoryWorkers: what the memory holds), the choice, tuning.json per processor
+  camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json), notices and audit lines, the System tab's table and warnings
+  models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's), which are there (modelFiles), the engine's compiled-model cache (engineCache)
   hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
-  servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install, Update and Remove over SSH, the pinned https requests, the health check every 10 s
+  servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install (with the models and the CPU tuning), Update and Remove over SSH, the pinned https requests, the health check every 10 s (with the detection status)
   forward.js        The one place that sends a request on to a site's own server: API calls, stored pictures and clips, live tiles and live video, the far sites' part of /api/bootstrap, their events told to the console's browsers
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking; a model that gave no answer gets one call at a time until it answers, silent, and the others are not sent, notRunning), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for; masked(), isMasked(): a saved key as the pages see it
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
-  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' input (letterbox) and overlap reduction (nms); two still pictures compared with the people left out (gridChange)
-  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows and the items in their hands (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications
-  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail among them), problems reported by browsers (Admin Panel > System)
+  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' overlap reduction (nms); a picture of one color (blankFrame); two still pictures compared with the people left out (gridChange)
+  events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows and the items in their hands (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications (one sender for an alert's and the camera health's: sendNotice)
+  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
@@ -2073,12 +2183,16 @@ test/
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
-  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; a picture letterboxed for a detection model and overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
-  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), the pose model's square cut and its points back on the picture, the hands pass's regions, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words), the scene pictures' parts and score, and that every scene the catalog names has its lines of words (npm test)
+  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), a plate's cut, the pose model's square cut and its points back on the picture, the hands pass's regions, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words), the scene pictures' parts and score, and that every scene the catalog names has its lines of words (npm test)
   local-rules.test.js  The rules the server decides by itself, on given tracks: a count of people, a person in a marked zone, an unattended counter, a bag left alone, a fall, and the vehicle that arrives and stays (npm test)
   people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the items in hand (held once they move with the hand, never goods on a shelf beside it, put down, put back, out of sight at the waist or a bag with the cue, missed for a picture only, the shopper's own phone, staff, no pose), the staff area, the pocket cue (staff, from the register zone, both cues without zones), grab and run, the hands the cash tracker goes by, the arrive cue (once a person, one per camera in half a minute, in the zones given) and the measured facts the local deciders use (npm test)
   track.test.js     The cash path on made-up pictures: a bank note followed into the hand that holds it, carried to the register (no look), taken out of the register and out of sight with the hand at the waist (a look as it left, another as it went, with its path in words), back into the register after a look was asked for (told, so it can be called off), marked a little elsewhere on each look while it lies still (no movement), on a camera without register zones; what the prompt says and the marks the tiles and clips draw; an alert's incident in its clips (npm test)
-  cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test); and the detector's threads: how many a server runs, which one a picture goes to, and when one more is refused
+  cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test); and the detector's threads: how many a server runs (by its cores and its memory), which one a picture goes to, and when one more is refused
+  bytetrack.test.js  ByteTrack on made-up boxes: a walker followed through a missed picture, one counted only once found twice, a faint box that keeps a track and starts none, a fall (standing to lying) as the same track, two people who cross, tracks gone after a time or a number of pictures (also with no picture in between), the assignment and the overlap (npm test)
+  tuning.test.js    The CPU tuning: the layouts measured (by the cores and the memory), the choice, a tuning saved for its processor and read back, a layout that fails (npm test)
+  cv.test.js        OpenCV's pictures: scaled and padded for a model (the pixels normalized, a part past the edge), a turned cut, a mark's template found again (also a big one, a flat one, a window too small), color to gray, a camera health reading (npm test)
+  camera-health.test.js  The camera health service on made-up frames: offline after 2 minutes and well again (told once each), frozen, no picture, slow against its own usual rate (not a camera that always sent keyframes only), blurred and turned against its learned look, a lasting new view learned, the night look learned apart, a reading about once a minute (npm test)
   closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words and the motion strip's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a rule's match below its minimum confidence raising no alert and no check (a match from it alerts, both in the Reports funnel), and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto); and the looks on cues: a movement with no AI call, a count of people alerted on by the server alone with its record and funnel count, one look for a person who came in, one at the picture at rest; no call to a model that is not running (a model with a call left unanswered gets one call at a time until it answers) (npm test)

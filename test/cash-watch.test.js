@@ -193,7 +193,8 @@ test('a cash alert needs bank notes the server saw: in a hand lately, or in the 
 // The detector's threads (server/detector.js; here because this file loads that module): how many a server runs,
 // which one a picture goes to, and when one more picture is refused.
 test('the detector runs a thread for every four cores, three at most; a picture goes to the thread with the fewest waiting, and is refused by its priority', () => {
-  assert.deepEqual([1, 2, 4, 7, 8, 12, 16, 64].map(n => poolSize(n)), [1, 1, 1, 1, 2, 3, 3, 3]);
+  assert.deepEqual([1, 2, 4, 7, 8, 12, 16, 64].map(n => poolSize(n, 32000)), [1, 1, 1, 1, 2, 3, 3, 3]);
+  assert.deepEqual([4000, 8000, 32000].map(mb => poolSize(12, mb)), [1, 2, 3], 'no more than half the memory holds (1.7 GB a thread)');
   assert.equal(pickThread([2, 0, 1], 2), 1);
   assert.equal(pickThread([1, 1], 2), 0);
   assert.equal(pickThread([], 2), -1);

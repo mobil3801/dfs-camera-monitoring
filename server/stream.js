@@ -182,6 +182,9 @@ export function watchMotionCost() {
 const LIGHT_MS = 30 * 60e3, LIGHT_MAX_MS = 24 * 3600e3;
 let lightUntil = 0, lightHold = LIGHT_MS;
 export const motionLight = () => (Date.now() < lightUntil ? lightUntil : 0);
+// Whether the server itself takes fewer of a camera's frames now (keyframes only, to spare its CPU): its rate says
+// nothing about the camera then (camera-health.js).
+export const thinned = camId => Date.now() < lightUntil || eased.has(camId);
 export function easeLoad() {
   const n = [...pipelines.values()].filter(p => p.everyFrame && p.proc).length;
   if (!n || Date.now() < lightUntil) return;

@@ -20,6 +20,7 @@
 // Also here, for the looks on cues: a vehicle that arrives and stays (vehicleCue), and what stands in view (seen).
 import { inZone, touches } from './zones.js';
 import { overlap } from '../public/js/boxes.js';
+import { ByteTrack } from './bytetrack.js';
 
 // A person the deciders count: one the detector is at least SURE of, followed for SEEN_MS, who has moved from where
 // they were first found (a poster, a mannequin or a coat on a hook the detector takes for a person never has).
@@ -27,14 +28,16 @@ export const SURE = 0.4;
 const SEEN_MS = 2500, HOLD_MS = 5000, PRESENCE_MS = 2000, REPEAT_MS = 30 * 60e3;
 export const WAIT_MS = 30e3, LEFT_MS = 60e3; // the waits a rule's own words replace (its reading's seconds), never under MIN_WAIT_MS
 const MIN_WAIT_MS = 10e3;
-// Things that stand (bags, vehicles): one seen again where it stood (SAME of its box) is the same one, whatever the
-// detector calls it this time and however unsure it is (FAINT: a parked car it finds in one picture and half finds in
-// the next is one car); a new one counts from SURE. It is forgotten once GONE of the tracker's pictures in a row did
-// not show it (the pictures stop while the camera is idle: what stood there then still stands there for the server).
-// One in view in the camera's first FIRST_MS of pictures was there before: furniture or a parked car, not one that came.
+// Things that stand (bags, vehicles), each kind followed by its own ByteTrack (bytetrack.js): a box that overlaps where
+// one should be now by SAME is that one, whatever the detector calls it this time and however unsure it is (a parked
+// car it finds in one picture and half finds in the next is one car); a new one counts from SURE. It is forgotten once
+// GONE of the tracker's pictures in a row did not show it (the pictures stop while the camera is idle: what stood there
+// then still stands there for the server). One in view in the camera's first FIRST_MS of pictures was there before:
+// furniture or a parked car, not one that came.
 const SAME = 0.5, GONE = 10, MAX_THINGS = 40, FIRST_MS = 5000, NEAR = 0.5, VEHICLE_MS = 2000, VEHICLE_GAP_MS = 30e3, FRESH_MS = 3000;
+const THINGS = { high: SURE, low: 0, match: 1 - SAME, lowMatch: 1 - SAME, minHits: 1, lostFrames: GONE, maxTracks: MAX_THINGS };
 
-export const localState = () => ({ t0: 0, on: {}, staffAt: 0, bags: [], vehicles: [], vehicleAt: 0 });
+export const localState = () => ({ t0: 0, on: {}, staffAt: 0, bags: new ByteTrack(THINGS), vehicles: new ByteTrack(THINGS), vehicleAt: 0 });
 
 const real = p => p.moved && p.score >= SURE && p.inMs >= SEEN_MS;
 const inZones = (feet, zones) => !zones?.length || zones.some(z => inZone(feet, z));
@@ -54,22 +57,19 @@ function begins(st, key, holds, t, hold = 0) {
   return true;
 }
 
-// The things of one kind standing in view (list: the state's own), brought up to this picture: each object found
-// ({ label, score, box }) is the one it overlaps where that one first stood, else a new one. Returns the ones seen
-// in this picture: { label, score, box, first (its first box), since, last, fixture (in view from the camera's first
-// pictures), told }. objects: all the detector found of the kind, the faint ones too.
-export function seen(st, list, objects, t) {
+// The things of one kind standing in view (tracker: the state's own, of that kind), brought up to this picture.
+// objects: all the detector found of the kind ({ label, score, box }), the faint ones too. Returns the ones seen in
+// this picture: { label (as first found), score (the surest it has been), box, first (where it stands), since, last,
+// fixture (in view from the camera's first pictures), told, aloneSince }. One that has moved off where it stood (under
+// SAME of that box) stands anew where it is now: a bag carried about or a car driving past never stands long anywhere.
+export function seen(st, tracker, objects, t) {
   st.t0 ||= t;
-  const now = [];
-  for (const o of [...objects].sort((a, b) => b.score - a.score)) {
-    let x = list.find(y => y.last !== t && overlap(y.first, o.box) >= SAME);
-    if (!x) { if (o.score < SURE) continue; x = { label: o.label, first: o.box, since: t, fixture: t - st.t0 < FIRST_MS, told: false, aloneSince: 0 }; list.push(x); }
-    Object.assign(x, { box: o.box, score: Math.max(o.score, x.score || 0), last: t, missed: 0 });
-    now.push(x);
-  }
-  for (let i = list.length - 1; i >= 0; i--) if (list[i].last !== t && ++list[i].missed >= GONE) list.splice(i, 1);
-  if (list.length > MAX_THINGS) list.splice(0, list.length - MAX_THINGS);
-  return now;
+  return tracker.update(objects, t).matched.map(({ track, det }) => {
+    const x = track.data ||= { label: det.label, score: 0, first: null };
+    Object.assign(x, { box: det.box, score: Math.max(det.score, x.score), last: t });
+    if (!x.first || overlap(x.first, x.box) < SAME) Object.assign(x, { first: x.box, since: t, fixture: t - st.t0 < FIRST_MS, told: false, aloneSince: 0 });
+    return x;
+  });
 }
 
 // One rule decided on one picture of the person tracker. loc: { by, number, seconds, zones } (analyzer.js localOf:
@@ -104,7 +104,7 @@ export function decideLocal(st, key, loc, { t, people: all = [], bags = [], staf
     let match = null;
     for (const b of seen(st, st.bags, bags, t)) {
       // Alone since: from the first picture with nobody near it (a bag on someone's shoulder never is).
-      if (near(b.box) || overlap(b.first, b.box) < SAME) { b.aloneSince = 0; continue; }
+      if (near(b.box)) { b.aloneSince = 0; continue; }
       b.aloneSince ||= t;
       if (b.fixture || b.told || t - b.aloneSince < wait || (loc.zones?.length && !loc.zones.some(z => touches(b.box, z)))) continue;
       b.told = true;
@@ -129,11 +129,11 @@ export function fallMatch(key, cue, all = []) {
 export function vehicleCue(st, vehicles, t, says = () => '') {
   const now = seen(st, st.vehicles, vehicles, t);
   if (t - st.vehicleAt < VEHICLE_GAP_MS) return null;
-  const v = now.find(x => !x.fixture && !x.told && t - x.since >= VEHICLE_MS && overlap(x.first, x.box) >= SAME);
+  const v = now.find(x => !x.fixture && !x.told && t - x.since >= VEHICLE_MS);
   if (!v) return null;
   v.told = true; st.vehicleAt = t;
   const at = [v.box[0] + v.box[2] / 2, v.box[1] + v.box[3] / 2];
   return { kind: 'vehicle', at, text: `the server's object detector saw a ${v.label} arrive and stop ${secs(t - v.since)} ago, at the ${says(at)} of the picture` };
 }
 // The vehicles standing in view now (seen within FRESH_MS), for the camera's records (analyzer.js localRecord).
-export const vehiclesNow = (st, t) => st.vehicles.filter(v => t - v.last <= FRESH_MS);
+export const vehiclesNow = (st, t) => st.vehicles.tracks.map(tr => tr.data).filter(v => v && t - v.last <= FRESH_MS);

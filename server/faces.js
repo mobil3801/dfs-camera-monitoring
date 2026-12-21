@@ -26,7 +26,7 @@ import { follow } from './stream.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { writeFileAtomic, removeStored } from './storage.js';
-import { MODELS, ensureModel } from './models.js';
+import { MODELS, ensureModel, engineCache } from './models.js';
 import { knownFace } from './people.js';
 
 const MAX_TEMPLATES = 12;   // signatures kept per person (different angles and light)
@@ -104,7 +104,8 @@ function startEngine() {
       const downloading = () => { state.status = 'downloading'; };
       const det = await ensureModel(MODELS.faceDet, downloading), rec = await ensureModel(MODELS.faceRec, downloading);
       state.status = 'starting';
-      const slots = Array.from({ length: poolSize() }, () => ({ w: new Worker(new URL('./face-worker.js', import.meta.url), { workerData: { det, rec } }), ready: false, busy: false }));
+      const cache = engineCache(); // the engine's compiled models (models.js): a restart compiles them again in a fraction of the time
+      const slots = Array.from({ length: poolSize() }, () => ({ w: new Worker(new URL('./face-worker.js', import.meta.url), { workerData: { det, rec, cache } }), ready: false, busy: false }));
       pool = slots; assigned.clear(); nextSlot = 0;
       await Promise.all(slots.map(slot => new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error('The face engine did not start within 60 s')), 60000);

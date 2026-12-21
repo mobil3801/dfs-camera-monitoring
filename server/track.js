@@ -1,7 +1,8 @@
 // Local tracking of AI-marked objects between AI looks (rules whose guide has `track`, e.g. cash: rules-catalog.js),
 // and the cash path: where the cash goes, until it is in the register.
 // The vision AI looks at a camera every N seconds and marks, say, the banknotes; this module then follows each mark
-// on the camera's 'sub' frames (about 5 a second) by template matching, so the mark moves with the cash on the live
+// on the camera's 'sub' frames (about 5 a second) by template matching (OpenCV's: cv.js GrayPicture, loaded on the
+// first mark), so the mark moves with the cash on the live
 // view and in alert clips. On a camera whose people the person tracker follows with their poses (a cash rule watches
 // it: people.js hands), a mark within a hand's reach is in that hand, and when the template loses the cash there
 // (folded into the hand, blurred as the hand moves) the mark goes where that hand goes, for CARRY_MS at most: cash in
@@ -32,6 +33,7 @@
 // and its reports reach the analyzer the same way (signal).
 import { follow } from './stream.js';
 import { decode, TRACK_W, TRACK_H } from './motion.js';
+import { loadCv, cvReady, GrayPicture } from './cv.js';
 import { broadcast } from './events.js';
 import { inZone, where } from './zones.js';
 import { hands, dur, SIDES } from './people.js';
@@ -173,55 +175,16 @@ export function marksBetween(camId, from, to) {
   return [...new Set(sources.flat().map(m => m.t))].sort((a, b) => a - b).map(t => ({ t, objects: sources.flatMap(h => at(h, t)) }));
 }
 
-// Grayscale picture W x H (box-averaged down, nearest up; boxes are fractions of the frame, so any aspect works).
-function gray(img) {
-  const w = W, h = H, d = new Float32Array(w * h), sx = img.width / w, sy = img.height / h;
-  for (let y = 0; y < h; y++) {
-    const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sy));
-    for (let x = 0; x < w; x++) {
-      const x0 = Math.floor(x * sx), x1 = Math.max(x0 + 1, Math.floor((x + 1) * sx));
-      let s = 0, n = 0;
-      for (let yy = y0; yy < y1; yy++) for (let xx = x0, i = (yy * img.width + x0) * 4; xx < x1; xx++, i += 4, n++) s += img.data[i] * 77 + img.data[i + 1] * 150 + img.data[i + 2] * 29;
-      d[y * w + x] = s / n / 256;
-    }
-  }
-  return { w, h, d };
-}
-
-// The template of a box (0-1 fractions) on a gray picture: at least TPL_MIN square around the box's center,
-// sampled every `step` pixels so it is at most TPL_MAX samples a side.
+// The template of a box (0-1 fractions) on the working picture (cv.js GrayPicture): at least TPL_MIN square around
+// the box's center, at most TPL_MAX a side (a bigger box's from the picture scaled down by a whole k).
 function template(g, box) {
-  const bw = Math.max(TPL_MIN, box[2] * g.w), bh = Math.max(TPL_MIN, box[3] * g.h);
-  const cx = (box[0] + box[2] / 2) * g.w, cy = (box[1] + box[3] / 2) * g.h;
-  const step = Math.max(1, Math.ceil(Math.max(bw, bh) / TPL_MAX)), tw = Math.max(2, Math.floor(bw / step)), th = Math.max(2, Math.floor(bh / step));
-  const x = Math.round(Math.min(Math.max(0, cx - bw / 2), g.w - tw * step)), y = Math.round(Math.min(Math.max(0, cy - bh / 2), g.h - th * step));
-  const t = new Float32Array(tw * th);
-  for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) t[j * tw + i] = g.d[(y + j * step) * g.w + x + i * step];
-  return { t, tw, th, step, x, y };
+  const bw = Math.max(TPL_MIN, box[2] * W), bh = Math.max(TPL_MIN, box[3] * H);
+  const cx = (box[0] + box[2] / 2) * W, cy = (box[1] + box[3] / 2) * H;
+  const k = Math.max(1, Math.ceil(Math.max(bw, bh) / TPL_MAX)), tw = Math.max(2, Math.floor(bw / k)), th = Math.max(2, Math.floor(bh / k));
+  return g.template(cx - tw * k / 2, cy - th * k / 2, tw, th, k);
 }
-
-// Normalized cross-correlation of the template with the picture at top-left (x, y); -1..1, 0 on a flat patch.
-function ncc(g, tp, x, y) {
-  const { t, tw, th, step } = tp, n = tw * th;
-  let si = 0, si2 = 0, st = 0, st2 = 0, sit = 0;
-  for (let j = 0; j < th; j++) {
-    const row = (y + j * step) * g.w + x;
-    for (let i = 0; i < tw; i++) { const a = g.d[row + i * step], b = t[j * tw + i]; si += a; si2 += a * a; st += b; st2 += b * b; sit += a * b; }
-  }
-  const vi = si2 - si * si / n, vt = st2 - st * st / n;
-  return vi < 1e-3 * n || vt < 1e-3 * n ? 0 : (sit - si * st / n) / Math.sqrt(vi * vt);
-}
-
-// Best place of the template near its last place: every 2 pixels, then every pixel around the best.
-function search(g, tp) {
-  const maxX = g.w - tp.tw * tp.step, maxY = g.h - tp.th * tp.step, R = Math.min(SEARCH, Math.max(16, tp.tw * tp.step * 1.5));
-  let best = { x: tp.x, y: tp.y, s: -1 };
-  const at = (x, y) => { if (x < 0 || y < 0 || x > maxX || y > maxY) return; const s = ncc(g, tp, x, y); if (s > best.s) best = { x, y, s }; };
-  for (let dy = -R; dy <= R; dy += 2) for (let dx = -R; dx <= R; dx += 2) at(Math.round(tp.x + dx), Math.round(tp.y + dy));
-  const c = best;
-  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) at(c.x + dx, c.y + dy);
-  return best;
-}
+// How far a template is searched from its last place, in working pixels: half again its size, from 16 to SEARCH.
+const reach = tp => Math.min(SEARCH, Math.max(16, tp.tw * tp.k * 1.5));
 
 const center = b => [b[0] + b[2] / 2, b[1] + b[3] / 2];
 const dist = (a, b) => Math.hypot(a[0] - b[0], (a[1] - b[1]) * 9 / 16); // in frame widths
@@ -247,8 +210,10 @@ export function noteLook(camId, jpeg, t, objects, registers = []) {
   const withBox = objects.filter(o => o.box && o.box[2] > 0 && o.box[3] > 0);
   c.ai = { t, objects: withBox.filter(o => !o.track) };
   const marks = withBox.filter(o => o.track).slice(0, MAX_TRACKS);
+  // OpenCV is loaded at the first mark to follow (cv.js: about 0.2 s): this look's marks are taken once it is.
+  if (marks.length && !cvReady()) { loadCv().then(() => noteLook(camId, jpeg, t, objects, registers), e => console.warn('[track] OpenCV could not be loaded:', e.message)); return; }
   let g = null;
-  if (marks.length) try { g = gray(decode(jpeg)); } catch { /* unreadable frame: nothing to track */ }
+  if (marks.length) try { g = new GrayPicture(decode(jpeg), W, H); } catch { /* unreadable frame: nothing to track */ }
   const claimed = new Set();
   const next = g ? marks.map(o => {
     const old = c.tracks.find(x => !claimed.has(x) && x.label === o.label && dist(center(x.box), center(o.box)) < 0.08 && t - x.t0 < 60e3);
@@ -258,6 +223,7 @@ export function noteLook(camId, jpeg, t, objects, registers = []) {
     if (!old) addPoint(c, tr, t);
     return tr;
   }) : [];
+  g?.free();
   c.tracks = next; // a mark this look did not mark again is dropped (the AI no longer sees it there): no outcome
   if (c.tracks.length && !c.unsub) c.unsub = follow(camId, 'sub', (jpeg, g) => trackFrame(camId, jpeg, g));
   publish(camId, c, t);
@@ -270,13 +236,15 @@ export function trackFrame(camId, jpeg, pic, now = Date.now()) {
   const c = cams.get(camId);
   if (!c || now - c.lastAt < 1000 / FPS) return;
   c.lastAt = now;
-  if (c.tracks.length) {
-    let g; try { g = pic?.length === W * H ? { w: W, h: H, d: pic } : gray(decode(jpeg)); } catch { return; }
-    const hs = hands(camId, now);
-    for (const tr of [...c.tracks]) {
-      if (now - tr.confirmedAt > MAX_UNCONFIRMED_MS) { c.tracks = c.tracks.filter(x => x !== tr); continue; }
-      step(camId, c, tr, g, hs, now);
-    }
+  if (c.tracks.length && cvReady()) {
+    let g; try { g = new GrayPicture(pic?.length === W * H ? pic : decode(jpeg), W, H); } catch { return; }
+    try {
+      const hs = hands(camId, now);
+      for (const tr of [...c.tracks]) {
+        if (now - tr.confirmedAt > MAX_UNCONFIRMED_MS) { c.tracks = c.tracks.filter(x => x !== tr); continue; }
+        step(camId, c, tr, g, hs, now);
+      }
+    } finally { g.free(); }
   }
   publish(camId, c, now);
   stopIfIdle(camId, c, now);
@@ -285,13 +253,13 @@ export function trackFrame(camId, jpeg, pic, now = Date.now()) {
 // A mark on one tracked frame (g: its gray picture; hs: the hands the person tracker sees now, people.js hands):
 // found by its template, or carried by the hand it is in, or lost (its path ends: endPath).
 function step(camId, c, tr, g, hs, now) {
-  const m = search(g, tr.tp);
+  const m = g.match(tr.tp, reach(tr.tp));
   if (m.s >= ACCEPT) {
     tr.lost = 0; tr.carried = 0;
-    const s = tr.tp.step, dx = (m.x - tr.tp.x) / g.w, dy = (m.y - tr.tp.y) / g.h;
+    const dx = (m.x - tr.tp.x) / W, dy = (m.y - tr.tp.y) / H;
     tr.box = [Math.min(1 - tr.box[2], Math.max(0, tr.box[0] + dx)), Math.min(1 - tr.box[3], Math.max(0, tr.box[1] + dy)), tr.box[2], tr.box[3]];
     tr.tp.x = m.x; tr.tp.y = m.y;
-    if (m.s >= REFRESH) for (let j = 0; j < tr.tp.th; j++) for (let i = 0; i < tr.tp.tw; i++) { const k = j * tr.tp.tw + i; tr.tp.t[k] = tr.tp.t[k] * 0.85 + g.d[(m.y + j * s) * g.w + m.x + i * s] * 0.15; }
+    if (m.s >= REFRESH) g.blend(tr.tp, 0.15);
     // The hand it is in now: the nearest within its reach (the one it was in keeps it a little farther, so a hand at
     // the edge of its reach does not flicker); none once it was seen away from hands for LINK_MS.
     const h = holder(hs, center(tr.box), tr.hand);
@@ -303,7 +271,7 @@ function step(camId, c, tr, g, hs, now) {
     // inside a register zone is not carried: it was put in the register (the empty hand leaves without it).
     const inside = (tr.path.at(-1)?.zone ?? -1) >= 0;
     const h = !inside && tr.hand && (tr.carried || now - tr.handAt <= LINK_MS) ? hs.find(x => sameHand(x, tr.hand)) : null;
-    if (h && (!tr.carried || now - tr.carried < CARRY_MS)) { tr.carried ||= now; tr.handAt = now; tr.handPt = h.at; tr.lost = 0; moveTo(tr, h.at, g); }
+    if (h && (!tr.carried || now - tr.carried < CARRY_MS)) { tr.carried ||= now; tr.handAt = now; tr.handPt = h.at; tr.lost = 0; moveTo(tr, h.at); }
     else if (tr.carried || ++tr.lost >= LOST_FRAMES) { endPath(camId, c, tr, now); return; }
     else return; // a frame or two without it: it stays where it was
   }
@@ -329,12 +297,12 @@ function holder(hs, p, was) {
   return best;
 }
 // The mark's box moved to have its middle at p (the hand the cash is out of sight in), and its template's search with it.
-function moveTo(tr, p, g) {
+function moveTo(tr, p) {
   const b = tr.box, [ox, oy] = center(b), tp = tr.tp;
   tr.box = [Math.min(1 - b[2], Math.max(0, p[0] - b[2] / 2)), Math.min(1 - b[3], Math.max(0, p[1] - b[3] / 2)), b[2], b[3]];
   const [nx, ny] = center(tr.box);
-  tp.x = Math.min(g.w - tp.tw * tp.step, Math.max(0, Math.round(tp.x + (nx - ox) * g.w)));
-  tp.y = Math.min(g.h - tp.th * tp.step, Math.max(0, Math.round(tp.y + (ny - oy) * g.h)));
+  tp.x = Math.min(W - tp.tw * tp.k, Math.max(0, Math.round(tp.x + (nx - ox) * W)));
+  tp.y = Math.min(H - tp.th * tp.k, Math.max(0, Math.round(tp.y + (ny - oy) * H)));
 }
 // A place of a mark's path: where its middle is at t, the register zone it is inside (-1: none), the hand it is in
 // (h: { id, side }, or null) and whether that hand hides it (carried).

@@ -5,12 +5,17 @@
 // posed people's hands; and the cash watch's two models: the palm model's tiles and its answer read into hands, and
 // the bank note model's picture vector compared with the lines of words; and the plate reader's two models: the plate
 // finder's rows read into plates, the plate reader's answer into a plate's text, and a plate's cut stretched to the
-// reader's input. The models themselves are not loaded here.
+// reader's input (by OpenCV: server/cv.js, as the worker cuts them). The models themselves are not loaded here.
 import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateInput } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateRect } from '../server/detector-worker.js';
+import { loadCv, Picture } from '../server/cv.js';
+
+await loadCv();
+// The bytes of a cut of a decoded picture as a model with a w x h input of red-green-blue pixels takes it.
+const cutOf = (img, rect, w, h) => { const pic = new Picture(img); try { return pic.input({ rect, size: [w, h], u8: true }).data; } finally { pic.free(); } };
 
 const ROW = 85, ANCHORS = 80 * 80 + 40 * 40 + 20 * 20;
 // One anchor's prediction, as the model gives it: the box (centre and size in model pixels) relative to the anchor's
@@ -46,9 +51,10 @@ test('the zoomed pass: the part that moved, enlarged, and what it finds put back
   assert.equal(zoomRegion(null), null);
   // The cut: whole pixels of a 10 x 4 picture whose pixel at (x, y) holds x + 10 y.
   const img = { width: 10, height: 4, data: new Uint8Array(160).map((_, i) => i % 4 ? 0 : i / 4) };
-  const part = crop(img, [0.2, 0.25, 0.3, 0.5]);
-  assert.deepEqual([part.width, part.height, part.region], [3, 2, [0.2, 0.25, 0.3, 0.5]]);
-  assert.deepEqual([part.data[0], part.data[4], part.data[12]], [12, 13, 22], 'the pixels of the region, row by row');
+  const part = crop(img.width, img.height, [0.2, 0.25, 0.3, 0.5]);
+  assert.deepEqual(part, { rect: [2, 1, 3, 2], width: 3, height: 2, region: [0.2, 0.25, 0.3, 0.5] });
+  const px = cutOf(img, part.rect, 3, 2);
+  assert.deepEqual([px[0], px[3], px[9]], [12, 13, 22], 'the pixels of the region, row by row');
   // A person found in the region (its boxes are fractions of the region) is put back in the whole picture; one the
   // whole picture already has is not added twice.
   const whole = [{ label: 'car', score: 0.9, box: [0.1, 0.1, 0.2, 0.2] }];
@@ -127,9 +133,10 @@ test('the cash watch: how much a cut looks like bank notes is the share of the c
   assert.ok(mid > 0.2 && mid < 0.4, `between the two: ${mid}`);
   // The cut of a hand: a square around its middle, black where it reaches past the picture.
   const img = { width: 8, height: 6, data: new Uint8ClampedArray(8 * 6 * 4).fill(200) };
-  const part = cutAround(img, 1, 1, 8);
-  assert.deepEqual([part.width, part.height], [8, 8]);
-  assert.deepEqual([part.data[0], part.data[(3 * 8 + 3) * 4], part.data[(7 * 8 + 7) * 4]], [0, 200, 200]);
+  const rect = cutAround(1, 1, 8);
+  assert.deepEqual(rect, [-3, -3, 8, 8]);
+  const px = cutOf(img, rect, 8, 8);
+  assert.deepEqual([px[0], px[(3 * 8 + 3) * 3], px[(7 * 8 + 7) * 3]], [0, 200, 200]);
 });
 
 test('the scene pictures: the parts looked at, how much a part looks like a scene, and the words they are compared with', () => {
@@ -173,8 +180,8 @@ test('the plate reader: the plate finder\'s plates, the plate reader\'s text, an
   // green and blue of each pixel in turn. A box that runs off the picture is cut at its edges.
   const img = { width: 4, height: 2, data: new Uint8Array(4 * 2 * 4) };
   for (let i = 0; i < 8; i++) img.data.set(i % 4 < 2 ? [255, 0, 0, 255] : [0, 0, 255, 255], i * 4);
-  const t = plateInput(img, { x: 0, y: 0, w: 4, h: 2 });
+  const t = cutOf(img, plateRect({ x: 0, y: 0, w: 4, h: 2 }, 4, 2), 128, 64);
   assert.equal(t.length, 128 * 64 * 3);
   assert.deepEqual([[...t.slice(0, 3)], [...t.slice(-3)]], [[255, 0, 0], [0, 0, 255]], 'the left edge red, the right edge blue');
-  assert.deepEqual([...plateInput(img, { x: -5, y: -3, w: 100, h: 50 })], [...t], 'a box past the picture: the picture');
+  assert.deepEqual(plateRect({ x: -5, y: -3, w: 100, h: 50 }, 4, 2), [0, 0, 4, 2], 'a box past the picture: the picture');
 });

@@ -1,7 +1,7 @@
 // The person check's worker thread (started by detector.js): finds the people, vehicles and other everyday objects
 // (the 80 COCO classes) in one picture at a time, off the main thread, with YOLOX-S (OpenCV Zoo
-// object_detection_yolox_2022nov, Apache-2.0): 640x640 input, letterboxed with grey (114) padding, blue-green-red
-// planes of 0-255, as the model was trained.
+// object_detection_yolox_2022nov, Apache-2.0; about 38 ms a picture on the store's server): 640x640 input,
+// letterboxed with grey (114) padding, blue-green-red planes of 0-255, as the model was trained.
 // Messages in:  {id, jpeg, minScore, region?, want?}  a picture (an AI frame, at the camera's AI frame width);
 //               region ([x, y, w, h], fractions): where the picture moved, and want: the labels that matter (a person,
 //               vehicles). When the whole picture shows none of them, the model looks once more at the region alone,
@@ -10,7 +10,7 @@
 //               pose: the people's poses too (the person tracker's pictures on a camera a theft rule watches): each
 //               person at least POSE_MIN_PX tall (the POSE_MAX tallest) gets the pose model's look, on a square cut
 //               around them (poseSquare). MediaPipe BlazePose (OpenCV Zoo pose_estimation_mediapipe_2023mar,
-//               Apache-2.0, 5.6 MB, about 6 ms a person): 256x256 input, red-green-blue values of 0-1, the person
+//               Apache-2.0, 5.6 MB, about 6 ms a person at full precision): 256x256 input, red-green-blue values of 0-1, the person
 //               upright in the middle; 33 body points, of which the tracker uses 13 (POSE_POINTS).
 //               hands: the labels of the items and bags the person tracker follows in people's hands (with pose; sent
 //               only while the detector has nothing else waiting: detector.js): after the poses, the model looks once
@@ -26,8 +26,8 @@
 //               looks like bank notes (cashOf; `all`: for every hand found, as the check of a cash alert asks:
 //               cash-watch.js cashEvidence), and the same for each of `cells` ([[x, y, w, h]], 0-1: a box, such
 //               as a mark of the AI's; its cut is a square around its middle). MediaPipe palm detection (OpenCV Zoo palm_detection_mediapipe_2023feb, Apache-2.0, 3.9 MB,
-//               about 6 ms a tile): 192x192 input, red-green-blue 0-1. CLIP ViT-B/16's picture half (OpenAI, MIT;
-//               the 8-bit ONNX of Xenova/clip-vit-base-patch16, 87 MB, about 70 ms a cut): 224x224 input, compared
+//               about 2 ms a tile): 192x192 input, red-green-blue 0-1. CLIP ViT-B/16's picture half (OpenAI, MIT;
+//               the 8-bit ONNX of Xenova/clip-vit-base-patch16, 87 MB, about 130 ms a cut at full precision): 224x224 input, compared
 //               with the lines of cash-words.json (scripts/clip-words.mjs made their vectors with its text half).
 //               scene: { names, people }: a scene picture instead (analyzer.js watchScene; nothing above is done for
 //               it): the same picture model compares parts of the picture (sceneCuts: the whole picture and its four
@@ -37,9 +37,9 @@
 //               once, whatever the number of scenes.
 //               plates: { region? }: a plate picture instead (analyzer.js readPlates; nothing above is done for it):
 //               a vehicle cut out of a camera's full-size picture, or the AI frame with region ([x, y, w, h], 0-1)
-//               around the vehicle. FastALPR's plate finder (open-image-models' YOLOv9-t, MIT, 7.8 MB, about 80 ms a
+//               around the vehicle. FastALPR's plate finder (open-image-models' YOLOv9-t, MIT, 7.8 MB, about 16 ms a
 //               cut) finds the plates in it (platesOf) and its plate reader (fast-plate-ocr's cct_s_v2_global, MIT,
-//               5.3 MB, about 30 ms a plate) reads each of the PLATES_MAX surest (plateText).
+//               5.3 MB, about 6 ms a plate) reads each of the PLATES_MAX surest (plateText).
 //               {type:'cashModels', files: [palm, clip]}  the cash watch's two models' files (detector.js, once they
 //               are downloaded); they are loaded at the first cash picture
 //               {type:'plateModels', files: [finder, reader]}  the same for the plate reader, at its first plate
@@ -58,12 +58,23 @@
 //               zoomed: found by the zoomed pass or the hands pass; width, height: the picture's, in pixels; pose:
 //               { score, kp } (poseOf), on a person whose pose the model found; poses: the people it looked at,
 //               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time.
+//               health: true: a camera health picture instead (camera-health.js; nothing above is done for it): what
+//               the health check reads from it (cv.js healthOf).
+// Messages out (health): {id, objects: [], health: { sharp, light, color, edges, near }, ms, width, height}
+//               {id: 'bench', bench: ms, at}  the CPU tuning's measurement instead (detector.js benchmark): the person
+//               check's model run again and again from `at` for that long; out: {id, bench: [each run's ms]}
+//               faint (with a picture): the people from this score up too (under minScore: faint: true, no pose).
+// Every model runs on the detection engine (inference.js: OpenVINO), and every model's input is cut, scaled and
+// converted by OpenCV (cv.js Picture.input). The models whose numbers must stay as they were run at full precision
+// (f32): the pose model, the picture model (CLIP); the others at the engine's own choice for the processor.
 // Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
 // poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, sceneOf, sceneCuts, cutAround, platesOf, plateText,
-// plateInput and LABELS: the models are loaded in a worker alone.
+// plateRect and LABELS: the models (and OpenCV) are loaded in a worker alone.
 import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
-import { decode, letterbox, nms, iou, sample } from './motion.js';
+import { decode, nms, iou } from './motion.js';
+import { loadCv, Picture, healthOf } from './cv.js';
+import { load } from './inference.js';
 
 const SIZE = 640, PAD = 114, STRIDES = [8, 16, 32], NMS_IOU = 0.45;
 export const LABELS = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat', 'traffic light',
@@ -111,19 +122,12 @@ export function zoomRegion(box) {
   return [x, y, w, h].map(v => Math.round(v * 1000) / 1000);
 }
 
-// w x h pixels of a decoded picture from pixel (x, y), as a picture of their own: black where they reach past it.
-function cut(img, x, y, w, h) {
-  const out = { width: w, height: h, data: new Uint8Array(w * h * 4) };
-  const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(img.width, x + w), y1 = Math.min(img.height, y + h);
-  for (let r = y0; r < y1 && x1 > x0; r++) out.data.set(img.data.subarray((r * img.width + x0) * 4, (r * img.width + x1) * 4), ((r - y) * w + x0 - x) * 4);
-  return out;
-}
-// The part of a decoded picture inside region ([x, y, w, h], fractions), as a picture of its own, with the region it
-// really covers (whole pixels).
-export function crop(img, region) {
-  const x0 = Math.max(0, Math.floor(region[0] * img.width)), y0 = Math.max(0, Math.floor(region[1] * img.height));
-  const x1 = Math.min(img.width, Math.max(x0 + 1, Math.ceil((region[0] + region[2]) * img.width))), y1 = Math.min(img.height, Math.max(y0 + 1, Math.ceil((region[1] + region[3]) * img.height)));
-  return { ...cut(img, x0, y0, x1 - x0, y1 - y0), region: [x0 / img.width, y0 / img.height, (x1 - x0) / img.width, (y1 - y0) / img.height] };
+// The part of a width x height picture inside region ([x, y, w, h], fractions), in whole pixels: { rect: [x, y, w,
+// h] (the cut, cv.js Picture.input), width, height (its size), region: the region it really covers (fractions) }.
+export function crop(width, height, region) {
+  const x0 = Math.max(0, Math.floor(region[0] * width)), y0 = Math.max(0, Math.floor(region[1] * height));
+  const x1 = Math.min(width, Math.max(x0 + 1, Math.ceil((region[0] + region[2]) * width))), y1 = Math.min(height, Math.max(y0 + 1, Math.ceil((region[1] + region[3]) * height)));
+  return { rect: [x0, y0, x1 - x0, y1 - y0], width: x1 - x0, height: y1 - y0, region: [x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height] };
 }
 // The objects of the zoomed pass (boxes as fractions of the region r), added to the whole picture's objects with
 // their boxes as fractions of the whole picture, each one that is not an object of the whole picture again (the same
@@ -182,13 +186,9 @@ export function handsRegions(objects, width, height) {
   return out;
 }
 
-// letterbox's planes (blue, green, red, 0-255) of a size x size input as the pose and palm models take it: pixel by
-// pixel, red-green-blue, 0-1.
-function toPixels(planes, size) {
-  const n = size * size, t = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) { t[i * 3] = planes[2 * n + i] / 255; t[i * 3 + 1] = planes[n + i] / 255; t[i * 3 + 2] = planes[i] / 255; }
-  return t;
-}
+// A square cut ({ x, y, side }, whole pixels) as the pose and palm models take it: pixel by pixel, red-green-blue,
+// 0-1, black where it reaches past the picture.
+const squareInput = (pic, sq, size) => pic.input({ rect: [sq.x, sq.y, sq.side, sq.side], size, layout: 'pixels', scale: 1 / 255 }).data;
 
 // ---------- the cash watch's picture (track.js) ----------
 // The palm model's anchors, in the order of its output: a 24x24 grid with 2 anchors a cell, then a 12x12 grid with
@@ -232,8 +232,9 @@ export function palmsOf(boxes, scores, tile, minScore) {
   }
   return out;
 }
-// The square cut of a picture around (cx, cy) with the given side, all in pixels (black where it reaches past it).
-export const cutAround = (img, cx, cy, side) => { const s = Math.max(8, Math.round(side)); return cut(img, Math.round(cx - s / 2), Math.round(cy - s / 2), s, s); };
+// The square cut around (cx, cy) with the given side, all in pixels, as a rect [x, y, side, side] of whole pixels (it
+// may reach past the picture: black there, cv.js Picture.input).
+export const cutAround = (cx, cy, side) => { const s = Math.max(8, Math.round(side)); return [Math.round(cx - s / 2), Math.round(cy - s / 2), s, s]; };
 // How much a cut looks like the lines of words that carry a flag, 0-1: its picture vector (CLIP's, any length)
 // against each line ([{ <flag>?, text, e }], unit vectors), as CLIP scores them (100 x the cosine, then a softmax over
 // the lines): { share: the share of the flagged lines, like: the flagged line it looks most like }.
@@ -272,19 +273,12 @@ const CLIP_SIZE = 224, CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073], CLIP_STD
 // (personTiles) than from the picture's own, so the cut must not hang on it alone.
 const CASH_CUT_W = 0.11;
 const CASH_CUT = 2.5, CASH_CUT_MIN = 48, CELL_CUT = 1.4, PALM_SCORE = 0.5, PALMS_MAX = 6, SCORE_REACH = 0.12, SCORE_SIZES = 3;
-// letterbox's planes of a size x size input as CLIP (mean, std: its own) and the plate finder (none) take it: red,
-// green and blue planes of 0-1, each value less the plane's mean and divided by its spread.
-function toPlanes(planes, size, mean = [0, 0, 0], std = [1, 1, 1]) {
-  const n = size * size, t = new Float32Array(n * 3);
-  for (let c = 0; c < 3; c++) for (let i = 0, src = (2 - c) * n; i < n; i++) t[c * n + i] = (planes[src + i] / 255 - mean[c]) / std[c];
-  return t;
-}
 
 // ---------- the plate reader's picture (analyzer.js readPlates) ----------
 // The plate finder takes a 640x640 input (letterbox, grey padding, red-green-blue planes of 0-1, as open-image-models
 // prepares it) and answers rows of [batch, x1, y1, x2, y2, class, score] in input pixels, one per plate (it does its
 // own suppression). FastALPR keeps the plates from PLATE_SCORE. The plate reader takes each plate cut from the
-// picture stretched to 128x64 (plateInput) and answers, for each of a plate's OCR_SLOTS places, how likely each
+// picture stretched to 128x64 (plateRect) and answers, for each of a plate's OCR_SLOTS places, how likely each
 // character of PLATE_ALPHABET is there, already 0-1 (its last character, the pad, fills the places of a shorter plate).
 const PLATE_SIZE = 640, PLATE_SCORE = 0.4, PLATES_MAX = 2, OCR_W = 128, OCR_H = 64, OCR_SLOTS = 10;
 const PLATE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_', PLATE_PAD_CHAR = '_';
@@ -312,100 +306,94 @@ export function plateText(probs, slots = OCR_SLOTS, alphabet = PLATE_ALPHABET) {
   const r = v => Math.round(v * 100) / 100;
   return { text: best.slice(0, len).map(b => b[0]).join(''), chars: best.slice(0, len).map(b => r(b[1])), conf: r(best.reduce((s, b) => s + b[1], 0) / slots) };
 }
-// The plate reader's input for a plate's box ({ x, y, w, h }, pixels) in a decoded picture: the box as whole pixels,
-// kept inside the picture (FastALPR's cut), stretched to OCR_W x OCR_H as OpenCV's linear resize does it, pixel by
-// pixel red, green and blue of 0-255.
-export function plateInput(img, b) {
-  const x0 = Math.max(0, Math.trunc(b.x)), y0 = Math.max(0, Math.trunc(b.y));
-  const x1 = Math.max(x0 + 1, Math.min(img.width, Math.trunc(b.x + b.w))), y1 = Math.max(y0 + 1, Math.min(img.height, Math.trunc(b.y + b.h)));
-  const sx = (x1 - x0) / OCR_W, sy = (y1 - y0) / OCR_H, t = new Uint8Array(OCR_W * OCR_H * 3);
-  for (let y = 0; y < OCR_H; y++) {
-    const py = Math.min(y1 - 1, Math.max(y0, y0 + (y + 0.5) * sy - 0.5));
-    for (let x = 0; x < OCR_W; x++) {
-      const px = Math.min(x1 - 1, Math.max(x0, x0 + (x + 0.5) * sx - 0.5)), o = (y * OCR_W + x) * 3;
-      for (let c = 0; c < 3; c++) t[o + c] = Math.round(sample(img, px, py, c));
-    }
-  }
-  return t;
+// The plate reader's cut for a plate's box ({ x, y, w, h }, pixels) in a width x height picture: the box as whole
+// pixels, kept inside the picture (FastALPR's cut), as a rect [x, y, w, h]. It is stretched to OCR_W x OCR_H by
+// OpenCV's linear resize, as FastALPR does it, pixel by pixel red, green and blue of 0-255 (the worker below).
+export function plateRect(b, width, height) {
+  const x0 = Math.max(0, Math.min(width - 1, Math.trunc(b.x))), y0 = Math.max(0, Math.min(height - 1, Math.trunc(b.y)));
+  const x1 = Math.max(x0 + 1, Math.min(width, Math.trunc(b.x + b.w))), y1 = Math.max(y0 + 1, Math.min(height, Math.trunc(b.y + b.h)));
+  return [x0, y0, x1 - x0, y1 - y0];
 }
 
 if (!isMainThread) {
-  const { default: ort } = await import('onnxruntime-node');
-  const session = await ort.InferenceSession.create(workerData.model, { logSeverityLevel: 3, intraOpNumThreads: workerData.threads || 2, graphOptimizationLevel: 'all' });
-  const input = session.inputNames[0], output = session.outputNames[0];
-  async function run(img, minScore) {
-    const { data, scale } = letterbox(img, SIZE, PAD);
-    const out = await session.run({ [input]: new ort.Tensor('float32', data, [1, 3, SIZE, SIZE]) });
-    return objectsOf(out[output].data, scale, img.width, img.height, minScore);
+  await loadCv();
+  // threads: the CPU threads of one model run (detector.js: the tuning's); cache: where the engine keeps the models
+  // it compiled (inference.js).
+  const opts = { threads: workerData.threads || 2, cache: workerData.cache || '' }, exact = { ...opts, precision: 'f32' };
+  const det = await load(workerData.model, opts);
+  // The objects in a part of the picture (crop: null for the whole picture).
+  async function run(pic, part, minScore) {
+    const { data, scale } = pic.input({ rect: part?.rect, size: SIZE, pad: PAD, order: 'bgr' });
+    const out = await det.run(data, [1, 3, SIZE, SIZE]);
+    return objectsOf(out[det.outputs[0]].data, scale, part ? part.width : pic.width, part ? part.height : pic.height, minScore);
   }
   // The pose model, when detector.js has it (a failed download, or a model that does not load, leaves the person check
   // running without poses).
-  const poseSession = workerData.pose ? await ort.InferenceSession.create(workerData.pose, { logSeverityLevel: 3, intraOpNumThreads: workerData.threads || 2, graphOptimizationLevel: 'all' }).catch(() => null) : null;
-  async function poses(img, objects) {
-    const people = objects.filter(o => o.label === 'person' && o.box[3] * img.height >= POSE_MIN_PX).sort((a, b) => b.box[3] - a.box[3]).slice(0, POSE_MAX);
+  const poseModel = workerData.pose ? await load(workerData.pose, exact).catch(() => null) : null;
+  async function poses(pic, objects) {
+    const people = objects.filter(o => o.label === 'person' && !o.faint && o.box[3] * pic.height >= POSE_MIN_PX).sort((a, b) => b.box[3] - a.box[3]).slice(0, POSE_MAX);
     for (const o of people) {
-      const sq = poseSquare(o.box, img.width, img.height);
-      const out = await poseSession.run({ [poseSession.inputNames[0]]: new ort.Tensor('float32', toPixels(letterbox(cut(img, sq.x, sq.y, sq.side, sq.side), POSE_SIZE).data, POSE_SIZE), [1, POSE_SIZE, POSE_SIZE, 3]) });
-      const pose = poseOf(out[poseSession.outputNames[0]].data, out[poseSession.outputNames[1]].data[0], sq, img.width, img.height);
+      const sq = poseSquare(o.box, pic.width, pic.height);
+      const out = await poseModel.run(squareInput(pic, sq, POSE_SIZE), [1, POSE_SIZE, POSE_SIZE, 3]);
+      const pose = poseOf(out[poseModel.outputs[0]].data, out[poseModel.outputs[1]].data[0], sq, pic.width, pic.height);
       if (pose) o.pose = pose;
     }
     return people.length;
   }
   // The cash watch's two models, loaded at its first picture (their files come once detector.js has them).
-  const opts = { logSeverityLevel: 3, intraOpNumThreads: workerData.threads || 2, graphOptimizationLevel: 'all' };
   let cashFiles = null, cashModels = null;
   const loadCash = () => cashModels ||= (async () => {
     if (!cashFiles) throw new Error('The cash watch has no models yet');
     const words = JSON.parse(fs.readFileSync(new URL('./cash-words.json', import.meta.url), 'utf8')).words;
     const scenes = JSON.parse(fs.readFileSync(new URL('./scene-words.json', import.meta.url), 'utf8')).scenes;
-    return { palm: await ort.InferenceSession.create(cashFiles.palm, opts), clip: await ort.InferenceSession.create(cashFiles.clip, opts), words, scenes };
+    return { palm: await load(cashFiles.palm, opts), clip: await load(cashFiles.clip, exact), words, scenes };
   })().catch(e => { cashModels = null; throw e; });
-  // A part of a picture as the picture model's vector.
-  const vectorOf = async (clip, part) => (await clip.run({ pixel_values: new ort.Tensor('float32', toPlanes(letterbox(part, CLIP_SIZE).data, CLIP_SIZE, CLIP_MEAN, CLIP_STD), [1, 3, CLIP_SIZE, CLIP_SIZE]) })).image_embeds.data;
+  // A part of a picture (rect: whole pixels) as the picture model's vector.
+  const vectorOf = async (clip, pic, rect) => (await clip.run(pic.input({ rect, size: CLIP_SIZE, scale: 1 / 255, mean: CLIP_MEAN, std: CLIP_STD }).data, [1, 3, CLIP_SIZE, CLIP_SIZE])).image_embeds.data;
   // The plate reader's two models, loaded at its first picture (their files come once detector.js has them), and freed
-  // when no camera reads plates any more (freePlates: after the pictures before it).
+  // when no camera reads plates any more (after the pictures before that).
   let plateFiles = null, plateModels = null;
   const loadPlates = () => plateModels ||= (async () => {
     if (!plateFiles) throw new Error('The plate reader has no models yet');
-    return { finder: await ort.InferenceSession.create(plateFiles.finder, opts), reader: await ort.InferenceSession.create(plateFiles.reader, opts) };
+    return { finder: await load(plateFiles.finder, opts), reader: await load(plateFiles.reader, opts) };
   })().catch(e => { plateModels = null; throw e; });
-  const freePlates = async () => { const p = await plateModels?.catch(() => null); plateModels = null; try { await p?.finder.release(); await p?.reader.release(); } catch { /* freed with the thread */ } };
-  async function platePass(img, q) {
-    const { finder, reader } = await loadPlates(), part = q.region ? crop(img, q.region) : { ...img, region: [0, 0, 1, 1] }, r = part.region;
-    const { data, scale } = letterbox(part, PLATE_SIZE, PAD);
-    const out = (await finder.run({ [finder.inputNames[0]]: new ort.Tensor('float32', toPlanes(data, PLATE_SIZE), [1, 3, PLATE_SIZE, PLATE_SIZE]) }))[finder.outputNames[0]];
-    const k = v => Math.round(v * 1000) / 1000, plates = [];
+  async function platePass(pic, q) {
+    const { finder, reader } = await loadPlates(), part = q.region ? crop(pic.width, pic.height, q.region) : { rect: null, width: pic.width, height: pic.height, region: [0, 0, 1, 1] }, r = part.region;
+    const { data, scale } = pic.input({ rect: part.rect, size: PLATE_SIZE, pad: PAD, scale: 1 / 255 });
+    const out = (await finder.run(data, [1, 3, PLATE_SIZE, PLATE_SIZE]))[finder.outputs[0]];
+    const k = v => Math.round(v * 1000) / 1000, plates = [], [ox, oy] = part.rect || [0, 0];
     for (const b of platesOf(out.data, out.dims[0], scale).slice(0, PLATES_MAX)) {
-      const read = await reader.run({ [reader.inputNames[0]]: new ort.Tensor('uint8', plateInput(part, b), [1, OCR_H, OCR_W, 3]) });
-      plates.push({ box: [k(r[0] + b.x / part.width * r[2]), k(r[1] + b.y / part.height * r[3]), k(b.w / part.width * r[2]), k(b.h / part.height * r[3])], score: Math.round(b.score * 100) / 100, ...plateText((read.plate || read[reader.outputNames[0]]).data) });
+      const [x, y, w, h] = plateRect(b, part.width, part.height);
+      const read = await reader.run(pic.input({ rect: [ox + x, oy + y, w, h], size: [OCR_W, OCR_H], u8: true }).data, [1, OCR_H, OCR_W, 3], 'u8');
+      plates.push({ box: [k(r[0] + b.x / part.width * r[2]), k(r[1] + b.y / part.height * r[3]), k(b.w / part.width * r[2]), k(b.h / part.height * r[3])], score: Math.round(b.score * 100) / 100, ...plateText((read.plate || read[reader.outputs[0]]).data) });
     }
     return plates;
   }
-  async function scenePass(img, q) {
+  async function scenePass(pic, q) {
     const { clip, scenes } = await loadCash(), vectors = {}, out = {};
     for (const name of q.names || []) {
       const s = scenes[name]; if (!s) continue;
       const cuts = sceneCuts(s.cuts, q.people || []);
-      vectors[s.cuts] ||= await cuts.reduce(async (list, box) => [...await list, await vectorOf(clip, crop(img, box))], Promise.resolve([]));
+      if (!vectors[s.cuts]) { vectors[s.cuts] = []; for (const box of cuts) vectors[s.cuts].push(await vectorOf(clip, pic, crop(pic.width, pic.height, box).rect)); }
       out[name] = cuts.map((box, i) => ({ box: box.map(v => Math.round(v * 1000) / 1000), tile: s.cuts === 'people' ? -1 : i, ...sceneOf(vectors[s.cuts][i], s.words) }));
     }
     return out;
   }
-  async function cashPass(img, q) {
-    const { palm, clip, words } = await loadCash(), W = img.width, H = img.height, found = [];
+  async function cashPass(pic, q) {
+    const { palm, clip, words } = await loadCash(), W = pic.width, H = pic.height, found = [];
     for (const tile of [...palmTiles(W, H), ...personTiles(q.people, W, H)]) {
-      const out = await palm.run({ [palm.inputNames[0]]: new ort.Tensor('float32', toPixels(letterbox(cut(img, tile.x, tile.y, tile.side, tile.side), PALM_SIZE).data, PALM_SIZE), [1, PALM_SIZE, PALM_SIZE, 3]) });
-      const a = out[palm.outputNames[0]], b = out[palm.outputNames[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
+      const out = await palm.run(squareInput(pic, tile, PALM_SIZE), [1, PALM_SIZE, PALM_SIZE, 3]);
+      const a = out[palm.outputs[0]], b = out[palm.outputs[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
       found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, PALM_SCORE));
     }
-    const looksLike = async part => cashOf(await vectorOf(clip, part), words);
+    const looksLike = async rect => cashOf(await vectorOf(clip, pic, rect), words);
     const r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
     const hands = nms(found, PALM_NMS).slice(0, PALMS_MAX).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r((f.x + f.w) / W) - r(f.x / W), r((f.y + f.h) / H) - r(f.y / H)].map(v => Math.round(v * 1000) / 1000), px: f }));
     // The hands to look at: the nearest one to each place asked for (where the hand was a picture ago: it may have
     // moved SCORE_REACH of the picture's width since, or SCORE_SIZES times its own size).
     // The nearest pairs first, as cash-watch.js matches them.
     const pairs = (q.score || []).flatMap(p => hands.map(h => ({ p, h, d: Math.hypot(p[0] * W - h.px.x - h.px.w / 2, p[1] * H - h.px.y - h.px.h / 2) })).filter(x => x.d <= Math.max(SCORE_SIZES * Math.max(x.h.px.w, x.h.px.h), SCORE_REACH * W))), done = new Set();
-    const around = h => cutAround(img, h.px.x + h.px.w / 2, h.px.y + h.px.h / 2, Math.max(CASH_CUT_MIN, CASH_CUT_W * W, CASH_CUT * Math.max(h.px.w, h.px.h)));
+    const around = h => cutAround(h.px.x + h.px.w / 2, h.px.y + h.px.h / 2, Math.max(CASH_CUT_MIN, CASH_CUT_W * W, CASH_CUT * Math.max(h.px.w, h.px.h)));
     for (const { p, h } of pairs.sort((a, b) => a.d - b.d)) {
       if (done.has(p) || h.cash !== undefined) continue;
       done.add(p);
@@ -413,39 +401,55 @@ if (!isMainThread) {
     }
     if (q.all) for (const h of hands) if (h.cash === undefined) h.cash = await looksLike(around(h));
     const cells = [];
-    for (const [x, y, w, h] of q.cells || []) cells.push(await looksLike(cutAround(img, (x + w / 2) * W, (y + h / 2) * H, Math.max(CASH_CUT_MIN, CELL_CUT * Math.max(w * W, h * H)))));
+    for (const [x, y, w, h] of q.cells || []) cells.push(await looksLike(cutAround((x + w / 2) * W, (y + h / 2) * H, Math.max(CASH_CUT_MIN, CELL_CUT * Math.max(w * W, h * H)))));
     return { hands: hands.map(({ px, ...h }) => h), cells };
   }
   async function handle(m) {
-    const started = performance.now(), img = decode(Buffer.from(m.jpeg));
-    if (m.cash) return { id: m.id, objects: [], cash: await cashPass(img, m.cash), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
-    if (m.scene) return { id: m.id, objects: [], scene: await scenePass(img, m.scene), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
-    if (m.plates) return { id: m.id, objects: [], plates: await platePass(img, m.plates), ms: Math.round(performance.now() - started), width: img.width, height: img.height };
-    let objects = m.people ? m.people.map(box => ({ label: 'person', score: 1, box })) : await run(img, m.minScore);
-    if (!m.people && m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
-      const part = crop(img, m.region);
-      objects = addZoomed(objects, await run(part, m.minScore), part.region);
-    }
-    const posed = performance.now(), n = m.pose && poseSession ? await poses(img, objects) : 0;
-    const handed = performance.now(), regions = n && m.hands?.length ? handsRegions(objects, img.width, img.height) : [];
-    if (regions.length) {
-      const keep = new Set(m.hands);
-      for (const region of regions) { const part = crop(img, region); objects = addZoomed(objects, (await run(part, m.minScore)).filter(o => keep.has(o.label)), part.region); }
-    }
-    return { id: m.id, objects, ms: Math.round(performance.now() - started), width: img.width, height: img.height, poses: n, poseMs: Math.round(handed - posed), hands: regions.length, handsMs: Math.round(performance.now() - handed) };
+    const started = performance.now(), pic = new Picture(decode(Buffer.from(m.jpeg)));
+    const done = more => ({ id: m.id, objects: [], ...more, ms: Math.round(performance.now() - started), width: pic.width, height: pic.height });
+    try {
+      if (m.health) return done({ health: healthOf(pic) });
+      if (m.cash) return done({ cash: await cashPass(pic, m.cash) });
+      if (m.scene) return done({ scene: await scenePass(pic, m.scene) });
+      if (m.plates) return done({ plates: await platePass(pic, m.plates) });
+      // faint: the people from that score up too, marked (the person tracker's: detector.js); any other object counts from minScore.
+      const floor = m.faint > 0 && m.faint < m.minScore ? m.faint : m.minScore;
+      let objects = m.people ? m.people.map(box => ({ label: 'person', score: 1, box })) : (await run(pic, null, floor)).filter(o => o.score >= m.minScore || o.label === 'person').map(o => (o.score < m.minScore ? { ...o, faint: true } : o));
+      if (!m.people && m.region && m.want?.length && !objects.some(o => m.want.includes(o.label))) {
+        const part = crop(pic.width, pic.height, m.region);
+        objects = addZoomed(objects, await run(pic, part, m.minScore), part.region);
+      }
+      const posed = performance.now(), n = m.pose && poseModel ? await poses(pic, objects) : 0;
+      const handed = performance.now(), regions = n && m.hands?.length ? handsRegions(objects, pic.width, pic.height) : [];
+      if (regions.length) {
+        const keep = new Set(m.hands);
+        for (const region of regions) { const part = crop(pic.width, pic.height, region); objects = addZoomed(objects, (await run(pic, part, m.minScore)).filter(o => keep.has(o.label)), part.region); }
+      }
+      return { ...done({ objects }), poses: n, poseMs: Math.round(handed - posed), hands: regions.length, handsMs: Math.round(performance.now() - handed) };
+    } finally { pic.free(); }
   }
-  // One picture at a time. Stopping goes through 'close' (as in face-worker.js): killing the thread while the model
-  // runs (worker.terminate()) crashes the whole process.
+  // The CPU tuning's measurement (detector.js benchmark): from `at`, the person check's model again and again for
+  // `bench` ms, on a grey picture (its time does not depend on what the picture shows): each run's time.
+  async function bench(m) {
+    const data = new Float32Array(3 * SIZE * SIZE).fill(PAD), dims = [1, 3, SIZE, SIZE], times = [];
+    for (let i = 0; i < 2; i++) await det.run(data, dims);
+    await new Promise(r => setTimeout(r, Math.max(0, m.at - Date.now())));
+    for (const end = Date.now() + m.bench; Date.now() < end;) { const s = performance.now(); await det.run(data, dims); times.push(performance.now() - s); }
+    return { id: m.id, bench: times };
+  }
+  // One picture at a time. Stopping goes through 'close' (as in face-worker.js): killing the thread while a model
+  // runs (worker.terminate()) crashes the whole process. The models are freed with the thread.
   let current = Promise.resolve();
   parentPort.on('message', m => {
-    if (m.type === 'close') { current.finally(async () => { await session.release(); await poseSession?.release(); const c = await cashModels?.catch(() => null); await c?.palm.release(); await c?.clip.release(); await freePlates(); parentPort.close(); }); return; }
+    if (m.type === 'close') { current.finally(() => parentPort.close()); return; }
+    if (m.bench) { current = current.then(() => bench(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message })); return; }
     if (m.type === 'cashModels') { cashFiles = { palm: m.files[0], clip: m.files[1] }; return; }
     if (m.type === 'plateModels') {
       plateFiles = m.files ? { finder: m.files[0], reader: m.files[1] } : null;
-      if (!m.files) current = current.then(freePlates);
+      if (!m.files) current = current.then(() => { plateModels = null; });
       return;
     }
     current = current.then(() => handle(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message }));
   });
-  parentPort.postMessage({ type: 'ready', pose: !!poseSession });
+  parentPort.postMessage({ type: 'ready', pose: !!poseModel });
 }

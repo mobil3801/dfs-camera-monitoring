@@ -25,6 +25,8 @@ import { DATA_DIR, ROOT, BUILD, VERSION } from './config.js';
 import { sign, HUB_HEADER, SYSTEM } from './hub.js';
 import { broadcast } from './events.js';
 import { need, bad } from './auth.js';
+import { poolSize } from './detector.js';
+import { DETECTOR_MB } from './tuning.js';
 import { fmtHM } from '../public/js/time.js';
 
 const SSH_DIR = path.join(DATA_DIR, 'ssh'), KEY_FILE = path.join(SSH_DIR, 'id_ed25519');
@@ -115,6 +117,8 @@ export function parseCheck(text) {
 // The check's verdict: { ok, fails: what stops an install, warnings: what does not, cameras: about how many cameras
 // the server carries }. The camera number is an estimate from the one server measured so far (8 cores at about half
 // load and 4 GB in use with a busy store's 20 cameras): about 2.5 cameras a core, 200 MB a camera past the first GB.
+// How many cameras fit: 2.5 a core, and 200 MB each of the memory the app (1 GB) and its detector threads
+// (tuning.js DETECTOR_MB each, as many as detector.js poolSize runs there) leave.
 export function judge(x, now = Date.now()) {
   const fails = [], warnings = [];
   if (!x.arch) return { ok: false, fails: ['The server did not answer the check.'], warnings, cameras: 0 };
@@ -132,7 +136,7 @@ export function judge(x, now = Date.now()) {
   const skew = Math.abs(x.time * 1000 - now);
   if (skew > 90e3) warnings.push(`Its clock is ${Math.round(skew / 1000)} seconds off the console's: the install sets its time zone, but its time must be right too (timedatectl set-ntp true), or the console's requests are refused.`);
   if (x.recorder === 0) warnings.push("The recorder's address does not answer from this server: forward the recorder's ports on the store's router and allow this server's address there.");
-  return { ok: !fails.length, fails, warnings, cameras: Math.max(0, Math.floor(Math.min(x.cores * 2.5, (x.memMb - 1000) / 200))) };
+  return { ok: !fails.length, fails, warnings, cameras: Math.max(0, Math.floor(Math.min(x.cores * 2.5, (x.memMb - 1000 - DETECTOR_MB * poolSize(x.cores, x.memMb)) / 200))) };
 }
 // rec: a recorder's address to test from that server ({ host, port }), or null.
 async function checkServer(s, rec) {
@@ -207,7 +211,7 @@ export function view(s) {
   const h = health.get(s.id), i = h?.info;
   return { id: s.id, name: s.name, host: s.host, sshPort: s.sshPort, port: s.port, address: s.address || '', fingerprint: fingerprint(s.hostKey), siteId: s.siteId || '', state: s.state, steps: s.steps || [], error: s.error || '',
     specs: s.specs || null, verdict: s.verdict || null, checkedAt: s.checkedAt || 0, installedAt: s.installedAt || 0, build: s.build || '', current: !!s.build && s.build === BUILD,
-    health: linked(s) ? { ok: !!h?.ok, reachable: reachable(s), t: h?.t || 0, error: h?.error || '', now: i?.now || null, cores: i?.cores || 0, memTotal: i?.memTotal || 0, disk: i?.disk || null, version: i?.version || '', cameras: i?.cameras?.length || 0, warnings: i?.warnings || [] } : null };
+    health: linked(s) ? { ok: !!h?.ok, reachable: reachable(s), t: h?.t || 0, error: h?.error || '', now: i?.now || null, cores: i?.cores || 0, memTotal: i?.memTotal || 0, disk: i?.disk || null, version: i?.version || '', cameras: i?.cameras?.length || 0, warnings: i?.warnings || [], detection: i?.detection || null } : null };
 }
 // Told to the browsers that show the list, at most once a second while an install prints its lines.
 const told = new Map();
@@ -220,7 +224,8 @@ function tell(s, now = true) {
 
 // ---------- install, update, remove ----------
 const STEPS = [['upload', "This console's build is copied to the server"], ['docker', 'Docker'], ['firewall', 'Firewall: SSH and the app, from this console only'], ['cert', 'Certificate'],
-  ['build', 'The app is built and started (a few minutes)'], ['connect', 'The console connects to it'], ['models', 'Models: the detectors']];
+  ['build', 'The app is built and started (a few minutes)'], ['connect', 'The console connects to it'], ['models', 'Models: the detectors'],
+  ['tune', 'CPU tuning: the detectors measured on its processor']];
 // One job at a time: an install builds an image, and two of them would only slow each other down.
 let queue = Promise.resolve();
 const busy = new Set();
@@ -288,6 +293,14 @@ async function install(s, update = false) {
     const failed = models.filter(m => !m.ok);
     // A model that could not be downloaded now is downloaded later (models.js: when it is first needed): no reason to fail.
     Object.assign(cur, failed.length ? { state: 'warning', msg: `Not downloaded yet, the server fetches them by itself later: ${failed.map(m => `${m.file} (${m.error})`).join('; ')}`.slice(0, 400) } : { state: 'done', msg: `${models.length} models in place` });
+    cur = null;
+    // The detectors' layout measured on its processor (tuning.js), once: an update keeps the one measured before. One
+    // that cannot be measured leaves the detector going by its cores (a warning: Tune on Admin Panel → System later).
+    at('tune');
+    try {
+      const t = await ask(s, 'POST', '/api/hub/tune', { again: false }, { timeoutMs: 15 * 60e3 });
+      Object.assign(cur, { state: 'done', msg: `${t.kept ? 'As measured before: ' : ''}${t.workers} detector thread${t.workers === 1 ? '' : 's'} of ${t.threads} processor thread${t.threads === 1 ? '' : 's'}, ${t.perSecond} pictures a second (${t.cpu})`.slice(0, 400) });
+    } catch (e) { Object.assign(cur, { state: 'warning', msg: `Not measured (${e.message}): its detectors go by its number of cores. Tune it on Admin Panel → System.`.slice(0, 400) }); }
     cur = null;
     Object.assign(s, { state: 'installed', installedAt: Date.now() });
     audit(`Site server ${s.name} (${s.host}) ${update ? 'updated to' : 'installed with'} build ${s.build}`, 'system');

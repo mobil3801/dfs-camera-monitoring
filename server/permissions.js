@@ -65,7 +65,7 @@ export const MODULES = [
     manage: all('application settings') } },
   { id: 'servers', label: 'Site servers', group: 'System', actions: {
     view: 'See the site servers, their installs and their health (Admin Panel → Site servers)',
-    create: 'Add a site server, check it and install or update the app on it',
+    create: 'Add a site server, check it and install or update the app on it, and tune a server\'s detector to its processor (Admin Panel → System)',
     delete: 'Remove a site server',
     manage: all('site servers') } },
   { id: 'users', label: 'Users', group: 'Administration', actions: {

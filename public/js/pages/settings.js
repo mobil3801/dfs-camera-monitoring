@@ -1,6 +1,6 @@
 // Settings hub: AI models (the providers a site has a key for), notifications, POS (cash registers), Reports shifts, sites, local storage,
 // security (how people sign in), appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, ago, plural, sevPill, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint } from '../core.js';
+import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { POS_TYPES } from '../pos.js';
 import { onWake } from '../update.js';
@@ -224,11 +224,10 @@ function cueLine(d, mine) {
 }
 // The person check (server/analyzer.js stage 1b) on this site: its detector, on how many cameras it decides, and the
 // looks it skipped. '' when no camera has it (or the server is older than this page).
-const DETECTOR = { off: 'off', downloading: 'downloading its model', starting: 'starting', ready: 'running', error: 'not running' };
 function checkLine(d, mine) {
   const cs = mine.map(c => c.check).filter(Boolean); if (!d || !cs.length) return '';
   const on = cs.filter(c => c.state === 'on').length, skipped = cs.reduce((n, c) => n + c.skipped, 0);
-  return ` Person check: ${DETECTOR[d.status] || d.status}${d.status === 'ready' && d.avgMs ? ` (${d.avgMs} ms a picture)` : d.status === 'error' && d.error ? ` (${d.error})` : ''}; it decides on ${on} of ${cs.length} camera${cs.length === 1 ? '' : 's'}${on < cs.length ? ' and is still learning on the others' : ''}; ${skipped} look${skipped === 1 ? '' : 's'} with nobody in view skipped since the server started.`;
+  return ` Person check: ${DETECTOR_STATES[d.status] || d.status}${d.status === 'ready' && d.avgMs ? ` (${d.avgMs} ms a picture)` : d.status === 'error' && d.error ? ` (${d.error})` : ''}; it decides on ${on} of ${cs.length} camera${cs.length === 1 ? '' : 's'}${on < cs.length ? ' and is still learning on the others' : ''}; ${skipped} look${skipped === 1 ? '' : 's'} with nobody in view skipped since the server started.`;
 }
 // The person tracker (server/analyzer.js stage 1c, people.js) on this site: on how many cameras it runs, the people
 // it follows in view now and the items in their hands, the looks its cues asked for and the pictures it gave the

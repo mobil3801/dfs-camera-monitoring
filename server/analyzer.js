@@ -106,7 +106,8 @@ import { removeStored } from './storage.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { heldVideo, heldStream, heldUntil } from './clips.js';
 import { ruleGuide, trackOf } from './rules-catalog.js';
-import { detect, detectorReady, detectorStatus, wantDetector, cashReady, platesReady, wantPlates } from './detector.js';
+import { detect, detectorReady, detectorStatus, wantDetector, cashReady, platesReady, wantPlates, CHECK_SCORE, FAINT_SCORE } from './detector.js';
+import { watchHealth, healthFrame, forgetHealth } from './camera-health.js';
 import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement, noteItems, notePeople, noteIncident, cashText, cashInHand, cashStatus, watchAt } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
@@ -216,8 +217,7 @@ export const keepsBusy = o => o.people > 0 || o.rules.some(r => r.matched) || o.
 // A look whose someone is all elsewhere does not count, hit or miss: what the AI sees there is not what moved (a
 // shape it keeps taking for a person, a fixed dark object at the edge, seen live on aisle cameras), and a look at a
 // still picture (the still look, a heartbeat) has no movement at all.
-const CHECK_V = 2;           // raise when what a check finds changes (the model, CHECK_SCORE, the zoomed pass, what is learned from): every camera learns anew
-const CHECK_SCORE = 0.25;    // how sure the detector must be of an object to count it
+const CHECK_V = 2;           // raise when what a check finds changes (the model, CHECK_SCORE: detector.js, the zoomed pass, what is learned from): every camera learns anew
 const CHECK_MIN = 50, CHECK_RECALL = 0.95, CHECK_WINDOW = 200, AUDIT_EVERY = 10;
 const CHECK_STALE_MS = 3000; // a check's answer is used for this long, then the movement is checked again
 const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'bus', 'truck']);
@@ -1239,12 +1239,16 @@ function trackPeople(cam, w, jpeg, at, d) {
   w.trackAt = at; w.tracking = true;
   const cueing = cueMode(cam, d, rules), ai = aiRules(cam, rules, cueing), arrivers = cueing ? ai.filter(r => lookKinds(r).arrive) : [];
   const opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket'), arrive: !arrivers.length ? null : arrivers.every(r => boundZones(r, cam.id)) ? arrivers.flatMap(r => boundZones(r, cam.id)) : [] };
-  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? HANDS : null }).then(objects => sharpPoses(cam, w, objects, at, plan)).then(objects => {
+  // The faint people (detector.js FAINT_SCORE) only keep the tracker's tracks (people.js): nothing else counts them.
+  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? HANDS : null, faint: FAINT_SCORE }).then(all => {
+    const sure = Object.assign(all.filter(o => !o.faint), { aspect: all.aspect, width: all.width, height: all.height });
+    return sharpPoses(cam, w, sure, at, plan).then(objects => ({ objects, faint: all.filter(o => o.faint) }));
+  }).then(({ objects, faint }) => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     if (readsPlates(cam, rules)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
     const things = plan.items ? objects.filter(o => ITEMS.has(o.label) || BAGS.has(o.label)) : [];
-    const cues = followPeople(cam.id, objects.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
+    const cues = followPeople(cam.id, [...objects.filter(o => o.label === 'person'), ...faint], at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
     // The people and their items, to the live tiles; once more with none when the last of them is gone, so the tiles
     // clear at once; the items to the clips' marks the same way.
     const marks = peopleMarks(cam.id, at), items = itemMarks(cam.id, at);
@@ -1448,6 +1452,7 @@ function runCheck(w, shot, plan, region) {
 // the JPEG is decoded here (NO_GRID_MS).
 function onFrame(cam, w, jpeg, g) {
   const at = w.lastFrameAt = Date.now();
+  healthFrame(cam.id, jpeg, g, at); // the camera health service (camera-health.js) goes by these frames
   keepRecent(cam, w, jpeg, at); // every frame, for the motion strip of a camera whose video the server does not hold
   if (!g && at - w.sampledAt < NO_GRID_MS) return;
   const gap = at - w.sampledAt; w.sampledAt = at; // since the frame before this one
@@ -1683,7 +1688,7 @@ export function reconcile() {
   const on = new Map(db.sites.map(s => [s.id, hasKey(s.id)]));
   const want = new Set(db.cameras.filter(c => on.get(c.siteId) && monitored(c)).map(c => c.id));
   const plateOnly = new Set(db.cameras.filter(c => !want.has(c.id) && readsPlates(c)).map(c => c.id));
-  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); motionState(id, false, Date.now(), false); }
+  for (const [id, w] of workers) if (!want.has(id)) { w.unsub(); workers.delete(id); forgetPeople(id); forgetHealth(id); motionState(id, false, Date.now(), false); }
   for (const [id, r] of readers) if (!plateOnly.has(id)) { r.unsub(); readers.delete(id); }
   for (const id of want) if (!workers.has(id)) {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
@@ -1699,6 +1704,7 @@ export function reconcile() {
     const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 }, plateAt: 0, plateBusy: false, plateMovedAt: 0 };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
+    watchHealth(id); // the camera health service (camera-health.js): offline from here if no frame comes
   }
   for (const id of plateOnly) if (!readers.has(id)) {
     const r = { gate: new MotionGate(), plateAt: 0, plateBusy: false, plateMovedAt: 0, lastFrameAt: 0, sampledAt: 0, since: Date.now(), restarts: 0 };

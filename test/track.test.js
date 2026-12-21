@@ -13,6 +13,7 @@ import path from 'node:path';
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
 process.env.DATA_DIR = DATA;
 const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteIncident, noteAlert } = await import('../server/track.js');
+await (await import('../server/cv.js')).loadCv(); // the template matching is OpenCV's: loaded first, so a look's marks are taken at once
 const { follow, forgetPeople } = await import('../server/people.js');
 const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
 

@@ -43,6 +43,25 @@ export async function ensureModel(m, onDownload = () => {}) {
   if (crypto.createHash('sha256').update(buf).digest('hex') !== m.sha256) throw new Error(`The downloaded model ${m.file} is damaged (checksum mismatch). Try again later.`);
   return writeFileAtomic(file, buf);
 }
+// The detection engine's folder of compiled models (inference.js: OpenVINO keeps each model it compiled there, so a
+// thread starts in a fraction of the time). Emptied when it grows past CACHE_MAX (models no longer used, an older
+// engine's), and filled again as the models are loaded.
+const CACHE_MAX = 2e9;
+export function engineCache() {
+  const dir = path.join(MODELS_DIR, 'engine-cache');
+  try {
+    let n = 0;
+    for (const f of fs.readdirSync(dir)) n += fs.statSync(path.join(dir, f)).size;
+    if (n > CACHE_MAX) fs.rmSync(dir, { recursive: true, force: true });
+  } catch { /* not there yet */ }
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+// Which model files are on the server now (the detection status: detector.js engineStatus): [{ key, file, here, size }].
+// Their checksums are checked as they are loaded (ensureModel), not here.
+export const modelFiles = () => Object.entries(MODELS).map(([key, m]) => {
+  try { return { key, file: m.file, here: true, size: fs.statSync(path.join(MODELS_DIR, m.file)).size }; } catch { return { key, file: m.file, here: false, size: 0 }; }
+});
 // All of them, one after another: [{ file, ok, error }].
 export async function ensureModels() {
   const out = [];

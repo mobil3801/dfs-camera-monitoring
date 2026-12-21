@@ -9,8 +9,9 @@
 // models in the detector's thread (detector-worker.js) look at the camera's own AI frames (analyzer.js onFrame: no
 // new connection to the camera): a palm detector finds every hand, and a picture model says how much the cut around
 // a hand looks like bank notes. From them, per camera:
-//  - hands: each hand has a number while it is followed (a hand lost and found again gets a new one), where it is,
-//    and its cash score, 0-1, smoothed over its readings. From HOLD it holds cash (until it falls under COLD); a hand
+//  - hands: followed from picture to picture by the server's ByteTrack (bytetrack.js: HANDS), each with a number
+//    while it is followed (a hand lost and found again gets a new one), where it is, and its cash score, 0-1,
+//    smoothed over its readings. From HOLD it holds cash (until it falls under COLD); a hand
 //    is drawn, and scored, once it has moved (MOVED), lies on a person the person tracker follows (people.js: a
 //    clerk's hands holding a phone still for a minute are hands), or the palm model is sure of it (SURE): what that
 //    model takes for a hand on a still thing never moves and is on nobody.
@@ -35,6 +36,7 @@
 import { detect, cashReady, detectorStatus } from './detector.js';
 import { inZone, where } from './zones.js';
 import { hands as poseHands, peopleMarks, dur, SIDES } from './people.js';
+import { ByteTrack } from './bytetrack.js';
 import { noteWatch, signal, cashPlaces } from './track.js';
 
 const GAP_MS = 300;            // between a camera's pictures, at least
@@ -48,8 +50,16 @@ const HOLD = 0.5, COLD = 0.3, WARM = 0.2;       // cash score: holds cash from, 
 const SURE_CASH = 0.8;         // one reading this high, or two in a row from HOLD: the hand carried cash (carrying)
 const SURE = 0.75;             // palm score that needs no movement to count as a hand
 const MOVED = 0.025;           // moved this far (share of the frame width) from where it was first found: a hand
-const REACH = 0.12, REACH_SIZES = 3; // a hand is the same one this far from its last place, or this many times its own size
 const GONE_MS = 2500;          // not found this long: the hand is gone (two missed pictures at 1.4 frames a second)
+// How the hands are followed (bytetrack.js): every palm the model finds can start one (they count from its PALM_SCORE:
+// detector-worker.js), and one is the same hand about 0.12 of the picture's width from where it was heading, or about
+// three times its own size: a palm is matched as a square at least MIN_SIDE wide, grown by its size on every side,
+// and any overlap from MATCH (5 %) counts. Its speed is per picture (STEP_MS: 1.4 pictures a second), and a hand
+// changes it at once (it reaches, stops, turns back): its place and speed may change by POS and VEL of its size from
+// picture to picture (five and twenty times ByteTrack's own, made for 30 frames a second, with which a hand carried
+// off at once was followed half way and lost after a picture).
+const MIN_SIDE = 0.044, MATCH = 0.95, STEP_MS = 700, POS = 1 / 4, VEL = 1 / 8;
+const HANDS = { high: 0, low: 0, square: true, minSide: MIN_SIDE, buffer: 1, match: MATCH, lowMatch: MATCH, step: STEP_MS, lostMs: GONE_MS, coastMs: STEP_MS * 2, minHits: 1, maxTracks: 30, pos: POS, vel: VEL };
 const SHOW_MS = 1500;          // a hand not found this long is no longer drawn (one missed picture)
 const BOX = 1.8;               // the cash box around a hand that holds cash: this many times the palm's box
 const TAKE_MS = 15e3;          // it held cash inside a register zone this recently: what it holds came from there
@@ -66,7 +76,8 @@ const SEEN_MS = 60e3, CELL_HOLD = 0.4, PEOPLE = 2, CELL = 0.1, CELLS = 12, CELL_
 
 const cams = new Map(); // camId -> see camOf
 let freeAt = 0;         // the cash watch's next picture, by its share of the detector's time
-const camOf = camId => cams.get(camId) || cams.set(camId, { hands: [], seq: 0, busy: false, lastAt: 0, waitAt: 0, sawAt: 0, seenAt: 0, opts: { zones: [], rules: [], label: 'cash' }, aspect: 16 / 9, pending: [], events: [], last: null, state: 'idle', reportedAt: 0, timer: null, counts: { refused: 0, pictures: 0, hands: 0, held: 0, register: 0, handed: 0, lost: 0, reported: 0, dropped: 0 } }).get(camId);
+// hands: the hands followed now (the tracker's tracks' own).
+const camOf = camId => cams.get(camId) || cams.set(camId, { tracker: new ByteTrack(HANDS), get hands() { return this.tracker.tracks.map(tr => tr.data).filter(Boolean); }, seq: 0, busy: false, lastAt: 0, waitAt: 0, sawAt: 0, seenAt: 0, opts: { zones: [], rules: [], label: 'cash' }, aspect: 16 / 9, pending: [], events: [], last: null, state: 'idle', reportedAt: 0, timer: null, counts: { refused: 0, pictures: 0, hands: 0, held: 0, register: 0, handed: 0, lost: 0, reported: 0, dropped: 0 } }).get(camId);
 
 // What the state is called on the pictures and in the prompt.
 export const STATES = { inside: 'Cash inside zone', outside: 'Cash outside zone', view: 'Cash in view', lost: 'Cash lost', stored: 'Cash into register', idle: 'Idle' };
@@ -110,9 +121,9 @@ export function cashWatch(camId, jpeg, t, opts, tries = 0) {
   return true;
 }
 
-// The hands the palm model found in a picture taken at t ([{ score, box, cash? }]): each becomes the hand followed
-// that is nearest within reach (the nearest pairs first, so a hand passing a still one does not take its number), or
-// a new one; then what became of the cash, the state, and the marks. (The palm model also looked at a square around
+// The hands the palm model found in a picture taken at t ([{ score, box, cash? }]): each becomes the hand the tracker
+// pairs it with (the cheapest pairs over all of them, so a hand passing a still one does not take its number), or a
+// new one; then what became of the cash, the state, and the marks. (The palm model also looked at a square around
 // each person the tracker follows: detector-worker.js personTiles, for the small hands of someone far from the camera.)
 // A new hand's number, 1 to 99 in turn: never one that a hand the watch still follows has (a still thing it takes
 // for a hand keeps its number for hours, and two hands with one number would be read as one).
@@ -123,15 +134,14 @@ function nextNumber(c) {
 function update(camId, c, found, t, aspect) {
   if (aspect > 0) c.aspect = aspect;
   const zones = c.opts.zones || [], d = (a, b) => Math.hypot(a[0] - b[0], (a[1] - b[1]) / c.aspect); // in frame widths
-  const pose = poseHands(camId, t), is = new Map(), taken = new Set();
+  const pose = poseHands(camId, t);
   const people = peopleMarks(camId, t).map(p => p.box), onPerson = ([x, y]) => people.some(b => x >= b[0] - b[2] * ON_PERSON && x <= b[0] + b[2] * (1 + ON_PERSON) && y >= b[1] - b[3] * ON_PERSON && y <= b[1] + b[3] * (1 + ON_PERSON));
   c.counts.pictures++;
-  const pairs = found.flatMap(f => c.hands.map(x => ({ f, x, dx: d(x.at, mid(f.box)) })).filter(p => p.dx < Math.max(REACH, REACH_SIZES * Math.max(f.box[2], f.box[3] / c.aspect))));
-  for (const p of pairs.sort((a, b) => a.dx - b.dx)) if (!is.has(p.f) && !taken.has(p.x)) { is.set(p.f, p.x); taken.add(p.x); }
-  for (const f of found) {
+  const { matched, ended } = c.tracker.update(found, t, c.aspect);
+  for (const { track, det: f } of matched) {
     const at = mid(f.box).map(r3);
-    let h = is.get(f);
-    if (!h) { c.hands.push(h = { n: nextNumber(c), start: at, t0: t, moved: false, cash: null, scoredAt: 0, hot: false, sure: 0, zoneCashAt: 0, who: null }); c.counts.hands++; }
+    let h = track.data;
+    if (!h) { h = track.data = { n: nextNumber(c), start: at, t0: t, moved: false, cash: null, scoredAt: 0, hot: false, sure: 0, zoneCashAt: 0, who: null }; c.counts.hands++; }
     Object.assign(h, { at, box: f.box.map(r3), palm: f.score, seenAt: t, zone: zoneOf(at, zones) });
     if (!h.moved && d(at, h.start) >= MOVED) h.moved = true;
     if (!h.onPerson && onPerson(at)) h.onPerson = true;
@@ -148,7 +158,7 @@ function update(camId, c, found, t, aspect) {
     }
     if (carrying(h) && h.zone >= 0) h.zoneCashAt = t;
   }
-  for (const h of c.hands.filter(x => t - x.seenAt > GONE_MS)) { if (h.hot) lose(c, h, t, 'gone'); c.hands.splice(c.hands.indexOf(h), 1); }
+  for (const h of ended.map(tr => tr.data)) if (h?.hot) lose(c, h, t, 'gone'); // not found for GONE_MS
   if (c.hands.some(real)) c.seenAt = t;
   settle(camId, c, t, d);
   publish(camId, c, t);

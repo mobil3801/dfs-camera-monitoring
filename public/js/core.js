@@ -71,6 +71,9 @@ export const kpi = (label, value, sub = '', { icon = '', size = 'sm', href = '',
   return `<${tag} class="kpi"${href ? ` href="${href}"` : ''}><div><small>${label}</small><b${bad ? ' style="color:var(--crit)"' : ''}>${value}</b><span>${sub}</span></div>${icon ? `<i>${ic(icon, size)}</i>` : ''}</${tag}>`;
 };
 
+// The words for the server's detector's state (server/detector.js detectorStatus: Settings → AI models, Admin Panel → System).
+export const DETECTOR_STATES = { off: 'off', downloading: 'downloading its model', starting: 'starting', ready: 'running', tuning: 'being tuned to this processor', error: 'not running' };
+
 // ---------- state ----------
 // site: the selected site. rules, settings, ai and counts are that site's (reload() fetches them again on a switch).
 export const S = { sites: [], cameras: [], recorders: [], rules: [], ruleGroups: [], brands: {}, settings: {}, ai: {}, counts: {}, site: localStorage.getItem('dfs.site') || '' };

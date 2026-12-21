@@ -160,43 +160,7 @@ function fit(img, buf, width) {
   return encode(out, w, h);
 }
 
-// ---------- detection models' input and output ----------
-// A decoded picture as the local detection models take it (face-worker.js YuNet, detector-worker.js YOLOX): scaled
-// (bilinear) into a size x size square at its top left, the rest of the square `pad`, as blue, green and red planes
-// of 0-255. The source columns and weights are worked out once per picture (this runs for every pixel). Returns
-// { data: Float32Array(3 * size * size), scale: model pixels per picture pixel }.
-export function letterbox(img, size, pad = 0) {
-  const W = img.width, H = img.height, d = img.data;
-  const s = Math.min(size / W, size / H), w = Math.round(W * s), h = Math.round(H * s);
-  const t = new Float32Array(3 * size * size), plane = size * size;
-  if (pad) t.fill(pad);
-  const cx0 = new Int32Array(w), cx1 = new Int32Array(w), cfx = new Float32Array(w);
-  for (let x = 0; x < w; x++) {
-    const sx = Math.min(W - 1, Math.max(0, (x + 0.5) / s - 0.5)), x0 = sx | 0;
-    cx0[x] = x0 * 4; cx1[x] = Math.min(W - 1, x0 + 1) * 4; cfx[x] = sx - x0;
-  }
-  for (let y = 0; y < h; y++) {
-    const sy = Math.min(H - 1, Math.max(0, (y + 0.5) / s - 0.5)), y0 = sy | 0, fy = sy - y0;
-    const r0 = y0 * W * 4, r1 = Math.min(H - 1, y0 + 1) * W * 4, row = y * size;
-    for (let x = 0; x < w; x++) {
-      const a = r0 + cx0[x], b = r0 + cx1[x], c = r1 + cx0[x], e = r1 + cx1[x], fx = cfx[x], o = row + x;
-      const w00 = (1 - fx) * (1 - fy), w01 = fx * (1 - fy), w10 = (1 - fx) * fy, w11 = fx * fy;
-      t[o] = d[a + 2] * w00 + d[b + 2] * w01 + d[c + 2] * w10 + d[e + 2] * w11;
-      t[plane + o] = d[a + 1] * w00 + d[b + 1] * w01 + d[c + 1] * w10 + d[e + 1] * w11;
-      t[2 * plane + o] = d[a] * w00 + d[b] * w01 + d[c] * w10 + d[e] * w11;
-    }
-  }
-  return { data: t, scale: s };
-}
-// Bilinear sample of channel c at (x, y), in pixels, of a decoded picture (clamped to its edges): face-worker.js's
-// aligned faces and thumbnails, detector-worker.js's plate cuts.
-export function sample(img, x, y, c) {
-  const W = img.width, H = img.height, d = img.data;
-  x = Math.min(W - 1, Math.max(0, x)); y = Math.min(H - 1, Math.max(0, y));
-  const x0 = x | 0, y0 = y | 0, x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = x - x0, fy = y - y0;
-  const a = d[(y0 * W + x0) * 4 + c], b = d[(y0 * W + x1) * 4 + c], e = d[(y1 * W + x0) * 4 + c], f = d[(y1 * W + x1) * 4 + c];
-  return (a * (1 - fx) + b * fx) * (1 - fy) + (e * (1 - fx) + f * fx) * fy;
-}
+// ---------- detection models' output (their input is cv.js Picture.input) ----------
 // Intersection over union of two boxes { x, y, w, h }.
 export const iou = (a, b) => {
   const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)), y = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));

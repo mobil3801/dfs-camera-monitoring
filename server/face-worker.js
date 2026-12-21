@@ -8,9 +8,12 @@
 //               {type:'close'}                         finish the current job, free the models and end the thread
 // Messages out: {type:'ready'} | {type:'error', error} | {type:'result', id, camId, skipped, width, height, faces:[
 //               {box:[x,y,w,h] in pixels, score, frontal 0-1, blur 0-1, emb: Float32Array(128) unit length, thumb: JPEG bytes}]}
+// Both models run on the detection engine (inference.js: OpenVINO) at full precision (f32), so a signature is the
+// same number it was (saved faces still match), and OpenCV cuts, scales and aligns their input (cv.js).
 import { parentPort, workerData } from 'node:worker_threads';
-import ort from 'onnxruntime-node';
-import { decode, encode, gridOf, motionScore, letterbox, nms, sample } from './motion.js';
+import { decode, encode, gridOf, motionScore, nms } from './motion.js';
+import { loadCv, Picture } from './cv.js';
+import { load } from './inference.js';
 
 const DET = 640;                         // YuNet's fixed input size
 const STRIDES = [8, 16, 32];
@@ -25,16 +28,17 @@ const TEMPLATE = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [4
 // plus FACE_MARGIN on each side: the forehead and chin fit, the hair, neck and background mostly do not.
 const FACE_PX = 224, FACE_MARGIN = 0.1;
 
-const opts = { logSeverityLevel: 3, intraOpNumThreads: 2, graphOptimizationLevel: 'all' };
-const det = await ort.InferenceSession.create(workerData.det, opts);
-const rec = await ort.InferenceSession.create(workerData.rec, opts);
+await loadCv();
+const opts = { threads: workerData.threads || 2, precision: 'f32', cache: workerData.cache || '' };
+const det = await load(workerData.det, opts);
+const rec = await load(workerData.rec, opts);
 const scenes = new Map(); // camId -> { grid, at }
 
 // YuNet output decoding, as OpenCV's FaceDetectorYN does it; boxes and landmarks in frame pixels. Its input: the
-// frame letterboxed into 640x640 with zero padding (motion.js letterbox).
-async function detect(img, minScore) {
-  const { data, scale } = letterbox(img, DET);
-  const out = await det.run({ input: new ort.Tensor('float32', data, [1, 3, DET, DET]) });
+// picture (a cv.js Picture) letterboxed into 640x640 with zero padding, blue-green-red planes of 0-255.
+async function detect(pic, minScore) {
+  const { data, scale } = pic.input({ size: DET, order: 'bgr' });
+  const out = await det.run(data, [1, 3, DET, DET]);
   const found = [];
   for (const st of STRIDES) {
     const cols = DET / st, cls = out[`cls_${st}`].data, obj = out[`obj_${st}`].data, bb = out[`bbox_${st}`].data, kp = out[`kps_${st}`].data;
@@ -73,16 +77,15 @@ function faceShape(f) {
 // hand, lights or a pattern that fooled the detector in the small picture usually is not (on store frames, at the default
 // 0.75 confidence, it dropped 10 of 11 such detections and kept the clear face). Returns the second score or 0.
 const VERIFY_PX = 320, VERIFY_SPAN = 2.5;
-async function verify(img, f, minScore) {
-  const side = Math.max(f.w, f.h) * VERIFY_SPAN, x0 = f.x + f.w / 2 - side / 2, y0 = f.y + f.h / 2 - side / 2, step = side / VERIFY_PX;
-  const data = new Uint8Array(VERIFY_PX * VERIFY_PX * 4);
-  for (let v = 0; v < VERIFY_PX; v++) for (let u = 0; u < VERIFY_PX; u++) {
-    const x = x0 + (u + 0.5) * step - 0.5, y = y0 + (v + 0.5) * step - 0.5, o = (v * VERIFY_PX + u) * 4;
-    for (let c = 0; c < 3; c++) data[o + c] = sample(img, x, y, c);
-    data[o + 3] = 255;
-  }
+// The square of side `side` around (cx, cy) of the picture, zoomed to px x px: each new pixel's middle maps onto the
+// picture (OpenCV's inverse map), its edge pixels going on past it, or `fill` there.
+const zoom = (pic, cx, cy, side, px, fill = null) => { const step = side / px; return pic.warp([step, 0, cx - side / 2 + 0.5 * step - 0.5, 0, step, cy - side / 2 + 0.5 * step - 0.5], px, px, { inverse: true, fill }); };
+async function verify(pic, f, minScore) {
+  const side = Math.max(f.w, f.h) * VERIFY_SPAN, step = side / VERIFY_PX, part = zoom(pic, f.x + f.w / 2, f.y + f.h / 2, side, VERIFY_PX);
   const mid = VERIFY_PX / 2, size = Math.max(f.w, f.h) / step;
-  const again = (await detect({ width: VERIFY_PX, height: VERIFY_PX, data }, minScore)).find(g =>
+  let found;
+  try { found = await detect(part, minScore); } finally { part.free(); }
+  const again = found.find(g =>
     Math.abs(g.x + g.w / 2 - mid) < size * 0.35 && Math.abs(g.y + g.h / 2 - mid) < size * 0.35 && Math.max(g.w, g.h) > size * 0.6 && Math.max(g.w, g.h) < size * 1.6);
   return again ? again.score : 0;
 }
@@ -124,15 +127,13 @@ function blurOf(rgba, S) {
   return Math.round(worst * 1000) / 1000;
 }
 
-// Aligned 112x112 face, RGB planes, 0-255 (SFace's input), then its unit-length signature.
-async function embed(img, lm) {
-  const { a, b, tx, ty } = similarity(lm), k = a * a + b * b, S = 112, plane = S * S;
-  const t = new Float32Array(3 * plane);
-  for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
-    const qx = u - tx, qy = v - ty, x = (a * qx + b * qy) / k, y = (-b * qx + a * qy) / k, o = v * S + u;
-    t[o] = sample(img, x, y, 0); t[plane + o] = sample(img, x, y, 1); t[2 * plane + o] = sample(img, x, y, 2);
-  }
-  const out = await rec.run({ data: new ort.Tensor('float32', t, [1, 3, S, S]) });
+// Aligned 112x112 face (the similarity transform onto TEMPLATE, by OpenCV's warpAffine), RGB planes, 0-255 (SFace's
+// input), then its unit-length signature.
+async function embed(pic, lm) {
+  const { a, b, tx, ty } = similarity(lm), S = 112, face = pic.warp([a, -b, tx, b, a, ty], S, S);
+  let t;
+  try { t = face.input({ size: S }).data; } finally { face.free(); }
+  const out = await rec.run(t, [1, 3, S, S]);
   const e = Float32Array.from(out.fc1.data);
   let n = 0; for (const x of e) n += x * x; n = Math.sqrt(n) || 1;
   for (let i = 0; i < e.length; i++) e[i] /= n;
@@ -141,15 +142,10 @@ async function embed(img, lm) {
 
 // The saved face picture: only the face (its box, FACE_MARGIN around it), zoomed to FACE_PX square, and how blurred
 // it is (blurOf). A face at the edge of the frame keeps its place in the square; the part outside the frame is grey.
-function thumb(img, f) {
-  const side = Math.max(f.w, f.h) * (1 + 2 * FACE_MARGIN), x0 = f.x + f.w / 2 - side / 2, y0 = f.y + f.h / 2 - side / 2, step = side / FACE_PX;
-  const out = new Uint8Array(FACE_PX * FACE_PX * 4);
-  for (let v = 0; v < FACE_PX; v++) for (let u = 0; u < FACE_PX; u++) {
-    const x = x0 + (u + 0.5) * step - 0.5, y = y0 + (v + 0.5) * step - 0.5, o = (v * FACE_PX + u) * 4;
-    const inside = x >= -0.5 && y >= -0.5 && x <= img.width - 0.5 && y <= img.height - 0.5;
-    for (let c = 0; c < 3; c++) out[o + c] = inside ? sample(img, x, y, c) : 128;
-    out[o + 3] = 255;
-  }
+function thumb(pic, f) {
+  const part = zoom(pic, f.x + f.w / 2, f.y + f.h / 2, Math.max(f.w, f.h) * (1 + 2 * FACE_MARGIN), FACE_PX, [128, 128, 128]);
+  let out;
+  try { out = part.rgba().data; } finally { part.free(); }
   const jpeg = encode(out, FACE_PX, FACE_PX, 90);
   return { thumb: jpeg, blur: blurOf(decode(jpeg).data, FACE_PX) }; // the saved JPEG, as its blur was measured (faces.js BLUR_MAX)
 }
@@ -164,22 +160,24 @@ async function handle(m) {
   }
   const o = m.opts || {};
   const minPx = m.type === 'image' ? 24 : o.minFacePx || 40;
-  const minScore = o.detectScore || 0.75, found = [];
-  for (const f of await detect(img, minScore)) {
-    if (Math.min(f.w, f.h) < minPx || (f.frontal = faceShape(f)) < 0) continue;
-    if (!(await verify(img, f, minScore))) continue; // the second look must be as sure as the first
-    found.push(f);
-  }
-  for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(img, f.lm), ...thumb(img, f) });
+  const minScore = o.detectScore || 0.75, found = [], pic = new Picture(img);
+  try {
+    for (const f of await detect(pic, minScore)) {
+      if (Math.min(f.w, f.h) < minPx || (f.frontal = faceShape(f)) < 0) continue;
+      if (!(await verify(pic, f, minScore))) continue; // the second look must be as sure as the first
+      found.push(f);
+    }
+    for (const f of found) base.faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(pic, f.lm), ...thumb(pic, f) });
+  } finally { pic.free(); }
   return base;
 }
 
 // One job at a time. Stopping goes through 'close' because killing a thread while the models run (worker.terminate())
-// crashes the whole process.
+// crashes the whole process. The models are freed with the thread.
 let current = Promise.resolve();
 parentPort.on('message', m => {
   if (m.type === 'close') {
-    current.finally(async () => { await det.release(); await rec.release(); parentPort.close(); });
+    current.finally(() => parentPort.close());
     return;
   }
   current = current.then(() => handle(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ type: 'result', id: m.id, camId: m.camId, error: e.message, faces: [] }));

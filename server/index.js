@@ -21,6 +21,7 @@ import { startClips } from './clips.js';
 import { startAlerts } from './alerts.js';
 import { startTelegram } from './telegram.js';
 import { startMetrics, gauge } from './metrics.js';
+import { startCameraHealth } from './camera-health.js';
 import { startPos } from './pos.js';
 import { startServers } from './servers.js';
 import { forward, remoteFrames, remoteLive, startForwarding } from './forward.js';
@@ -138,6 +139,7 @@ server.listen(PORT, HOST, () => {
   startFaces();
   startTelegram(); // reads the presses of the alert buttons on Telegram
   startMetrics();
+  startCameraHealth();
   startPos();
   if (!SITE_SERVER) { startServers(); startForwarding(); } // the console's site servers: their health, and what they tell (README "Site servers")
 });

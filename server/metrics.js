@@ -18,6 +18,8 @@ import { aiStatus, aiTrouble } from './analyzer.js';
 import { usageDay } from './openrouter.js';
 import { fmtHM } from '../public/js/time.js';
 import { serverWarnings } from './servers.js';
+import { engineStatus } from './detector.js';
+import { cameraHealth, healthWarnings } from './camera-health.js';
 
 const SAMPLE_MS = 10e3, KEEP = 360, LOG_MS = 600e3, MAX_REPORTS = 100;
 const startedAt = Date.now();
@@ -71,7 +73,8 @@ const streams = () => pipelineStats().map(p => { const [camId, profile] = p.key.
 const EASE_SAMPLES = 18;
 const cpuFull = (n = 6) => { const recent = samples.slice(-n); return recent.length >= n && recent.every(x => x.cpu >= 90); };
 // What is wrong right now, in words an operator can act on ([] = all well).
-function warnings(s = samples.at(-1)) {
+// sees(siteId): the sites whose cameras' health is told (the System tab: the user's; the log: all).
+function warnings(s = samples.at(-1), sees = () => true) {
   if (!s) return [];
   const out = [], recent = samples.slice(-6), cores = os.cpus().length, d = disk(STORAGE_DIR), light = motionLight(), eased = motionEased();
   if (cpuFull()) out.push(`The server's CPU has been at ${s.cpu}% for a minute: video and AI results arrive late. Fewer cameras on the main stream, or a bigger server, help.`);
@@ -87,6 +90,7 @@ function warnings(s = samples.at(-1)) {
   // AI engine below (not here, so the log names the trouble once, not at every new wording of the error).
   for (const site of db.sites) { const t = aiTrouble(site.id); if (t) out.push(`${site.name}: ${t.failed} of the last ${t.looks} AI looks failed: its alert rules are not being judged on those frames. Check the AI key and model (Settings → AI models); the last error is in AI engine below.`); }
   out.push(...serverWarnings()); // a site server that does not answer its console (servers.js)
+  out.push(...healthWarnings(sees)); // a camera that is offline, frozen, blurred, turned... (camera-health.js)
   return out;
 }
 
@@ -106,7 +110,7 @@ export function noteReport(user, body, ua) {
 export function systemStatus(siteIds) {
   const s = samples.at(-1) || sample(), d = disk(STORAGE_DIR), day = usageDay();
   return {
-    now: s, warnings: warnings(s), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
+    now: s, warnings: warnings(s, siteIds), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
     host: { name: os.hostname(), platform: `${os.type()} ${os.release()}`, cores: os.cpus().length, cpuModel: os.cpus()[0]?.model || '', memTotal: os.totalmem(), node: process.version, version: VERSION, startedAt, disk: d },
     relay: relayStatus(),
     pipelines: streams().filter(p => siteIds(p.siteId)),
@@ -115,7 +119,8 @@ export function systemStatus(siteIds) {
       return { siteId: x.id, name: x.name, enabled: a.hasKey, cameras: Object.keys(a.cameras).length, inFlight: a.inFlight, calls: u.calls || 0, errors: u.errors || 0, cost: u.cost || 0,
         avgMs: ran.length ? Math.round(ran.reduce((n, g) => n + g.avgMs, 0) / ran.length) : 0, lastError: a.lastError, lastErrorAt: a.lastErrorAt };
     }),
-    engine: aiStatus(db.sites[0]?.id).engine, reports
+    engine: aiStatus(db.sites[0]?.id).engine, reports,
+    detection: engineStatus(), cameraHealth: cameraHealth(siteIds)
   };
 }
 

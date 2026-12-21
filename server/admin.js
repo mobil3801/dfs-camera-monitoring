@@ -7,6 +7,7 @@ import { MODULES, ACTIONS, ACTION_LABELS, ADMIN_ROLE, cleanPermissions } from '.
 import { sendMail, mailReady } from './mail.js';
 import { systemStatus } from './metrics.js';
 import { serversApi, findServer, ask } from './servers.js';
+import { retune } from './detector.js';
 import { sameHost, clamp, paged } from './shared.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
 import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
@@ -65,6 +66,16 @@ admin.get('/system', need('security.view'), async (req, res) => {
   const s = findServer(String(req.query.server));
   if (!s || !(s.siteId ? req.auth.scope.site(s.siteId) : req.auth.scope.all)) return bad(res, 'Not found', 404);
   try { res.json(await ask(s, 'GET', '/api/admin/system')); } catch (e) { bad(res, e.message, 502); }
+});
+// Tune (Admin Panel → System): this server's CPU tuning measured and saved now (detector.js retune: tuning.js);
+// ?server=<id>: that site server's, asked there. Like an install, for who may install site servers.
+admin.post('/system/tune', need('servers.create'), async (req, res) => {
+  try {
+    if (!req.query.server) return res.json(await retune());
+    const s = findServer(String(req.query.server));
+    if (!s || !(s.siteId ? req.auth.scope.site(s.siteId) : req.auth.scope.all)) return bad(res, 'Not found', 404);
+    res.json(await ask(s, 'POST', '/api/hub/tune', { again: true }, { timeoutMs: 15 * 60e3 }));
+  } catch (e) { bad(res, e.message, 409); }
 });
 // Admin Panel → Site servers (servers.js names each route's permission).
 admin.use('/servers', serversApi);
