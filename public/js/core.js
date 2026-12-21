@@ -12,7 +12,11 @@ export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many
 export const ago = (ms, secs = false) => { const s = Math.round((Date.now() - ms) / 1000); if (secs && s < 90) return Math.max(0, s) + ' s ago'; if (s < 45) return 'just now'; const m = Math.round(s / 60); if (m < 60) return m + ' min ago'; const h = Math.round(m / 60); return h < 36 ? h + ' h ago' : Math.round(h / 24) + ' d ago'; };
 export const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
 // A form field's help line, under its input (t: HTML).
-export const hint = t => `<small>${t}</small>`;
+// A long explanation, the one way a page folds it: its first line, cut with "…", and a Read more button that shows
+// all of it (and Read less). t is HTML; a text that changes later is set on its first span (.more > span).
+export const more = t => `<span class="more"><span>${t}</span><button type="button" data-act="more" aria-expanded="false">Read more</button></span>`;
+// A field's help line under it; fold: as a folded explanation (more).
+export const hint = (t, fold) => `<small>${fold ? more(t) : t}</small>`;
 export const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 const P = {
@@ -271,6 +275,7 @@ const failed = err => { const m = err?.message || String(err); if (/Login requir
 const run = (fn, t, e) => { try { fn(t, e)?.catch?.(failed); } catch (err) { failed(err); } };
 document.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (t && acts[t.dataset.act] && allowed('act', t.dataset.act)) { e.preventDefault(); run(acts[t.dataset.act], t, e); } });
 document.addEventListener('change', e => { const t = e.target.closest('[data-chg]'); if (t && chgs[t.dataset.chg]) run(chgs[t.dataset.chg], t, e); });
+onAct('more', t => { const open = t.parentElement.classList.toggle('open'); t.textContent = open ? 'Read less' : 'Read more'; t.setAttribute('aria-expanded', open); });
 
 // A day field, the one way a page asks for a day. <input type="date"> holds the day (YYYY-MM-DD, a New York day) and
 // submits it with its form, but the browser writes it in the device's own order (mm/dd/yyyy, dd/mm/yyyy...); the

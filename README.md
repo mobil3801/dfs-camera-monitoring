@@ -1672,6 +1672,11 @@ is kept per site, and every page shows and changes the selected site only:
 - **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
   site of the camera (analysis, agents, faces, clips), of the alert (notifications) or of the request
   (the API). `settings.x` elsewhere in this README means that site's `x` settings.
+- **One way to fold a long explanation.** `more` in `public/js/core.js` (`.more` in `public/css/app.css`) shows a
+  text's first line, cut with "…", and a **Read more** button that shows all of it (**Read less** folds it again);
+  `hint(text, true)` makes a field's help line one. **Settings → AI models** uses it for every help line and
+  switch text of the Monitoring card, its AI engine line and the *Compare a model* text. The *AI providers* and
+  *Compare a model* cards there open closed (`details.fold`), with what is set up or compared in their heading.
 - **One way to save.** Every settings form saves through `saveSettings` in `public/js/core.js` (`PUT /api/settings`
   in `server/api.js`). The server checks the values (numbers are kept inside `SETTING_LIMITS` in `server/db.js`; an
   empty or unreadable one leaves the saved value), stores them, writes `db.json` at once (`commitDb`) and only then
