@@ -270,7 +270,7 @@ onAct('cam-analyze', async t => {
   } catch (e) { toast(e.message, 'error'); }
   finally { if (t.isConnected) { t.disabled = false; t.textContent = 'Analyze'; } }
 });
-onAct('cam-full', t => { const el = t.closest('.vid'); if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); });
+onAct('cam-full', t => { const v = t.closest('.vid'), el = v.closest('.vidstack') || v; if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); });
 onAct('ask-cam', t => openAsk(t.dataset.id));
 
 // ---------- Ask AI drawer ----------

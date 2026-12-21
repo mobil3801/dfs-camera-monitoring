@@ -20,22 +20,42 @@ const RELAY_STALL_MS = 10000;          // a playing relay tile with no data this
 
 export const keyOf = (camId, profile = 'sub') => `${camId}|${profile}`;
 
+// A tile's note while it has no picture yet (waiting puts it back on a tile that lost its video).
+const waitNote = text => `<span><span class="spin"></span><br>${text}</span>`;
 // extraTools: buttons of the page that shows the tile, put before the fullscreen button.
-export function vidTile(cam, { profile = 'sub', tools = true, overlay = true, label = true, extraTools = '' } = {}) {
+// under: a profile to show beneath this tile until its own video plays (the focused HD tile sits on the camera's SD
+// picture, which is there in a second, while the recorder takes up to several seconds to start a main stream): the
+// two are one stack, and the tile underneath is taken away once this one is live (markLive).
+export function vidTile(cam, { profile = 'sub', tools = true, overlay = true, label = true, extraTools = '', under = '', cls = '' } = {}) {
   if (!cam) return '<div class="vid"><div class="st">Camera not found</div></div>';
+  if (under && under !== profile) return `<div class="vidstack">${vidTile(cam, { profile: under, tools: false, overlay: false, label: false, cls: 'under' })}${vidTile(cam, { profile, tools, overlay, label, extraTools, cls: 'over' })}</div>`;
   const k = keyOf(cam.id, profile);
-  return `<div class="vid" data-key="${k}" data-cam="${cam.id}" data-profile="${profile}" ${overlay ? 'data-ov="1"' : ''}>
+  return `<div class="vid ${cls}" data-key="${k}" data-cam="${cam.id}" data-profile="${profile}" ${overlay ? 'data-ov="1"' : ''}>
     <img alt="${esc(cam.name)} live">
     <video muted playsinline hidden aria-label="${esc(cam.name)} live"></video>
     <canvas class="ov"></canvas>
-    <div class="st"><span><span class="spin"></span><br>Connecting…</span></div>
+    <div class="st">${waitNote(cls === 'over' ? 'Loading HD…' : 'Connecting…')}</div>
     <span class="aitag" hidden></span>
     ${label ? `<span class="cap"><i class="dot wait"></i>${esc(cam.name)}</span>` : ''}
     ${tools ? `<div class="tools"><button data-act="cam-snap" data-id="${cam.id}" title="Save snapshot">Snapshot</button>${S.ai.hasKey ? `<button data-act="cam-analyze" data-id="${cam.id}" title="Run AI on this frame now">Analyze</button><button data-act="ask-cam" data-id="${cam.id}" title="Ask AI about this camera">Ask AI</button>` : ''}${extraTools}<button data-act="cam-full" data-id="${cam.id}" title="Fullscreen">${ic('expand', 'sm')}</button></div>` : ''}
   </div>`;
 }
 
-const markLive = el => { if (!el.dataset.live) { el.dataset.live = '1'; el.querySelector('.st')?.remove(); el.querySelector('.cap .dot')?.setAttribute('class', 'dot'); } };
+const markLive = el => {
+  if (el.dataset.live) return;
+  el.dataset.live = '1'; el.querySelector('.st')?.remove(); el.querySelector('.cap .dot')?.setAttribute('class', 'dot');
+  const below = el.previousElementSibling;
+  if (below?.classList.contains('under')) { below.remove(); setTimeout(sync); } // its own video plays: the picture underneath has done its work
+};
+// A tile whose video stopped (the relay reconnects, or gave up and JPEG frames are on their way): it says so until a
+// picture is back, in place of a black tile with a green dot.
+function waiting(el, text) {
+  if (!el.isConnected) return;
+  delete el.dataset.live; el.querySelector('.cap .dot')?.setAttribute('class', 'dot wait');
+  let st = el.querySelector('.st');
+  if (!st) { st = document.createElement('div'); st.className = 'st'; el.appendChild(st); }
+  st.innerHTML = waitNote(text);
+}
 
 // ---------- JPEG frames over the shared WebSocket ----------
 function connect() {
@@ -147,6 +167,7 @@ class RelayPlayer {
   reconnect() {
     this.teardown(); this.playing = false;
     if (++this.drops > 5) return this.fail();
+    waiting(this.el, 'Reconnecting…');
     setTimeout(() => { if (!this.closed) this.open(); }, 2000);
   }
   // Could not play at all: switch this tile to JPEG frames and try the relay again later.
@@ -154,7 +175,7 @@ class RelayPlayer {
     if (this.closed) return;
     report('video', `${camOf(this.el.dataset.cam)?.name || 'A camera'} (${this.el.dataset.profile}): smooth video ${this.drops > 5 ? 'kept stopping' : 'did not start'}, showing JPEG frames instead`);
     relayFailed.set(this.el.dataset.key, Date.now());
-    this.close(); sync(true);
+    this.close(); waiting(this.el, this.el.previousElementSibling?.classList.contains('under') ? 'Loading HD…' : 'Connecting…'); sync(true);
   }
   close() {
     if (this.closed) return;

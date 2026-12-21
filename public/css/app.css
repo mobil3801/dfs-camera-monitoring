@@ -180,6 +180,14 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
 /* ---------- video ---------- */
 .vid{position:relative;background:var(--video);border-radius:8px;overflow:hidden;aspect-ratio:16/9;min-width:0}
 .vid img,.vid video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.vid img:not([src]){visibility:hidden}
+.vidstack{position:relative;min-width:0}
+.vidstack>.vid.under{position:absolute;inset:0;aspect-ratio:auto}
+.vidstack>.under+.vid:not([data-live]){background:transparent}
+.vidstack>.under+.vid .st{inset:auto 8px 8px auto;display:block;padding:2px 8px;background:#000b;color:#fff;border-radius:7px;font-size:12px}
+.vidstack>.under+.vid .st .spin,.vidstack>.under+.vid .st br{display:none}
+.vidstack:fullscreen{display:grid;place-items:center;background:#000}
+.vidstack:fullscreen>.vid.over{width:100%}
 .vid canvas.ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .vid .cap{position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:6px;background:#000b;color:#fff;border-radius:7px;padding:2px 8px;font-size:12px;font-weight:500;max-width:calc(100% - 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vid .st{position:absolute;inset:0;display:grid;place-items:center;color:#aab;font-size:12.5px;text-align:center;padding:16px}

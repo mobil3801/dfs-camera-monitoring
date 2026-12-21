@@ -67,7 +67,7 @@ export function renderGrid(el, id, { selectors = true } = {}) {
   if (count) count.textContent = slots.filter(Boolean).length;
   el.innerHTML = `<div class="camgrid c${cols}">${show.map((cid, i) => {
     const cam = camOf(cid), idx = st.page * st.n + i;
-    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: focus ? 'main' : st.q, extraTools: focus ? '' : `<button data-act="grid-focus" data-id="${id}" data-cam="${cid}" title="Focus this camera in HD">Focus</button>` }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
+    return `<div class="slot ${cam ? '' : 'vacant'}" data-grid="${id}" data-cam="${cid}">${cam ? vidTile(cam, { profile: focus ? 'main' : st.q, under: focus ? 'sub' : '', extraTools: focus ? '' : `<button data-act="grid-focus" data-id="${id}" data-cam="${cid}" title="Focus this camera in HD">Focus</button>` }) : `<div class="vid"><span class="muted small">${ic('cameras')}</span></div>`}
       ${selectors && !focus ? `<select data-chg="grid-slot" data-id="${id}" data-i="${idx}" aria-label="Camera for slot ${idx + 1}"><option value="">Select camera</option>${cams.map(c => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}</div>`;
   }).join('')}</div>${focus ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="grid-unfocus" data-id="${id}">${ic('prev', 'sm')} Back to grid</button><span class="muted small">Double-click a tile, or use its Focus button, to focus it in HD.</span></div>` : ''}`;
   const pg = document.getElementById('pager-' + id);
