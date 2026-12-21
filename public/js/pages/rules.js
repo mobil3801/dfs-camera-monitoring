@@ -1,6 +1,6 @@
 // Alert rules: plain-language conditions. The vision model judges them at its looks; the ones the server's own
 // detectors can decide are decided there (each card says how: howPill).
-import { $, esc, ic, S, api, camOf, camsOfSite, camChecks, aiWatched, onAct, onChange, onForm, modal, closeModal, toast, cap, platesOn, plateCams, ZONE_NAME, more } from '../core.js';
+import { $, esc, ic, S, api, camOf, camsOfSite, camChecks, aiWatched, onAct, onChange, onForm, modal, closeModal, toast, confirmBox, cap, platesOn, plateCams, ZONE_NAME, more } from '../core.js';
 import { setTop } from '../app.js';
 import { openZones, zoneField, zonePic, zoneShow, zoneCams, zonesOut } from '../zoneedit.js';
 
@@ -114,4 +114,4 @@ onChange('rule-toggle', async t => {
   let r; try { r = await api('/rules/' + t.dataset.id, { method: 'PUT', body: { enabled: t.checked } }); } catch (e) { t.checked = !t.checked; throw e; }
   Object.assign(S.rules.find(x => x.id === r.id), r); again();
 });
-onAct('rule-del', async t => { if (!confirm('Delete this rule?')) return; await api('/rules/' + t.dataset.id, { method: 'DELETE' }); S.rules = S.rules.filter(r => r.id !== t.dataset.id); closeModal(); again(); });
+onAct('rule-del', async t => { if (!await confirmBox('Delete this rule?', { ok: 'Delete', danger: true })) return; await api('/rules/' + t.dataset.id, { method: 'DELETE' }); S.rules = S.rules.filter(r => r.id !== t.dataset.id); closeModal(); again(); });

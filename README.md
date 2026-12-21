@@ -1731,6 +1731,16 @@ is kept per site, and every page shows and changes the selected site only:
   `public/js/core.js`). A click fills the two day fields, within the days they allow, and the page reacts as to a
   day picked by hand; the range the fields show is the one marked. They are on Vehicles, AI Search and the AI usage
   card; a new date filter gets them by putting `quickDays` into the `.formgrid` of its two day fields.
+- **One way to ask and to say what is wrong, on the page itself.** No page uses the browser's own boxes. A question
+  before something is done (a delete, Resolve all, a move, a merge) is `confirmBox` in `public/js/core.js`, one that
+  takes a line of text (why an alert is kept as evidence, why an account is suspended) is `promptBox`: a dialog of
+  the page (`#askroot`, `.ask` in `public/css/app.css`) over whatever is open, with the question as its title, its
+  own button's words, a red button for what deletes, Cancel, Escape and a click beside it, the Tab key kept inside
+  it and the cursor back where it was afterwards; on a phone it sits at the bottom with full-width buttons. A form
+  field that is not filled in as it must be gets the page's own note under it (`.fieldtip`) in place of the
+  browser's bubble. Still the browser's or the device's own, as a page cannot draw them: the calendar of a day
+  field, a list's options, the file picker of a photo, the browser's question whether notifications are allowed,
+  and the desktop notification of an alert while the page is in the background.
 - **One way to save.** Every settings form saves through `saveSettings` in `public/js/core.js` (`PUT /api/settings`
   in `server/api.js`). The server checks the values (numbers are kept inside `SETTING_LIMITS` in `server/db.js`; an
   empty or unreadable one leaves the saved value), stores them, writes `db.json` at once (`commitDb`) and only then
@@ -1750,6 +1760,13 @@ is kept per site, and every page shows and changes the selected site only:
   every call; `server/api.js` answers and acts for that site (`siteId(req)`). Switching sites reloads the site's rules,
   settings, AI status and open-alert count. Live events (alerts, pop-ups, sounds) are shown for the selected site only;
   webhook and Telegram notifications follow each site's own notification settings whatever site is on screen.
+- **The selected site is each tab's own.** A tab keeps its site in its session storage (`dfs.site`; `S.site` and
+  `reload` in `public/js/core.js`), so a reload of the page shows the same site and the same page (the page is the
+  address's `#...` part), whatever site another tab or window of the browser shows. The site picked last by hand
+  (the site button, or a link to another site's alert: `setSite` in `public/js/app.js`, `pickedSite`) is also kept
+  in the browser's local storage, and only a new tab starts with it. Until 2026-12-21 the tabs shared the one stored
+  site and every tab wrote its own there whenever it loaded its data again, so a reload of a tab on another site
+  opened the site of the tab that wrote last (MOBIL, with a MOBIL tab open).
 - **A new site starts as a copy of the main site** (`initSite` and `modelSite` in `server/db.js`; owner,
   2026-12-21): the console's own site with the most cameras (MOBIL) gives it its alert rules, each with its text, its
   reading, severity, hours, minimum confidence and switch, and its settings: the AI model and the agents' models,
@@ -2435,7 +2452,7 @@ public/
   js/time.js        New York time, the project's one clock: the zone, days and their limits, every date and time format; imported by the pages and by the server
   js/boxes.js       Geometry of boxes (fractions of a picture) shared by the pages and the server: whether a box's middle lies in a region (the live tiles' person marks, the bank note close-up's cash marks), a box on its way between two places (`between`), a hand's drawn box (`handBox`), and a model's box as stored (`[x, y, w, h]`, or two corners where a model gives those: `normBox`)
   js/zoneedit.js    The zone editor (corners clicked on a camera's picture): an alert rule's zones per camera and a camera's staff area
-  js/core.js        Helpers, state, API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, charts, KPI tiles (`kpi`), AI box drawing (with the trails of tracked marks: `withTrails`; a clip's marks drawn on their way between snapshots: `clipMarks`, `markBetween`), zoomed pictures of one object (`zoomImg`), the AI failure note (`aiTroubleNote`), saving a file (`saveFile`), checkbox lists (`checkList`; the camera one: `camChecks`), dollar amounts (`money`)
+  js/core.js        Helpers, state (the tab's selected site), API client, permission checks (`can`, `PAGE_PERMS`, `CONTROL_PERMS` hide what a user may not use), actions, modal/toast, questions (`confirmBox`, `promptBox`) and the note of a wrong form field, charts, KPI tiles (`kpi`), AI box drawing (with the trails of tracked marks: `withTrails`; a clip's marks drawn on their way between snapshots: `clipMarks`, `markBetween`), zoomed pictures of one object (`zoomImg`), the AI failure note (`aiTroubleNote`), saving a file (`saveFile`), checkbox lists (`checkList`; the camera one: `camChecks`), dollar amounts (`money`)
   js/video.js       Video tiles: relay (MSE) player and JPEG WebSocket client, AI marks (with the people the person tracker follows and the items in their hands, in red, and the cash the cash tracker follows with its trail; the vehicles and bags the detector found, by name; marks that glide to where they were found: `glided`) and the AI tag
   js/app.js         Shell, router, SSE (with a watchdog for a dead stream), Ask AI drawer, when an update has to wait (`working`)
   js/update.js      Staying on the server's version: this page's build, the checks (stream, timer, back in use), the safe load of a new build

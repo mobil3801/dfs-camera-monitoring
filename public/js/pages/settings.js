@@ -1,6 +1,6 @@
 // Settings hub: AI models (the providers a site has a key for), notifications, POS (cash registers), Reports shifts, sites, local storage,
 // security (how people sign in), appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint, more, hubList, backLink, quickDays } from '../core.js';
+import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, confirmBox, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint, more, hubList, backLink, quickDays } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { POS_TYPES } from '../pos.js';
 import { marksSwitch } from './grid.js';
@@ -669,7 +669,7 @@ onForm('site-move', async (fd, f) => {
 // Deleting a site deletes everything of it (server: api.js, purge.js); "Move to…" first keeps it.
 onAct('site-del', async t => {
   const s = siteOf(t.dataset.id), cams = camsOfSite(s.id).length, recs = S.recorders.filter(r => r.siteId === s.id).length;
-  if (!confirm(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history and faces? This cannot be undone. ${s.server ? `It is deleted on its server, ${s.server.name}, which stays installed and empty for another site.` : 'To keep them, use "Move to…" first.'}`)) return;
+  if (!await confirmBox(`Delete ${s.name} and everything of it: ${cams} cameras, ${recs} DVR/NVRs, its settings, alert rules and watchlists, and all its alerts, clips, cases, AI history and faces? This cannot be undone. ${s.server ? `It is deleted on its server, ${s.server.name}, which stays installed and empty for another site.` : 'To keep them, use "Move to…" first.'}`, { title: `Delete ${s.name}?`, ok: 'Delete the site', danger: true })) return;
   const r = await siteCall(`/sites/${s.id}?everything=1`, { method: 'DELETE' });
   await reload(); drawShell(); window.dispatchEvent(new Event('hashchange'));
   toast(`${s.name} deleted with ${r.removed.alerts} alerts, ${r.removed.observations} AI observations and ${r.removed.faces} face sightings`);
@@ -734,15 +734,15 @@ onForm('storage-move', async fd => {
       <p class="small" style="margin:8px 0 0">${c.existing ? '<b>Use</b>: the app switches to that folder\'s data (cameras, alerts, settings) the next time it starts; nothing is copied. ' : ''}<b>Move</b>: that folder's own storage subfolders are kept aside in a <span class="mono">replaced-…</span> subfolder there, then the current data is copied in.</p></div>`;
     return;
   }
-  if (!confirm(`Move the storage to ${c.dir}? The current data is copied there and checked first.`)) return;
+  if (!await confirmBox(`Move the storage to ${c.dir}? The current data is copied there and checked first.`, { title: 'Move the storage?', ok: 'Move' })) return;
   await startMove({ dir: c.dir, keepOld }, 'Moving the storage…');
 });
 onAct('storage-use', async t => {
-  if (!confirm(`Use the data in ${t.dataset.v} from the next start of the app? Until then the app keeps using the current folder.`)) return;
+  if (!await confirmBox(`Use the data in ${t.dataset.v} from the next start of the app? Until then the app keeps using the current folder.`, { title: 'Use that folder\'s data?', ok: 'Use it' })) return;
   await busy(t, () => startMove({ dir: t.dataset.v, mode: 'use' }, 'Set: the app uses that folder after its next restart'));
 });
 onAct('storage-replace', async t => {
-  if (!confirm(`Move the current data to ${t.dataset.v}? Its existing storage subfolders are kept aside in a replaced-… folder there, not deleted.`)) return;
+  if (!await confirmBox(`Move the current data to ${t.dataset.v}? Its existing storage subfolders are kept aside in a replaced-… folder there, not deleted.`, { title: 'Move the current data?', ok: 'Move' })) return;
   await busy(t, () => startMove({ dir: t.dataset.v, mode: 'replace', keepOld: t.dataset.keep === '1' }, 'Moving the storage…'));
 });
 onAct('storage-default', t => { $('form[data-form="storage-move"]').dir.value = t.dataset.v; });

@@ -85,7 +85,15 @@ export const DETECTOR_STATES = { off: 'off', downloading: 'downloading its model
 
 // ---------- state ----------
 // site: the selected site. rules, settings, ai and counts are that site's (reload() fetches them again on a switch).
-export const S = { sites: [], cameras: [], recorders: [], rules: [], ruleGroups: [], brands: {}, settings: {}, ai: {}, counts: {}, site: localStorage.getItem('dfs.site') || '' };
+// The selected site is this tab's own, kept in the tab's session storage: a reload of the page shows the same site,
+// whatever site another tab or window of this browser shows. The browser's local storage holds the site picked last
+// on this device (pickedSite), which only a new tab starts with: were it the tabs' one shared value, a tab that
+// shows another site would write its own over it, and a reload here would open that site instead.
+const SITE_KEY = 'dfs.site';
+const stored = (store, set) => { try { return set === undefined ? window[store].getItem(SITE_KEY) || '' : window[store].setItem(SITE_KEY, set); } catch { return ''; } }; // no storage: the server picks the site
+export const S = { sites: [], cameras: [], recorders: [], rules: [], ruleGroups: [], brands: {}, settings: {}, ai: {}, counts: {}, site: stored('sessionStorage') || stored('localStorage') };
+// The site was picked by hand (app.js setSite): new tabs of this browser start with it too.
+export const pickedSite = () => stored('localStorage', S.site);
 export const siteOf = id => S.sites.find(s => s.id === id);
 export const camOf = id => S.cameras.find(c => c.id === id);
 // Test-pattern cameras (source 'demo') are for trying the app: every camera view and picker leaves them out while
@@ -205,7 +213,7 @@ export async function reload() {
   Object.assign(S, b);
   applyPerms(document.documentElement); // the permissions may have changed since the page was drawn
   S.site = b.siteId; // the server's pick when the stored site no longer exists
-  localStorage.setItem('dfs.site', S.site);
+  stored('sessionStorage', S.site);
   return S;
 }
 
@@ -344,6 +352,71 @@ export function modal(title, body, { wide = false } = {}) {
   return $('#modalroot .mbody');
 }
 export const closeModal = () => { $('#modalroot').innerHTML = ''; window.dispatchEvent(new Event('dfs:dom')); };
+
+// A question before something is done, the one way a page asks one: a dialog of the page itself, over whatever is
+// open (a dialog of modal() stays under it), in place of the browser's own confirm() and prompt() boxes, which
+// cannot be styled, stop the whole page and look different in every browser. Both resolve when the dialog closes.
+//   confirmBox(text, opts): true for its button, false for Cancel, Escape, a click beside it or leaving the page.
+//   promptBox(text, opts): the text typed (may be empty), or null when it was cancelled.
+// text: the question, then what it means ("Delete camera X? Its alerts stay."): a short question is the dialog's
+// title. opts: ok (the button's words), danger (a red button: something is deleted or cannot be undone), title;
+// for promptBox also label, value, placeholder and maxlength of its field.
+let asked = null; // the open question: () => cancels it
+function ask(text, { title = 'Please confirm', ok = 'OK', danger = false } = {}, field = null) {
+  asked?.();
+  const cut = text.indexOf('? '), q = cut < 0 ? text : text.slice(0, cut + 1), short = q.length <= 70 && (cut >= 0 || text.endsWith('?'));
+  const head = short ? q : title, body = short ? text.slice(q.length).trim() : text;
+  const root = $('#askroot'), before = document.activeElement;
+  root.innerHTML = `<div class="askbg"><form class="modal ask" role="alertdialog" aria-modal="true" aria-labelledby="askhead"${body ? ' aria-describedby="askbody"' : ''} novalidate>
+    <h3 id="askhead">${esc(head)}</h3>${body ? `<p id="askbody">${esc(body)}</p>` : ''}
+    ${field ? `<label class="f">${esc(field.label || '')}<input name="v" value="${esc(field.value || '')}" placeholder="${esc(field.placeholder || '')}" maxlength="${field.maxlength || 300}" autocomplete="off"></label>` : ''}
+    <div class="askbtns"><button type="button" class="btn" data-no>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}">${esc(ok)}</button></div></form></div>`;
+  const form = root.querySelector('form');
+  return new Promise(resolve => {
+    const done = v => { if (asked !== cancel) return; asked = null; root.innerHTML = ''; if (before?.isConnected) before.focus?.(); resolve(v); };
+    const cancel = () => done(field ? null : false);
+    asked = cancel;
+    form.addEventListener('submit', e => { e.preventDefault(); done(field ? form.elements.v.value.trim() : true); });
+    form.querySelector('[data-no]').addEventListener('click', cancel);
+    root.firstElementChild.addEventListener('click', e => { if (e.target === e.currentTarget) cancel(); });
+    // The Tab key stays inside the dialog.
+    form.addEventListener('keydown', e => {
+      if (e.key !== 'Tab') return;
+      const els = [...form.querySelectorAll('input,button')], i = els.indexOf(document.activeElement), to = els[(i + (e.shiftKey ? -1 : 1) + els.length) % els.length];
+      e.preventDefault(); to.focus();
+    });
+    // The field when there is one; else Cancel for a red button (Enter must not delete by accident), its own button otherwise.
+    (form.elements.v || (danger ? form.querySelector('[data-no]') : form.querySelector('button:not([data-no])'))).focus();
+  });
+}
+export const confirmBox = (text, opts) => ask(text, opts);
+export const promptBox = (text, opts = {}) => ask(text, opts, opts);
+// Another page (a link, the back button) leaves the question unanswered.
+window.addEventListener('hashchange', () => asked?.());
+// Is a dialog open: one of modal() or a question?
+export const overlayOpen = () => !!$('#modalroot').firstChild || !!asked;
+
+// A form field that is not filled in as it must be (required, a number out of range, no email address): the reason
+// is said by the page, in a note under the first such field, in place of the browser's own bubble. The words are the
+// browser's (validationMessage, in its language); the field gets the cursor. The note goes when the field changes,
+// loses the cursor or moves (scrolling), and with Escape.
+let tip = null, tipPass = false;
+const dropTip = () => { tip?.remove(); tip = null; };
+document.addEventListener('invalid', e => {
+  e.preventDefault(); // no bubble of the browser's own
+  if (tipPass) return; // one check of a form names every wrong field: the first one speaks
+  tipPass = true; setTimeout(() => { tipPass = false; });
+  dropTip();
+  const el = e.target; el.focus();
+  const r = el.getBoundingClientRect();
+  if (!r.width && !r.height) return toast(el.validationMessage, 'error'); // a field that is not on screen
+  tip = document.createElement('div'); tip.className = 'fieldtip'; tip.setAttribute('role', 'alert'); tip.textContent = el.validationMessage;
+  document.body.appendChild(tip);
+  const below = r.bottom + 6 + tip.offsetHeight <= innerHeight;
+  Object.assign(tip.style, { left: Math.max(10, Math.min(r.left, innerWidth - tip.offsetWidth - 10)) + 'px', top: (below ? r.bottom + 6 : Math.max(10, r.top - tip.offsetHeight - 6)) + 'px' });
+  for (const ev of ['input', 'change', 'blur']) el.addEventListener(ev, dropTip, { once: true });
+}, true);
+for (const ev of ['scroll', 'resize']) window.addEventListener(ev, dropTip, true);
 // Saves a file the page made or fetched (a snapshot, a report's CSV) under a name, as a download.
 export function saveFile(blob, name) {
   const a = document.createElement('a'), url = URL.createObjectURL(blob);
@@ -379,7 +452,8 @@ export function popover(anchor, html) {
   setTimeout(() => document.addEventListener('click', function off(e) { if (!e.target.closest('.pop') || e.target.closest('.pop [data-act]')) { root.innerHTML = ''; document.removeEventListener('click', off, true); } }, true));
   return root.firstElementChild;
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#poproot').innerHTML = ''; document.body.classList.remove('nav-open'); } });
+// Escape closes what is on top: a question alone when one is open (the dialog under it stays), else the rest.
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; dropTip(); if (asked) return asked(); closeModal(); $('#poproot').innerHTML = ''; document.body.classList.remove('nav-open'); });
 
 // ---------- small shared renderers ----------
 export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;
