@@ -11,7 +11,7 @@
 // plate alone: the picture the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading
 // without one (from before such pictures were kept) shows the stored frame zoomed in on the vehicle. The opened plate
 // shows the plate's picture, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField, quickDays, siteCam, lastDays } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField, quickDays, siteCam, lastDays, more } from '../core.js';
 import { setTop } from '../app.js';
 
 const LATEST = 100, PER_PAGE = 20; // the table: the latest 100 plates, 20 to a page
@@ -32,7 +32,7 @@ export default {
     setTop({ title: 'Vehicles', crumb: 'Investigate' });
     lastDays(V); V.camId = siteCam(V.camId);
     view.innerHTML = `<section class="card" style="margin-bottom:14px"><div class="row" id="vplates">${plateSwitch()}</div></section>
-    <div class="note info" style="margin-bottom:14px">Plates this server's plate reader reads on vehicles, with no AI call, kept ${S.plateDays} days. While License plate reading is on, plates are read on the cameras in the Outside group (<a href="#devices">Devices</a>: Area) and on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Off: the plate reader does not run. Reading needs a camera that sees plates clearly (close, well lit). To be alerted on a plate, open it and choose <b>Add to watchlist</b>.</div>
+    <div class="note info" style="margin-bottom:14px">${more(`Plates this server's plate reader reads on vehicles, with no AI call, kept ${S.plateDays} days. While License plate reading is on, plates are read on the cameras in the Outside group (<a href="#devices">Devices</a>: Area) and on the cameras ticked in an alert rule about vehicles (<a href="#rules">Manage Alerts</a>), never on other cameras. Off: the plate reader does not run. Reading needs a camera that sees plates clearly (close, well lit). To be alerted on a plate, open it and choose <b>Add to watchlist</b>.`)}</div>
     <section class="card" style="margin-bottom:14px"><form data-form="veh" class="formgrid">
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
