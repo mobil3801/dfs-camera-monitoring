@@ -1,6 +1,6 @@
 {
   "name": "dfs-camera-monitoring",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "description": "AI security camera monitoring console: DVR/NVR/ONVIF/RTSP cameras, live grid, AI alerts and search through OpenRouter vision models, local face recognition with a face watchlist.",
   "private": true,
   "type": "module",
