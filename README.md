@@ -53,7 +53,7 @@ or on `PATH`) and restart. Without it, live view still works with JPEG frames.
    RTSP cannot be reached (see *AI over remote DVR/NVR links* below).
 2. **Settings → AI models**: under **AI providers**, paste the API key of the provider you want (OpenRouter,
    OpenAI-compatible, Google Gemini or Anthropic Claude; a new site has no provider and no model) and save. Then pick
-   the **default vision model** from the dropdown, which lists only the models of the providers that have a key (it
+   the **default vision model** from the dropdown, which lists only the models of the providers that have a key and is blank while no provider has one (it
    asks whether the AI agents should use it too), **Test the default model**, save. The **AI agents** need no
    setting up: each alert rule you turn on is one, with a sub-agent for each camera ticked in it (see *AI agents*
    below).

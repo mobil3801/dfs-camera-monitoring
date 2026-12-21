@@ -191,8 +191,12 @@ function agentModelOptions(cur, withDefault = true, none = '') {
       + group(`${name} · could not be checked: the reason is under Browse models`, ms.filter(m => m.vision == null && m.checkError));
   }).join('');
   const why = id => (S.ai.keyed || []).includes(modelProvider(id)) ? 'not in the model lists' : `${providerName({ provider: modelProvider(id) })} has no API key here`;
-  return (none ? opt('', none) : withDefault ? opt('', `Default: ${agForm()?.model.value || S.settings.openrouter.model || 'none picked'}`) : '')
-    + (!none && !withDefault && !cur ? opt('', list.length ? 'Pick a vision model' : models ? 'Add a provider\'s API key above first' : 'Loading the models…') : '')
+  // No provider has a key: there is no default model. Its field is blank (a model saved while a key was there is not
+  // shown, and a save then stores none), and the agents' Default names none.
+  const noKey = !(S.ai.keyed || []).length, isDefault = !none && !withDefault;
+  if (isDefault && noKey) return opt('', 'Add a provider\'s API key above first');
+  return (none ? opt('', none) : withDefault ? opt('', `Default: ${agForm()?.model.value || (!noKey && S.settings.openrouter.model) || 'none picked'}`) : '')
+    + (isDefault && !cur ? opt('', list.length ? 'Pick a vision model' : models ? 'Add a provider\'s API key above first' : 'Loading the models…') : '')
     + (cur && !list.some(m => m.id === cur) ? opt(cur, cur + (models ? ` (${why(cur)})` : '')) : '')
     + groups;
 }
