@@ -1,4 +1,4 @@
-// DVR / NVR & Cameras: connect recorders (brand templates, ONVIF, auto-detect), scan and import
+// DVR / NVR & Cameras: connect recorders (from the address and login alone: the server finds the rest; or by hand with brand templates and ONVIF), scan and import
 // channels, add standalone cameras (RTSP, MJPEG, snapshot URL, file, test pattern), per-camera AI settings
 // (whether the AI analyzes a camera is decided only by the alert rules that tick it: core.js camRules; AI frames from the sub/main stream, live over RTSP or else HTTP, or the recorder's HTTP snapshots for remote or slow links).
 import { $, esc, ic, S, api, reload, storedDiff, savedToast, siteOf, camOf, onAct, onChange, onForm, modal, closeModal, toast, ago, busy, aiInterval, camRules, aiWatched, SENSITIVITY_OPTS } from '../core.js';
@@ -38,64 +38,94 @@ function recordersTab(view) {
   const recs = S.recorders.filter(r => r.siteId === S.site);
   // A site on its own server (Admin Panel → Site servers): its recorders are reached from that server, not from the console's.
   const far = siteOf(S.site)?.server;
-  view.innerHTML = `${far ? `<div class="note ${far.reachable ? 'info' : 'err'}" style="margin-bottom:14px"><b>${esc(siteOf(S.site).name)} runs on its own server, ${esc(far.name)} (${esc(far.address)}).</b> Its recorders and cameras are connected from that server: forward the recorder's ports on the store's router and allow only <span class="mono">${esc(far.address)}</span> to reach them. <b>Test connection</b>, <b>Auto-detect</b> and <b>Scan</b> below run from that server, so they show what it can reach.${far.reachable ? '' : ' It does not answer the console right now: nothing here can be changed until it does.'}</div>` : ''}<div class="note info" style="margin-bottom:14px">Connect the DVR/NVR on the same network as this server (or through a VPN / port forward). The server pulls RTSP streams (H.264 or H.265), transcodes them for the browser and feeds frames to the AI. Use <b>Auto-detect</b> if you are not sure which URL format the recorder uses, or pick <b>Any ONVIF device</b>. <b>Remote DVR/NVR</b> (port forward, DDNS, slow link): set its HTTP (web) port too. The AI follows each camera live from whichever stream answers: RTSP, or else over the web port the same stream as RTSP over HTTP, the recorder's HTTP live stream (where its brand has one, or your own template) or its HTTP snapshots once a second, and it goes back to RTSP when RTSP answers again. For a slow link pick <b>Recorder snapshots</b>: one JPEG per channel every 5 s instead of a video stream.</div>
+  view.innerHTML = `${far ? `<div class="note ${far.reachable ? 'info' : 'err'}" style="margin-bottom:14px"><b>${esc(siteOf(S.site).name)} runs on its own server, ${esc(far.name)} (${esc(far.address)}).</b> Its recorders and cameras are connected from that server: forward the recorder's ports on the store's router and allow only <span class="mono">${esc(far.address)}</span> to reach them. <b>Connect and find cameras</b>, <b>Test connection</b> and <b>Scan</b> below run from that server, so they show what it can reach.${far.reachable ? '' : ' It does not answer the console right now: nothing here can be changed until it does.'}</div>` : ''}<div class="note info" style="margin-bottom:14px">Connect the DVR/NVR on the same network as this server (or through a VPN / port forward). The server pulls RTSP streams (H.264 or H.265), transcodes them for the browser and feeds frames to the AI. <b>Add DVR / NVR</b> needs only the recorder's address, username and password: the server finds its ports, its brand's stream format (or ONVIF) and its channels itself, for any make. <b>Remote DVR/NVR</b> (port forward, DDNS, slow link): set its HTTP (web) port too. The AI follows each camera live from whichever stream answers: RTSP, or else over the web port the same stream as RTSP over HTTP, the recorder's HTTP live stream (where its brand has one, or your own template) or its HTTP snapshots once a second, and it goes back to RTSP when RTSP answers again. For a slow link pick <b>Recorder snapshots</b>: one JPEG per channel every 5 s instead of a video stream.</div>
   ${recs.length ? `<div class="stack">${recs.map(r => { const b = S.brands[r.brand] || {}, cams = S.cameras.filter(c => c.recorderId === r.id); return `<section class="card"><div class="row" style="gap:14px"><div class="kpi" style="padding:0;border:0"><i>${ic('recorder')}</i></div><div style="flex:1;min-width:200px"><b style="font-size:15px">${esc(r.name)}</b> <span class="pill">${esc((r.kind || 'nvr').toUpperCase())}</span><br><span class="muted small">${esc(b.label || r.brand)} · <span class="mono">${esc(r.host)}:${r.brand === 'onvif' ? r.onvifPort : r.rtspPort}</span> · ${r.channels} channels · user ${esc(r.username || '—')}</span></div>
     <span class="pill ${cams.length ? 'ok' : ''}">${cams.length} cameras imported</span><button class="btn sm" data-act="rec-scan" data-id="${r.id}">${ic('search', 'sm')} Scan channels</button><button class="btn sm" data-act="rec-edit" data-id="${r.id}">${ic('edit', 'sm')} Edit</button><button class="iconbtn sm" data-act="rec-del" data-id="${r.id}" aria-label="Delete">${ic('trash', 'sm')}</button></div>
     ${cams.length ? `<div class="chips" style="margin-top:10px">${cams.map(c => `<span class="chip" data-act="cam-edit" data-id="${c.id}"><i class="dot ${c.live?.status === 'error' ? 'err' : c.live?.status === 'live' ? '' : 'idle'}"></i> CH${esc(c.channel)} ${esc(c.name)}${aiWatched(c) ? ' · AI' : ''}</span>`).join('')}</div>` : ''}</section>`; }).join('')}</div>`
     : `<div class="card empty"><p>No DVR or NVR connected at ${esc(siteOf(S.site)?.name || 'this site')}.</p><button class="btn primary" data-act="rec-new">${ic('plus', 'sm')} Add DVR / NVR</button> <a class="btn" href="#devices/discover">${ic('search', 'sm')} Find ONVIF devices</a> <button class="btn" data-act="cam-demo">Add a test-pattern camera</button></div>`}`;
 }
 
+// The recorder form. A new recorder starts on the short one (brand AUTO): address and login, and the server finds
+// the ports, the brand's stream format or ONVIF, and the channels (server/find-recorder.js). "Set up by hand" and
+// editing a saved recorder give the whole form, whose Auto-detect button runs the same search.
+const AUTO = 'auto';
+const remoteNote = steps => steps?.length ? `<details class="note info"><summary><b>Connecting from outside the store</b> (remote DVR/NVR: this server is not on its network)</summary><ol style="margin:8px 0 0;padding-left:20px">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol></details>` : '';
+const autoForm = r => `<form data-form="rec" data-id="" data-brand="${AUTO}" class="stack" id="recform"><input type="hidden" name="brand" value="${AUTO}">
+  <label class="f">Address of the DVR, NVR or camera<input name="host" required value="${esc(r.host || '')}" placeholder="192.168.1.64 or mystore.ddns.net" autocomplete="off"></label>
+  <div class="formgrid"><label class="f">Username<input name="username" value="${esc(r.username || 'admin')}" autocomplete="off"></label><label class="f">Password<input type="password" name="password" value="${esc(r.password || '')}" autocomplete="new-password"></label></div>
+  <div class="formgrid"><label class="f">Name (optional)<input name="name" value="${esc(r.name || '')}" placeholder="Named after the recorder"></label><label class="f">Site<select name="siteId">${siteOpts(r.siteId)}</select></label></div>
+  <p class="muted small" style="margin:0">Any brand, any DVR, NVR or IP camera: the server finds the open ports, the brand's stream format (or ONVIF) and the number of channels itself, then shows the channels to import. The address is the recorder's IP address, hostname or DDNS name; one with a port (203.0.113.7:5554) or a whole rtsp:// address works too. The cloud ID or QR code of the recorder's phone app does not.</p>
+  ${remoteNote(S.brands.custom?.remote)}
+  <div id="rectest"></div>
+  <div class="row"><button type="button" class="btn" data-act="rec-manual">${ic('edit', 'sm')} Set up by hand</button><span class="sp"></span><button class="btn primary">${ic('zap', 'sm')} Connect and find cameras</button></div></form>`;
 function recForm(r = {}) {
+  if (r.brand === AUTO) return autoForm(r);
   const brand = r.brand || 'hikvision', b = S.brands[brand] || {};
   return `<form data-form="rec" data-id="${r.id || ''}" data-brand="${esc(brand)}" class="stack" id="recform">
   <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}" placeholder="Store NVR"></label>
     <label class="f">Site<select name="siteId">${siteOpts(r.siteId)}</select></label>
     <label class="f">Device type<select name="kind">${[['nvr', 'NVR (IP cameras)'], ['dvr', 'DVR (analog / HD-TVI / AHD)'], ['ipcam', 'Single IP camera']].map(([v, l]) => `<option value="${v}" ${(r.kind || 'nvr') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
-  <label class="f">Brand / protocol<select name="brand" data-chg="rec-brand">${Object.entries(S.brands).map(([k, x]) => `<option value="${k}" ${brand === k ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>${b.note ? `<small class="muted">${esc(b.note)}</small>` : ''}</label>
+  <label class="f">Brand / protocol<select name="brand" data-chg="rec-brand">${r.id ? '' : `<option value="${AUTO}">Find it automatically (any brand)</option>`}${Object.entries(S.brands).map(([k, x]) => `<option value="${k}" ${brand === k ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>${b.note ? `<small class="muted">${esc(b.note)}</small>` : ''}</label>
   <div class="formgrid"><label class="f">IP address or hostname <small>not the phone app's cloud ID</small><input name="host" required value="${esc(r.host || '')}" placeholder="192.168.1.64"></label>
     ${brand === 'onvif' ? `<label class="f">ONVIF / HTTP port<input type="number" name="onvifPort" value="${r.onvifPort || b.onvifPort || 80}"></label><label class="f">RTSP port <small>only if port-forwarded</small><input type="number" name="rtspPort" value="${r.rtspPort || ''}" placeholder="as reported"></label>` : `<label class="f">RTSP port<input type="number" name="rtspPort" value="${r.rtspPort || b.rtspPort || 554}"></label>`}
     ${brand !== 'onvif' ? `<label class="f">HTTP (web) port <small>for the AI over HTTP</small><input type="number" name="httpPort" value="${r.httpPort || b.httpPort || 80}"></label>` : ''}
     <label class="f">Channels<input type="number" name="channels" min="1" max="128" value="${r.channels || (r.kind === 'ipcam' ? 1 : 8)}"></label>
     <label class="f">RTSP transport<select name="transport">${['tcp', 'udp'].map(t => `<option ${r.transport === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
-  ${b.remote?.length ? `<details class="note info"><summary><b>Connecting from outside the store</b> (remote DVR/NVR: this server is not on its network)</summary><ol style="margin:8px 0 0;padding-left:20px">${b.remote.map(s => `<li>${esc(s)}</li>`).join('')}</ol></details>` : ''}
+  ${remoteNote(b.remote)}
   <div class="formgrid"><label class="f">Username<input name="username" value="${esc(r.username || 'admin')}" autocomplete="off"></label><label class="f">Password<input type="password" name="password" value="${esc(r.password || '')}" placeholder="${r.hasPassword ? 'Saved (leave blank to keep)' : ''}" autocomplete="new-password"></label></div>
   ${brand === 'custom' ? `<label class="f">Main stream template<input name="mainTemplate" value="${esc(r.mainTemplate || b.main)}" class="mono"></label><label class="f">Sub stream template (optional)<input name="subTemplate" value="${esc(r.subTemplate || '')}" class="mono"></label><small class="muted">Placeholders: {auth} = user:pass@, {user} {pass} {host} {port} (RTSP) {http} (web port) {ch} (1-based) {ch0} (0-based) {ch2} (01, 02…)</small>`
     : brand !== 'onvif' ? `<small class="muted mono" style="overflow-wrap:anywhere">Main: ${esc(b.main)}<br>Sub: ${esc(b.sub)}${b.http ? `<br>HTTP live: ${esc(b.http)}` : ''}${b.httpCam ? `<br>HTTP live (single camera): ${esc(b.httpCam)}` : ''}${b.snapshot ? `<br>Snapshot: ${esc(b.snapshot)}` : ''}</small>` : ''}
   ${brand !== 'onvif' ? `<label class="f">Snapshot URL template <small>optional${b.snapshot ? ', replaces the one above' : ''}: lets the AI use this recorder's HTTP snapshots</small><input name="snapshotTemplate" value="${esc(r.snapshotTemplate || '')}" class="mono" placeholder="${esc(b.snapshot || 'http://{auth}{host}:{http}/path/to/snapshot.jpg?channel={ch}')}"></label>` : ''}
   <label class="f">HTTP live stream URL template <small>optional${b.http ? ', replaces the one above' : ''}: MJPEG or FLV over the web port, which the AI reads when RTSP cannot be reached${brand === 'onvif' ? ' ({http} is the ONVIF / HTTP port)' : ''}</small><input name="httpTemplate" value="${esc(r.httpTemplate || '')}" class="mono" placeholder="${esc(b.http || b.httpCam || 'http://{auth}{host}:{http}/path/to/video.mjpg?channel={ch}')}"></label>
   <div id="rectest"></div>
-  <div class="row"><button type="button" class="btn" data-act="rec-test">${ic('check', 'sm')} Test connection</button>${brand !== 'onvif' ? `<button type="button" class="btn" data-act="rec-auto">${ic('zap', 'sm')} Auto-detect brand</button>` : ''}<span class="sp"></span><button class="btn primary">${r.id ? 'Save' : 'Save and scan channels'}</button></div></form>`;
+  <div class="row"><button type="button" class="btn" data-act="rec-test">${ic('check', 'sm')} Test connection</button><button type="button" class="btn" data-act="rec-auto">${ic('zap', 'sm')} Auto-detect</button><span class="sp"></span><button class="btn primary">${r.id ? 'Save' : 'Save and scan channels'}</button></div></form>`;
 }
 const formBody = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); o.id = f.dataset.id || undefined; return o; };
-onAct('rec-new', () => modal('Add DVR / NVR', recForm({ siteId: S.site }), { wide: true }));
+onAct('rec-new', () => modal('Add DVR / NVR', recForm({ siteId: S.site, brand: AUTO }), { wide: true }));
 onAct('rec-edit', t => { const r = S.recorders.find(x => x.id === t.dataset.id); modal('Edit ' + r.name, recForm(r), { wide: true }); });
 // Re-render the form for another brand, keeping what was typed (password, custom ports) and the last test result.
-function rerenderRec(f, brand) {
-  const cur = { ...formBody(f), brand, hasPassword: !!S.recorders.find(x => x.id === f.dataset.id)?.hasPassword };
-  const old = S.brands[f.dataset.brand] || {}, b = S.brands[brand];
-  for (const k of ['rtspPort', 'onvifPort']) if (!+cur[k] || +cur[k] === old[k]) cur[k] = b[k];
+// found: the settings the server's search found (ports, channels, device type), which go into the form as they are.
+function rerenderRec(f, brand, found = null) {
+  const cur = { ...formBody(f), ...found, brand, hasPassword: !!S.recorders.find(x => x.id === f.dataset.id)?.hasPassword };
+  if (found) cur.name ||= formBody(f).name;
+  const old = S.brands[f.dataset.brand] || {}, b = S.brands[brand] || {};
+  if (!found) for (const k of ['rtspPort', 'onvifPort']) if (!+cur[k] || +cur[k] === old[k]) cur[k] = b[k];
   const result = $('#rectest')?.innerHTML || '';
   $('.modal .mbody').innerHTML = recForm(cur); $('#rectest').innerHTML = result;
 }
 onChange('rec-brand', t => rerenderRec(t.form, t.value));
+onAct('rec-manual', t => rerenderRec(t.form, 'hikvision'));
 // Run a connection test; if the request itself fails (server down, network), show that instead of a spinner forever.
-const runTest = (t, out, fn) => busy(t, async () => {
-  try { await fn(); } catch (e) { out.innerHTML = `<div class="note err">Test could not run: ${esc(e.message)}</div>`; }
-});
+// t: the button that asked, busy meanwhile (none for a form's own save button, which the form keeps busy itself).
+const runTest = (t, out, fn) => {
+  const go = async () => { try { await fn(); } catch (e) { out.innerHTML = `<div class="note err">Test could not run: ${esc(e.message)}</div>`; } };
+  return t ? busy(t, go) : go();
+};
 async function testRec(t, autodetect) {
   const f = $('#recform'); const out = $('#rectest');
-  out.innerHTML = `<div class="note info"><span class="spin"></span> ${autodetect ? 'Trying every known URL format on channel 1, this can take a minute…' : 'Connecting…'}</div>`;
+  out.innerHTML = `<div class="note info"><span class="spin"></span> ${autodetect ? 'Finding the recorder\'s ports, stream format and channels, this can take a minute…' : 'Connecting…'}</div>`;
+  let res = null;
   await runTest(t, out, async () => {
-    const r = await api('/recorders/test', { body: { ...formBody(f), autodetect } });
-    out.innerHTML = `<div class="note ${r.ok ? 'info' : 'err'}"><div class="row" style="align-items:flex-start;gap:12px">${r.thumb ? `<img src="${r.thumb}" alt="Test frame" style="width:200px;border-radius:6px">` : ''}<div class="steps" style="flex:1">${r.steps.map(s => `<div class="${s.ok ? 'ok' : 'bad'}">${s.ok ? '✓' : '✗'} ${esc(s.msg)}</div>`).join('')}${r.ok ? `<b>Connected.</b>${r.stream ? ` ${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}${r.onvif ? `<div>${esc(r.onvif.manufacturer)} ${esc(r.onvif.model)} · ${r.onvif.channels.length} channels</div>` : ''}` : `<b>${esc(r.error || 'Failed')}</b>`}</div></div></div>`;
-    if (r.ok && r.brand && f.brand.value !== r.brand) { rerenderRec(f, r.brand); toast('Detected: ' + S.brands[r.brand].label); }
-    if (r.ok && r.onvif) f.channels.value = r.onvif.channels.length;
+    const r = res = await api('/recorders/test', { body: { ...formBody(f), autodetect } });
+    // A search that found the recorder shows what it found; the formats that did not answer say nothing then.
+    const steps = r.found ? r.steps.filter(s => s.ok) : r.steps, good = r.ok || r.found;
+    out.innerHTML = `<div class="note ${good ? 'info' : 'err'}"><div class="row" style="align-items:flex-start;gap:12px">${r.thumb ? `<img src="${r.thumb}" alt="Test frame" style="width:200px;border-radius:6px">` : ''}<div class="steps" style="flex:1">${steps.map(s => `<div class="${s.ok ? 'ok' : 'bad'}">${s.ok ? '✓' : '✗'} ${esc(s.msg)}</div>`).join('')}${r.ok ? `<b>Connected.</b>${r.stream ? ` ${esc(r.stream.codec)} ${r.stream.width}×${r.stream.height}${r.stream.fps ? ' @ ' + r.stream.fps + ' fps' : ''}` : ''}${r.onvif ? `<div>${esc(r.onvif.manufacturer)} ${esc(r.onvif.model)} · ${r.onvif.channels.length} channels</div>` : ''}` : r.found ? '<b>Found over the web port only.</b> Live video in the browser needs the RTSP port; the AI can follow the cameras over HTTP.' : `<b>${esc(r.error || 'Failed')}</b>`}</div></div></div>`;
+    if (r.found && f.dataset.brand !== AUTO) { rerenderRec(f, r.found.brand, r.found); toast('Found: ' + S.brands[r.found.brand].label); }
+    else if (r.ok && r.onvif) f.channels.value = r.onvif.channels.length;
   });
+  return res;
 }
 onAct('rec-test', t => testRec(t, false));
 onAct('rec-auto', t => testRec(t, true));
 onForm('rec', async (fd, f) => {
-  const body = Object.fromEntries(fd);
+  let body = Object.fromEntries(fd);
+  // The short form: the server finds the settings, and the recorder is saved with them. Nothing found: the form
+  // stays, with what the search tried and why it failed.
+  if (body.brand === AUTO) {
+    const r = await testRec(null, true);
+    if (!r?.found || !f.isConnected) return;
+    body = { ...body, ...r.found, name: body.name.trim() || r.found.name || r.host };
+  }
   const r = f.dataset.id ? await api('/recorders/' + f.dataset.id, { method: 'PUT', body }) : await api('/recorders', { body });
   closeModal(); await reload(); drawShell();
   window.dispatchEvent(new Event('hashchange')); // the page behind shows the recorder, also a new one whose scan fails

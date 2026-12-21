@@ -1,5 +1,4 @@
 // REST API. Secrets (camera/recorder passwords, API keys) never leave the server unmasked.
-import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
@@ -7,7 +6,8 @@ import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays } from './clips.js';
-import { BRANDS, AUTODETECT_ORDER, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps } from './brands.js';
+import { BRANDS, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps, typedAddress } from './brands.js';
+import { findRecorder, tcpCheck } from './find-recorder.js';
 import { grabOnce, sourceFor, snapshotUrl, liveSources, rtspOverHttp, latestFrame, restartCamera, restartProfile, cameraStatus, pipelineStats } from './stream.js';
 import { trackStatus } from './track.js';
 import { relayName, relayStatus } from './relay.js';
@@ -17,7 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, 
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, aiStatus, shadowReport, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { once, digest, sameHost, paged, clamp, masked, isMasked } from './shared.js';
+import { once, digest, sameHost, paged, clamp, masked, isMasked, mapLimit } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -302,6 +302,9 @@ function normRecorder(body, old = {}) {
   // Its words are text, whatever a request sends (a template that is not text would break every list of recorders).
   for (const k of REC_TEXT) if (r[k] != null) r[k] = String(r[k]);
   r.password = String(keepSecret(body.password, old.password) || '');
+  // A whole address typed as the host (rtsp://user:pass@host:554/path) brings its own login.
+  const typed = body.host == null ? {} : typedAddress(body.host);
+  if (typed.user) { r.username = typed.user; if (kept(body.password) && typed.pass) r.password = typed.pass; }
   r.channels = Math.max(1, Math.min(128, Number(r.channels) || 1));
   r.host = String(r.host || '').trim().replace(/^\w+:\/\//, '').replace(/\/.*$/, '').replace(/^.*@/, '');
   // "host:port" or "[v6]:port" typed in the host field: the port goes to the field it belongs to.
@@ -371,13 +374,6 @@ api.delete('/recorders/:id', (req, res) => {
   db.recorders = db.recorders.filter(x => x.id !== r.id); audit(`Recorder deleted: ${r.name}`); saveDb(); res.json({ ok: true });
 });
 
-function tcpCheck(host, port, timeout = 3000) {
-  return new Promise(resolve => {
-    const s = net.connect({ host, port, timeout });
-    const done = ok => { s.destroy(); resolve(ok); };
-    s.on('connect', () => done(true)); s.on('timeout', () => done(false)); s.on('error', () => done(false));
-  });
-}
 const thumb = jpeg => 'data:image/jpeg;base64,' + jpeg.toString('base64');
 
 // What the AI reads of a recorder channel when its RTSP stream gives no video (stream.js liveSources), in the same
@@ -413,7 +409,8 @@ async function httpPicture(c, width = 320) {
   return null;
 }
 
-// Test a recorder config (saved or unsaved). Optional auto-detect of the brand's URL format.
+// Test a recorder config (saved or unsaved). With autodetect the server finds the config itself from the address
+// and the login (find-recorder.js): the answer's `found` holds the settings to save.
 api.post('/recorders/test', async (req, res) => {
   const old = req.body.id ? recOf(req, res, req.body.id) : {}; // a saved recorder lends the test its stored password
   if (!old) return;
@@ -423,6 +420,19 @@ api.post('/recorders/test', async (req, res) => {
   const ch = Number(req.body.channel) || 1;
   const out = { host: rec.host, steps: [] };
   if (cloudIdProblem(rec.host, rec.brand)) { out.error = cloudIdProblem(rec.host, rec.brand); out.steps.push({ ok: false, msg: 'Host is a cloud ID, not an address' }); return res.json(out); }
+  if (req.body.autodetect) {
+    const f = await findRecorder(rec, { path: typedAddress(req.body.host).path });
+    Object.assign(out, { steps: f.steps, ok: f.ok, found: f.found, stream: f.stream, error: f.error });
+    if (f.jpeg) out.thumb = thumb(f.jpeg);
+    if (f.found) {
+      // What the AI reads when RTSP cannot be reached, with the settings found; its picture when RTSP gave none.
+      const pic = await httpSteps(out, httpChannel({ ...rec, ...f.found }, 1, f.onvif?.channels[0]));
+      if (pic && !out.thumb) out.thumb = thumb(pic);
+      if (f.ok) delete out.error;
+      else if (!out.tunnel && !out.http && !out.snapshot) { delete out.found; out.error ||= 'The recorder answers, but gave no video and no picture.'; }
+    } else if (!f.steps.some(s => s.ok)) out.error += ' Check the address and that this server is on the same network (or VPN / port forward). For a recorder at another site, follow "Connecting from outside the store" on this form.';
+    return res.json(out);
+  }
   if (rec.brand === 'onvif') {
     try {
       const info = await onvif.probe({ host: rec.host, port: rec.onvifPort || 80, rtspPort: rec.rtspPort, username: rec.username, password: rec.password });
@@ -457,26 +467,16 @@ api.post('/recorders/test', async (req, res) => {
         : snap ? ' Live video needs RTSP, but the AI can already analyze this recorder over HTTP: import its channels with AI frames from the sub or main stream (it reads the recorder\'s HTTP snapshots once a second while RTSP cannot be reached), or from "Recorder snapshots" (one every 5 s).' : '');
     return res.json(out);
   }
-  const order = req.body.autodetect ? AUTODETECT_ORDER : [rec.brand];
-  for (const brand of order) {
-    const url = recorderUrl({ ...rec, brand }, ch, req.body.autodetect ? 'sub' : 'main');
-    if (!url) continue;
-    try {
-      const { jpeg, info } = await grabOnce({ type: 'rtsp', url, transport: rec.transport }, { width: 640, timeoutMs: req.body.autodetect ? 8000 : 15000 });
-      out.ok = true; out.brand = brand; out.thumb = thumb(jpeg); out.stream = info; out.url = maskUrl(url);
-      out.steps.push({ ok: true, msg: `${BRANDS[brand].label}: video received${info ? ` (${info.codec} ${info.width}x${info.height})` : ''}` });
-      break;
-    } catch (e) {
-      out.steps.push({ ok: false, msg: `${BRANDS[brand].label}: ${e.message}` }); out.error = e.message;
-      if (/Login failed/.test(e.message) && !req.body.autodetect) break;
-    }
-  }
-  if (out.ok) { delete out.error; await httpSteps(out, httpChannel({ ...rec, brand: out.brand }, ch)); }
-  else if (!req.body.autodetect) {
-    // The port answers but RTSP gives no video: the AI would read the recorder over HTTP instead (stream.js liveSources).
-    const pic = await httpSteps(out, httpChannel(rec, ch));
-    if (pic) out.thumb = thumb(pic);
-  }
+  const url = recorderUrl(rec, ch, 'main'), label = BRANDS[rec.brand]?.label || rec.brand;
+  if (!url) return bad(res, 'Pick a brand, or let the server find it');
+  try {
+    const { jpeg, info } = await grabOnce({ type: 'rtsp', url, transport: rec.transport }, { width: 640, timeoutMs: 15000 });
+    out.ok = true; out.thumb = thumb(jpeg); out.stream = info; out.url = maskUrl(url);
+    out.steps.push({ ok: true, msg: `${label}: video received${info ? ` (${info.codec} ${info.width}x${info.height})` : ''}` });
+  } catch (e) { out.steps.push({ ok: false, msg: `${label}: ${e.message}` }); out.error = e.message; }
+  // What the AI reads when RTSP cannot be reached (stream.js liveSources); its picture when RTSP gave none.
+  const pic = await httpSteps(out, httpChannel(rec, ch));
+  if (pic && !out.thumb) out.thumb = thumb(pic);
   res.json(out);
 });
 
@@ -545,12 +545,6 @@ api.post('/recorders/:id/import', (req, res) => {
   }
   audit(`Imported ${made.length} cameras from ${rec.name}`); reconcile(); res.json(made);
 });
-
-async function mapLimit(items, n, fn) {
-  const out = new Array(items.length); let i = 0;
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
-  return out;
-}
 
 // ---------- ONVIF ----------
 api.post('/onvif/discover', async (req, res) => res.json(await onvif.discover(Number(req.body?.timeoutMs) || 3500)));

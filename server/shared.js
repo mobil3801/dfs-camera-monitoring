@@ -53,6 +53,12 @@ export const masked = key => key ? '********' + String(key).slice(-4) : '';
 export const isMasked = v => String(v ?? '').startsWith('********');
 
 // A whole number from a request or a setting, within lo-hi (lo when it is not a number).
+// fn over every item, at most n at a time; the results in the items' order.
+export async function mapLimit(items, n, fn) {
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
+  return out;
+}
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || lo));
 // One page of a list, the one way the server pages a list (the Admin Panel's users and logs, Vehicles; the page's
 // side is core.js pager): q.page (from 1, kept within the pages there are) and q.limit (default def, at most max).
