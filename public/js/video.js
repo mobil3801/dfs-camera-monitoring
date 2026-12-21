@@ -317,7 +317,7 @@ function aiTag(cam, o) {
   return m?.busy ? { on: true, text: 'idle · analyzing' } : { text: o ? `idle · ${last}` : 'idle' };
 }
 const OV_TILES = '.vid[data-ov="1"]';
-// The tag does not follow the AI boxes switch (S.overlay): that one takes the marks off the picture, and the tag
+// The tag does not follow the Detection marks switch (S.overlay, grid.js marksSwitch): that one takes the marks off the picture, and the tag
 // is the camera's state, which a tile shows as it shows the camera's name.
 function paintTag(el, cam = camOf(el.dataset.cam), o = lastObs.get(el.dataset.cam)) {
   const tag = el.querySelector('.aitag'), say = tag && cam ? aiTag(cam, o) : null;
