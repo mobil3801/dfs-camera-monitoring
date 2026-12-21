@@ -44,6 +44,13 @@ export function dayTime(day, hm = '00:00') {
 }
 export const dayStart = day => dayTime(day);
 export const dayEnd = day => dayStart(addDays(day, 1)) - 1;
+// The quick ranges of days every date filter offers (core.js quickDays), as [first day, last day] counted from
+// today: a week runs from Monday, and this week and this month end today.
+export const DAY_RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month']];
+export function dayRange(k, today = dayOf()) {
+  const [y, m, d] = today.split('-').map(Number), monday = addDays(today, -((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7)), yesterday = addDays(today, -1);
+  return { today: [today, today], yesterday: [yesterday, yesterday], week: [monday, today], lastweek: [addDays(monday, -7), addDays(monday, -1)], month: [today.slice(0, 8) + '01', today] }[k];
+}
 // The UTC day, week (from Monday) or month a moment falls in, by its first millisecond: the periods an outside
 // service counts in (OpenRouter's spend of today, this week, this month), so a page can say in New York time where
 // they start and end ('since Sun, Dec 13, 7:00 PM EST').

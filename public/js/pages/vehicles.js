@@ -1,8 +1,9 @@
 // Vehicles: every license plate the server's plate reader has read (the server's plate log, /api/vehicles: one entry
 // per visit of a plate to a camera, kept S.plateDays days after its last sighting), with how often and where each was
-// seen, search, camera and date filters (the last 7 days at first, at most S.plateDays back; every plate they match is
-// listed, PER_PAGE to a page, with the pager above and below the table: core.js pager, the server's shared.js
-// paged), and a link to the plate watchlist.
+// seen, search, camera and date filters (the last 7 days at first, at most S.plateDays back, with the quick ranges
+// every date filter has: core.js quickDays). The table lists the LATEST plates the filters match, newest first,
+// PER_PAGE to a page, with the pager above and below the table (core.js pager, the server's shared.js paged); when
+// more match, it says so, and a narrower filter shows the older ones. Each opened plate links to the plate watchlist.
 // Plates are read on the cameras of the Outside group (Devices: Area) and the cameras ticked in an active alert rule
 // about vehicles, while the site's License plate reading switch is on (platesOn, saved as analysis.plateReading: off
 // reads plates on no camera of the site, and the server's plate reader then reads nothing); the switch's row names the
@@ -10,10 +11,10 @@
 // plate alone: the picture the plate was read on, zoomed in on the plate (plateImg; zoomImg in core.js). A reading
 // without one (from before such pictures were kept) shows the stored frame zoomed in on the vehicle. The opened plate
 // shows the plate's picture, the whole frame with the vehicle marked, and its visits (when, where, how many times).
-import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField, siteCam, lastDays } from '../core.js';
+import { $, esc, ic, S, api, camOf, frameUrl, zoomImg, fmt, fmtSpan, ago, dayOf, addDays, dayStart, dayEnd, onAct, onChange, onForm, modal, toast, debounce, drawBoxes, camOptions, platesOn, saveSettings, pager, dateField, quickDays, siteCam, lastDays } from '../core.js';
 import { setTop } from '../app.js';
 
-const PER_PAGE = 50;
+const LATEST = 100, PER_PAGE = 20; // the table: the latest 100 plates, 20 to a page
 const V = { q: '', camId: 'all', from: '', to: '', page: 1, items: [] }; // from, to: the last 7 days (lastDays); page: from 1; a new filter starts again at 1
 const oldest = () => addDays(dayOf(), 1 - S.plateDays); // the first day the plate log still holds
 const range = () => `siteId=${S.site}&camId=${V.camId}&from=${dayStart(V.from)}&to=${dayEnd(V.to)}`;
@@ -36,6 +37,7 @@ export default {
       <label class="f">Plate<input type="search" id="vq" name="q" value="${esc(V.q)}" placeholder="e.g. ABC1234" autocomplete="off"></label>
       <label class="f">Camera<select name="camId">${'<option value="all">All cameras</option>' + camOptions(V.camId)}</select></label>
       ${dateField('From', `name="from" required min="${oldest()}" max="${dayOf()}"`, V.from)}${dateField('To', `name="to" required min="${oldest()}" max="${dayOf()}"`, V.to)}
+      ${quickDays(V.from, V.to, oldest(), dayOf())}
     </form></section>
     <div class="toolbar" id="vpage"></div><div id="vlist"><div class="empty"><span class="spin"></span> Loading…</div></div>`;
     const form = $('form[data-form="veh"]');
@@ -52,10 +54,10 @@ export default {
 };
 
 async function load() {
-  const r = await api(`/vehicles?${range()}&q=${encodeURIComponent(V.q)}&page=${V.page}&limit=${PER_PAGE}`);
+  const r = await api(`/vehicles?${range()}&q=${encodeURIComponent(V.q)}&page=${V.page}&limit=${PER_PAGE}&latest=${LATEST}`);
   V.items = r.items; V.page = r.page; // the server keeps the page within the pages there are (fewer plates since)
   if (!$('#vlist')) return;
-  const pages = pager(r, 'veh-page', r.total === 1 ? 'plate' : 'plates');
+  const pages = pager(r, 'veh-page', r.matched > r.total ? `latest plates of the ${r.matched} these filters match (search or narrow the days for the older ones)` : r.total === 1 ? 'plate' : 'plates');
   $('#vpage').innerHTML = pages;
   const names = r.reading.map(id => camOf(id)?.name).filter(Boolean);
   $('#vreading').innerHTML = !platesOn() ? `Off for every camera of this site. Plates already read stay ${S.plateDays} days.`

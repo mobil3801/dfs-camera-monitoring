@@ -1,6 +1,6 @@
 // Shared helpers, app state, API client, actions registry, modal/toast/popover. Every page imports from here.
 // Dates and times: New York time, from the one module the server uses too (fmt, fmtT, fmtD, dayOf, dayStart, ...).
-import { fmt, fmtHM, fmtDayLong, dayOf, addDays } from './time.js';
+import { fmt, fmtHM, fmtDayLong, dayOf, addDays, DAY_RANGES, dayRange } from './time.js';
 import { between, handBox } from './boxes.js';
 export * from './time.js';
 export const $ = (s, r = document) => r.querySelector(s);
@@ -289,7 +289,27 @@ onAct('more', t => { const open = t.parentElement.classList.toggle('open'); t.te
 export const dateField = (label, attrs, value = '', empty = 'Any day') =>
   `<label class="f">${label}<span class="datef"><input type="date" ${attrs} value="${esc(value)}" data-empty="${esc(empty)}"><span aria-hidden="true">${esc(value ? fmtDayLong(value) : empty)}</span></span></label>`;
 const showDate = i => { i.nextElementSibling.textContent = i.value ? fmtDayLong(i.value) : i.dataset.empty; };
-for (const ev of ['input', 'change']) document.addEventListener(ev, e => { if (e.target.matches?.('.datef > input')) showDate(e.target); });
+for (const ev of ['input', 'change']) document.addEventListener(ev, e => { if (e.target.matches?.('.datef > input')) { showDate(e.target); markQuick(e.target); } });
+// The quick ranges of a From / To filter, the one way a page offers them: Today, Yesterday, This week, Last week,
+// This month (time.js DAY_RANGES). It goes into the same .formgrid as the filter's two day fields: a click fills
+// them (kept within the days the fields allow, their min and max) and tells the page as a change of To does, so the
+// page needs no code of its own for it. The range the fields show is the one marked, also after a day is picked by hand.
+// from, to: the days the fields start with; min, max: the fields' own.
+const rangeIn = (k, min, max) => dayRange(k).map(d => (min && d < min ? min : max && d > max ? max : d));
+// The range two days are, the first of them when two are the same days (on a Monday, Today and This week).
+const quickOn = (from, to, min, max) => DAY_RANGES.find(([k]) => { const r = rangeIn(k, min, max); return r[0] === from && r[1] === to; })?.[0];
+export const quickDays = (from, to, min = '', max = '') => `<div class="wide"><div class="seg quickdays" role="group" aria-label="Quick date ranges">${DAY_RANGES.map(([k, l]) => `<button type="button" class="${k === quickOn(from, to, min, max) ? 'on' : ''}" data-act="quick-days" data-v="${k}">${l}</button>`).join('')}</div></div>`;
+const quickFields = el => [...(el.closest('.formgrid')?.querySelectorAll('.datef > input') || [])].slice(0, 2);
+function markQuick(el) {
+  const [f, t] = quickFields(el); if (!t) return;
+  const on = quickOn(f.value, t.value, f.min, t.max);
+  for (const b of f.closest('.formgrid').querySelectorAll('[data-act="quick-days"]')) b.classList.toggle('on', b.dataset.v === on);
+}
+onAct('quick-days', b => {
+  const [f, t] = quickFields(b); if (!t) return;
+  [f.value, t.value] = rangeIn(b.dataset.v, f.min, t.max);
+  f.dispatchEvent(new Event('input', { bubbles: true })); t.dispatchEvent(new Event('change', { bubbles: true }));
+});
 document.addEventListener('click', e => { const i = e.target.closest?.('.datef > input'); if (i) try { i.showPicker(); } catch { /* open already, or the browser has no picker to show */ } });
 document.addEventListener('submit', async e => {
   const f = e.target.closest('form[data-form]'); if (!f || !forms[f.dataset.form]) return;

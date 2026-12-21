@@ -1,6 +1,6 @@
 // AI Search: natural-language search over everything the vision model has described,
 // with optional AI re-ranking by the site's default vision model (through its provider's key).
-import { $, esc, ic, S, api, camOf, siteOf, frameUrl, fmt, dayStart, dayEnd, onAct, onForm, modal, drawBoxes, camOptions, dateField, siteCam, lastDays } from '../core.js';
+import { $, esc, ic, S, api, camOf, siteOf, frameUrl, fmt, dayStart, dayEnd, onAct, onForm, modal, drawBoxes, camOptions, dateField, quickDays, siteCam, lastDays } from '../core.js';
 import { setTop } from '../app.js';
 
 const SQ = { q: '', camId: 'all', from: '', to: '', ai: true, res: null, site: '' }; // from, to: the last 7 days (lastDays); site: the site res is of
@@ -14,7 +14,7 @@ export default {
     view.innerHTML = `<section class="card" style="margin-bottom:14px"><form data-form="search" class="stack">
       <div class="formgrid"><label class="f">Site<input value="${esc(siteOf(S.site)?.name || '')}" disabled></label>
         <label class="f">Cameras<select name="camId">${'<option value="all">All cameras</option>' + camOptions(SQ.camId)}</select></label>
-        ${dateField('From', 'name="from" required', SQ.from)}${dateField('To', 'name="to" required', SQ.to)}</div>
+        ${dateField('From', 'name="from" required', SQ.from)}${dateField('To', 'name="to" required', SQ.to)}${quickDays(SQ.from, SQ.to)}</div>
       <label class="f">Search query<div class="row"><input id="sq" name="q" value="${esc(SQ.q)}" placeholder="Describe what you're looking for (e.g. person with red jacket, white car)" style="flex:1;min-width:240px" autocomplete="off"><button class="btn primary">${ic('search', 'sm')} Search</button></div></label>
       <div class="row"><label class="ck"><span class="sw"><input type="checkbox" name="ai" ${SQ.ai ? 'checked' : ''} ${S.ai.hasKey ? '' : 'disabled'}><span></span></span> AI re-rank${S.ai.hasKey ? '' : ' (AI is not set up: see Settings → AI models)'}</label><span class="sp"></span>
       <div class="chips"><span class="muted small">Try:</span>${['person in red jacket', 'white car', 'black hoodie', 'person with backpack', 'delivery truck', 'nobody at the counter'].map(s => `<button type="button" class="chip" data-act="search-chip" data-v="${s}">${s}</button>`).join('')}</div></div>

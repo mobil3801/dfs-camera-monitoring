@@ -1,6 +1,6 @@
 // Settings hub: AI models (the providers a site has a key for), notifications, POS (cash registers), Reports shifts, sites, local storage,
 // security (how people sign in), appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint, more, hubList, backLink } from '../core.js';
+import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint, more, hubList, backLink, quickDays } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { POS_TYPES } from '../pos.js';
 import { onWake } from '../update.js';
@@ -491,7 +491,7 @@ function drawUsage() {
       ${select('model', 'Model', [[ANY, 'All models'], ...uniq(r => r.model ?? NONE).map(m => [m, m === NONE ? 'Not recorded (earlier version)' : esc(m)])])}
       ${select('cam', 'Camera', [[ANY, 'All cameras and other calls'], ...uniq(r => r.camId || NONE).map(c => [c, c === NONE ? 'No camera (search, reports, Ask AI)' : esc(camOf(c)?.name || 'Deleted camera')])])}
       ${select('prov', 'Provider', [[ANY, 'All providers'], ...uniq(rowProvider).filter(Boolean).map(p => [p, esc(p)])])}
-      ${select('group', 'One row per', USAGE_GROUPS)}</div>
+      ${select('group', 'One row per', USAGE_GROUPS)}${quickDays(uf.from, uf.to, days[0], days.at(-1))}</div>
     <div class="row"><button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button></div>
     <div id="usageres"></div>
     <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a New York day, midnight to midnight (OpenRouter's own figures above count its days from midnight UTC, which is ${fmtHMZ(utcStart('day', usage.at))} here). Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}</div></details>`;

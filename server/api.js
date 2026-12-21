@@ -1081,6 +1081,7 @@ function plateVisits(req) {
     .sort((a, b) => b.lastSeen - a.lastSeen); // newest first
 }
 // The plates the filters match, newest first, one page of them (shared.js paged), with the cameras reading now.
+// ?latest=n: only the n most recently seen of them are paged (the Vehicles page's table); matched: how many match.
 api.get('/vehicles', (req, res) => {
   const q = normPlate(req.query.q), by = new Map();
   for (const s of plateVisits(req)) {
@@ -1091,7 +1092,8 @@ api.get('/vehicles', (req, res) => {
   }
   const items = [...by.values()].map(v => ({ ...v, cams: [...v.cams], watch: plateWatch(v.plate, siteId(req)) || null }));
   const reading = db.cameras.filter(c => c.siteId === siteId(req) && sc(req).cam(c.id) && c.enabled !== false && readsPlates(c)).map(c => c.id);
-  res.json({ ...paged(items, req.query, 50, 500), reading }); // every plate the filters match, a page at a time (?page, ?limit)
+  const latest = clamp(req.query.latest || items.length, 1, Math.max(1, items.length));
+  res.json({ ...paged(items.slice(0, latest), req.query, 50, 500), matched: items.length, reading }); // a page at a time (?page, ?limit)
 });
 // One plate's visits within the filters, all of them, newest first (t: the last sighting of the visit); total: how
 // many times it was seen.

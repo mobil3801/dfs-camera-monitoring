@@ -458,6 +458,8 @@ test('Vehicles lists the plate log: one entry per visit, kept PLATE_DAYS with it
   assert.equal((await page('&page=2&limit=500')).items.length, 100, 'up to 500 to a page');
   const seen = new Set(); for (let p = 1; p <= 12; p++) for (const v of (await page('&page=' + p)).items) seen.add(v.plate);
   assert.equal(seen.size, 600, 'every plate is on one of the pages');
+  const top = await page('&latest=100&limit=20&page=5');
+  assert.deepEqual([top.total, top.matched, top.pages, top.items.at(-1).plate], [100, 600, 5, 'ZQ0099'], 'the latest 100 of them, as the Vehicles page asks');
 });
 
 test('the alert workflow: On it, kept as evidence, cases of several alerts, each with its own permission', async () => {
