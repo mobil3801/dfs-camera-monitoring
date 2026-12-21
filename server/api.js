@@ -2,7 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, syncRules, followsMain, mainSiteName, RULE_OWN, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays, heldNow } from './clips.js';
@@ -733,30 +733,37 @@ function readRule(r) {
   r.actions = { text, pending: true };
   readRuleText(text, r.siteId, localCheck(r)).catch(e => ({ text, error: e.message })).then(actions => {
     const cur = find(db.rules, r.id); if (!cur || cur.prompt !== text) return;
-    cur.actions = actions; saveDb(); broadcast('rule', cur);
+    cur.actions = actions; shareRules(); saveDb(); broadcast('rule', ruleOut(cur));
   });
 }
+// The other sites' rules follow the main site's (db.js syncRules): at the start, and whenever a rule is added, saved
+// or read. A rule that follows one is sent with the main site's name (follows): the rule form then says so, and shows
+// its words and settings as the main site's.
+const shareRules = () => { if (syncRules()) { saveDb(); reconcile(); } };
+const ruleOut = r => followsMain(r) ? { ...r, follows: mainSiteName() } : r;
+if (syncRules()) saveDb();
 // Enabled rules whose reading an older version made are read again, once: shortly after the start, and when a site's
 // AI keys are saved (a site that had no key at the start has its old readings until then).
 const rereadStale = () => db.rules.filter(r => r.enabled && staleReading(r) && hasKey(r.siteId)).forEach(readRule);
 setTimeout(rereadStale, 8000).unref();
-api.get('/rules', (req, res) => res.json(db.rules.filter(r => r.siteId === siteId(req))));
+api.get('/rules', (req, res) => res.json(db.rules.filter(r => r.siteId === siteId(req)).map(ruleOut)));
 api.post('/rules', (req, res) => {
   const site = needSite(req, res); if (!site) return;
   const r = applyRule({ id: uid('r_'), siteId: site.id, group: 'Custom', severity: 'warning', enabled: true, cameraIds: [], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } }, req.body);
   if (ruleProblem(r)) return bad(res, ruleProblem(r));
-  db.rules.push(r); readRule(r); reconcile(); audit(`Rule added: ${r.name}`); res.json(r);
+  db.rules.push(r); readRule(r); shareRules(); reconcile(); audit(`Rule added: ${r.name}`); res.json(r);
 });
 api.put('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r || !sc(req).site(r.siteId)) return bad(res, 'Not found', 404);
-  // Checked on a copy: a change that is refused leaves the rule as it was.
-  const next = applyRule(structuredClone(r), req.body);
+  // Checked on a copy: a change that is refused leaves the rule as it was. A rule that follows the main site's takes
+  // only what is its site's own (its cameras, zones and switch): the rest is saved on the main site's rule.
+  const next = applyRule(structuredClone(r), followsMain(r) ? pick(req.body || {}, RULE_OWN) : req.body);
   if (ruleProblem(next)) return bad(res, ruleProblem(next));
   replaceWith(r, next);
   // Saved from the form: read the text again when it changed or has no good reading. A plain on/off calls the AI
   // only to replace a reading from an older version (analyzer.js staleReading).
   if (('prompt' in req.body && (r.actions?.text !== r.prompt || r.actions?.error || r.actions?.pending)) || (r.enabled && staleReading(r))) readRule(r);
-  reconcile(); audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(r);
+  shareRules(); reconcile(); audit(`Rule ${r.enabled ? 'saved' : 'disabled'}: ${r.name}`); res.json(ruleOut(r));
 });
 api.delete('/rules/:id', (req, res) => {
   const r = find(db.rules, req.params.id); if (!r || !sc(req).site(r.siteId)) return bad(res, 'Not found', 404);

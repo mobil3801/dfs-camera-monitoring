@@ -110,6 +110,7 @@ test('zones are numbered 1, 2, 3 only when numbering is on; the words of the rul
   assert.match(text, /2 zones/); assert.match(text, /numbered 1, 2/); assert.match(text, /zone 1: \(0\.1, 0\.2\)/); assert.match(text, /zone 2: \(0\.5, 0\.6\)/);
   assert.match(text, /When the rule's words name or describe a zone \(by its number/);
   assert.match(text, /When the words say nothing about zones, judge this rule only by what is inside them/);
+  assert.match(zoneText({ name: 'yellow', zones, numbered: false }, 'only'), /A person is inside where they stand: their feet, or the lower half of their body, in the zone; .* Never match this rule for a person outside/);
   const plain = zoneText({ name: 'cyan', zones: zones.slice(0, 1), numbered: false });
   assert.doesNotMatch(plain, /numbered|zone 1/); assert.match(plain, /a zone .*by what it is, such as "the register zone": with one zone that is this zone/);
   assert.equal(zoneText(null), '');

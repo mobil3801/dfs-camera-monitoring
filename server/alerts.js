@@ -22,7 +22,7 @@ export function saveFrame(camId, t, jpeg) {
 // began: when the incident began, as the analyzer judges it (analyzer.js incidentStart), before t; the alert clip
 // starts there (clips.js clipBefore). 0 or none: the clip starts as the clip settings say.
 // check: a quiet alert to look at, the AI sure of it (from the rule's minimum confidence: below it nothing is raised; analyzer.js checkDue), but
-// (unseen) sure of a person the server's own detector did not find in the frame (analyzer.js noPersonFound: true), or
+// (unseen) sure of a person the server's own detector did not find in the frame (analyzer.js unseenBy), or
 // of cash moving where the server's bank note model saw no bank notes (noCashSeen: 'cash').
 // local: the server decided the rule by itself, from its own detectors, with no AI call (analyzer.js localAlert); the
 // alert keeps it (alert.local: the pages say so).

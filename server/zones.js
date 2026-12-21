@@ -2,8 +2,11 @@
 // polygons with corners as fractions 0-1 of the picture, top-left origin; drawn in the rule form,
 // public/js/pages/rules.js). The rule's words can say what its zones are ("I marked the register zone"); a rule
 // whose words say nothing about its zones, or say to watch only inside them, is judged only by what is inside them
-// (the reading of its words says which: analyzer.js readRuleText zones, 'only' or 'named'), and the server holds it
-// to that too (analyzer.js boundZones: marks, matches and the trackers' cues outside them do not count; touches).
+// (the reading of its words says which: analyzer.js readRuleText zones, 'only' or 'named'; words that say so outright,
+// "never detect anyone outside the marked zone", are 'only' whatever the model read: analyzer.js zonesOnly), and the
+// server holds it to that too (analyzer.js boundZones: marks, matches, the trackers' cues and the looks at a movement
+// outside them do not count; a person is in a zone where they stand, local-rules.js standsIn, a thing where its box
+// reaches into one, touches).
 // Numbering is optional, per camera
 // (rule.zoneNums: the cameras whose zones are numbered, the rule form's "Number the zones"): there the zones are
 // 1, 2, 3... in the order they were drawn, and the words can name them by number ("zone 1 is the register")
@@ -197,7 +200,7 @@ export function zoneText(g, reading = '') {
   const named = num ? `by its number, such as "zone 1", or by what it is, such as "the register zone"` : `by what it is, such as "the register zone"`;
   const them = many ? 'them' : 'it', zs = `zone${many ? 's' : ''}`;
   const asWords = `use the ${zs} exactly as the words say: that is where that thing or place is, and the rule's conditions about ${them} hold there.`;
-  const inside = `judge this rule only by what is inside ${them}: what happens outside does not count, however clear it is, and no object outside is tied to it; a person or object partly inside counts.`;
+  const inside = `judge this rule only by what is inside ${them}: what happens outside does not count, however clear it is, and no object outside is tied to it. A person is inside where they stand: their feet, or the lower half of their body, in the zone; a person who walks or stands beyond its edge, behind it or in front of it is outside, also when their head, an arm or their shadow reaches over the outline, and so is everyone on a street, a sidewalk or a neighbouring area the outline leaves out. A thing counts when part of it is inside. Never match this rule for a person outside, and never tie one to it.`;
   return `\n    Zones: the operator marked ${marked}. ` + (reading === 'only' ? `This rule watches only ${many ? 'these zones' : 'this zone'} on this camera: ${inside} The ${zs} of other rules are not this rule's.`
     : reading === 'named' ? `The rule's words name or describe ${many ? 'the zones' : 'the zone'} (${named}${many ? '' : ': with one zone that is this zone'}): ${asWords}`
     : `When the rule's words name or describe a zone (${named}${many ? '' : ': with one zone that is this zone'}), ${asWords} When the words say nothing about zones, ${inside}`);
