@@ -7,12 +7,14 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, siteSettings, camDetect, aiWatched, camWidths } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, fitFrameAsync, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { once } from './shared.js';
+import { runOnce, endProcess, allEnded, stopRunner, END_GRACE_MS } from './runner.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js), 'rec' the alert clips of a camera whose AI reads another stream (clips.js).
@@ -196,12 +198,15 @@ export function easeLoad() {
 
 // A camera's compressed video (MPEG-TS) on stdin: an alert clip's cut (clips.js encode) or one picture of it (grabOnce).
 export const TS_INPUT = ['-fflags', '+genpts+discardcorrupt', '-f', 'mpegts', '-i', 'pipe:0'];
+// How long a device on the network is waited for before it counts as not answering: ffmpeg's own wait (inputArgs)
+// and the question asked before ffmpeg is started (answers).
+const DEVICE_WAIT_MS = 10000, DEVICE_WAIT = String(DEVICE_WAIT_MS * 1000); // ffmpeg counts in microseconds
 function inputArgs(src, keyOnly = false) {
   const lowLatency = ['-fflags', 'nobuffer', '-flags', 'low_delay'];
   switch (src.type) {
-    case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', '10000000', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-i', src.url];
+    case 'rtsp': return [...lowLatency, '-rtsp_transport', src.transport || 'tcp', '-timeout', DEVICE_WAIT, ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-i', src.url];
     // rw_timeout: a device that does not answer ends ffmpeg in 10 s, as RTSP's -timeout does (the AI then tries its next source).
-    case 'http': return ['-rw_timeout', '10000000', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-i', src.url];
+    case 'http': return ['-rw_timeout', DEVICE_WAIT, '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', ...(keyOnly ? ['-skip_frame', 'nokey'] : []), '-i', src.url];
     case 'file': return ['-re', '-stream_loop', '-1', '-i', src.url];
     case 'demo': return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10'];
     case 'ts': return [...TS_INPUT, '-ss', (src.ss || 0).toFixed(3)]; // the picture `ss` seconds into the video on stdin
@@ -333,53 +338,52 @@ export async function grabFirst(sources, opts) {
   }
   throw new Error(errs.join(' · ') || 'No source');
 }
-// Ending an ffmpeg that reads a camera: asked to stop (SIGTERM), it closes its input as on a normal end, and for an
-// RTSP camera that sends the recorder TEARDOWN, which frees the recorder's session at once (checked against an RTSP
-// server: a kill sends nothing, and a recorder then keeps the dead session until its own timeout). One that has not
-// ended after END_GRACE_MS is killed. (The streams MOBIL lost for minutes after each restart, 2026-12-18, were not
-// this: the store's side stopped answering new connections from the server while it answered another address.) ending: those not ended yet (stopAll waits for them).
-const END_GRACE_MS = 2000;
-const ending = new Set();
-function endProcess(p) {
-  if (!p || p.exitCode !== null || p.signalCode !== null) return;
-  for (const s of [p.stdout, p.stdio?.[3], p.stdio?.[4]]) if (s) { s.removeAllListeners('data'); s.resume(); } // drained, so it can finish writing
-  const done = new Promise(r => p.once('close', r));
-  const kill = setTimeout(() => p.kill('SIGKILL'), END_GRACE_MS);
-  ending.add(done); done.then(() => { clearTimeout(kill); ending.delete(done); });
-  p.kill('SIGTERM');
-}
 // input: what to feed on stdin (a fetched snapshot to cut a region from, or held video). strip: grabOnce's.
-function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null) {
-  return new Promise((resolve, reject) => {
-    const crop = region ? `${TRUE_WIDTH}crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
-    // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
-    // wide, tiled (the last row is padded when the video ends sooner). Of held video the start is `ss` seconds in, and
-    // those seconds are skipped inside the filter, before the moments are picked (cut): ffmpeg applies an output's -ss
-    // after the last filter, here to the finished strips. The first strip then began at the video's own start (the
-    // keyframe before the moments asked for) and was dropped for it, and the next one was sent: moments up to 3 s
-    // late, white where the video ended; and no picture at all, ffmpeg's "Conversion failed!", when the video ended
-    // before a second strip began (MOBIL, 2026-12-21: 60 of 1,606 strips since that night's restart).
-    const cut = strip && src.type === 'ts';
-    const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
-      : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : fitScale(width);
-    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
-      '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
-    const p = spawn(ffmpegPath, args, { windowsHide: true });
-    const out = []; let err = '';
-    // What is fed on stdin is the server's own: no device is waited for, the server is busy.
-    const late = () => input ? `Not made within ${timeoutMs / 1000} s: the server is busy (it is cut from video and pictures the server already holds).` : explainError(err + '\ntimed out');
-    const timer = setTimeout(() => { endProcess(p); reject(new Error(late())); }, timeoutMs);
-    p.stdout.on('data', d => out.push(d));
-    p.stderr.on('data', d => { err += d; if (err.length > 20000) err = err.slice(-10000); });
-    p.on('error', e => { clearTimeout(timer); reject(e); });
-    if (input) { p.stdin.on('error', () => {}); p.stdin.end(input); }
-    p.on('close', () => {
-      clearTimeout(timer);
-      const jpeg = Buffer.concat(out);
-      if (jpeg.length > 100) resolve({ jpeg, info: parseInfo(err) });
-      else reject(new Error(explainError(err)));
-    });
-  });
+// ffmpeg is started by the server's helper process (runner.js runOnce), not on the server's thread.
+async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null) {
+  const crop = region ? `${TRUE_WIDTH}crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
+  // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
+  // wide, tiled (the last row is padded when the video ends sooner). Of held video the start is `ss` seconds in, and
+  // those seconds are skipped inside the filter, before the moments are picked (cut): ffmpeg applies an output's -ss
+  // after the last filter, here to the finished strips. The first strip then began at the video's own start (the
+  // keyframe before the moments asked for) and was dropped for it, and the next one was sent: moments up to 3 s
+  // late, white where the video ended; and no picture at all, ffmpeg's "Conversion failed!", when the video ended
+  // before a second strip began (MOBIL, 2026-12-21: 60 of 1,606 strips since that night's restart).
+  const cut = strip && src.type === 'ts';
+  const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
+    : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : fitScale(width);
+  const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
+    '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
+  const r = await runOnce(ffmpegPath, args, { input, timeoutMs });
+  // What is fed on stdin is the server's own: no device is waited for, the server is busy.
+  if (r.timedOut) throw new Error(input ? `Not made within ${timeoutMs / 1000} s: the server is busy (it is cut from video and pictures the server already holds).` : explainError(r.err + '\ntimed out'));
+  if (r.out.length > 100) return { jpeg: r.out, info: parseInfo(r.err) };
+  throw new Error(explainError(r.err));
+}
+
+// Whether a network camera's address takes a connection at all, asked before a stream's ffmpeg is started
+// (Pipeline start). False only when nothing answered within DEVICE_WAIT_MS, the time ffmpeg itself would have
+// waited before saying "timed out"; a refused connection, a name that does not resolve and everything else is left
+// to ffmpeg, which says what it is. One connection asks for every stream of that address (once: those that ask
+// together, and those that ask within ANSWER_KEEP_MS of the answer).
+// Why: a recorder that cannot be reached had an ffmpeg started for each of its streams at every retry, about one
+// start a second for MOBIL's 22 streams while its store was offline (2026-12-21), the retries of all of them at the
+// same moments. Each start holds the server's thread (runner.js says why). Measured that afternoon: the thread held
+// up 1.5 s at a time at the median and up to 4.6 s, and 70 of AMOCO ROSEDALE's 481 moving frames in 3 minutes
+// thrown away unread by face recognition, each time right after a long hold-up. That these starts were the cause
+// of the longest ones is concluded from their number and timing, not measured apart from the motion strips' starts.
+// It also spares the store's router, which blocks an address that opens many connections (README: after a restart
+// on MOBIL).
+const ANSWER_KEEP_MS = 3000;
+function answers(url) {
+  let host, port;
+  try { const u = new URL(url); host = u.hostname.replace(/^\[|\]$/g, ''); port = Number(u.port) || { 'rtsp:': 554, 'rtsps:': 322, 'https:': 443 }[u.protocol] || 80; } catch { return Promise.resolve(true); }
+  if (!host) return Promise.resolve(true);
+  return once(`answers:${host}:${port}`, () => new Promise(resolve => {
+    const s = net.connect({ host, port });
+    const done = ok => { s.destroy(); resolve(ok); };
+    s.setTimeout(DEVICE_WAIT_MS, () => done(false)); s.once('connect', () => done(true)); s.once('error', () => done(true));
+  }), ANSWER_KEEP_MS);
 }
 
 // HTTP login for snapshot URLs with user:pass@: Basic or Digest (MD5 / SHA-256, qop=auth), whichever the device
@@ -517,10 +521,17 @@ class Pipeline extends EventEmitter {
     this.everyFrame = !!prof.keyframes && src.type === 'rtsp' && !keyOnly; // what easeLoad can take back
     if (src.type === 'snapshot') return this.pollSnapshots(src, prof);
     if (prof.copy && !copy) return this.setStatus('error', 'This camera has no compressed video to keep for alert clips.');
-    const gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
-    const threads = prof.threads ? String(prof.threads) : '';
+    const gray = prof.gray || null, threads = prof.threads ? String(prof.threads) : '';
     const args = ['-hide_banner', '-loglevel', 'error', ...(threads ? ['-filter_complex_threads', threads, '-threads', threads] : []), ...inputArgs(src, keyOnly),
       ...(prof.copy ? [] : outputArgs(prof.fps, prof.width, prof.q, !!prof.asCome, gray, prof.threads)), ...(copy ? COPY_ARGS : [])];
+    // A camera on the network is first asked whether its address answers at all (answers): one that does not fails
+    // as ffmpeg would have said after the same wait, with no ffmpeg started for it.
+    if (src.type !== 'rtsp' && src.type !== 'http') return this.run(cam, prof, args, copy);
+    answers(src.url).then(ok => { if (this.stopped || this.proc) return; if (ok) this.run(cam, prof, args, copy); else this.fail(explainError('timed out')); });
+  }
+  // The stream's ffmpeg, and what is done with what it sends.
+  run(cam, prof, args, copy) {
+    const gray = prof.gray || null, size = gray ? gray[0] * gray[1] : 0;
     this.startedAt = Date.now(); this.stalled = false; this.sized = false;
     // Pipes: 0 in (window sources), 1 JPEG frames, 2 messages, 3 grayscale pictures, 4 the compressed video.
     const p = this.proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', gray ? 'pipe' : 'ignore', copy ? 'pipe' : 'ignore'] });
@@ -779,8 +790,9 @@ export function aiVia(camId) {
   return p && p.via > 0 && p.status === 'live' ? p.srcVia : '';
 }
 
-// Stops every pipeline; resolves when their ffmpegs have ended (endProcess: at most END_GRACE_MS and a little).
+// Stops every pipeline and the helper that starts the one-off ffmpegs; resolves when their ffmpegs have ended
+// (runner.js endProcess: at most END_GRACE_MS and a little).
 export function stopAll() {
   for (const p of [...pipelines.values()]) p.stop();
-  return Promise.race([Promise.all([...ending]), new Promise(r => setTimeout(r, END_GRACE_MS + 500))]);
+  return Promise.all([allEnded(), stopRunner()]);
 }

@@ -110,8 +110,31 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   decoding kept its main thread busy and every page and API call waited seconds. Idle pipelines stop after 15 s;
   failed ones restart with backoff (2 s doubling to 30 s). A pipeline with no frame for 30 s (the recorder keeps
   the connection open but stops sending video) is stopped and restarts the same way. ffmpeg is always asked to stop
-  (SIGTERM; killed only if still running 2 s later, `endProcess`), so it sends an RTSP camera TEARDOWN and the recorder
+  (SIGTERM; killed only if still running 2 s later, `endProcess` in `server/runner.js`), so it sends an RTSP camera TEARDOWN and the recorder
   frees the session at once; at shutdown the server waits for that (killed outright, ffmpeg sends nothing).
+  **One-off ffmpeg runs are started by a helper process** (`server/runner.js`: `startRunner` at the server's start,
+  `runOnce`; used by `ffmpegOnce` in `server/stream.js` for a single picture, a plate or bank note close-up and a
+  motion strip). Starting a program copies the starting process's memory map first, and the server's own is large
+  once every model is loaded (12.8 GB on the VPS, 2026-12-21): each start held the server's one thread for a few
+  hundred milliseconds, about one a second for the motion strips (19% of the thread's time in `spawn`, the thread
+  held up to 2.5 s at a time, and camera frames reaching face recognition in bursts, some thrown away unread). The
+  helper is a small process of its own, so its starts cost next to nothing; what ffmpeg reads and the picture it
+  made go between the two as messages. Without the helper (the tests; one that ended, until the next is up a second
+  later) the server starts the program itself and what it had asked is run again there, so no picture is lost. The
+  cameras' own ffmpegs (started once and kept) and an alert clip's encoder (one per alert) are still started by the
+  server.
+  **A camera whose address does not answer gets no ffmpeg** (`answers` in `server/stream.js`): before a stream's
+  ffmpeg is started for an RTSP or HTTP source, the address is asked whether it takes a connection at all, once for
+  every stream of that address that asks within 3 s. Nothing within the 10 s ffmpeg itself would have waited
+  (`DEVICE_WAIT_MS`): the stream fails with the same "Timed out: the device is unreachable…" and goes on to its next
+  source or its next retry as before. A refused connection or a name that does not resolve is left to ffmpeg, which
+  says what it is. Until 2026-12-21 a recorder that could not be reached had an ffmpeg started for each of its
+  streams at every retry, all at the same moments: with MOBIL's store offline that day that was about one start a
+  second for its 22 streams. Measured meanwhile: the server's thread held up 1.5 s at a time at the median and up to
+  4.6 s, and 70 of AMOCO ROSEDALE's 481 moving frames in 3 minutes thrown away unread by face recognition, each time
+  right after a long hold-up (that these starts caused the longest ones is concluded from their number and timing).
+  One site's outage is not to cost another site its pictures, and the store's router sees one connection attempt for
+  a recorder's streams instead of one for each.
   **After a restart on MOBIL** (2026-12-18) 8-12 of its 20 streams timed out for 2-25 minutes, then all ran all day.
   It is the store's side: while the server's new connections to the recorder's RTSP port went unanswered, the same port
   answered another address at once, and neither starting the connections 0.4 s apart nor this clean stop changed it.
@@ -2503,6 +2526,7 @@ server/
   fmp4.js           The relay's video header (init segment) corrected from the first keyframe's parameter sets
   api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, reports, settings, storage, the POS feed's entrance)
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs, HTTP snapshots (Basic/Digest)
+  runner.js         The helper process that starts the one-off ffmpegs (startRunner, runOnce: a program run once, by the helper or, without one, here), and the one way an ffmpeg is ended (endProcess)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   find-recorder.js  Finds a recorder's ports, brand or ONVIF and channels from its address and login
   onvif.js          WS-Discovery and ONVIF media profiles / stream and snapshot URIs
@@ -2570,7 +2594,8 @@ test/
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video (each of its six tiles the moment asked for) and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
-  stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
+  stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change; an address that does not answer: "timed out" with no ffmpeg started (npm test)
+  runner.test.js    The helper that starts the one-off ffmpegs: the same answer started by it or here, megabytes both ways, a timeout, a program that cannot be started, the helper ending mid-run, a motion strip through it (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
   detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), a plate's cut, the pose model's square cut and its points back on the picture, the hands pass's regions, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words), the scene pictures' parts and score, and that every scene the catalog names has its lines of words (npm test)

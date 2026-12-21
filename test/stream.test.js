@@ -52,3 +52,19 @@ test('a stream that cannot be read stays "error" while it retries and when it is
   await until('the pipeline of the new settings', () => seen.length);
   assert.equal(seen[0], 'starting', 'a fresh start');
 });
+
+// 192.0.2.1 is an address set aside for examples (RFC 5737): nothing is there, so a connection to it is never
+// answered. Without a network to try it on (the connection fails at once), there is nothing to test.
+test('a camera whose address does not answer fails as "timed out" with no ffmpeg started for it', async t => {
+  const hangs = await new Promise(r => { const s = net.connect({ host: '192.0.2.1', port: 554 }); const done = v => { s.destroy(); r(v); }; s.once('connect', () => done(false)); s.once('error', () => done(false)); setTimeout(() => done(true), 1500); });
+  if (!hangs) return t.skip('no network on which a connection goes unanswered');
+  const id = 'c_silent', key = `${id}:sub`, of = () => pipelineStats().find(p => p.key === key);
+  db.cameras.push({ id, name: 'Silent', siteId: db.sites[0]?.id, sourceType: 'rtsp', url: 'rtsp://192.0.2.1:554/none', enabled: true, ai: {} });
+  let ran = false;
+  const stop = follow(id, 'sub', null, () => {});
+  try {
+    await until('its failure', () => { ran ||= !!of()?.ffmpeg; return of()?.status === 'error'; }, 20000);
+    assert.match(of().error, /^Timed out: the device is unreachable/);
+    assert.equal(ran, false, 'no ffmpeg was started for it');
+  } finally { stop(); }
+});

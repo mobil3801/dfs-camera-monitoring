@@ -12,6 +12,7 @@ import { web } from './web.js';
 import { authOf } from './auth.js';
 import { announceSetup } from './accounts.js';
 import { follow, stopAll } from './stream.js';
+import { startRunner } from './runner.js';
 import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
 import { startFaces } from './faces.js';
@@ -28,6 +29,7 @@ import { forward, remoteFrames, remoteLive, startForwarding } from './forward.js
 import { startMoves } from './site-move.js';
 
 startLogging(); // console output also goes to <storage>/logs
+startRunner(); // the helper process that starts the one-off ffmpegs, while this process is still small (runner.js)
 const app = express();
 app.disable('x-powered-by');
 // For every answer: a browser never guesses a file's type, the console is not shown inside another site's page, and
