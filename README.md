@@ -140,7 +140,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   streams of `/api/status` and `/api/admin/system` carry the same `via`. On HTTP the AI follows movement on every picture of a sub stream and on the keyframes of a main one, and its
   pipeline passes no compressed video on from an HTTP live stream or snapshots, so the camera's alert clips get no
   video from it then. Analyze now, Ask AI,
-  the zone editor's picture and the plate close-up take a fresh picture the same way (`grabFirst`). Snapshot-URL cameras back
+  the zone editor's picture and the plate close-up take a fresh picture the same way (`grabFirst`). The zone editors
+  (an alert rule's zones, a camera's staff area) first take the picture from the video the server already holds of
+  the camera for its alert clips (`clips.js heldNow`, the last seconds of it): no new connection, so a recorder that
+  serves no more streams than it already does still shows the camera (AMOCO Rosedale, 2026-12-21: the clips' streams
+  ran while 8 of its 13 AI streams and every new connection got no video). While the picture is fetched, and when
+  the server has none, the editor says so, with the reason, under its picture. Snapshot-URL cameras back
   off the same way after a failed request, so a wrong password does not trip the recorder's login lockout.
   HTTP snapshots log in with Basic or Digest auth (MD5/SHA-256), whichever the device asks for; the first request
   goes without credentials, so learning the scheme never counts as a failed login. Full-size snapshots for the

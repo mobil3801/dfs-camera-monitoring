@@ -740,7 +740,11 @@ export function restartProfile(profile, camIds, again = false) {
 // grab for everyone who asks within 2 s; from
 // the recorder's snapshot when the AI uses snapshots: over a remote link that is often the only part that works).
 // stream 'ai': grab from the stream the AI reads (a sub stream connects and decodes much faster than the main one).
-export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main' } = {}) {
+// held: video of the camera the server already holds (clips.js heldNow), tried before any new connection: a
+// recorder that serves no more streams than it already does still shows the camera's picture (AMOCO Rosedale,
+// 2026-12-21: its alert clips' streams ran, 8 of its 13 AI streams and every new connection got no video, and the
+// zone editor stayed black for those cameras).
+export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream = 'main', held = null } = {}) {
   let best = null;
   for (const p of pipelines.values()) if (p.camId === cam.id && p.lastFrame && Date.now() - p.lastFrameAt < maxAgeMs) { // a 'rec' pipeline has no pictures
     if (!best || PROFILES[p.profileName].width > PROFILES[best.profileName].width) best = p;
@@ -749,8 +753,8 @@ export async function latestFrame(cam, { maxAgeMs = 4000, width = 1280, stream =
   const from = cam.ai?.stream === 'snapshot' ? 'snapshot' : stream === 'ai' ? cam.ai?.stream || 'sub' : 'main';
   // Several askers at the same moment (a snapshot in two browsers, Ask AI, Analyze now) share one grab, from the
   // first live source that answers (RTSP, else HTTP: liveSources).
-  const sources = from === 'snapshot' ? [sourceFor(cam, 'snapshot')] : liveSources(cam, from);
-  const { jpeg } = await once(`grab:${cam.id}:${from}:${width}`, () => grabFirst(sources, { width }), 2000);
+  const sources = [...(held ? [{ ...held, via: 'Held video' }] : []), ...(from === 'snapshot' ? [sourceFor(cam, 'snapshot')] : liveSources(cam, from))];
+  const { jpeg } = await once(`grab:${cam.id}:${from}:${width}:${held ? 1 : 0}`, () => grabFirst(sources, { width }), 2000);
   return jpeg;
 }
 
