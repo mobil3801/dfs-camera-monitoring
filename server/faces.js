@@ -47,7 +47,11 @@ const TRACK_FRAMES = 2.5, TRACK_MIN_MS = 2500, TRACK_MIN_SIM = 0.2;
 // In picture choice (quality) a face counts in full up to BLUR_CLEAR and a fifth at BLUR_MAX and over.
 const BLUR_CLEAR = 0.6, BLUR_MAX = 0.72;
 
-const state = { status: 'off', error: '', errorAt: 0, frames: 0, skipped: 0, detections: 0, lastFaceAt: 0, startedAt: 0 };
+const state = { status: 'off', error: '', errorAt: 0, startedAt: 0 };
+// What the engine did for each site since the server started (the Faces page's status line is one site's: a site set
+// up a minute ago showed the frames and faces of the others): siteId -> { frames, skipped, detections, lastFaceAt }.
+const counts = new Map();
+const countOf = siteId => counts.get(siteId) || counts.set(siteId, { frames: 0, skipped: 0, detections: 0, lastFaceAt: 0 }).get(siteId);
 // Worker threads. One frame costs about 100-250 ms of one core (JPEG decode and image work in JavaScript; the models
 // themselves take about 30 ms), so 13 cameras at 1 fps need 2-3 threads.
 let pool = [], starting = null, seq = 0, lastWork = 0;   // pool: [{ w, ready, busy }]
@@ -171,8 +175,8 @@ function onMessage(slot, m) {
     if (job?.resolve) { m.error ? job.reject(new Error(m.error)) : job.resolve(m); }
     else if (job && m.error) { state.error = m.error; }
     else if (job) {
-      if (m.skipped) { state.skipped++; for (const k of tracks.get(job.camId) || []) k.t = job.t; } // nothing moved: the faces are where they were
-      else state.frames++;
+      if (m.skipped) { countOf(job.siteId).skipped++; for (const k of tracks.get(job.camId) || []) k.t = job.t; } // nothing moved: the faces are where they were
+      else countOf(job.siteId).frames++;
       const ci = camInfo.get(job.camId) || { faces: 0 };
       camInfo.set(job.camId, { ...ci, w: m.width, h: m.height, faces: ci.faces + m.faces.length, at: Date.now() });
       if (m.faces.length) recognize(job, m);
@@ -236,7 +240,7 @@ function trackOf(cam, box, t, used) {
 export function recognize(job, r) { // exported for test/faces.test.js; frames come through onMessage
   const cam = db.cameras.find(c => c.id === job.camId); if (!cam) return;
   const f = facesOf(cam), t = job.t, used = new Set(), changed = [], here = [];
-  state.detections += r.faces.length; state.lastFaceAt = t;
+  const n = countOf(cam.siteId); n.detections += r.faces.length; n.lastFaceAt = t;
   for (const face of [...r.faces].sort((a, b) => b.score - a.score)) {
     const emb = face.emb instanceof Float32Array ? face.emb : new Float32Array(face.emb);
     const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN) && (face.frontal ?? 1) >= MIN_FRONTAL && (face.blur ?? 0) <= BLUR_MAX;
@@ -303,6 +307,7 @@ export function reconcile() {
 export function forgetSites(gone) {
   let n = 0;
   for (const p of [...faceDb.people]) if (gone(p.siteId)) { n += p.sightings.length; removePerson(p); }
+  for (const id of [...counts.keys()]) if (gone(id)) counts.delete(id);
   if (n) saveFaces();
   return n;
 }
@@ -433,11 +438,11 @@ export function startFaces() {
   setTimeout(cleanup, 90e3);
 }
 
-// One site's view: its switch, its cameras and its people; the engine (status, workers, counters) is the server's.
+// One site's view: its switch, its cameras, its people and what the engine did for it (counts); the engine's status
+// and threads are the server's.
 export function facesStatus(siteId) {
   const f = siteSettings(siteId).faces, mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, people = faceDb.people.filter(p => p.siteId === siteId);
-  return { enabled: f.enabled, status: f.enabled ? state.status : 'off', workers: pool.length, error: state.error, frames: state.frames, skipped: state.skipped, detections: state.detections,
-    lastFaceAt: state.lastFaceAt, cameras: [...follows.keys()].filter(mine).map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_FACES * (f.minFacePx || 40) })),
+  return { enabled: f.enabled, status: f.enabled ? state.status : 'off', workers: pool.length, error: state.error, ...countOf(siteId), cameras: [...follows.keys()].filter(mine).map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_FACES * (f.minFacePx || 40) })),
     queue: pendingFrames.size + jobs.length, faceDays: FACE_DAYS,
     people: people.length, watched: people.filter(p => p.watch).length };
 }

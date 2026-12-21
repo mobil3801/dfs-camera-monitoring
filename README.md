@@ -1313,6 +1313,9 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   best picture, can be days older; it shows on the person's page and among *Looks like*, and on a card only for
   someone added from a photo or whose sightings are gone.
   After an error (a failed model download, a crashed worker) it tries again every minute.
+  The Faces page's status line counts the selected site's own frames checked and faces found since the server
+  started (`counts` in `server/faces.js`; until 2026-12-21 it showed the whole server's, so a new site showed another
+  site's numbers); the threads are the server's, shared by every site.
   The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
   where faces are only about 15-30 px, set *Smallest face* to 20 (faces then
   come mostly from cameras at head height; overhead cameras rarely see one).
