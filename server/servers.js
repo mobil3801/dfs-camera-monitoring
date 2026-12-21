@@ -7,7 +7,8 @@
 // every later connection must show the same), key (shared with the app there: hub.js), cert (the app's certificate
 // there, the only one this console accepts from it), siteId, state: 'new' | 'installing' | 'installed' | 'updating'
 // | 'failed' | 'removing', steps, specs + verdict (the last check), build, pushed (the console build last sent),
-// error }. key never leaves this console except into the server's own .env, and no page gets it (view).
+// error, forSiteId + move (the console's site that is to run on it, and how its hand-over stands: site-move.js) }.
+// key never leaves this console except into the server's own .env, and no page gets it (view).
 //
 // Access is by the console's own SSH key (DATA_DIR/ssh, made on first use): its public half is pasted into the new
 // server once (hPanel → SSH keys, or one line in a terminal). The console never takes or stores a password, and it
@@ -154,15 +155,17 @@ async function checkServer(s, rec) {
 // request, not yet ended: forward.js pipes a browser's request into it.
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+)$/;
 // Can the console talk to the app there: it showed its certificate (the install's last steps), or it is on this machine.
-const linked = s => !!s.cert || LOOPBACK.test(s.host);
+export const linked = s => !!s.cert || LOOPBACK.test(s.host);
 function link(s) {
   if (s.cert) return { secure: true, tls: { ca: [s.cert], checkServerIdentity: () => undefined } };
   if (LOOPBACK.test(s.host)) return { secure: false, tls: {} };
   throw new Error(`${s.name} is not installed yet.`);
 }
-export function request(s, method, pathAndQuery, who, headers = {}) {
+// keep: the connection stays open for the next request to that server (a site's files, one after another: site-move.js).
+const keepAlive = { true: new https.Agent({ keepAlive: true, maxSockets: 8 }), false: new http.Agent({ keepAlive: true, maxSockets: 8 }) };
+export function request(s, method, pathAndQuery, who, headers = {}, keep = false) {
   const l = link(s);
-  return (l.secure ? https : http).request({ host: s.host, port: s.port, method, path: pathAndQuery, agent: false, ...l.tls,
+  return (l.secure ? https : http).request({ host: s.host, port: s.port, method, path: pathAndQuery, agent: keep ? keepAlive[l.secure] : false, ...l.tls,
     headers: { ...headers, [HUB_HEADER]: sign(s.key, who, method, pathAndQuery.split('?')[0]) } });
 }
 // The address and options of a WebSocket to the app there (ws), signed the same way.
@@ -210,12 +213,12 @@ export const reachable = s => (health.get(s.id)?.misses || 0) < DOWN_AFTER;
 export function view(s) {
   const h = health.get(s.id), i = h?.info;
   return { id: s.id, name: s.name, host: s.host, sshPort: s.sshPort, port: s.port, address: s.address || '', fingerprint: fingerprint(s.hostKey), siteId: s.siteId || '', state: s.state, steps: s.steps || [], error: s.error || '',
-    specs: s.specs || null, verdict: s.verdict || null, checkedAt: s.checkedAt || 0, installedAt: s.installedAt || 0, build: s.build || '', current: !!s.build && s.build === BUILD,
+    forSiteId: s.forSiteId || '', move: s.move || null, specs: s.specs || null, verdict: s.verdict || null, checkedAt: s.checkedAt || 0, installedAt: s.installedAt || 0, build: s.build || '', current: !!s.build && s.build === BUILD,
     health: linked(s) ? { ok: !!h?.ok, reachable: reachable(s), t: h?.t || 0, error: h?.error || '', now: i?.now || null, cores: i?.cores || 0, memTotal: i?.memTotal || 0, disk: i?.disk || null, version: i?.version || '', cameras: i?.cameras?.length || 0, warnings: i?.warnings || [], detection: i?.detection || null } : null };
 }
 // Told to the browsers that show the list, at most once a second while an install prints its lines.
 const told = new Map();
-function tell(s, now = true) {
+export function tell(s, now = true) {
   if (now) saveDb();
   if (!now && Date.now() - (told.get(s.id) || 0) < 1000) return;
   told.set(s.id, Date.now());
@@ -229,6 +232,10 @@ const STEPS = [['upload', "This console's build is copied to the server"], ['doc
 // One job at a time: an install builds an image, and two of them would only slow each other down.
 let queue = Promise.resolve();
 const busy = new Set();
+// A server is worked on by one thing at a time: an install, a removal, or its site's hand-over (site-move.js takes
+// and gives back the server with these two).
+export const lockServer = s => (busy.has(s.id) ? false : (busy.add(s.id), true));
+export const unlockServer = s => busy.delete(s.id);
 function job(s, fn) {
   if (busy.has(s.id)) return false;
   busy.add(s.id);
@@ -334,7 +341,7 @@ function drop(s) {
 // ---------- health ----------
 // What the app there said of itself (api.js /hub/info): its build, its site, its cameras (db.js remoteCams: the
 // console knows a camera of that site by this), its numbers, and its audit lines since the last ones taken.
-function noteInfo(s, info) {
+export function noteInfo(s, info) {
   health.set(s.id, { ok: true, t: Date.now(), misses: 0, error: '', info });
   s.build = info.build;
   for (const [id, c] of remoteCams) if (c.serverId === s.id) remoteCams.delete(id);
@@ -379,16 +386,8 @@ export function startServers() {
 }
 
 // ---------- sites on a server ----------
-// The site the app there holds, taken as a site of this console under the same id: { id, name, address, serverId }.
-// The site's name and address are the console's to set (pushSite).
-export async function adoptSite(s, fields) {
-  const info = await ask(s, 'GET', '/api/hub/info');
-  noteInfo(s, info);
-  const site = { id: info.site.id, ...fields, serverId: s.id };
-  await ask(s, 'PUT', `/api/sites/${site.id}?siteId=${site.id}`, fields);
-  s.siteId = site.id;
-  return site;
-}
+// A site comes to a server by its hand-over from this console (site-move.js). Its name and address stay the
+// console's to set (pushSite).
 export const pushSite = (s, site) => ask(s, 'PUT', `/api/sites/${site.id}?siteId=${site.id}`, { name: site.name, address: site.address });
 // The site is deleted there with everything of it (everything: also when it still has cameras, as the route asks
 // first: api.js); the app there starts over with an empty site.
@@ -415,10 +414,44 @@ serversApi.post('/', need('servers.create'), async (req, res) => {
   if (!sshPort || !port) return bad(res, 'A port is a number from 1 to 65535.');
   if (db.servers.some(s => s.host === host)) return bad(res, 'That server is in the list already.');
   let hostKey; try { await publicKey(); hostKey = await scanHostKey(host, sshPort); } catch (e) { return bad(res, e.message); }
+  const site = req.body.siteId ? siteFor(req, null, String(req.body.siteId)) : null;
+  if (typeof site === 'string') return bad(res, site);
   const s = { id: uid('sv_'), name, host, sshPort, port, hostKey, key: crypto.randomBytes(32).toString('hex'), state: 'new', steps: [], createdAt: Date.now() };
   db.servers.push(s);
   audit(`Site server added: ${name} (${host}), SSH host key ${fingerprint(hostKey)}`);
+  if (site) plan(s, site);
   tell(s);
+  res.json(view(s));
+  // Added for a site: the console goes on by itself. It checks the server and, when it fits, installs the app; the
+  // site's hand-over follows the install (site-move.js). A server that does not fit shows why on its card.
+  if (site) checkServer(s, null).then(() => { if (s.verdict.ok && job(s, () => install(s))) audit(`Site server ${s.name} (${s.host}): install started for ${site.name}`, 'system'); },
+    e => { s.error = `The check did not run: ${e.message}`.slice(0, 800); tell(s); });
+});
+// The console's own site that may be given to a server (s: the server, or null for one being added): the site, or
+// why not. Its hand-over is for someone who has the whole site.
+function siteFor(req, s, siteId) {
+  const site = db.sites.find(x => x.id === siteId);
+  if (!site || !req.auth.scope.site(site.id)) return 'Pick one of the sites.';
+  if (site.serverId) return `${site.name} runs on its own server already.`;
+  const other = db.servers.find(x => x !== s && x.forSiteId === site.id);
+  if (other) return `${site.name} is to run on ${other.name} already.`;
+  return site;
+}
+// The site is to run on this server: its hand-over starts by itself once the app is installed there (site-move.js).
+export function plan(s, site) {
+  Object.assign(s, { forSiteId: site.id, move: { phase: 'waiting', msg: '', at: 0, done: 0, total: 0 } });
+  audit(`Site server ${s.name} (${s.host}): ${site.name} is to run on it`);
+}
+// Which of the console's sites is to run on this server: { siteId } (its hand-over starts, or starts again after one
+// that failed), or { siteId: '' } (called off; not while the site is on its way).
+serversApi.post('/:id/site', need('servers.create'), (req, res) => {
+  const s = one(req, res); if (!s) return;
+  if (busy.has(s.id) || db.sites.some(x => x.moving === s.id)) return bad(res, 'This server is being worked on already.', 409);
+  if (s.siteId) return bad(res, 'This server runs a site already. A site server holds one site.', 409);
+  if (!req.body.siteId) { if (s.forSiteId) audit(`Site server ${s.name} (${s.host}): the site's move to it was called off`); delete s.forSiteId; delete s.move; tell(s); return res.json(view(s)); }
+  const site = siteFor(req, s, String(req.body.siteId));
+  if (typeof site === 'string') return bad(res, site);
+  plan(s, site); tell(s);
   res.json(view(s));
 });
 serversApi.post('/:id/check', need('servers.create'), async (req, res) => {
@@ -442,7 +475,7 @@ serversApi.delete('/:id', need('servers.delete'), async (req, res) => {
   const s = one(req, res); if (!s) return;
   const site = db.sites.find(x => x.serverId === s.id), forget = req.query.forget === '1' || s.state === 'new';
   if (site && !forget) return bad(res, `${site.name} runs on this server. Delete the site first (Settings → Sites).`, 409);
-  if (busy.has(s.id)) return bad(res, 'This server is being worked on already.', 409);
+  if (busy.has(s.id) || db.sites.some(x => x.moving === s.id)) return bad(res, 'This server is being worked on already.', 409);
   if (forget) { drop(s); audit(`Site server removed from the list: ${s.name} (${s.host})`); return res.json({ ok: true }); }
   busy.add(s.id);
   try { await removeServer(s, req.query.data === '1'); audit(`Site server removed: ${s.name} (${s.host})${req.query.data === '1' ? ', with its data' : ''}`); res.json({ ok: true }); }

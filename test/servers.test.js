@@ -1,7 +1,9 @@
 // Site servers (README "Site servers"), without SSH: the console's signed word (hub.js), the compatibility check's
 // reading and verdict (servers.js), and a site on its own server end to end: the real app twice on spare ports with
 // empty data folders, one as the console (in this process) and one as a site server (a second process started with
-// HUB_KEY), driven over HTTP the way the pages drive the console. Run with: node --test test/servers.test.js
+// HUB_KEY), driven over HTTP the way the pages drive the console; a new site made like the console's main site; and
+// a site that runs on the console handed over to a server added for it (site-move.js), with its records and files.
+// Run with: node --test test/servers.test.js
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -129,23 +131,40 @@ test('a site server answers its console only, and checks each user as the consol
   assert.equal((await asked(viewer(['ai.view', 'made.up', 'users.manage'], [id]), 'GET', '/api/admin/system')).status, 403, 'a permission that does not exist opens nothing');
 });
 
+// Waits until the console has handed the site over to its server (site-move.js: its turn comes every few seconds).
+const moved = async id => { for (let i = 0; i < 120 && !db.sites.find(s => s.id === id)?.serverId; i++) await new Promise(r => setTimeout(r, 500)); return db.sites.find(s => s.id === id); };
 let siteId = '';
-test('a site on its own server: added on the console, kept on the server, used through the console', async () => {
+test('a new site is made like the main site, without its AI keys; picked for a server, it is handed over at once and used through the console', async () => {
   db.servers.push(structuredClone(SERVER));
-  const local = db.sites[0].id, farId = (await asked(SYSTEM, 'GET', '/api/hub/info')).data.site.id;
+  const local = db.sites[0].id, mine = db.rules.filter(r => r.siteId === local);
+  // The main site as its owner set it up: a rule's text of his own, a rule off, a model, a key, a camera list.
+  Object.assign(mine[0], { prompt: 'Someone takes a lottery ticket without paying.', enabled: false, severity: 'critical', cameraIds: ['c_gone'], zones: { c_gone: [[0, 0, 1, 1]] } });
+  const set = db.siteSettings[local];
+  Object.assign(set.openrouter, { apiKey: 'sk-or-main-site', model: 'google/gemma-3-27b-it' }); set.providers.google.apiKey = 'AIza-main-site';
+  Object.assign(set.analysis, { defaultIntervalSec: 5, plateCameras: ['c_gone'] }); set.agents.models[mine[0].id] = 'google/gemma-3-12b-it'; set.pos.token = 'pos-main-site';
   assert.equal((await con('POST', '/api/sites', { name: 'Rosedale', serverId: 'sv_none' })).status, 400, 'no such server');
   const added = await con('POST', '/api/sites', { name: 'Rosedale', address: '1 Main St', serverId: SERVER.id });
   assert.equal(added.status, 200);
   siteId = added.data.id;
-  assert.equal(siteId, farId, "the site keeps the id it has on its server");
-  assert.deepEqual(db.sites.find(s => s.id === siteId), { id: siteId, name: 'Rosedale', address: '1 Main St', serverId: SERVER.id });
-  assert.equal(db.servers[0].siteId, siteId);
-  assert.equal((await asked(SYSTEM, 'GET', '/api/hub/info')).data.site.name, 'Rosedale', 'named the same there');
+  const copies = db.rules.filter(r => r.siteId === siteId), got = db.siteSettings[siteId];
+  if (copies.length) { // not handed over yet: the copy is still here to read
+    assert.deepEqual(copies.map(r => [r.key, r.name, r.prompt, r.enabled, r.severity]), mine.map(r => [r.key, r.name, r.prompt, r.enabled, r.severity]), 'the same rules, texts and switches');
+    assert.ok(copies.every(r => !r.cameraIds.length && !mine.some(m => m.id === r.id)), 'its own records, no camera of the main site');
+    assert.deepEqual(copies[0].zones, {});
+    assert.deepEqual([got.openrouter.apiKey, got.providers.google.apiKey, got.pos.token, got.analysis.plateCameras], ['', '', '', []], 'no key and no camera of the main site');
+    assert.deepEqual([got.openrouter.model, got.analysis.defaultIntervalSec, got.agents.models[copies[0].id]], ['google/gemma-3-27b-it', 5, 'google/gemma-3-12b-it'], 'the same models and monitoring');
+  }
+  assert.equal(set.openrouter.apiKey, 'sk-or-main-site', "the main site keeps its key");
   assert.equal((await con('POST', '/api/sites', { name: 'Second', serverId: SERVER.id })).status, 409, 'a site server holds one site');
-  // Nothing of the site is kept on the console: its rules and cameras are the server's.
-  assert.equal(db.rules.filter(r => r.siteId === siteId).length, 0);
+  assert.deepEqual(await moved(siteId), { id: siteId, name: 'Rosedale', address: '1 Main St', serverId: SERVER.id }, 'the site keeps its id and names its server');
+  assert.equal(db.servers[0].siteId, siteId); assert.equal(db.servers[0].forSiteId, undefined);
+  const there = (await asked(SYSTEM, 'GET', '/api/hub/info')).data.site;
+  assert.deepEqual([there.id, there.name], [siteId, 'Rosedale'], 'the same site there, under the same id');
+  // Nothing of the site is kept on the console: its rules, settings and cameras are the server's.
+  assert.equal(db.rules.filter(r => r.siteId === siteId).length, 0); assert.equal(db.siteSettings[siteId], undefined);
   const rules = await con('GET', `/api/rules?siteId=${siteId}`);
-  assert.equal(rules.status, 200); assert.ok(rules.data.length > 5 && rules.data.every(r => r.siteId === siteId));
+  assert.equal(rules.status, 200); assert.equal(rules.data.length, mine.length); assert.ok(rules.data.every(r => r.siteId === siteId));
+  assert.equal(rules.data[0].prompt, mine[0].prompt, "the main site's rules went with it");
   const cam = await con('POST', `/api/cameras?siteId=${siteId}`, { name: 'Front door', sourceType: 'rtsp', url: 'rtsp://127.0.0.1:9/stream' });
   assert.equal(cam.status, 200, JSON.stringify(cam.data));
   assert.equal(cam.data.siteId, siteId);
@@ -159,8 +178,8 @@ test('a site on its own server: added on the console, kept on the server, used t
   assert.equal(db.sites.find(s => s.id === siteId).server, undefined, 'the page gets a copy: the stored site is unchanged');
   assert.deepEqual(b.cameras.map(c => c.name), ['Front door']);
   assert.ok(b.rules.length > 5 && b.rules.every(r => r.siteId === siteId));
-  const mine = (await con('GET', `/api/bootstrap?siteId=${local}`)).data;
-  assert.ok(mine.rules.every(r => r.siteId === local)); assert.deepEqual(mine.cameras.map(c => c.name), ['Front door']);
+  const home = (await con('GET', `/api/bootstrap?siteId=${local}`)).data;
+  assert.ok(home.rules.every(r => r.siteId === local)); assert.deepEqual(home.cameras.map(c => c.name), ['Front door']);
   // A stored picture of that site is asked for there (none exists: its "not found" is the server's own answer).
   assert.equal((await con('GET', `/frames/${cam.data.id}/1.jpg?siteId=${siteId}`)).status, 404);
   // The site's name is the console's to set; its numbers are read there; what cannot be done from here says so.
@@ -218,4 +237,39 @@ test('a site server that is away: its part says so, the console and its other si
   // Forgotten: only the console's record goes.
   assert.equal((await con('DELETE', `/api/admin/servers/${SERVER.id}?forget=1`)).status, 200);
   assert.equal(db.servers.length, 0);
+});
+
+test('a site that runs on the console goes to a server added for it: its records and files go, nothing stays, and it waits while its camera does not answer from there', async () => {
+  const { FRAMES_DIR } = await import('../server/config.js');
+  db.servers.push({ ...structuredClone(SERVER), id: 'sv_two' });
+  const id = (await con('POST', '/api/sites', { name: 'Parkside' })).data.id;
+  // Its camera answers from the new server (the address is that server's own port); a second one does not.
+  const cam = (await con('POST', `/api/cameras?siteId=${id}`, { name: 'Counter', sourceType: 'rtsp', url: `rtsp://127.0.0.1:${FAR_PORT}/s` })).data;
+  const deaf = (await con('POST', `/api/cameras?siteId=${id}`, { name: 'Back door', sourceType: 'rtsp', url: 'rtsp://127.0.0.1:1/s' })).data;
+  const frame = `${cam.id}/1700000000000.jpg`, bytes = crypto.randomBytes(5000);
+  fs.mkdirSync(path.join(FRAMES_DIR, cam.id), { recursive: true }); fs.writeFileSync(path.join(FRAMES_DIR, frame), bytes);
+  db.alerts.unshift({ id: 'a_move', siteId: id, camId: cam.id, time: Date.now(), status: 'open', severity: 'warning', title: 'Moved with its site', summary: '', frame, kind: 'rule', log: [] });
+  db.siteSettings[id].openrouter.apiKey = 'sk-or-parkside';
+  assert.equal((await con('POST', '/api/admin/servers/sv_two/site', { siteId: 'nope' })).status, 400);
+  assert.equal((await con('POST', '/api/admin/servers/sv_two/site', { siteId: id })).status, 200);
+  const srv = db.servers.find(s => s.id === 'sv_two');
+  for (let i = 0; i < 60 && !srv.move.msg; i++) await new Promise(r => setTimeout(r, 500));
+  assert.equal(srv.move.phase, 'waiting'); assert.match(srv.move.msg, /Back door \(127\.0\.0\.1:1\) does not answer from Stand-in server/);
+  assert.equal(db.sites.find(s => s.id === id).serverId, undefined); assert.equal(db.cameras.filter(c => c.siteId === id).length, 2, 'nothing changed: the site runs here');
+  // The camera is taken away and the hand-over asked for again: now it goes through.
+  assert.equal((await con('DELETE', `/api/cameras/${deaf.id}?siteId=${id}`)).status, 200);
+  assert.equal((await con('POST', '/api/admin/servers/sv_two/site', { siteId: id })).status, 200);
+  assert.deepEqual(await moved(id), { id, name: 'Parkside', serverId: 'sv_two' });
+  assert.equal(srv.move.phase, 'done');
+  for (const list of [db.cameras, db.rules, db.alerts]) assert.equal(list.filter(x => x.siteId === id).length, 0);
+  assert.equal(db.siteSettings[id], undefined); assert.equal(fs.existsSync(path.join(FRAMES_DIR, frame)), false, "the console's copy of its picture is gone");
+  assert.deepEqual(fs.readFileSync(path.join(FAR_DATA, 'images', frame)), bytes, 'the picture is on its server, whole');
+  const info = (await asked(SYSTEM, 'GET', '/api/hub/info')).data;
+  assert.equal(info.site.id, id); assert.deepEqual(info.cameras, [{ id: cam.id, name: 'Counter' }]);
+  // Used through the console as before: the same camera id, the same alert, the same picture, the site's own key.
+  const b = (await con('GET', `/api/bootstrap?siteId=${id}`)).data;
+  assert.deepEqual(b.cameras.filter(c => c.siteId === id).map(c => c.id), [cam.id]); assert.equal(b.settings.openrouter.apiKey, '********side');
+  const pic = await fetch(`${BASE}/frames/${frame}?siteId=${id}`, { headers: { Cookie: cookie } });
+  assert.equal(pic.status, 200); assert.deepEqual(Buffer.from(await pic.arrayBuffer()), bytes);
+  assert.ok(db.audit.some(x => /^Site Parkside moved to its own server Stand-in server/.test(x.msg)));
 });

@@ -25,6 +25,7 @@ import { startCameraHealth } from './camera-health.js';
 import { startPos } from './pos.js';
 import { startServers } from './servers.js';
 import { forward, remoteFrames, remoteLive, startForwarding } from './forward.js';
+import { startMoves } from './site-move.js';
 
 startLogging(); // console output also goes to <storage>/logs
 const app = express();
@@ -132,6 +133,7 @@ server.listen(PORT, HOST, () => {
   // would go, which a restored db.json still needs.
   if (SITE_SERVER || db.users.length || !faceDb.people.length) purgeGoneSites(); // a site server never has accounts
   else console.warn('[data] The database is new but older data is on file: nothing of other sites was removed. Restore db.json, or delete the old data by hand.');
+  startMoves(); // before the cameras start: a site in the switch to its own server is read by neither until that is settled (site-move.js)
   startAlerts(); // first: the sweeps of the next two then take the files of the alerts that went
   startAnalyzer();
   startClips();

@@ -102,7 +102,7 @@
 // AI stream that sends nothing) and puts it right.
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, siteShadow, camDetect, camRules } from './db.js';
+import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, siteShadow, camDetect, camRules, camOn } from './db.js';
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia, STRIP_PAD } from './stream.js';
 import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday, countLook } from './openrouter.js';
@@ -419,7 +419,7 @@ export function scheduleActive(rule, now = Date.now()) {
 // A camera with none is not analyzed (reconcile); only Analyze now looks at it, with no rule.
 export const rulesFor = cam => camRules(cam).filter(r => scheduleActive(r));
 // Whether the AI analyzes a camera now: it is enabled and an alert rule watches it.
-const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
+const monitored = cam => camOn(cam) && rulesFor(cam).length > 0;
 // Whether license plates are read on this camera: it is enabled, its site's plate reading is on
 // (analysis.plateReading, the Vehicles page's switch: off reads plates on no camera of the site) and it is one of the
 // cameras ticked on the Vehicles page (analysis.plateCameras). Owner, 2026-12-21: "Camera configuration should done
@@ -428,7 +428,7 @@ const monitored = cam => cam.enabled !== false && rulesFor(cam).length > 0;
 // list once). Everything of plates hangs on this one answer: the detector's pictures for them and the plate reader
 // (watchPlates, readPlates), the plate log, the plate watchlist, a camera's own reader (reconcile: readers), and the
 // Vehicles page's list of reading cameras (api.js).
-export const readsPlates = cam => { const a = siteSettings(cam.siteId).analysis; return cam.enabled !== false && a.plateReading !== false && a.plateCameras.includes(cam.id); };
+export const readsPlates = cam => { const a = siteSettings(cam.siteId).analysis; return camOn(cam) && a.plateReading !== false && a.plateCameras.includes(cam.id); };
 
 // rules: the rules the call judges, those of the look's sub-agents that share it (askAgents), or none (Analyze now on
 // a camera in no rule).

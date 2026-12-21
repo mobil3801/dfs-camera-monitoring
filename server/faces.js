@@ -20,7 +20,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
-import { db, faceDb, saveFaces, saveDb, audit, siteSettings } from './db.js';
+import { db, faceDb, saveFaces, saveDb, audit, siteSettings, camOn } from './db.js';
 import { FACES_DIR, FRAMES_DIR, STORAGE_DIR, DATA_DIR, FACE_DAYS } from './config.js'; // the folders are live: they follow a storage move, so read them at call time
 import { follow } from './stream.js';
 import { broadcast, notifyAlert } from './events.js';
@@ -290,7 +290,7 @@ function alertFor(p, cam, job, r, face, sim) {
 // Whether face recognition watches a camera: its site has it on, the camera is enabled, and it is ticked (none
 // ticked = every camera of the site). The one place this is decided: the feeds below, clips.js (its pre-roll
 // buffers) and Analytics (api.js), which covers these cameras only.
-export const watchesFaces = cam => { const f = facesOf(cam); return !!f.enabled && cam.enabled !== false && (!f.cameraIds?.length || f.cameraIds.includes(cam.id)); };
+export const watchesFaces = cam => { const f = facesOf(cam); return !!f.enabled && camOn(cam) && (!f.cameraIds?.length || f.cameraIds.includes(cam.id)); };
 export const faceCameraIds = () => db.cameras.filter(watchesFaces).map(c => c.id);
 export function reconcile() {
   const want = new Set(faceCameraIds());

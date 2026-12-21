@@ -1689,8 +1689,9 @@ shows every problem on made-up frames.
 
 ## Sites are independent
 
-Every site runs on this server unless it was added on a **server of its own** (see *Site servers* below): then its
-recorder links, detection, alerts, storage and settings are on that server, and this console only shows them.
+Every site runs on this server, with everything this server has, until it has a **server of its own** (see *Site
+servers* below): the console then hands the site over by itself, and its recorder links, detection, alerts, storage
+and settings are on that server, where this console only shows them.
 
 A site (the site button at the top of the sidebar, for example *MOBIL 24/26*) is a project of its own. Everything
 is kept per site, and every page shows and changes the selected site only:
@@ -1741,8 +1742,16 @@ is kept per site, and every page shows and changes the selected site only:
   every call; `server/api.js` answers and acts for that site (`siteId(req)`). Switching sites reloads the site's rules,
   settings, AI status and open-alert count. Live events (alerts, pop-ups, sounds) are shown for the selected site only;
   webhook and Telegram notifications follow each site's own notification settings whatever site is on screen.
-- **A new site starts from the defaults** (`initSite` in `server/db.js`): default settings, no AI key, the 14
-  built-in rules, empty watchlists. **Deleting a site** deletes its settings, rules and watchlists with the rest of
+- **A new site starts as a copy of the main site** (`initSite` and `modelSite` in `server/db.js`; owner,
+  2026-12-21): the console's own site with the most cameras (MOBIL) gives it its alert rules, each with its text, its
+  reading, severity, hours, minimum confidence and switch, and its settings: the AI model and the agents' models,
+  Monitoring, face recognition, alert clips, notifications (the same webhook and Telegram chat), the POS exceptions
+  and the Reports shifts. Not copied: the **AI keys** (the new site enters its own under **Settings → AI models**;
+  until then its rules make no AI call, and no site ever uses another's key), the POS token, and whatever names the
+  main site's cameras (the cameras ticked in a rule and its zones, the face and plate cameras, the POS registers):
+  the new site ticks its own cameras. Its watchlists start empty. Only the first site of a server (a new install, a
+  site server that was emptied) starts from the defaults: default settings, no AI key, the built-in rules.
+  **Deleting a site** deletes its settings, rules and watchlists with the rest of
   its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, POS transactions, people and their
   sightings, and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
@@ -1764,11 +1773,13 @@ is kept per site, and every page shows and changes the selected site only:
 
 ## Site servers
 
-A new site can run on a **server of its own**: that server connects to the site's recorder and cameras, runs the
-detectors, the alert rules and the notifications, and stores the site's database, pictures, clips, models and AI
-key. Nothing of another site is on it, and nothing of it is on another server. The owner keeps using the one
-console (accounts, roles, the audit log and the list of servers stay there); a site that already exists stays
-where it runs (there is no move between servers).
+A site runs on the console's server, with everything that server has (the detectors, the plate reader, face
+recognition, clips, storage), until it has a **server of its own**. That server then connects to the site's recorder
+and cameras, runs the detectors, the alert rules and the notifications, and stores the site's database, pictures,
+clips, models and AI key. Nothing of another site is on it, and nothing of it is on another server. The owner keeps
+using the one console (accounts, roles, the audit log and the list of servers stay there). A server is added **for a
+site**, and the console does the rest by itself: it checks the server, installs the same app on it, and hands the
+site over (*The hand-over* below).
 
 It is the same app and the same image in a second role. Started with `HUB_KEY` (`SITE_SERVER` in
 `server/config.js`) the app holds exactly one site, has no user accounts, serves no pages, and answers only
@@ -1779,9 +1790,12 @@ requests that carry the console's signed word.
 1. **The console's SSH key.** The console makes an ed25519 key once (`ssh/` in its `DATA_DIR`) and shows the
    public half with the one line to paste on the new server (or hPanel → VPS → Settings → SSH keys). It signs in
    as root with this key only, never with a password, through the system's `ssh` (`openssh-client` in the image).
-2. **Add server**: a name, the address, the SSH port and the port the app will answer on (8443). The server's SSH
+2. **Add server**: a name, the address, the SSH port, the port the app will answer on (8443) and the **site that
+   moves to it** (one of the console's own sites, or none yet). The server's SSH
    host key is read at that moment and shown as a fingerprint on its card; from then on the console talks only to
-   a server that shows this key.
+   a server that shows this key. With a site picked the console goes on without another click: Check, then, when
+   the server fits, Install, then the hand-over. A server that does not fit shows why on its card, and Install is
+   pressed there once that is put right.
 3. **Check** runs `scripts/check-server.sh` there over SSH and changes nothing: system and processor type, cores
    and AVX2, memory, free disk, Docker and its compose plugin (or apt to install them), the app's port, the clock
    against the console's, the way out to GitHub and Docker Hub, and, when an address is typed, whether the
@@ -1810,14 +1824,53 @@ requests that carry the console's signed word.
    *CPU tuning*, `/api/hub/tune`: *Detection engine*; a server tuned before on the same processor keeps its tuning, so an update or
    a second install does not measure again; a tuning that fails is a warning, and the detector runs on the default
    layout until it is tuned on **Admin Panel → System**). A failed install shows the step and its output and can be run again.
-5. **Add the site**: **Settings → Sites → Add site → Runs on** lists the installed servers that hold no site yet.
-   The site takes the id it has on its server (`adoptSite`); the console stores only its name, address and server.
+5. **The site**: a server added for a site gets it by itself after the install. An installed server without one
+   has **Move a site here** on its card (the console's sites that are not on a server or meant for one), and
+   **Settings → Sites → Add site → Runs on** lists the installed servers that hold no site yet: the new site is
+   made on the console like any other (a copy of the main site, see *Sites are independent*) and handed over at
+   once. The console stores only the name, address and server of a site that was handed over.
    The **DVR / NVR & Cameras** page of such a site names the server's address, which is the one to allow on the
    store's router, and its *Connect and find cameras*, *Test connection*, *Auto-detect* and *Scan* run from that server.
 6. **Remove** takes the app off the server (keeping or deleting what the site stored there), or only drops a
    server that no longer exists from the list. A server that runs a site is removed after its site is deleted
    (**Settings → Sites**), which empties the server and leaves it installed for another site. Remove leaves the
    server's firewall as the install set it: SSH stays open to the console's address only.
+
+**The hand-over** (`server/site-move.js`; the server's record holds `forSiteId` and `move`, shown on its card; the
+console looks every 5 s for a server that is installed and has a site meant for it):
+
+1. **Does the site's video answer from the new server?** The console asks the server to open a connection to each
+   of the site's recorders (its RTSP port) and to each camera that has an address of its own (`/api/hub/reach`).
+   While one does not answer, nothing changes: the site keeps running on the console's server, the card names the
+   recorder and the server's address to allow on the store's router, and the console asks again every minute and
+   goes on by itself. A camera that plays a file on the console's server stops the hand-over until it is deleted
+   or given an address. A server on another build gets the console's build first.
+2. **The files**, while the site keeps running on the console: every stored picture and clip of the site's records
+   (`recordFiles` in `server/purge.js`: alerts, close-ups, clips, AI observations, plate pictures, face crops) is
+   copied over the pinned https link, four at a time; the server is asked first which it lacks
+   (`/api/hub/files`, by path and size), so a copy that was cut off goes on where it stopped.
+3. **The switch** (some seconds): the site's cameras stop being read on the console (`heldSites` and `camOn` in
+   `server/db.js`: its AI workers, plate readers, face recognition and clip buffers end; a change to the site is
+   refused with "try again in a minute"), the files stored since step 2 are copied, and the site goes over in one
+   piece (`bundleOf`): its recorders with their logins, cameras, alert rules, settings with its AI keys, usage
+   counters, alerts, cases, watchlist plates, AI observations, plate log, POS transactions, people and the person
+   check's records. The server makes it its one site under the **same site id and camera ids** (`importSite`,
+   written to disk before it answers) and starts reading the cameras. The console then sets the site's server,
+   deletes its own copy with the files (`purgeGoneSites`) and tells every open page to read the sites again; from
+   that moment `server/forward.js` sends the site's requests on. Users' access, alert links and stored pictures
+   stay valid, because no id changed.
+
+What is interrupted: detection on the site's cameras for the seconds of step 3, and a clip that was still
+recording at that moment (its alert says so). The pages answer throughout, first from the console and then from
+the server; a browser's live video connects again to the new server.
+
+What can go wrong: before the switch nothing was changed, so the console simply tries again every minute. A switch
+that fails puts the site back to work on the console (the card says why; **Try again** runs it anew). A switch
+whose outcome is unknown (the server stopped answering in its middle, or the console restarted: `site.moving` is
+stored) keeps the site's cameras held on the console and asks the server every 15 s which of the two has the site
+(`settle`), so a site is never watched by two servers. **Do not move it** on the card calls a hand-over off while
+it has not reached the switch. Not measured on a real server: how long the copy takes for a month of a busy
+store's clips, and the switch between two servers in different data centres (the test runs both on one machine).
 
 **One console.** `server/forward.js` is the only place that sends a request on. A request that names a site on
 its own server (`?siteId=`, which every page call carries), or one of its cameras (`/api/cameras/<id>`,
@@ -1851,7 +1904,10 @@ minutes. **Update** on the card sends it again.
 
 What does not work for a site on its own server: the POS feed's address (`/api/pos/transactions`) is the
 console's and is not passed on; **Move to…** (its records into another site, or another site's into it);
-changing its storage folder from the console. SSH and the app's port on a site server are open to the console's
+changing its storage folder from the console; moving it back to the console's server or on to another server (a
+hand-over goes one way). Two sites that share one Telegram bot (a new site copies the main site's) each read the
+presses of its alert buttons, and Telegram gives them to one reader only: on two servers the buttons of one of the
+sites answer late or not at all until that site gets a bot of its own; the alerts themselves arrive. SSH and the app's port on a site server are open to the console's
 address only, so the server is reached through the host's own panel when the console is gone, and a console that
 moves to another address is shut out of its site servers until their firewall names the new one (`ufw allow from
 <new address> to any port <SSH port and app port> proto tcp` in that panel's terminal). The console refuses a
@@ -2289,7 +2345,8 @@ server/
   people.js         The person tracker: people the detector finds followed from frame to frame (ByteTrack, the faint ones keeping a track), their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
-  purge.js          Deleting a site deletes everything of it: settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people
+  purge.js          Deleting a site deletes everything of it, and so does its move to a server of its own on the console: recorders, cameras, settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people; the one list of a site's stored files (recordFiles)
+  site-move.js      A console's site handed over to a server of its own, both ends: the reach check, the files copied while the site runs, the switch (cameras held, the site in one piece, imported under the same ids), the console's copy deleted, an unfinished switch settled
   face-worker.js    Face worker thread: YuNet face detection, alignment, SFace signatures, face crops and how blurred they are (OpenVINO at full precision, inference.js)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
   detector-worker.js  The person check's worker thread (its models on OpenVINO, inference.js; their pictures made with OpenCV, cv.js): YOLOX-S object detection (people, vehicles, everyday goods, and the faint people that keep a track), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut), the camera health readings (cv.js healthOf) and the CPU tuning's runs
@@ -2332,7 +2389,7 @@ Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: 
 docker-compose.site.yml   A site server: the app alone, on the server's own network, https by itself
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer; the alert workflow (On it, kept as evidence and who may release it, cases of several alerts seen per camera, kept alerts outliving 31 days); Reports (totals, by rule, camera, shift and day, a user's cameras only, the AI cost for administrators, the shifts' checks); the POS feed (the token made, masked and replaced, refused requests, the POS's words for a type, transactions taken once, the prompt's lines for a rule about the cash only, the exceptions in Reports with the camera's look and alerts) (npm test)
-  servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, and a site on its own server end to end with a second app process as the site server (added, used through the console, its events and log lines, away, deleted)
+  servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, a new site made like the main site without its keys, and a site on its own server end to end with a second app process as the site server (handed over at once when it is added for a server, used through the console, its events and log lines, away, deleted; a site with a camera, an alert and its picture handed over, waiting while a camera does not answer from the server)
   db-upgrade.test.js  An existing database upgraded on load: the built-in rules added since come to each site once, off and with no camera (a deleted one stays deleted, a second load adds nothing), a one-alert case holds its alert in alertIds, old settings get the POS and shift defaults, the vision model server's address and certificates go and a pick of its models becomes no model (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)

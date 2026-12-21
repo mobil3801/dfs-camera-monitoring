@@ -2,7 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays } from './clips.js';
@@ -23,7 +23,8 @@ import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
 import { noteReport, systemStatus } from './metrics.js';
 import { retune } from './detector.js';
-import { findServer, adoptSite, pushSite, emptyServer } from './servers.js';
+import { findServer, plan, pushSite, emptyServer } from './servers.js';
+import { missingFiles, takeFile, importSite, reach } from './site-move.js';
 import { withRemoteSites } from './forward.js';
 import { ensureModels } from './models.js';
 import { RULE_GROUPS } from './rules-catalog.js';
@@ -47,6 +48,8 @@ const find = (list, id) => list.find(x => x.id === id);
 // The site a request is about: every call from the console carries the selected site as ?siteId= (public/js/core.js
 // api()). Each site is independent, so settings, rules, watchlists, cases, search and AI calls act on that site only.
 const siteId = req => String(req.query.siteId || '');
+// A site in the switch to its own server (site-move.js: some seconds) takes no change: it would be lost on the way.
+const isHeld = (id, res) => heldSites.has(id) && (bad(res, `${find(db.sites, id)?.name || 'This site'} is being switched to its own server right now. Try again in a minute.`, 409), true);
 const needSite = (req, res) => find(db.sites, siteId(req)) || (bad(res, 'Pick a site first (the site button in the sidebar).'), null);
 // A settings or camera change is confirmed only once db.json is written (db.js commitDb). When the write fails,
 // undo() puts the old values back, so memory and disk still agree, and the request is answered with the error.
@@ -110,6 +113,7 @@ const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configu
 const ROUTES = [
   ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
   ['GET', '/hub/info', ANY], ['POST', '/hub/models', ANY], ['POST', '/hub/tune', ANY], // a site server's own, for its console alone (hubOnly below)
+  ['POST', '/hub/reach', ANY], ['POST', '/hub/files', ANY], ['PUT', '/hub/file', ANY], ['POST', '/hub/site', ANY], // ...and its console's site handed over to it (site-move.js)
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
   ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/import', ['cameras.create']],
@@ -136,6 +140,7 @@ api.use((req, res, next) => {
   if (!rule) return bad(res, 'Not found', 404);
   if (rule.perms && !req.auth.can(...rule.perms)) return denied(res);
   if (id && find(db.sites, id) && !(rule.site ? req.auth.scope.site(id) : req.auth.scope.sees(id))) return denied(res);
+  if (req.method !== 'GET' && isHeld(id, res)) return;
   next();
 });
 // AI and camera settings live here, on the server, and nowhere else. A change to how a site is set up (its settings,
@@ -211,6 +216,13 @@ api.post('/hub/models', hubOnly, async (req, res) => res.json(await ensureModels
 // and Tune on Admin Panel → System for this server.
 // again: false (an install's step): the tuning measured before is kept when there is one.
 api.post('/hub/tune', hubOnly, async (req, res) => { try { res.json(await retune({ again: req.body?.again !== false })); } catch (e) { bad(res, e.message, 409); } });
+// The console's site handed over to this server (site-move.js): do the site's recorders answer from here, which of
+// its stored files are missing here, one file (the request's content), and the site itself taken from what was sent.
+const hub = fn => async (req, res) => { try { res.json(await fn(req)); } catch (e) { bad(res, e.message, e.status || 500); } };
+api.post('/hub/reach', hubOnly, hub(req => reach(req.body.targets)));
+api.post('/hub/files', hubOnly, hub(async req => ({ missing: await missingFiles(req.body.files) })));
+api.put('/hub/file', hubOnly, hub(async req => { await takeFile(req, String(req.query.kind || ''), String(req.query.path || '')); return { ok: true }; }));
+api.post('/hub/site', hubOnly, hub(() => importSite()));
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
   usage: siteTotals(req, siteId(req)) }));
 // A site's AI calls, tokens and cost (its usage counters), as a page may show them: the administrators' only.
@@ -219,9 +231,10 @@ function siteTotals(req, site) { return req.auth.admin ? siteUsage(site) : null;
 // ---------- sites ----------
 // A site's own fields as sent: texts, the name never empty (the routes refuse that).
 const siteFields = b => Object.fromEntries(Object.entries(pick(b, ['name', 'address'])).map(([k, v]) => [k, text(v)]));
-// serverId: the site runs on that site server (README "Site servers"; servers.js): the site the app there holds
-// becomes this one, under its own id, and the console keeps only its name, address and where it runs.
-api.post('/sites', async (req, res) => {
+// A new site is made like the console's main site (db.js initSite) and runs on this console's server, with all it has.
+// serverId: the site is to run on that site server (README "Site servers"): it starts here like any other and the
+// console hands it over at once (site-move.js), after which the console keeps only its name, address and server.
+api.post('/sites', (req, res) => {
   if (SITE_SERVER) return bad(res, 'A site server holds one site.', 409);
   if (!sc(req).all) return bad(res, 'Only someone with access to all cameras can add a site.', 403); // nobody else would see it
   const f = siteFields(req.body);
@@ -229,19 +242,19 @@ api.post('/sites', async (req, res) => {
   if (req.body.serverId) {
     const srv = findServer(String(req.body.serverId));
     if (!srv || srv.state !== 'installed') return bad(res, 'Pick a server the app is installed on (Admin Panel → Site servers).');
-    if (srv.siteId && find(db.sites, srv.siteId)) return bad(res, `${srv.name} runs ${find(db.sites, srv.siteId).name} already. A site server holds one site.`, 409);
-    let s; try { s = await adoptSite(srv, { name: f.name, address: f.address || '' }); } catch (e) { return bad(res, e.message, 502); }
-    db.sites = db.sites.filter(x => x.id !== s.id); db.sites.push(s);
-    audit(`Site added: ${s.name}, on the site server ${srv.name} (${srv.host})`); saveDb();
-    return res.json(s);
+    const taken = find(db.sites, srv.siteId) || find(db.sites, srv.forSiteId);
+    if (taken) return bad(res, `${srv.name} ${srv.siteId === taken.id ? 'runs' : 'is to run'} ${taken.name} already. A site server holds one site.`, 409);
   }
   const s = { id: uid('s_'), ...f };
-  db.sites.push(s); initSite(s); audit(`Site added: ${s.name}`); res.json(s);
+  db.sites.push(s); initSite(s); audit(`Site added: ${s.name}`);
+  if (req.body.serverId) plan(findServer(String(req.body.serverId)), s);
+  res.json(s);
 });
 api.put('/sites/:id', async (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
   const f = siteFields(req.body), was = pick(s, ['name', 'address']), srv = s.serverId && findServer(s.serverId);
   if ('name' in f && !f.name) return bad(res, 'Name is required');
+  if (isHeld(s.id, res)) return;
   Object.assign(s, f);
   // A site on its own server is named the same there (its notifications carry the name).
   if (srv) try { await pushSite(srv, s); } catch (e) { Object.assign(s, was); return bad(res, e.message, 502); }
@@ -256,6 +269,7 @@ api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to || !sc(req).site(from.id) || !sc(req).site(to.id)) return bad(res, 'Not found', 404);
   if (from.id === to.id) return bad(res, 'Pick a different site');
+  if (isHeld(from.id, res) || isHeld(to.id, res)) return;
   if (from.serverId || to.serverId) return bad(res, 'A site that runs on its own server keeps its cameras and records there: it cannot be moved into another site, and no site into it.', 409);
   let n = 0;
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
@@ -274,6 +288,7 @@ api.post('/sites/:id/move', (req, res) => {
 // empty, ready for another site. A site server always holds one site: when its site is deleted, it starts a new one.
 api.delete('/sites/:id', async (req, res) => {
   const s = find(db.sites, req.params.id); if (!s || !sc(req).site(s.id)) return bad(res, 'Not found', 404);
+  if (isHeld(s.id, res)) return;
   if (s.serverId) {
     const srv = findServer(s.serverId);
     let removed = { alerts: 0, observations: 0, faces: 0 };

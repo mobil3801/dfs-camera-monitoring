@@ -339,7 +339,13 @@ export function camDetect(cam) {
 // adds each rule's hours, reconcile starts the cameras' AI workers). There is no other AI switch: not per camera,
 // not per site (the upgrade below).
 export const camRules = cam => data.rules.filter(r => r.enabled && r.siteId === cam.siteId && r.cameraIds?.includes(cam.id));
-export const aiWatched = cam => cam.enabled !== false && camRules(cam).length > 0;
+// The sites this server reads no camera of for the moment: a site that is being handed to a server of its own
+// (site-move.js: from the last copy of its files until that server has it, or the hand-over is called off).
+export const heldSites = new Set();
+// Is a camera on: enabled, and its site not held. The one answer the AI workers, the plate readers, face recognition
+// and the clips' buffers go by.
+export const camOn = cam => cam.enabled !== false && !heldSites.has(cam.siteId);
+export const aiWatched = cam => camOn(cam) && camRules(cam).length > 0;
 // A site's own record in one of the per-site boxes, made on first use: kept only for a site that exists.
 const ofSite = (box, siteId, make) => data[box][siteId] || (data.sites.some(s => s.id === siteId) ? (data[box][siteId] = make()) : make());
 // A site's AI usage counters (openrouter.js track, Analytics).
@@ -348,15 +354,39 @@ export const siteUsage = siteId => ofSite('siteUsage', siteId, newUsage);
 export const siteModelChecks = siteId => ofSite('modelChecks', siteId, () => ({}));
 // A site's compared looks, newest first (analyzer.js shadowLook).
 export const siteShadow = siteId => { data.shadow ||= {}; return ofSite('shadow', siteId, () => []); };
-// A new site starts from the defaults: default settings and the built-in rules. The first site made after every
-// site was deleted before the upgrade to per-site data adopts what that database held (db.orphan, loose records).
+// The site a new site is made like (owner, 2026-12-21: a new site gets the same alert rules and settings as MOBIL):
+// the site of this server with the most cameras, other than the new one; none on a server whose only site is new.
+function modelSite(site) {
+  const cams = x => data.cameras.filter(c => c.siteId === x.id).length;
+  return data.sites.filter(x => x !== site && !x.serverId && data.siteSettings[x.id]).reduce((a, b) => (!a || cams(b) > cams(a) ? b : a), null);
+}
+// A new site starts as a copy of the model site: its alert rules with their texts, readings, severities, hours and
+// switches, and its settings (models, agents' models, monitoring, faces, clips, notifications, POS exceptions,
+// shifts). Not copied: the AI keys (the new site enters its own: no site uses another's key), the POS token, and
+// what names the model site's cameras (the cameras ticked in a rule and its zones, the face and plate cameras, the
+// POS registers): the new site ticks its own. With no model site (the first site of a server) it starts from the
+// defaults: default settings and the built-in rules. The first site made after every site was deleted before the
+// upgrade to per-site data adopts what that database held (db.orphan, loose records).
 export function initSite(site) {
   const o = data.orphan; delete data.orphan;
-  data.siteSettings[site.id] = complete(o?.settings || {});
+  const like = !o && modelSite(site), loose = data.rules.filter(r => !r.siteId);
+  const s = data.siteSettings[site.id] = complete(like ? structuredClone(data.siteSettings[like.id]) : o?.settings || {});
   if (o?.usage) data.siteUsage[site.id] = o.usage;
-  const loose = data.rules.filter(r => !r.siteId);
   if (loose.length) for (const r of loose) r.siteId = site.id;
-  else data.rules.push(...DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), siteId: site.id, cameraIds: [] })));
+  else if (like) {
+    const ids = new Map(); // the model site's rule -> the new site's copy of it
+    for (const r of data.rules.filter(x => x.siteId === like.id)) {
+      const copy = { ...structuredClone(r), id: uid('r_'), siteId: site.id, cameraIds: [], ...(r.zones && { zones: {} }), ...(r.zoneNums && { zoneNums: [] }) };
+      ids.set(r.id, copy.id); data.rules.push(copy);
+    }
+    s.agents.models = Object.fromEntries(Object.entries(s.agents.models).filter(([id]) => ids.has(id)).map(([id, m]) => [ids.get(id), m]));
+  } else data.rules.push(...DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), siteId: site.id, cameraIds: [] })));
+  if (like) {
+    delete s.rev;
+    s.openrouter.apiKey = ''; for (const p of Object.values(s.providers)) p.apiKey = '';
+    Object.assign(s.pos, { enabled: false, token: '', registers: [] });
+    s.faces.cameraIds = []; s.analysis.plateCameras = [];
+  }
   for (const x of [...data.plates, ...data.cases]) if (!x.siteId) x.siteId = site.id;
 }
 

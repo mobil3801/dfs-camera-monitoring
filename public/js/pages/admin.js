@@ -168,19 +168,32 @@ onAct('sys-tune', async t => {
 // ---------- site servers (server/servers.js; README "Site servers") ----------
 // A server of its own for a site: this console installs the app on it over SSH with its own key, and the site's
 // recorder links, detection, alerts and storage then live there. The list updates itself from the 'server' event.
+// A site runs on this console's server until a server is added for it; the console then hands it over by itself
+// (server/site-move.js): s.forSiteId is that site, s.move how its hand-over stands.
+const localSites = () => S.sites.filter(k => !k.server && !srv.servers.some(x => x.forSiteId === k.id));
+const siteChoice = (first) => `<select name="siteId"><option value="">${first}</option>${localSites().map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select>`;
+function moveLine(s, forSite) {
+  const m = s.move || {}, name = `<b>${esc(forSite.name)}</b>`;
+  if (m.phase === 'failed') return `<div class="note err">${name} was not moved to this server. ${esc(m.msg)}</div>`;
+  if (s.state !== 'installed') return `<div class="note info">For ${name}: once the app is installed here, the console moves the site to this server by itself. Until then it runs on this console's server.</div>`;
+  if (m.phase === 'files') return `<div class="note info"><span class="spin"></span> Moving ${name} here: its stored pictures and clips are copied (${m.done || 0} of ${m.total || 0}). The site keeps running on this console's server meanwhile.</div>`;
+  if (m.phase === 'switch') return `<div class="note info"><span class="spin"></span> Switching ${name} to this server: its cameras stop on the console and start here. ${esc(m.msg || 'This takes some seconds.')}</div>`;
+  return `<div class="note ${m.msg ? '' : 'info'}">${m.msg ? `${name} is not moved yet. ${esc(m.msg)}` : `Moving ${name} here starts in a moment.`}</div>`;
+}
 const SRV_STATE = { new: ['Not installed', ''], installing: ['Installing', 'info'], updating: ['Updating', 'info'], installed: ['Installed', 'ok'], failed: ['Install failed', 'critical'], removing: ['Removing', 'warning'] };
 const STEP_MARK = { waiting: '<span class="muted">○</span>', running: '<span class="spin"></span>', done: '<span style="color:var(--ok)">✓</span>', warning: '<span style="color:var(--warn)">!</span>', failed: '<span style="color:var(--crit)">✕</span>' };
 let srv = null; // GET /admin/servers: { servers, publicKey, keyError, build, version }
 const srvOf = id => srv.servers.find(x => x.id === id);
 const pasteLine = key => `mkdir -p ~/.ssh && echo '${key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
 function serverCard(s) {
-  const [label, cls] = SRV_STATE[s.state] || [s.state, ''], h = s.health, n = h?.now, v = s.verdict, x = s.specs || {}, site = S.sites.find(k => k.id === s.siteId);
+  const [label, cls] = SRV_STATE[s.state] || [s.state, ''], h = s.health, n = h?.now, v = s.verdict, x = s.specs || {}, site = S.sites.find(k => k.id === s.siteId), forSite = S.sites.find(k => k.id === s.forSiteId);
+  const switching = s.move?.phase === 'files' || s.move?.phase === 'switch';
   const working = ['installing', 'updating', 'removing'].includes(s.state), down = !!h && !h.reachable && s.state === 'installed';
   const older = s.state === 'installed' && !down && s.build && !s.current;
   return `<section class="card stack" data-srv="${s.id}">
     <div class="hd" style="margin:0;flex-wrap:wrap"><h3>${ic('site', 'sm')} ${esc(s.name)}</h3><span class="mono small muted">${esc(s.address || s.host)}</span><span class="sp"></span>
       ${down ? '<span class="pill critical">Not answering</span>' : `<span class="pill ${cls}">${label}</span>`}${older ? '<span class="pill warning" title="It runs another build than this console. The console sends its own build once by itself; Update sends it again.">Older build</span>' : ''}</div>
-    <div class="small">${site ? `Runs <b>${esc(site.name)}</b>.` : s.state === 'installed' ? 'No site yet: add one under <a href="#settings/sites">Settings → Sites</a> and pick this server.' : 'Check it, then install the app on it.'}
+    <div class="small">${site ? `Runs <b>${esc(site.name)}</b>.` : forSite ? `For <b>${esc(forSite.name)}</b>.` : s.state === 'installed' ? 'No site yet: move one of this console\'s sites here, or add a new one under <a href="#settings/sites">Settings → Sites</a> and pick this server.' : 'Check it, then install the app on it.'}
       <span class="muted" style="overflow-wrap:anywhere">SSH host key ${esc(s.fingerprint)}</span></div>
     ${n && !down ? `<div class="kpis">${kpi('CPU', n.cpu + '%', `${h.cores} cores`, { bad: n.cpu >= 90 })}${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)}`, { bad: n.mem >= 92 })}
       ${kpi('Storage disk', h.disk?.size ? gb(h.disk.free) : '—', h.disk?.size ? `free of ${gb(h.disk.size)}` : 'not readable', { bad: h.disk?.size && h.disk.free / h.disk.size < 0.08 })}
@@ -188,6 +201,7 @@ function serverCard(s) {
     ${h?.detection && !down ? `<div class="small muted">${ic('zap', 'sm')} ${detectionLine(h.detection)}</div>` : ''}
     ${down ? `<div class="note err">${esc(h.error || 'It does not answer.')}${h.t ? ` Last answer ${ago(h.t)}.` : ''} Its own detection, alerts and notifications go on if it is running.</div>` : ''}
     ${!down ? (h?.warnings || []).map(w => `<div class="note err">${esc(w)}</div>`).join('') : ''}
+    ${forSite ? moveLine(s, forSite) : ''}
     ${s.error ? `<div class="note err" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(s.error)}</div>` : ''}
     ${v ? `<div class="small">${v.ok ? `<b>It fits:</b> about ${v.cameras} cameras (an estimate from this console's own load).` : '<b>The app cannot be installed on it yet.</b>'}
       ${esc(x.os || '')} · ${x.cores} cores · ${(x.memMb / 1024).toFixed(1)} GB memory · ${x.diskGb} GB free disk · ${x.docker ? `Docker ${esc(x.docker)}` : 'Docker will be installed'}${x.recorder === 1 ? ' · the recorder answers from it' : ''} <span class="muted">(checked ${ago(s.checkedAt)})</span></div>
@@ -195,6 +209,9 @@ function serverCard(s) {
     ${s.steps.length && (working || s.state === 'failed' || s.steps.some(k => k.state === 'warning' || k.state === 'failed')) ? `<div class="stack" style="gap:4px">${s.steps.map(k => `<div class="row small" style="align-items:flex-start;gap:8px"><span style="width:16px;text-align:center;flex:none">${STEP_MARK[k.state] || ''}</span><span style="min-width:0;overflow-wrap:anywhere">${esc(k.label)}${k.msg ? `<span class="muted mono" style="display:block;white-space:pre-wrap">${esc(k.msg)}</span>` : ''}</span></div>`).join('')}</div>` : ''}
     <div class="row" style="flex-wrap:wrap">${can('servers.create') ? `<button class="btn sm" data-act="srv-check" data-id="${s.id}"${working ? ' disabled' : ''}>Check</button>
       <button class="btn sm ${s.state === 'installed' ? '' : 'primary'}" data-act="srv-install" data-id="${s.id}"${working || (!v?.ok && s.state !== 'installed') ? ' disabled' : ''}${!v ? ' title="Check the server first"' : ''}>${s.state === 'installed' ? (older ? 'Update' : 'Install again') : 'Install'}</button>` : ''}
+      ${can('servers.create') && !site && !forSite && s.state === 'installed' && localSites().length ? `<button class="btn sm primary" data-act="srv-site" data-id="${s.id}">Move a site here</button>` : ''}
+      ${can('servers.create') && forSite && s.move?.phase === 'failed' ? `<button class="btn sm primary" data-act="srv-site-set" data-id="${s.id}" data-v="${forSite.id}">Try again</button>` : ''}
+      ${can('servers.create') && forSite && !switching ? `<button class="btn sm" data-act="srv-site-set" data-id="${s.id}" data-v="" title="${esc(forSite.name)} stays on this console's server">Do not move it</button>` : ''}
       ${s.state === 'installed' && can('security.view') ? `<a class="btn sm" href="#admin/system/${s.id}">${ic('analytics', 'sm')} System</a>` : ''}<span class="sp"></span>
       ${can('servers.delete') ? `<button class="iconbtn sm" data-act="srv-del" data-id="${s.id}" aria-label="Remove ${esc(s.name)}" title="Remove"${working ? ' disabled' : ''}>${ic('trash', 'sm')}</button>` : ''}</div></section>`;
 }
@@ -202,7 +219,7 @@ const drawServers = () => { const box = $('#srvlist'); if (box) box.innerHTML = 
 async function servers(el) {
   srv = await api('/admin/servers');
   const key = srv.publicKey;
-  el.innerHTML = `<div class="note info" style="margin-bottom:12px">A site can run on a server of its own: that server connects to the site's recorder and cameras, runs the detection and the alert rules, and stores the site's alerts, clips and settings, apart from every other site. You keep using this one console for all of them. Rent the server (Ubuntu or Debian, 4 CPU cores and 8 GB for about 10 cameras), give it this console's SSH key, then add, check and install it here.</div>
+  el.innerHTML = `<div class="note info" style="margin-bottom:12px">Every site runs on this console's server until it has a server of its own. That server then connects to the site's recorder and cameras, runs the detection and the alert rules, and stores the site's alerts, clips and settings, apart from every other site. You keep using this one console for all of them. Rent the server (Ubuntu or Debian, 4 CPU cores and 8 GB for about 10 cameras), give it this console's SSH key, and add it here for the site: the console checks it, installs the app and moves the site to it by itself.</div>
     <section class="card stack"><div class="hd" style="margin:0"><h3>${ic('key', 'sm')} This console's SSH key</h3></div>
       ${key ? `<p class="muted small" style="margin:0">The console signs in to a site server with this key and never with a password. Give it to the new server once: in Hostinger's hPanel under <b>VPS → Settings → SSH keys</b>, or by pasting the line below into the server's terminal as root.</p>
       <div class="row"><input readonly value="${esc(key)}" class="mono" style="flex:1;min-width:0" aria-label="Public SSH key"><button class="btn" data-act="adm-copy" data-v="${esc(key)}">Copy key</button></div>
@@ -222,9 +239,19 @@ onAct('srv-new', () => modal('Add a site server', `<form data-form="srv-new" cla
   <label class="f">Name<input name="name" required maxlength="60" placeholder="For example: Rosedale store server" autofocus></label>
   <label class="f">IP address or host name<input name="host" required maxlength="253" placeholder="203.0.113.10" class="mono"></label>
   <div class="row"><label class="f" style="flex:1">SSH port<input name="sshPort" type="number" min="1" max="65535" value="22"></label><label class="f" style="flex:1">App port<input name="port" type="number" min="1" max="65535" value="8443"></label></div>
+  <label class="f">Site that moves to it${siteChoice('None yet: I check and install it myself')}</label>
+  <p class="muted small" style="margin:0">With a site picked, the console goes on by itself: it checks the server, installs the app on it (Docker when it is missing, the firewall closed to everyone but this console, the detector models) and then moves the site there with its cameras, alert rules, settings, alerts and clips. The site keeps running on this console's server until the new one has it. The store's router must let the new server's address reach the recorder, as it lets this console's.</p>
   <p class="muted small" style="margin:0">The server's SSH host key is read now and shown on its card; from then on the console talks only to the server that shows this key. The app port is the one the app will answer this console on (https).</p>
   <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn primary">Add server</button></div></form>`));
-onForm('srv-new', async fd => { await api('/admin/servers', { body: Object.fromEntries(fd) }); closeModal(); toast('Server added. Check it next.'); refresh(); });
+onForm('srv-new', async fd => { await api('/admin/servers', { body: Object.fromEntries(fd) }); closeModal(); toast(fd.get('siteId') ? 'Server added. The console checks and installs it, then moves the site.' : 'Server added. Check it next.'); refresh(); });
+// Which of this console's sites runs on the server from now on: its hand-over starts by itself (or is called off).
+onAct('srv-site', t => modal(`Move a site to ${srvOf(t.dataset.id).name}`, `<form data-form="srv-site" data-id="${t.dataset.id}" class="stack">
+  <label class="f">Site${siteChoice('Pick a site')}</label>
+  <p class="muted small" style="margin:0">The site goes to this server with its DVR/NVRs, cameras, alert rules, settings, AI keys, alerts, clips, AI history, plates and faces, and nothing of it stays on this console's server. First the server is asked whether the site's recorder answers from it: until it does, nothing changes. The stored pictures and clips are copied while the site keeps running; then its cameras stop here and start there, which takes some seconds. The pages keep working throughout.</p>
+  <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn primary">Move the site</button></div></form>`));
+const setServerSite = (id, siteId) => api(`/admin/servers/${id}/site`, { body: { siteId } });
+onForm('srv-site', async (fd, f) => { if (!fd.get('siteId')) throw new Error('Pick a site.'); await setServerSite(f.dataset.id, fd.get('siteId')); closeModal(); toast('The console moves the site: its card shows how far it is.'); refresh(); });
+onAct('srv-site-set', async t => { await setServerSite(t.dataset.id, t.dataset.v); toast(t.dataset.v ? 'Trying again' : 'The site stays on this console\'s server'); refresh(); });
 onAct('srv-check', t => modal(`Check ${srvOf(t.dataset.id).name}`, `<form data-form="srv-check" data-id="${t.dataset.id}" class="stack">
   <p class="muted small" style="margin:0">The console signs in over SSH and reads what the server offers: its system, processor, memory, disk, Docker, the app's port, its clock and its way out to the internet. Nothing is changed on it.</p>
   <div class="row"><label class="f" style="flex:2">Recorder address to test from it (optional)<input name="recorderHost" maxlength="253" placeholder="The store's public address" class="mono"></label><label class="f" style="flex:1">Port<input name="recorderPort" type="number" min="1" max="65535" value="554"></label></div>
