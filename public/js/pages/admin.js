@@ -1,7 +1,7 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, the security and audit log (server/admin.js), the
-// server's health, the site servers (server/servers.js) and the vision model server (server/modelserver.js).
+// server's health and the site servers (server/servers.js).
 // Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload, hint } from '../core.js';
+import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
 const TABS = [
@@ -121,7 +121,6 @@ onAct('sys-server', t => { location.hash = '#admin/system' + (t.dataset.v ? '/' 
 const SRV_STATE = { new: ['Not installed', ''], installing: ['Installing', 'info'], updating: ['Updating', 'info'], installed: ['Installed', 'ok'], failed: ['Install failed', 'critical'], removing: ['Removing', 'warning'] };
 const STEP_MARK = { waiting: '<span class="muted">○</span>', running: '<span class="spin"></span>', done: '<span style="color:var(--ok)">✓</span>', warning: '<span style="color:var(--warn)">!</span>', failed: '<span style="color:var(--crit)">✕</span>' };
 let srv = null; // GET /admin/servers: { servers, publicKey, keyError, build, version }
-let mdl = null; // GET /admin/servers/model: { server, status, parallel, command, commandError, defaultPort }
 const srvOf = id => srv.servers.find(x => x.id === id);
 const pasteLine = key => `mkdir -p ~/.ssh && echo '${key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
 function serverCard(s) {
@@ -149,47 +148,8 @@ function serverCard(s) {
       ${can('servers.delete') ? `<button class="iconbtn sm" data-act="srv-del" data-id="${s.id}" aria-label="Remove ${esc(s.name)}" title="Remove"${working ? ' disabled' : ''}>${ic('trash', 'sm')}</button>` : ''}</div></section>`;
 }
 const drawServers = () => { const box = $('#srvlist'); if (box) box.innerHTML = srv.servers.map(serverCard).join('') || '<div class="card empty">No site server yet. Every site runs on this console\'s server.</div>'; };
-// The vision model server (README "Vision model server"): one machine with a graphics card that answers the looks
-// of every site that picked its model. Its card: what is set up and how it answers, or how to set one up.
-const MDL_STATE = { ready: ['Ready', 'ok'], missing: ['Model missing', 'warning'], unreachable: ['Not answering', 'critical'], off: ['Not set up', ''] };
-function modelCard() {
-  const m = mdl, s = m.server, st = m.status, [label, cls] = MDL_STATE[st.state] || [st.state, ''], webui = s?.through === 'openwebui';
-  return `<section class="card stack"><div class="hd" style="margin:0;flex-wrap:wrap"><h3>${ic('ai', 'sm')} Vision model server</h3>${s ? `<span class="mono small muted" style="overflow-wrap:anywhere">${webui ? esc(s.url) : `${esc(s.host)}:${s.port}`}</span>` : ''}<span class="sp"></span><span class="pill ${cls}">${label}</span></div>
-    <p class="muted small" style="margin:0">One machine with a graphics card runs the vision model (<span class="mono">${esc(st.model)}</span>) for every site, this console's and each site server's: no server runs a model beside the app. A site uses it once its model is picked under <a href="#settings/ai">Settings → AI models</a>; pictures go to that machine only, and a look costs nothing but its rent. No look is sent to it, and none waits for it, while its model is not running.</p>
-    ${s ? `<div class="small">${st.state === 'ready' ? `It answers, with the model in place${!st.running ? `. <b>The model is not running${st.loading ? ': it is being loaded' : ''}</b>, and no look is sent to it until it runs` : st.gpu >= 99 ? ', running on its graphics card' : `, running: ${st.gpu}% of it on its graphics card, the rest on its processor`}; up to ${m.parallel} looks at a time.` : `<span class="err">${esc(st.error || 'It does not answer.')}</span>`}
-      <span class="muted" style="overflow-wrap:anywhere">${webui ? `Through Open WebUI with the API key ${esc(s.key)}, since ${fmt(s.addedAt)}.${/^http:/i.test(s.url) ? ' <b>Its address is plain http</b>: the key and the pictures cross the internet unencrypted; an https address keeps them private.' : ''}` : `Its certificate ${esc(s.fingerprint)}, the only one accepted since ${fmt(s.addedAt)}.`}</span></div>` : ''}
-    <details class="fold"${s ? '' : ' open'}><summary><span class="small"><b>${s ? 'Set it up again, or on a new machine' : 'How to set one up'}</b></span></summary><div class="stack" style="margin-top:8px">
-      <ol class="small" style="margin:0;padding-left:18px"><li>Rent a machine with an NVIDIA graphics card (Ubuntu; 32 GB of graphics memory or more: Hostinger's GPU server with this model has it) and open its terminal.</li>
-        <li>Paste this command there. It installs the model server (an Ollama already there is kept), downloads the model and lets in only this console and its site servers; it holds this console's certificate and no password.</li>
-        <li>Make port ${m.defaultPort} of the machine reachable from the internet (at Hostinger: the GPU server's <b>exposed services</b>), then press <b>${s && !webui ? 'Change' : 'Add'}</b> with the public address and port it got.</li></ol>
-      ${m.command ? `<div class="row"><input readonly value="${esc(m.command)}" class="mono" style="flex:1;min-width:0" aria-label="Command to paste in the machine's terminal"><button class="btn" data-act="adm-copy" data-v="${esc(m.command)}">Copy command</button></div>` : `<div class="note err">${esc(m.commandError || 'The command could not be made.')}</div>`}
-      <p class="small" style="margin:0">Or, without the command, on a machine that has <b>Open WebUI</b> beside the model (Hostinger's GPU servers with a model come with it): press <b>Open WebUI</b> and give its address and an API key of one of its administrators.</p></div></details>
-    <div class="row">${can('servers.create') ? `<button class="btn sm ${s ? '' : 'primary'}" data-act="mdl-add">${s && !webui ? 'Change' : `${ic('plus', 'sm')} Add`}</button><button class="btn sm" data-act="mdl-webui">${ic('key', 'sm')} Open WebUI</button>` : ''}<span class="sp"></span>
-      ${s && can('servers.delete') ? `<button class="iconbtn sm" data-act="mdl-del" aria-label="Remove the vision model server" title="Remove">${ic('trash', 'sm')}</button>` : ''}</div></section>`;
-}
-const drawModel = () => { const box = $('#mdlcard'); if (box) box.innerHTML = modelCard(); };
-onAct('mdl-add', () => modal('Vision model server', `<form data-form="mdl-add" class="stack">
-  <div class="row"><label class="f" style="flex:2">Public address<input name="host" required maxlength="253" placeholder="203.0.113.10" class="mono" value="${esc(mdl.server?.host || '')}" autofocus></label><label class="f" style="flex:1">Port<input name="port" type="number" min="1" max="65535" value="${mdl.server?.port || mdl.defaultPort}"></label></div>
-  <p class="muted small" style="margin:0">Run the setup command on the machine first. The console connects now, takes the certificate the machine shows and from then on talks only to the machine that shows it; it is saved only if it answers with the model. Every site server gets it by itself within a minute.</p>
-  <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn primary">Connect</button></div></form>`));
-// Open WebUI's API key (docs.openwebui.com/reference/api): an administrator's, as only they are shown which models
-// are running. Left blank, the saved key stays (the same address only).
-onAct('mdl-webui', () => { const was = mdl.server?.through === 'openwebui' ? mdl.server : null; modal('Vision model server through Open WebUI', `<form data-form="mdl-add" class="stack">
-  <label class="f">Open WebUI's address<input name="url" required maxlength="300" placeholder="http://203.0.113.10:20000" class="mono" value="${esc(was?.url || '')}" autofocus>${hint('As your browser opens Open WebUI. At Hostinger: the public address of the GPU server\'s exposed service for Open WebUI.')}</label>
-  <label class="f">API key<input name="apiKey" type="password" autocomplete="off" placeholder="${was ? esc(was.key) + ' (kept when left blank)' : 'sk-…'}"${was ? '' : ' required'}></label>
-  <p class="muted small" style="margin:0">The key is made in Open WebUI itself (its own pages, not this website's), signed in as one of its administrators:</p>
-  <ol class="muted small" style="margin:0;padding-left:18px"><li>In Open WebUI's <b>Settings → Authentication</b> (its admin section), turn <b>API Keys</b> on and save.</li>
-    <li>In Open WebUI, from the profile icon (bottom left): its <b>Settings → Profile</b>, <b>API keys</b>, <b>Show</b> next to Secrets, <b>Create new secret key</b>. Copy the <span class="mono">sk-…</span> key into the field above. An account has one key: a new one replaces the old.</li>
-    <li>If Open WebUI's <b>API Key Endpoint Restrictions</b> is on, add <span class="mono">/ollama</span> to its allowed endpoints: this console calls Ollama's own API through it, with thinking off.</li></ol>
-  <p class="muted small" style="margin:0">The console checks now that Open WebUI takes the key and has the model; it is saved only then. The key stays on this server and its site servers; pages see its last 4 characters.</p>
-  <div class="row"><span class="sp"></span><button type="button" class="btn" data-act="modal-x">Cancel</button><button class="btn primary">Connect</button></div></form>`); });
-onForm('mdl-add', async fd => { mdl = { ...mdl, ...await api('/admin/servers/model', { body: Object.fromEntries(fd) }) }; closeModal(); toast('The vision model server answers. Pick its model under Settings → AI models.'); drawModel(); });
-onAct('mdl-del', async () => {
-  if (!confirm('Remove the vision model server from this console and its site servers? A site that picked its model gets no AI looks until another model is picked. The machine itself is left as it is.')) return;
-  mdl = { ...mdl, ...await api('/admin/servers/model', { method: 'DELETE' }) }; toast('Vision model server removed'); drawModel();
-});
 async function servers(el) {
-  [srv, mdl] = await Promise.all([api('/admin/servers'), api('/admin/servers/model')]);
+  srv = await api('/admin/servers');
   const key = srv.publicKey;
   el.innerHTML = `<div class="note info" style="margin-bottom:12px">A site can run on a server of its own: that server connects to the site's recorder and cameras, runs the detection and the alert rules, and stores the site's alerts, clips and settings, apart from every other site. You keep using this one console for all of them. Rent the server (Ubuntu or Debian, 4 CPU cores and 8 GB for about 10 cameras), give it this console's SSH key, then add, check and install it here.</div>
     <section class="card stack"><div class="hd" style="margin:0"><h3>${ic('key', 'sm')} This console's SSH key</h3></div>
@@ -197,9 +157,8 @@ async function servers(el) {
       <div class="row"><input readonly value="${esc(key)}" class="mono" style="flex:1;min-width:0" aria-label="Public SSH key"><button class="btn" data-act="adm-copy" data-v="${esc(key)}">Copy key</button></div>
       <div class="row"><input readonly value="${esc(pasteLine(key))}" class="mono" style="flex:1;min-width:0" aria-label="Line to paste in the server's terminal"><button class="btn" data-act="adm-copy" data-v="${esc(pasteLine(key))}">Copy line</button></div>` : `<div class="note err">${esc(srv.keyError || 'The key could not be made.')}</div>`}</section>
     <div class="toolbar" style="margin-top:14px"><span class="muted small">This console runs build ${esc(srv.build)} (v${esc(srv.version)}); a site server always gets the same build.</span><span class="sp"></span>${can('servers.create') ? `<button class="btn primary" data-act="srv-new">${ic('plus', 'sm')} Add server</button>` : ''}</div>
-    <div class="stack" id="srvlist"></div>
-    <div id="mdlcard" style="margin-top:14px"></div>`;
-  drawServers(); drawModel();
+    <div class="stack" id="srvlist"></div>`;
+  drawServers();
 }
 // A server's install step, health or removal, as the console tells it (the 'server' event: app.js).
 window.addEventListener('dfs:server', ({ detail: d }) => {

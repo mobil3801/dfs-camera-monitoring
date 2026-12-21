@@ -99,7 +99,6 @@ import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteS
 import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia } from './stream.js';
 import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday, countLook } from './openrouter.js';
-import { splitModel, localBusy } from './providers.js';
 import { grid, gridChange, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
 import { once, digest, sharedStats } from './shared.js';
@@ -980,7 +979,7 @@ function keepObs(obs) {
 // SHADOW_KEEP of the site). Nothing comes of its answer: no observation, no alert, no notification, and the AI
 // failure watch does not count it; its calls are in the AI usage like any call. One at a time per site, and only a
 // model that is free: a look that comes while the last one is still being answered is not compared, so a slow model
-// (the local one answers in minutes) never falls behind the cameras. A look of several calls (agents on different
+// never falls behind the cameras. A look of several calls (agents on different
 // models) is compared on its first call that asked another model than this one.
 // A row: { t, camId, frame, model, ms, other, otherMs, rules: [{ id, name, a: [matched, confidence], b: the other
 // model's }], agree (every rule matched for both or for neither) } or, when the other model failed, error.
@@ -988,7 +987,7 @@ const SHADOW_KEEP = 300, shadowing = new Set();
 function shadowLook(cam, answers, obs) {
   const set = siteSettings(cam.siteId), other = set.analysis.shadowModel;
   const a = other && answers.find(x => x.rules.length && (x.asked || set.openrouter.model) !== other);
-  if (!a || shadowing.has(cam.siteId) || (splitModel(other).provider === 'local' && localBusy())) return;
+  if (!a || shadowing.has(cam.siteId)) return;
   shadowing.add(cam.siteId);
   const began = Date.now(), mine = verdictsOf(a), pair = v => v ? [v.matched, v.confidence] : [false, 0];
   const keep = (theirs, error = '') => {

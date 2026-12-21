@@ -39,9 +39,8 @@ set_app_memory() {
   fi
 }
 
-# The model server that ran beside the app until 1.0.86 is gone from the compose files (the vision model now runs on
-# one machine with a graphics card for every site: README "Vision model server"). What it left on this server goes
-# too: its container went with --remove-orphans; here its 8 GB of models, its image and its two lines in .env.
+# The model server that ran beside the app until 1.0.86 is gone from the compose files (the AI is a provider's, with
+# the site's API key, Settings → AI models). What it left on this server goes too: its container went with --remove-orphans; here its 8 GB of models, its image and its two lines in .env.
 # Call it after the app was started.
 drop_local_vlm() {
   local volumes

@@ -26,7 +26,6 @@ import { sign, HUB_HEADER, SYSTEM } from './hub.js';
 import { broadcast } from './events.js';
 import { need, bad } from './auth.js';
 import { fmtHM } from '../public/js/time.js';
-import { MODEL_PORT, modelView, modelShare, modelMark, setupCommand, addModelServer, removeModelServer } from './modelserver.js';
 
 const SSH_DIR = path.join(DATA_DIR, 'ssh'), KEY_FILE = path.join(SSH_DIR, 'id_ed25519');
 const APP_DIR = '/opt/dfs-site', STORAGE = '/srv/dfs-site', APP_PORT = 8443;
@@ -344,9 +343,6 @@ async function poll(s) {
   }
   const now = view(s).health;
   if (was.reachable !== now.reachable || was.ok !== now.ok) { if (now.reachable && !was.reachable) console.log(`[servers] ${s.name} answers again.`); tell(s, false); }
-  // The vision model server, as this console has it now: sent whenever the site server holds another (or none yet).
-  const info = health.get(s.id)?.info;
-  if (now.ok && info && 'modelMark' in info && info.modelMark !== modelMark()) await ask(s, 'PUT', '/api/hub/model-server', modelShare()).then(() => { info.modelMark = modelMark(); }, e => console.warn(`[servers] ${s.name}: the vision model server could not be passed on: ${e.message}`));
   // A console that runs a newer build sends it, once per build: console and site servers run the same code.
   if (now.ok && s.state === 'installed' && s.build !== BUILD && s.pushed !== BUILD) job(s, () => install(s, true));
 }
@@ -397,39 +393,6 @@ serversApi.get('/', need('servers.view'), async (req, res) => {
   let key = '', keyError = '';
   try { key = await publicKey(); } catch (e) { keyError = e.message; }
   res.json({ servers: db.servers.map(view), publicKey: key, keyError, build: BUILD, version: VERSION, steps: STEPS.map(([id, label]) => ({ id, label })) });
-});
-// The vision model server (modelserver.js; README "Vision model server"), on the same tab: what is set up, its
-// state, and the command that sets one up. These come before the routes that take a site server's id.
-serversApi.get('/model', need('servers.view'), async (req, res) => {
-  let command = '', commandError = '';
-  try { command = await setupCommand(cleanPort(req.query.port, undefined) || undefined); } catch (e) { commandError = e.message; }
-  res.json({ ...modelView(), command, commandError, defaultPort: MODEL_PORT });
-});
-// An Open WebUI address as typed: http(s)://host[:port][/path], without the end of a pasted API address (…/api,
-// …/api/v1, …/ollama) and the slash after it; '' = not one.
-const cleanWebUi = v => {
-  try {
-    const u = new URL(String(v ?? '').trim());
-    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) return '';
-    return (u.origin + u.pathname).replace(/\/+$/, '').replace(/\/(api(\/v1)?|ollama)$/i, '');
-  } catch { return ''; }
-};
-// Adds it, or puts another in its place: one set up with the command (host, port), or Open WebUI (url, apiKey). It
-// must answer now, with the model. The site servers get it at their next check.
-serversApi.post('/model', need('servers.create'), async (req, res) => {
-  if (req.body.url !== undefined) {
-    const url = cleanWebUi(req.body.url);
-    if (!url) return bad(res, "Enter Open WebUI's address as your browser opens it, such as http://203.0.113.10:20000.");
-    try { const v = await addModelServer({ url, apiKey: req.body.apiKey }); audit(`Vision model server set: Open WebUI at ${url}`); return res.json(v); } catch (e) { return bad(res, e.message, 502); }
-  }
-  const host = cleanHost(req.body.host), port = cleanPort(req.body.port, MODEL_PORT);
-  if (!host) return bad(res, "Enter the model server's IP address or host name (letters, digits, dots and hyphens).");
-  if (!port) return bad(res, 'A port is a number from 1 to 65535.');
-  try { const v = await addModelServer({ host, port }); audit(`Vision model server set: ${host}:${port}, certificate ${v.server.fingerprint}`); res.json(v); } catch (e) { bad(res, e.message, 502); }
-});
-serversApi.delete('/model', need('servers.delete'), async (req, res) => {
-  await removeModelServer(); audit('Vision model server removed');
-  res.json(modelView());
 });
 // Adds a server: its SSH host key is read now and shown (fingerprint), and is the only one accepted from then on.
 serversApi.post('/', need('servers.create'), async (req, res) => {

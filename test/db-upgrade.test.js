@@ -2,7 +2,8 @@
 // the catalog since the database last saw it (rules-catalog.js RULES_ADDED), once, off and with no camera ticked;
 // a rule the owner deleted earlier is not brought back; a case made from one alert (alertId) holds it in alertIds;
 // settings saved before the POS feed and the Reports shifts get their defaults; the 20 AI agent slots become one
-// agent per alert rule, keeping the model the calls asked. Run with: npm test
+// agent per alert rule, keeping the model the calls asked; the vision model server (a machine with a graphics card)
+// is gone, with every pick of its models. Run with: npm test
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,10 +19,13 @@ process.env.DATA_DIR = DATA;
 const rule = key => ({ id: 'r_' + key, key, siteId: 's_old', name: key, prompt: 'x', severity: 'warning', enabled: true, cameraIds: ['c_till'], cooldownSec: 180, minConfidence: 0.65, schedule: { mode: 'always', start: '22:00', end: '06:00' } });
 fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
 fs.writeFileSync(DB_FILE, JSON.stringify({
-  sites: [{ id: 's_old', name: 'Old store', address: '' }], sitesSeeded: true, rolesSeeded: true, aiByRules: true,
+  sites: [{ id: 's_old', name: 'Old store', address: '' }, { id: 's_gpu', name: 'GPU store', address: '' }], sitesSeeded: true, rolesSeeded: true, aiByRules: true,
   cameras: [{ id: 'c_till', siteId: 's_old', name: 'Till', sourceType: 'demo', ai: {} }],
-  siteSettings: { s_old: { agents: { mode: 'auto', maxAgents: 20, slots: [{ id: 'a1', name: 'Agent 1', enabled: true, model: 'old/vision', cameraIds: [], calls: 2 }, { id: 'a2', name: 'Agent 2', enabled: false, model: 'other/model', cameraIds: ['c_till'], calls: 1 }] } } },
+  siteSettings: { s_old: { agents: { mode: 'auto', maxAgents: 20, slots: [{ id: 'a1', name: 'Agent 1', enabled: true, model: 'old/vision', cameraIds: [], calls: 2 }, { id: 'a2', name: 'Agent 2', enabled: false, model: 'other/model', cameraIds: ['c_till'], calls: 1 }] } },
+    s_gpu: { openrouter: { model: 'local:nemotron-3.5-bolt:74b-a9b' }, analysis: { shadowModel: 'local:gemma3:12b' }, agents: { models: { r_a: 'local:nemotron-3.5-bolt:74b-a9b', r_b: 'google:gemini-2.5-flash' } } } },
   rules: [rule('cash'), rule('shoplift')],
+  // The vision model server of 1.0.87-1.0.88, and a site that picked its model everywhere a model is picked.
+  modelServer: { host: '203.0.113.10', port: 11443, cert: 'x', addedAt: 1 }, modelClient: { cert: 'x', key: 'x' },
   cases: [{ id: 'k_old', siteId: 's_old', type: 'report', title: 'Old report', notes: '', alertId: 'a_old', status: 'open', created: 1 }],
   alerts: [{ id: 'a_old', time: Date.now(), siteId: 's_old', camId: 'c_till', kind: 'rule', ruleId: 'r_cash', severity: 'critical', title: 'Cash', summary: '', status: 'open', verdict: null, comments: [], log: [], objects: [] }]
 }));
@@ -44,7 +48,7 @@ test('a site gets the built-in rules added since, once, off and with no camera t
   // added twice.
   flushAll(true);
   fs.rmSync(path.join(DATA, 'server.pid'), { force: true });
-  const script = `const { db } = await import(${JSON.stringify(new URL('../server/db.js', import.meta.url).href)}); process.stdout.write('\\nrules ' + JSON.stringify(db.rules.map(r => r.key)));`;
+  const script = `const { db } = await import(${JSON.stringify(new URL('../server/db.js', import.meta.url).href)}); process.stdout.write('\\nrules ' + JSON.stringify(db.rules.filter(r => r.siteId === 's_old').map(r => r.key)));`;
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, DATA_DIR: DATA }, encoding: 'utf8' });
   const again = JSON.parse(out.split('\n').find(l => l.startsWith('rules ')).slice(6)); // what it logs as it loads comes before
   assert.deepEqual(again.sort(), mine.map(r => r.key).sort());
@@ -54,6 +58,12 @@ test('the 20 AI agent slots become one agent per alert rule, whose calls keep th
   // Automatic mode: agent 1 began every plan, so each rule the site had asks its model; agent 2's is not kept, and
   // nothing else of the slots is (mode, cameras, calls at once).
   assert.deepEqual(siteSettings('s_old').agents, { models: { r_cash: 'old/vision', r_shoplift: 'old/vision' } });
+});
+
+test('the vision model server is gone: its address and certificates are dropped, and a pick of its models is no model', () => {
+  assert.deepEqual([db.modelServer, db.modelClient], [undefined, undefined]);
+  const s = siteSettings('s_gpu');
+  assert.deepEqual([s.openrouter.model, s.analysis.shadowModel, s.agents.models], ['', '', { r_b: 'google:gemini-2.5-flash' }]);
 });
 
 test('a case made from one alert holds it', () => {

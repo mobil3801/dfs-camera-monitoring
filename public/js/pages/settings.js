@@ -48,7 +48,7 @@ async function ai(el) {
   const keyed = (S.ai.keyed || []).map(p => providerName({ provider: p }));
   // Fields of a provider's own besides its key: the OpenAI-compatible server's name and address, OpenRouter's referer.
   const extra = {
-    openai: `<label class="f">Name<input name="pv_openai_label" value="${esc(pv.openai.label)}" placeholder="OpenAI" maxlength="40">${hint('Shown in the model lists, e.g. OpenAI, Groq, Ollama.')}</label><label class="f">Base URL<input name="pv_openai_baseUrl" value="${esc(pv.openai.baseUrl)}" class="mono" placeholder="https://api.openai.com/v1">${hint('Any server with the OpenAI chat completions API: https://api.openai.com/v1, https://api.groq.com/openai/v1, http://localhost:11434/v1 (Ollama, no key needed), http://localhost:1234/v1 (LM Studio). Open WebUI beside a model (Hostinger\'s GPU servers) is better connected as the vision model server, with its API key (Admin Panel → Site servers): its model then answers with thinking off, and no look is sent while it is not running.')}</label>`,
+    openai: `<label class="f">Name<input name="pv_openai_label" value="${esc(pv.openai.label)}" placeholder="OpenAI" maxlength="40">${hint('Shown in the model lists, e.g. OpenAI, Groq, Ollama.')}</label><label class="f">Base URL<input name="pv_openai_baseUrl" value="${esc(pv.openai.baseUrl)}" class="mono" placeholder="https://api.openai.com/v1">${hint('Any server with the OpenAI chat completions API: https://api.openai.com/v1, https://api.groq.com/openai/v1, http://localhost:11434/v1 (Ollama, no key needed), http://localhost:1234/v1 (LM Studio).')}</label>`,
     openrouter: `<label class="f">HTTP-Referer sent to OpenRouter<input name="referer" value="${esc(o.referer)}">${hint('Affects: only how this app is named in your OpenRouter activity. Leave as is.')}</label>`
   };
   el.innerHTML = `${siteNote('AI keys, models, agents and analysis settings')}<form data-form="set-ai" class="stack">
@@ -113,7 +113,7 @@ async function ai(el) {
   const f = $('form[data-form="set-ai"]');
   const draw = () => { if (f.isConnected) { drawAgents(); drawCost(f); drawEngine(); } };
   draw(); if (S.me.admin) loadUsage();
-  loadLocal(); loadShadow();
+  loadShadow();
   if (models) fillModels();
   else loadModels().then(() => { if (f.isConnected) { fillModels(); fillAgentModels(); } })
     .catch(e => { if (f.isConnected) $('#agmodelcount').textContent = `(model list not loaded: ${e.message})`; });
@@ -122,18 +122,6 @@ async function ai(el) {
   return () => { document.removeEventListener('input', onInput); window.removeEventListener('dfs:status', draw); };
 }
 
-// The vision model server's state (server: modelserver.js modelStatus) and how its last call from this site's server went.
-async function loadLocal() {
-  if (!$('#localstate')) return;
-  const m = await api('/ai/local').catch(e => ({ state: 'error', error: e.message })), out = $('#localstate'); if (!out) return;
-  const name = `<span class="mono">${esc(m.model || '')}</span>`;
-  const l = m.last, waits = l?.waiting ? ` ${plural(l.waiting, 'call')} in its line now.` : '';
-  const lastLine = !l ? '' : l.ok ? ` Its last answer (${ago(l.t)}) took ${l.totalSec} s: ${l.promptSec} s to read the prompt (${l.promptTokens} tokens, ${plural(l.pictures, 'picture')}) and ${l.answerSec} s to write ${l.answerTokens} tokens.${waits}` : ` <span class="err">Its last call (${ago(l.t)}) failed after ${l.totalSec} s: ${esc(l.error)}.</span>${waits}`;
-  out.innerHTML = m.state === 'ready' && !m.running ? `<span class="err">${name} is on the vision model server but not running${m.loading ? ' (it is being loaded)' : ''}: no look is sent to it until it runs.</span>${lastLine}`
-    : m.state === 'ready' ? `✓ ${name} is running on the vision model server${m.gpu != null && m.gpu < 99 ? ` (${m.gpu}% of it on the graphics card, the rest on its processor)` : ''}.${lastLine}`
-    : m.state === 'off' ? `No vision model server is set up${can('servers.view') ? ': see <a href="#admin/servers">Admin Panel → Site servers</a>' : ''}. Its models are listed once one is.`
-    : `<span class="err">The vision model server cannot answer: ${esc(m.error || m.state)}</span>${lastLine}`;
-}
 // The compared looks of the site (server: analyzer.js shadowReport): the numbers, then the looks the two models
 // disagreed on or the compared one failed, newest first.
 const secs = ms => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
@@ -168,10 +156,7 @@ function ownDetectNote() {
 // extra: more fields of its own before the key.
 const KEY_LOOKS = { openrouter: 'sk-or-v1-…', openai: 'sk-…', google: 'AIza…', anthropic: 'sk-ant-…' };
 const savedKey = p => p === 'openrouter' ? S.settings.openrouter.apiKey : S.settings.providers[p]?.apiKey || '';
-// The vision model server (server: providers.js `local`) has no key of a site's own: its block says what state it is in (loadLocal).
-const providerBlock = (p, extra = '') => S.aiProviders[p].keyless ? `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
-  <p class="muted small" style="margin:0">A vision model on a machine with a graphics card of your own, shared by every site: no key, no cost a call, and pictures go to that machine only. Its models are in the lists below like any other; nothing uses one until you pick it. To see how it does on your cameras first, use <b>Compare a model</b> further down.</p>
-  <div id="localstate" class="small muted">Reading its state…</div></div></fieldset>` : `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
+const providerBlock = (p, extra = '') => `<fieldset><legend>${esc(S.aiProviders[p].label)}</legend><div class="stack">
   ${extra ? `<div class="formgrid">${extra}</div>` : ''}
   <div class="row"><label class="f" style="flex:1">API key<input type="password" name="pv_${p}_apiKey" value="${esc(savedKey(p))}" placeholder="${KEY_LOOKS[p] || ''}" autocomplete="off"></label><button type="button" class="btn sm" data-act="pv-test" data-p="${p}">${ic('check', 'sm')} Test</button><a class="btn sm ghost" href="${S.aiProviders[p].keyUrl}" target="_blank" rel="noopener">Get a key ↗</a></div>
   <div id="pvtest-${p}"></div></div></fieldset>`;
@@ -398,7 +383,7 @@ onAct('or-test', async t => {
 onForm('set-ai', async (fd, f) => {
   const b = Object.fromEntries(fd);
   const r = await saveSettings({
-    providers: Object.fromEntries(Object.keys(S.aiProviders).filter(p => p !== 'openrouter' && !S.aiProviders[p].keyless).map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
+    providers: Object.fromEntries(Object.keys(S.aiProviders).filter(p => p !== 'openrouter').map(p => [p, { apiKey: b[`pv_${p}_apiKey`] ?? '', ...(p === 'openai' ? { baseUrl: b.pv_openai_baseUrl, label: b.pv_openai_label } : {}) }])),
     openrouter: { apiKey: b.pv_openrouter_apiKey, model: b.model.trim(), chatModel: (b.chatModel || '').trim(), maxTokens: b.maxTokens, temperature: b.temperature, referer: b.referer, thinking: fd.get('thinking') === 'on', thinkingTokens: b.thinkingTokens, jsonMode: fd.get('jsonMode') === 'on' },
     analysis: { motionGate: fd.get('monMode') === 'motion', cameraIntervals: !!b.cameraIntervals, plateZoom: fd.get('plateZoom') === 'on', cashZoom: fd.get('cashZoom') === 'on', motionStrip: fd.get('motionStrip') === 'on', sharpPose: fd.get('sharpPose') === 'on', cashWatch: fd.get('cashWatch') === 'on', personCheck: fd.get('personCheck') === 'on', personTrack: fd.get('personTrack') === 'on', lookMode: b.lookMode, shadowModel: b.shadowModel || '', defaultIntervalSec: b.defaultIntervalSec, frameWidth: b.frameWidth, retentionDays: b.retentionDays, motionThreshold: b.motionThreshold, motionSensitivity: b.motionSensitivity, heartbeatSec: +b.heartbeatSec || 0 },
     // Each agent's model, by its rule's id ('' = Default); a rule that is off keeps the one it had (server: api.js).

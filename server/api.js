@@ -14,7 +14,7 @@ import { relayName, relayStatus } from './relay.js';
 import { INSTANCE_ID } from './instance.js';
 import * as onvif from './onvif.js';
 import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, hasKey, openRouterModels, checkPictures } from './openrouter.js';
-import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel, localLast } from './providers.js';
+import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, aiStatus, shadowReport, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
 import { once, digest, sameHost, paged, clamp, masked, isMasked } from './shared.js';
@@ -25,7 +25,6 @@ import { noteReport, systemStatus } from './metrics.js';
 import { findServer, adoptSite, pushSite, emptyServer } from './servers.js';
 import { withRemoteSites } from './forward.js';
 import { ensureModels } from './models.js';
-import { modelStatus, modelMark, takeModelShare } from './modelserver.js';
 import { RULE_GROUPS } from './rules-catalog.js';
 import { cleanZones } from './zones.js';
 import { purgeGoneSites } from './purge.js';
@@ -109,7 +108,7 @@ const ANY = null; // every signed-in user; the route itself answers by scope
 const CAM_SETUP = ['cameras.create', 'cameras.edit'], SITE_CONFIG = ['ai.configure', 'watchlist.configure', 'recordings.configure', 'notifications.configure', 'alerts.configure'];
 const ROUTES = [
   ['GET', '/events', ANY], ['GET', '/bootstrap', ANY], ['GET', '/status', ANY], ['POST', '/client-report', ANY],
-  ['GET', '/hub/info', ANY], ['POST', '/hub/models', ANY], ['PUT', '/hub/model-server', ANY], // a site server's own, for its console alone (hubOnly below)
+  ['GET', '/hub/info', ANY], ['POST', '/hub/models', ANY], // a site server's own, for its console alone (hubOnly below)
   ['POST', '/sites', ['settings.create']], ['PUT', '/sites/:id', ['settings.edit']], ['POST', '/sites/:id/move', ['settings.configure']], ['DELETE', '/sites/:id', ['settings.delete']],
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
   ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/import', ['cameras.create']],
@@ -126,7 +125,7 @@ const ROUTES = [
   ['GET', '/plates', ['watchlist.view']], ['POST', '/plates', ['watchlist.create'], 'site'], ['DELETE', '/plates/:id', ['watchlist.delete']],
   ['GET', '/vehicles', ['events.view']], ['GET', '/vehicles/:plate', ['events.view']], ['GET', '/analytics', ['analytics.view']], ['GET', '/reports', ['alerts.view']],
   ['GET', '/settings', ANY], ['PUT', '/settings', SITE_CONFIG, 'site'],
-  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/models/check', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'], ['GET', '/ai/local', ['ai.configure'], 'site'], ['GET', '/ai/shadow', ['ai.configure'], 'site'],
+  ['POST', '/ai/providers/:p/test', ['ai.configure'], 'site'], ['GET', '/openrouter/models', ['ai.configure'], 'site'], ['POST', '/openrouter/models/check', ['ai.configure'], 'site'], ['POST', '/openrouter/test', ['ai.configure'], 'site'], ['GET', '/ai/usage', ['ai.configure'], 'site'], ['GET', '/ai/shadow', ['ai.configure'], 'site'],
   ['POST', '/notifications/test', ['notifications.configure'], 'site'],
   ['GET', '/storage', ['settings.view']], ['GET', '/storage/browse', ['settings.configure']], ['POST', '/storage/check', ['settings.configure']], ['POST', '/storage/move', ['settings.configure']]
 ].map(([method, route, perms, site]) => ({ method, re: new RegExp('^' + route.replace(/:\w+/g, '[^/]+') + '$'), perms, site }));
@@ -202,14 +201,11 @@ const hubOnly = (req, res, next) => (SITE_SERVER && req.auth.system ? next() : b
 api.get('/hub/info', hubOnly, (req, res) => {
   const st = systemStatus(() => true), since = Number(req.query.since) || 0;
   res.json({ build: BUILD, version: VERSION, site: pick(db.sites[0] || {}, ['id', 'name', 'address']), cameras: db.cameras.map(c => pick(c, ['id', 'name'])),
-    modelMark: modelMark(), now: st.now, warnings: st.warnings, cores: st.host.cores, memTotal: st.host.memTotal, disk: st.host.disk, audit: db.audit.filter(x => x.t > since).slice(0, 200) });
+    now: st.now, warnings: st.warnings, cores: st.host.cores, memTotal: st.host.memTotal, disk: st.host.disk, audit: db.audit.filter(x => x.t > since).slice(0, 200) });
 });
 // Every detector model downloaded and checked now (models.js), so the first alert does not wait for one: the
 // install's last step.
 api.post('/hub/models', hubOnly, async (req, res) => res.json(await ensureModels()));
-// The vision model server this site's looks go to, as the console has it (modelserver.js modelShare; {} = none).
-// The console sends it whenever the mark in /hub/info is not its own.
-api.put('/hub/model-server', hubOnly, async (req, res) => res.json({ state: (await takeModelShare(req.body)).state }));
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
   usage: siteTotals(req, siteId(req)) }));
 // A site's AI calls, tokens and cost (its usage counters), as a page may show them: the administrators' only.
@@ -1200,7 +1196,7 @@ api.put('/settings', (req, res) => {
     }
     // Direct providers: a masked key (********1234) means "keep the saved one".
     if (b.providers) for (const p of Object.keys(PROVIDERS)) {
-      const v = b.providers[p], t = s.providers[p]; if (!v || !t) continue; // the vision model server has no settings of a site's own
+      const v = b.providers[p], t = s.providers[p]; if (!v || !t) continue;
 
       const typed = typeof v.apiKey === 'string' && !isMasked(v.apiKey);
       if (typed) t.apiKey = v.apiKey.trim();
@@ -1301,13 +1297,11 @@ api.post('/ai/providers/:p/test', async (req, res) => {
   const over = { apiKey: req.body.apiKey, baseUrl: req.body.baseUrl }, has = !!providerConfig(siteId(req), req.params.p, over).apiKey;
   // A saved key (sent back masked) is used only for the address it was saved for (providers.js providerConfig).
   if (!has && isMasked(req.body.apiKey)) return res.json({ ok: false, error: 'The base URL changed: enter the API key again to test it.' });
-  if (!has && req.params.p !== 'openai' && !PROVIDERS[req.params.p]?.keyless) return res.json({ ok: false, error: 'Enter the API key first.' });
+  if (!has && req.params.p !== 'openai') return res.json({ ok: false, error: 'Enter the API key first.' });
   try { const list = await providerModels(siteId(req), req.params.p, over); res.json({ ok: true, models: list.length, vision: seeing(list), sample: list.slice(0, 5).map(m => m.id) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
 });
-// The vision model server (modelserver.js modelStatus: off, unreachable, missing, ready) and the looks compared
-// with the site's compare model (analyzer.js shadowReport), for Settings → AI models.
-api.get('/ai/local', (req, res) => res.json({ ...modelStatus(), last: localLast() }));
+// The looks compared with the site's compare model (analyzer.js shadowReport), for Settings → AI models.
 api.get('/ai/shadow', (req, res) => { const site = needSite(req, res); if (site) res.json(shadowReport(site.id)); });
 api.get('/openrouter/models', async (req, res) => { try { res.json(await listModels(siteId(req), req.query.refresh === '1')); } catch (e) { bad(res, e.message, 502); } });
 // The picture check of one provider's models whose list does not say whether they see pictures, a few a call

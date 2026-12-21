@@ -7,7 +7,7 @@ import { saveDb, siteSettings, siteUsage, siteModelChecks } from './db.js';
 import { APP_NAME } from './config.js';
 import { once, digest } from './shared.js';
 import { dayOf } from '../public/js/time.js';
-import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor, providerConfig, notRunning } from './providers.js';
+import { ALL_PROVIDERS, splitModel, sendDirect, sendOpenAI, openAIMessages, replyRoom, providerModels, providerReady, providerLabel, readyProviders, listVendor, providerConfig } from './providers.js';
 
 const BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 const modelCache = new Map(); // siteId -> { at, list }: each site lists the models of its own providers
@@ -237,6 +237,8 @@ export function usageRows(siteId) {
 export function chat(o = {}) {
   return once('chat:' + digest(o.siteId, o.model || '', o.messages, !!o.json, o.maxTokens ?? null, o.temperature ?? null, o.key || '', o.think !== false, ...(o.images || [])), () => send(o));
 }
+// A call that was not sent because its model is not running: it fails at once and is not counted as a call.
+const notRunning = why => Object.assign(new Error(`The model is not running (${why}): this call was not sent.`), { status: 503, code: 'NOT_RUNNING' });
 async function send({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
@@ -245,10 +247,9 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
   const label = providerLabel(provider);
   const asked = provider === 'openrouter' ? id : `${provider}:${id}`;
   // One call to the provider, counted as it went. None goes to a model that is not running (owner, 2026-12-20:
-  // "Never queue any calls while no model is running"): such a call is not sent and fails at once (NOT_RUNNING,
-  // providers.js notRunning), uncounted, so nothing waits for that model, here or at its server. The vision model
-  // server tells whether its model runs (providers.js sendLocal). And a model whose last call got no answer (noAnswer)
-  // is quiet (silent) until a call is answered: meanwhile it gets one call at a time (probe), and the others are not sent.
+  // "Never queue any calls while no model is running"): a model whose last call got no answer (noAnswer) is quiet
+  // (silent) until a call is answered: meanwhile it gets one call at a time (probe), and the others are not sent but
+  // fail at once (NOT_RUNNING, notRunning), uncounted, so nothing waits for that model, here or at its server.
   const gate = `${siteId} ${asked}`;
   const ask = async req => {
     const quiet = silent.get(gate), probe = !!quiet && !quiet.trying;

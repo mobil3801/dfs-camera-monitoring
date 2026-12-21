@@ -176,8 +176,6 @@ const main = new Store('db.json', {
   // The site servers this console installed (servers.js; README "Site servers"); a site that runs on one names it
   // (site.serverId) and keeps nothing else here: its cameras, rules, settings and records are on its server.
   servers: [],
-  // The vision model server every site's looks can go to, and this console's certificate for it (modelserver.js;
-  // README "Vision model server"): modelServer { host, port, cert, addedAt }, modelClient { cert, key }. Unset = none.
   // Accounts (auth.js): users -> roles by user.roleIds; sessions and tokens -> users by userId.
   users: [], roles: [], sessions: {}, tokens: [],
   settings: SERVER_DEFAULTS, siteSettings: {}, siteUsage: {},
@@ -218,6 +216,12 @@ function complete(s, siteId = '') {
   delete s.analysis.maxConcurrent; // calls at the same time were the old agents' (oldAgents)
   if (Array.isArray(s.agents.slots)) s.agents = { models: oldAgents(s.agents, siteId) };
   if (!s.agents.models || typeof s.agents.models !== 'object' || Array.isArray(s.agents.models)) s.agents.models = {};
+  // The vision model server (a machine with a graphics card, provider `local`) is gone: a model of it picked as the
+  // default, to compare or for an agent is no model now (none picked: the site picks another in Settings → AI models).
+  const gone = m => /^local:/.test(String(m || ''));
+  if (gone(s.openrouter.model)) s.openrouter.model = '';
+  if (gone(s.analysis.shadowModel)) s.analysis.shadowModel = '';
+  for (const [r, m] of Object.entries(s.agents.models)) if (gone(m)) delete s.agents.models[r];
   return s;
 }
 // Upgrade from the 20 agent slots (automatic or manual, each with its own model, cameras and calls at once) to one
@@ -359,6 +363,7 @@ migrateToSites();
 if (!data.rolesSeeded) { for (const r of SEED_ROLES) if (!data.roles.some(x => x.id === r.id)) data.roles.push({ ...structuredClone(r), createdAt: Date.now() }); data.rolesSeeded = true; }
 if (!data.roles.some(r => r.id === SEED_ROLES[0].id)) data.roles.unshift({ ...structuredClone(SEED_ROLES[0]), createdAt: Date.now() });
 delete data.settings.security.sessions;
+delete data.modelServer; delete data.modelClient; // the vision model server and the console's certificate for it are gone
 // A new install starts with one site. After that the owner may delete every site, so it is never re-created.
 if (!data.sitesSeeded) { if (!data.sites.length) { const s = { id: uid('s_'), name: 'Main site', address: '' }; data.sites.push(s); initSite(s); } data.sitesSeeded = true; }
 for (const site of data.sites) {

@@ -29,10 +29,8 @@ import { encode, GW, GH } from '../server/motion.js';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-engine-test-'));
 const PORT = 20000 + Math.floor(Math.random() * 2000), AI_PORT = PORT + 1;
-Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}`, LOCAL_AI_URL: `http://127.0.0.1:${AI_PORT}/local` });
+Object.assign(process.env, { DATA_DIR: DATA, PORT: String(PORT), HOST: '127.0.0.1', OPENROUTER_BASE_URL: `http://127.0.0.1:${AI_PORT}` });
 delete process.env.APP_PASSWORD;
-// The vision model server's model (config.js LOCAL_AI_MODEL), the one the stand-in below has.
-const { LOCAL_AI_MODEL: MODEL } = await import('../server/config.js');
 const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, WINDOW_MS = 16000;
 // The person check's detector (server/detector.js): a stand-in, so no model is downloaded. It finds a person in
 // every frame while someone is true, nobody while it is false; while objects is set, what that gives (the looks on
@@ -70,38 +68,31 @@ const scenes = Object.fromEntries(['door', 'gate', 'yard', 'aisle', 'till', 'she
 // A rule's text (the reading the server asks for when a rule is saved) is one about vehicles when it names plates,
 // one about concealing goods when its words are. ANSWERS: on these cameras the stand-in answers the first rule (R1)
 // with this verdict ({ matched, confidence }); everywhere else no rule matches. OBJECTS: the objects it gives on a camera.
-// The same stand-in is the vision model server under /local (config.js LOCAL_AI_URL: Ollama): it has the model
-// MODEL, which sees pictures; a call to it (local: true) is answered after LOCAL.ms with LOCAL.answer for R1. The model
-// is not running there when the server starts: a chat call without messages loads it (LOCAL.loads counts them; while
-// LOCAL.loadable is false it does not load).
+// A call that asks the model COMPARE.model (compare: true; Settings → AI models → Compare a model) is answered after
+// COMPARE.ms with COMPARE.answer for R1.
 // failing[cam].status: the HTTP status of the failed calls (500 when none is given).
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, LOCAL = { ms: 400, answer: null, loads: 0, loadable: true };
-const RUNNING = { models: [{ name: MODEL, model: MODEL, size: 100, size_vram: 100 }] };
-const LOCAL_GETS = { '/local/api/tags': { models: [{ name: MODEL, model: MODEL }] }, '/local/api/ps': { models: [] }, '/local/api/show': { capabilities: ['completion', 'vision'] } };
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, COMPARE = { model: 'test/compare', ms: 400, answer: null };
 const ai = http.createServer((req, res) => {
-  if (LOCAL_GETS[req.url]) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(LOCAL_GETS[req.url]));
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
   if (shown) return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(shown.moving ? walk[shown.n++ % walk.length] : still);
   if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}'); // a model list (/models, /models/user): empty
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const sent = JSON.parse(body);
-    if (!sent.messages.length) { LOCAL.loads++; if (LOCAL.loadable) LOCAL_GETS['/local/api/ps'] = RUNNING; return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: sent.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'load' })); }
     const user = sent.messages.at(-1).content, text = typeof user === 'string' ? user : user.find(p => p.type === 'text')?.text || '';
-    // The first picture, as base64: in the message's parts (the OpenAI format) or beside its text (the model server's own).
-    const image = (typeof user === 'string' ? sent.messages.at(-1).images?.[0] : user.find(p => p.type === 'image_url')?.image_url.url.replace(/^data:image\/jpeg;base64,/, '')) || '';
-    const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', local = req.url.startsWith('/local/'), down = local ? null : failing[cam];
-    calls.push({ t: Date.now(), cam, local, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text), text, model: sent.model });
+    // The first picture, as base64, in the message's parts (the OpenAI format).
+    const image = (typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url.replace(/^data:image\/jpeg;base64,/, '')) || '';
+    const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', compare = sent.model === COMPARE.model, down = compare ? null : failing[cam];
+    calls.push({ t: Date.now(), cam, compare, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text), text, model: sent.model });
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(down.status || 500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
       ? { detect: /\bconceals\b/.test(text) ? 'a shopper conceals merchandise' : 'two vehicles collide', mark: 'auto', notify: null, alert: true, plates: /Rule: "[^"]*\bplates?\b/i.test(text), understood: 'ok', ...(text.includes('"local":') && { local: (n => ({ covers: n ? 'all' : 'no', number: n ? +n[1] : null, seconds: null }))(/Rule: "[^"]*?(\d+) or more people/.exec(text)) }) }
-      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: (local ? LOCAL.answer : ANSWERS[cam]) ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...(local ? LOCAL.answer : ANSWERS[cam]) }] : [] });
-    setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(local ? { model: sent.model, message: { role: 'assistant', content }, done: true, done_reason: 'stop', prompt_eval_count: 10, eval_count: 10, prompt_eval_duration: 2e9, eval_duration: 1e9 }
-      : { model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), local ? LOCAL.ms : 400);
+      : { description: `scene ${calls.length}`, people: EMPTY_CAMS.has(cam) ? 0 : 1, vehicles: car ? 1 : 0, objects: car ? [{ label: 'car', box: [0.3, 0.3, 0.3, 0.3], attributes: 'white suv', plate: PLATE }] : OBJECTS[cam] || [], tags: ['test'], rules: (compare ? COMPARE.answer : ANSWERS[cam]) ? [{ id: 'R1', evidence: 'a hand to a pocket', summary: 'A shopper put an item in a pocket.', ...(compare ? COMPARE.answer : ANSWERS[cam]) }] : [] });
+    setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), compare ? COMPARE.ms : 400);
   });
 });
-const callsOf = (name, from = 0, to = Infinity) => calls.filter(c => c.cam === name && !c.local && c.t >= from && c.t < to).length;
+const callsOf = (name, from = 0, to = Infinity) => calls.filter(c => c.cam === name && !c.compare && c.t >= from && c.t < to).length;
 // A camera's calls in a time window follow its interval and nothing else: never more than the interval allows, and
 // no two closer together than the interval (frames come once a second, so a window holds a call or two less at times).
 function followsInterval(name, from, to, what) {
@@ -797,12 +788,7 @@ test('looks on cues: a movement alone is no AI call; the server decides a count 
   }
 });
 
-test('the vision model server is a provider without a key; compared with the model in use it gets the same request, raises nothing, and is never asked while it still answers', async () => {
-  // The provider and its model, as the model server has it.
-  assert.equal((await admin.get('/api/bootstrap' + q())).data.aiProviders.local?.keyless, true);
-  assert.equal((await admin.get('/api/ai/local' + q())).data.state, 'ready');
-  const listed = (await admin.get('/api/openrouter/models' + q() + '&refresh=1')).data.models.find(m => m.id === `local:${MODEL}`);
-  assert.deepEqual([listed?.provider, listed?.vision], ['local', true], JSON.stringify(listed));
+test('a model compared with the model in use gets the same request, raises nothing, and is never asked while it still answers', async () => {
   const nook = (await admin.post('/api/cameras' + q(), { name: 'Nook', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/nook.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   const rule = (await admin.post('/api/rules' + q(), { name: 'Nook theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [nook.id] })).data;
   assert.ok(rule.id, JSON.stringify(rule));
@@ -812,11 +798,11 @@ test('the vision model server is a provider without a key; compared with the mod
   for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: false })).status, 200);
   await sleep(1500);
   try {
-    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ` local:${MODEL} ` } });
-    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, `local:${MODEL}`, JSON.stringify(set.data).slice(0, 300));
+    const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ` ${COMPARE.model} ` } });
+    assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, COMPARE.model, JSON.stringify(set.data).slice(0, 300));
     // The model in use sees nothing; the compared one is sure of a match, and takes 14 s to say so: longer than the
     // second look takes to come (5 s after the first, and the time its motion strip takes).
-    Object.assign(LOCAL, { ms: 14000, answer: { matched: true, confidence: 0.95 } });
+    Object.assign(COMPARE, { ms: 14000, answer: { matched: true, confidence: 0.95 } });
     const from = Date.now(), look = async () => { await sleep(5200); const r = await admin.post(`/api/cameras/${nook.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
     assert.deepEqual((await look()).alerts, [], 'the model in use matched nothing');
     assert.deepEqual((await look()).alerts, [], 'a second look, while the compared model still answers the first');
@@ -824,43 +810,29 @@ test('the vision model server is a provider without a key; compared with the mod
     for (let i = 0; i < 100 && !(await rows()).rows.length; i++) await sleep(200);
     const rep = await rows(), [row] = rep.rows;
     assert.equal(rep.rows.length, 1, 'one look compared: the second came while the model was busy');
-    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, `local:${MODEL}`, false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
+    assert.deepEqual([row.camId, row.other, row.agree, row.rules[0].id, row.rules[0].a, row.rules[0].b], [nook.id, COMPARE.model, false, rule.id, [false, 0], [true, 0.95]], JSON.stringify(row));
     assert.ok(row.otherMs >= 13500 && row.ms < 5000, JSON.stringify(row));
-    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], [`local:${MODEL}`, 1, 0, 0]);
+    assert.deepEqual([rep.model, rep.looks, rep.failed, rep.agreed], [COMPARE.model, 1, 0, 0]);
     // The same request: the model it names apart, the compared call's prompt and picture are the real call's.
-    const mine = calls.filter(c => c.cam === 'Nook' && c.t >= from), real = mine.find(c => !c.local), shadow = mine.filter(c => c.local);
+    const mine = calls.filter(c => c.cam === 'Nook' && c.t >= from), real = mine.find(c => !c.compare), shadow = mine.filter(c => c.compare);
     assert.equal(shadow.length, 1);
-    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], [MODEL, real.text, real.image]);
+    assert.deepEqual([shadow[0].model, shadow[0].text, shadow[0].image], [COMPARE.model, real.text, real.image]);
     // Its sure match raised nothing.
     const listedAlerts = (await admin.get('/api/alerts' + q())).data;
     assert.deepEqual((listedAlerts.items || listedAlerts).filter(a => a.ruleId === rule.id), []);
   } finally {
-    Object.assign(LOCAL, { ms: 400, answer: null });
+    Object.assign(COMPARE, { ms: 400, answer: null });
     assert.equal((await admin.put('/api/settings' + q(), { analysis: { shadowModel: '' } })).status, 200);
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
     for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: true })).status, 200);
   }
 });
 
-test('no call goes to a model that is not running: the model server is asked once to load it, and a model whose call got no answer gets one call at a time until one is answered', async () => {
-  const { checkModelServer } = await import('../server/modelserver.js'), { chat } = await import('../server/openrouter.js');
+test('no call goes to a model that is not running: a model whose call got no answer gets one call at a time until one is answered', async () => {
+  const { chat } = await import('../server/openrouter.js');
   const ask = (model, cam, n) => chat({ siteId: site, model, messages: [{ role: 'user', content: `Camera: "${cam}" call ${n}` }] });
   const sent = cam => calls.filter(c => c.cam === cam).length, notSent = e => e.code === 'NOT_RUNNING' && /not running/.test(e.message);
-  // When the server started the model was not running on the model server: it was asked once to load it, and runs since.
-  assert.deepEqual([LOCAL.loads, (await admin.get('/api/ai/local' + q())).data.running], [1, true]);
   try {
-    // It stops running and does not load again: no call is sent to it, and it is asked once to load it.
-    LOCAL.loadable = false; LOCAL_GETS['/local/api/ps'] = { models: [] };
-    await checkModelServer();
-    await assert.rejects(ask(`local:${MODEL}`, 'Idle', 1), notSent);
-    for (let i = 0; i < 20 && LOCAL.loads < 2; i++) await sleep(100);
-    await sleep(300); // the check that follows the load call has read the model server
-    assert.deepEqual([sent('Idle'), LOCAL.loads], [0, 2]);
-    assert.equal((await admin.get('/api/ai/local' + q())).data.running, false);
-    // Running again: the call is sent and answered.
-    LOCAL_GETS['/local/api/ps'] = RUNNING; await checkModelServer();
-    assert.match((await ask(`local:${MODEL}`, 'Idle', 2)).text, /description/);
-    assert.equal(sent('Idle'), 1);
     // A call that gets no answer (503: its server cannot answer now) leaves its model quiet: the next call goes to it
     // alone, and one made meanwhile is not sent. Once that one is answered, calls go to it again as they come.
     failing.Quiet = { left: 1, afterMs: 50, status: 503 };
@@ -872,5 +844,5 @@ test('no call goes to a model that is not running: the model server is asked onc
     const both = await Promise.all([ask('test/quiet', 'Quiet', 4), ask('test/quiet', 'Quiet', 5)]);
     assert.ok(both.every(r => r.text));
     assert.equal(sent('Quiet'), 4);
-  } finally { LOCAL.loadable = true; LOCAL_GETS['/local/api/ps'] = RUNNING; await checkModelServer(); }
+  } finally { delete failing.Quiet; }
 });
