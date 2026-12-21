@@ -48,17 +48,17 @@ export class Picture {
   // A part of the picture as a model takes it:
   //   rect: the part (as cut above; null: the whole picture);
   //   size: a square input, the part scaled into its top left keeping its shape (letterbox; scale tells by how much)
-  //   and the rest `pad`; or [w, h]: the part stretched to it;
+  //   and the rest `pad`; or [w, h]: the part stretched to it, or with fit letterboxed into it the same way;
   //   order: 'rgb' or 'bgr'; layout: 'planes' (one plane per color, as [1, 3, h, w]) or 'pixels' ([1, h, w, 3]);
   //   scale, mean, std: each value becomes (byte x scale - mean[color]) / std[color]; u8: the bytes themselves
   //   (pixels only).
   // Returns { data: Float32Array (u8: Uint8Array), scale: model pixels per picture pixel }. Scaling is OpenCV's
   // linear resize (INTER_LINEAR), as the models' own code prepares their input.
-  input({ rect = null, size, pad = 0, order = 'rgb', layout = 'planes', scale = 1, mean = null, std = null, u8 = false }) {
+  input({ rect = null, size, fit = false, pad = 0, order = 'rgb', layout = 'planes', scale = 1, mean = null, std = null, u8 = false }) {
     const c = need();
     return using(keep => {
-      const part = this.cut(rect, keep), stretch = Array.isArray(size);
-      const W = stretch ? size[0] : size, H = stretch ? size[1] : size;
+      const part = this.cut(rect, keep), stretch = Array.isArray(size) && !fit;
+      const [W, H] = Array.isArray(size) ? size : [size, size];
       const k = stretch ? 1 : Math.min(W / part.cols, H / part.rows), w = stretch ? W : Math.max(1, Math.round(part.cols * k)), h = stretch ? H : Math.max(1, Math.round(part.rows * k));
       let m = part;
       if (w !== part.cols || h !== part.rows) { m = keep(new c.Mat()); c.resize(part, m, new c.Size(w, h), 0, 0, c.INTER_LINEAR); }

@@ -2,7 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, siteUsage, initSite, syncRules, followsMain, mainSiteName, RULE_OWN, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, shareFaces, siteUsage, initSite, syncRules, followsMain, mainSiteName, RULE_OWN, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
 import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays, heldNow } from './clips.js';
@@ -968,7 +968,7 @@ api.get('/faces', (req, res) => {
   const from = Number(req.query.from) || 0, to = Number(req.query.to) || Infinity, period = from > 0 || to < Infinity;
   const inPeriod = period ? x => x.t <= to && (x.last || x.t) >= from : null;
   const mine = faceDb.people.filter(p => p.siteId === site && seesPerson(req, p));
-  const list = mine.filter(p => (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : true)
+  const list = mine.filter(p => (filter === 'watch' ? p.watch : filter === 'named' ? !!p.name : filter === 'unknown' ? !p.name && !p.watch : filter === 'unclear' ? !!p.unclear : true)
     && (!s || [displayName(p), p.list, p.note].some(x => String(x || '').toLowerCase().includes(s))))
     .map(p => personOut(req, p, false, inPeriod)).filter(v => !period || v.last)
     .sort((a, b) => (b.last?.t || b.lastSeen || b.createdAt) - (a.last?.t || a.lastSeen || a.createdAt));
@@ -1268,7 +1268,10 @@ api.put('/settings', (req, res) => {
       for (const k of ['frameWidth', 'workers', 'minFacePx', 'alertCooldownSec', 'sightingGapSec']) s.faces[k] = Math.round(s.faces[k]);
       after.push(() => {
         if ('enabled' in b.faces) audit(`${site.name}: face recognition ${s.faces.enabled ? 'on' : 'off'}`);
-        if (stream() !== before) restartProfile('face', cams.map(c => c.id));
+        // The face settings are one set for every site (db.js shareFaces): the others take what was saved here.
+        const others = shareFaces(site.id);
+        if (others.length) { saveDb(); audit(`${site.name}: face settings saved, the same now in ${others.map(x => x.name).join(', ')}`); }
+        if (stream() !== before) restartProfile('face', db.cameras.map(c => c.id));
         restartFaces();
       });
     }

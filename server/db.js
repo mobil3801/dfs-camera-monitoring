@@ -67,14 +67,16 @@ const SITE_DEFAULTS = {
     retentionDays: 7,
     maxObservations: 20000
   },
+  // Face recognition. Its switch and its cameras are each site's own (FACE_OWN); everything else is one set for
+  // every site of the server (shareFaces below).
   faces: {
     enabled: false,           // face recognition (faces.js); runs locally, no AI key needed
     cameraIds: [],            // cameras to watch; none = every enabled camera
     stream: 'main',           // 'main' (sharper faces) or 'sub' (less CPU)
-    fps: 1,                   // frames per second checked per camera
+    fps: 4,                   // frames per second checked per camera: a person walks through a door in two or three seconds (at 1, until 2026-12-21, that was two or three frames to find their face in)
     frameWidth: 1280,
-    workers: 0,               // face worker threads; 0 = automatic (a quarter of the CPU cores, 1-4). One pool serves every site: the largest value wins
-    minFacePx: 40,            // smaller faces are ignored: too few pixels to recognize reliably
+    workers: 0,               // face worker threads; 0 = automatic (a quarter of the CPU cores, 1-4). One pool serves every site
+    minFacePx: 20,            // smaller faces are left out (counted: the Faces page says how many). 40 until 2026-12-21: a face at a door some metres from the camera is 25-45 pixels wide in a 1280-wide picture
     detectScore: 0.5,         // face detector confidence (0-1; InsightFace's SCRFD: 0.5 is its own default)
     matchThreshold: 0.45,     // cosine similarity that counts as the same person (InsightFace's ArcFace)
     modelV: 1,                // which face models those two numbers were set for (the upgrade below): 1 = InsightFace's
@@ -288,6 +290,25 @@ function oldAgents(old, siteId) {
 // The one place a site's settings are read: every module takes the settings of the camera's (or the request's)
 // site from here. An unknown site gets the defaults, never stored.
 export const siteSettings = siteId => data.siteSettings[siteId] || complete({});
+// Face recognition's settings are one set for every site (owner, 2026-12-21: "Face Setting should be same for all
+// existing and future created sites"): how fast, how sharp, how small a face, how strict a match. A site's own are
+// only its switch and its cameras (FACE_OWN). Each site's settings still hold the whole section, so every reader
+// takes it from siteSettings as before and a site that moves to its own server takes it along (site-move.js); this
+// is the one place that keeps them the same: shareFaces(from) gives every other site the settings of `from` and
+// returns the sites it changed (each with its settings' revision moved on, so a page still showing the old ones
+// cannot save them back: api.js PUT /settings). Called when Faces → Settings is saved in any site, and at every
+// start (below). A new site starts as a copy of another's (initSite), so it has them from the first moment.
+const FACE_OWN = ['enabled', 'cameraIds'];
+export function shareFaces(from) {
+  const src = data.siteSettings[from]?.faces, keys = Object.keys(SITE_DEFAULTS.faces).filter(k => !FACE_OWN.includes(k)), changed = [];
+  if (src) for (const site of data.sites) {
+    const f = site.id !== from && data.siteSettings[site.id]?.faces;
+    if (!f || keys.every(k => f[k] === src[k])) continue;
+    for (const k of keys) f[k] = src[k];
+    data.siteSettings[site.id].rev = (data.siteSettings[site.id].rev || 0) + 1; changed.push(site);
+  }
+  return changed;
+}
 // A camera's own detection settings (camera.ai.detect; DVR / NVR & Cameras → edit camera → Detection), as stored:
 // only the ones that are set, within their limits. mode: 'motion' | 'continuous';
 // sensitivity: 'low' | 'normal' | 'high'; heartbeatSec: 0 = no heartbeat on this camera.
@@ -540,6 +561,13 @@ for (const site of data.sites) {
   }
   if (own) data.siteSettings[site.id].analysis.cameraIntervals = true;
   if (oldGate) data.siteSettings[site.id].analysis.motionThreshold = Math.min(data.siteSettings[site.id].analysis.motionThreshold, SITE_DEFAULTS.analysis.motionThreshold);
+}
+// One set of face settings for every site (shareFaces). The first time sites differ (the upgrade, 2026-12-21: AMOCO
+// Rosedale read 1 frame a second and no face under 40 pixels, MOBIL 4 and 20) all take the main site's (modelSite:
+// MOBIL, whose settings were tuned on its faces), as with the alert rules.
+{
+  const lead = modelSite(), changed = lead ? shareFaces(lead.id) : [];
+  if (changed.length) console.log(`[faces] The face settings of ${lead.name} now apply to ${changed.map(x => x.name).join(', ')} too: one set for every site.`);
 }
 // Upgrade to AI by alert rules only (owner, 2026-12-16: "AI monitoring will only work on the cameras configured in
 // the Alert Rules"): the cameras' own AI switch (camera.ai.enabled) and the site's master switch (analysis.enabled)

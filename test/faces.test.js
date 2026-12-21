@@ -1,7 +1,9 @@
 // Face recognition's bookkeeping (server/faces.js), without the models: signatures are given. The same face from one
 // frame to the next is one person even when it no longer matches (tracks), without becoming one of their signatures;
-// nothing is merged automatically, a person's look-alikes are listed instead; sightings go after FACE_DAYS, and an
-// unknown person with them. The people seen around an alert. What a person's card shows.
+// nothing is merged automatically, a person's look-alikes are listed instead; no face found is dropped: one too
+// blurred or unsure to recognize anyone by starts an unclear person, whom a clear face of the same visit takes over;
+// sightings go after FACE_DAYS, and an unknown person with them. The people seen around an alert. What a person's
+// card shows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -58,18 +60,54 @@ test('a signature of another face model matches nothing: a saved person not give
   assert.equal(similarPeople(faceDb.people[1]).length, 0, 'and no look-alike of it');
 });
 
-test('a blurred face never starts a new person or becomes a signature; a sharp one does, and keeps the picture', () => {
+test('a blurred face that matches nobody is kept as an unclear person nobody is matched to; a clear face of the same visit makes the entry a person', () => {
   reset();
   const x = sig(40), blurred = { ...face(x), blur: 0.8 };
   frame('cA', T0, blurred);
-  assert.equal(faceDb.people.length, 0, 'nobody new from a smeared face');
-  frame('cA', T0 + 60e3, face(x));
-  const [p] = faceDb.people, cover = p.cover;
-  assert.equal(p.templates.length, 1);
-  frame('cA', T0 + 61e3, { ...face(sig(40, 0.7)), blur: 0.8 }); // matches, but blurred
+  const [u] = faceDb.people;
+  assert.ok(u.unclear && u.sightings.length === 1 && personView(u).unclear, 'the customer is listed, with the picture');
+  frame('cB', T0 + 600e3, { ...face(x), score: 0.55 }); // an unsure face is not a clear one either
+  assert.equal(faceDb.people.length, 2, 'the same face ten minutes later is not matched to an unclear entry: a second one');
+  frame('cA', T0 + 620e3, { ...face(sig(40, 0.6)), blur: 0.8 }); // within the visit, alike as a person's faces must be: the same entry
+  frame('cA', T0 + 621e3, { ...face(sig(41), [700, 200, 90, 90]), blur: 0.8 }); // another blurred face: another entry
+  assert.deepEqual([faceDb.people.length, faceDb.people[1].sightings.map(s => s.camId), faceDb.people[1].templates.length, !!faceDb.people[2].unclear], [3, ['cA', 'cB'], 1, true]);
+  // A clear face that matches the second entry within the visit: it is that person, known by the clear face from here on.
+  frame('cB', T0 + 630e3, face(x, [900, 300, 90, 90]));
+  const p = faceDb.people[1];
+  assert.equal(faceDb.people.length, 3);
+  const onB = () => p.sightings.find(s => s.camId === 'cB').n;
+  assert.deepEqual([!!p.unclear, p.templates.length, p.sightings.length, onB()], [false, 1, 2, 2]);
+  const cover = p.cover;
+  frame('cB', T0 + 631e3, { ...face(sig(40, 0.7), [900, 300, 90, 90]), blur: 0.8 }); // matches, but blurred
   assert.equal(p.templates.length, 1, 'not learned');
   assert.equal(p.cover, cover, 'the sharp picture stays the cover');
-  assert.equal(p.sightings[0].n, 2, 'still counted as seen');
+  assert.equal(onB(), 3, 'still counted as seen');
+  assert.ok(u.unclear && faceDb.people.includes(u), 'the entry of ten minutes before stays as it is');
+});
+
+test('an unclear entry made a moment before a known person is recognized at the same place becomes their sighting', () => {
+  reset();
+  frame('cB', T0, face(sig(60)));                                              // known: a clear face on another camera
+  frame('cA', T0 + 300e3, { ...face(sig(60, 0.3, 61)), blur: 0.8 });           // coming in: blurred, 0.3 alike, matches nobody
+  assert.deepEqual(faceDb.people.map(p => !!p.unclear), [false, true]);
+  frame('cA', T0 + 301e3, face(sig(60), [405, 204, 90, 90]));                  // the same place a second later: clearly the known person
+  const [k] = faceDb.people;
+  assert.equal(faceDb.people.length, 1, 'one entry for the one customer');
+  assert.deepEqual(k.sightings.map(s => [s.camId, s.t, s.last, s.n]), [['cA', T0 + 300e3, T0 + 301e3, 2], ['cB', T0, T0, 1]]);
+  assert.deepEqual([k.count, k.templates.length, k.firstSeen, k.lastSeen], [2, 1, T0, T0 + 301e3], "the blurred face's signature is not theirs");
+});
+
+test('a blurred face where an unclear one was a moment ago is the same entry, and its first clear face there makes it a person', () => {
+  reset();
+  const T = T0 + 1200e3; // after the frames above: a camera's frames come in the order of their time
+  frame('cA', T, { ...face(sig(100)), blur: 0.8 });
+  frame('cA', T + 500, { ...face(sig(100, 0.9), [404, 203, 90, 90]), blur: 0.8 });
+  assert.deepEqual([faceDb.people.length, faceDb.people[0].sightings[0].n, faceDb.people[0].templates.length], [1, 2, 1]);
+  frame('cA', T + 1000, face(sig(100, 0.3), [408, 206, 90, 90])); // clear, 0.3 alike to the blurred signature: here by its place
+  const [p] = faceDb.people;
+  assert.deepEqual([faceDb.people.length, !!p.unclear, p.templates.length, p.sightings[0].n], [1, false, 1, 3]);
+  frame('cB', T + 900e3, face(sig(100, 0.3))); // the clear signature is the one they are known by
+  assert.deepEqual([faceDb.people.length, p.sightings.length], [1, 2]);
 });
 
 test("a person's card shows the sighting that ended last, not the best picture; a limited user only what they may see", () => {

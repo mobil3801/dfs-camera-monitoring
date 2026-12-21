@@ -23,13 +23,14 @@ import { once } from './shared.js';
 // threads: how many threads ffmpeg's decoder, filters and JPEG encoder each get (default: one per CPU core). The AI's
 // pipelines handle one small picture at a time, where more threads only cost: measured, one thread halves the CPU
 // such an ffmpeg uses, on keyframes and on every frame alike.
-// gray: [w, h] of a grayscale picture ffmpeg also makes of each frame (outputArgs): the AI's motion grid, the tracker's picture.
+// gray: [w, h] of a grayscale picture ffmpeg also makes of each frame (outputArgs): the AI's motion grid, the tracker's
+// picture, and for face recognition the motion grid again (faces.js onFrame: a frame in which nothing moved is never decoded).
 // copy: the pipeline makes no pictures; it only passes the camera's own compressed video on (`video` events).
 export const PROFILES = {
   sub: { fps: 6, width: 640, q: 7, stream: 'sub', gray: [TRACK_W, TRACK_H] },
   main: { fps: 15, width: 1280, q: 4, stream: 'main' },
   ai: { fps: 4, width: 768, q: 4, stream: 'sub', keyframes: true, asCome: true, threads: 1, gray: [GW, GH] },
-  face: { fps: 1, width: 1280, q: 3, stream: 'main' },
+  face: { fps: 4, width: 1280, q: 3, stream: 'main', gray: [GW, GH] },
   rec: { copy: true, stream: 'sub' }
 };
 // The stream a camera's alert clips are cut from, by its site's clip settings; null when the site saves no clips.
@@ -487,7 +488,7 @@ class Pipeline extends EventEmitter {
     if (this.profileName === 'face') {
       // A camera whose AI uses recorder snapshots (remote link) gets its faces from snapshots too.
       const f = siteSettings(cam.siteId).faces;
-      prof.fps = f.fps || 1; prof.width = f.frameWidth || 1280;
+      prof.fps = f.fps || prof.fps; prof.width = f.frameWidth || prof.width;
       prof.stream = cam.ai?.stream === 'snapshot' ? 'snapshot' : f.stream || 'main';
       if (prof.stream === 'snapshot') prof.fps = AI_SNAPSHOT_FPS;
     }

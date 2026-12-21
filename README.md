@@ -85,13 +85,13 @@ DVR / NVR / IP camera ──RTSP──► go2rtc (127.0.0.1) ──fMP4──►
 DVR / NVR web port ──RTSP over HTTP, HTTP live stream (MJPEG/FLV) or snapshots 1 a second, while RTSP cannot be reached──► AI worker
 DVR / NVR HTTP snapshot ──JPEG every 5 s (Basic/Digest login)──────────────────────► AI worker (AI frames from "Recorder snapshots": slow links)
 AI worker ──frame + active rules──► the camera's sub-agents (one per rule, one call per model their agents ask) ──► that vision model, through its provider's key ──JSON──► observation (+ alerts) ──► SSE to every browser (one result for all), webhook, Telegram
-ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace SCRFD + ArcFace, local) ──► people, watchlist alerts ──► same channels
+ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved ──► face worker threads (InsightFace SCRFD + ArcFace, local) ──► people, watchlist alerts ──► same channels
 ```
 
 - **Streams** (`server/stream.js`): each camera/profile pair runs at most one ffmpeg process that turns any
   source into JPEG frames; browsers, snapshots and the AI share it. Profiles: `sub` (sub-stream, 640 px, 6 fps: live grid tiles in SD, the default; cash tracking; alert clips of a source that is not RTSP),
   `main` (the main stream: live grid tiles in HD and the focused (double-clicked) live view, 1280 px, 15 fps), `ai` (the pictures the AI's motion gate sees, at most 4 a second, each passed on the moment it is decoded. From a camera's own sub-stream, a small picture, it decodes every frame, so a movement is seen within a quarter of a second. From the main stream, or a "sub" stream that is the main one for want of another, it decodes only the keyframes (`keyframesOnly`): far less CPU, but a movement is seen up to one keyframe gap late, 1–4 s, and one that begins and ends between two keyframes is not seen. A camera that is itself a snapshot URL is polled once a second. Each of these ffmpegs runs its decoder, filters and JPEG encoder on one thread (`threads: 1`): on one small picture at a time more threads only cost, and one thread halves the CPU it uses. **What decoding every frame costs, and its limits**: measured on a 704×480 stream at 15 frames a second, about 1.2% of a CPU core for H.264 and 1.5% for H.265, against 0.2% on keyframes (a 2560×1440 H.265 main stream on keyframes: 0.8%). All the ffmpegs that decode every frame may together use at most a tenth of the server's CPU (`MOTION_CPU`; `watchMotionCost` measures each one every 10 s from `/proc`, on Linux): over that for three minutes, the costliest sub-streams go back to keyframes until the rest fits, and stay there until the camera is saved or the server restarts. And when the server's CPU is full whatever fills it, 90% or more for three minutes, decoding every frame is the first thing given up (`easeLoad`): every AI stream goes back to keyframes for 30 minutes, twice as long each time it happens again, up to a day. Both are called by `server/metrics.js`; the log and **Admin Panel → System** say so), `face` (face recognition: the main or sub stream as set on the
-  Faces page, 1280 px, 1 fps; recorder snapshots when the camera's AI uses them), `rec` (no pictures: only the
+  Faces page, 1280 px, 4 fps, each frame with the small grey picture the still check reads; recorder snapshots when the camera's AI uses them), `rec` (no pictures: only the
   compressed video for alert clips, see below). **The camera's own video for alert clips**: an RTSP camera's
   H.264/H.265 video is passed on as it came, without decoding a frame (`COPY_ARGS`: a second output of the same
   ffmpeg, MPEG-TS on pipe 4; `-skip_frame nokey` only tells the decoder what to skip, the copy carries every frame;
@@ -1311,14 +1311,32 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   **Saved people**: a signature of the old model says nothing to the new one, so at the first start each saved person
   gets new signatures from their saved face pictures (the cover and the best pictures of their sightings, 4 at most,
   each framed in a grey square as the detector wants a head's surroundings; `remakeSignatures` in `server/faces.js`).
-  The Faces page says how far it is; the cameras' faces wait those minutes, or each would start a new person. A person
+  The Faces page says how far it is. The cameras' frames are read first and the saved pictures in between (on MOBIL's
+  4,006 people it took over an hour, 2026-12-21, during which the cameras waited for it at first and every customer
+  of that hour was missed): someone whose saved entry has no new signature yet gets a new entry meanwhile, to merge on
+  their page. A person
   in none of whose pictures a face is found is left without a signature (the server's log counts them): add a photo.
   Each existing site's *Match strictness* and detector confidence start at the new models' defaults once (0.45 and
   0.5; `faces.modelV` in `server/db.js`). Each watched camera
-  (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames to a pool of worker threads (*Worker threads*, 0 =
-  a quarter of the CPU cores, 1-4; a camera always uses the same thread), which keep only the newest frame per camera, skips frames in which under 0.4 % of the picture changed (a still scene is re-checked every 3 s; at 1.5 % and 10 s, until 2026-12-18, four of five frames were skipped, often the ones of a customer standing at the counter), finds faces, aligns each one on its
-  eyes, nose and mouth, and turns it into a 512-number signature. Faces narrower than *Smallest face* (40 px) are
-  ignored, and so is any detection not laid out like a face (`faceShape`: with the eyes level, head tilt under 45°,
+  (picked in Faces → Settings; all ticked, the default, = every enabled camera, including ones added later) feeds its `face` frames (*Frames per second*, 4) to a pool of worker threads (*Worker threads*, 0 =
+  a quarter of the CPU cores, 1-4). **No customer's face is to be missed** (owner, 2026-12-21, after a morning on
+  which most of the people who came into AMOCO Rosedale were not on the Faces page), so on the way from the camera to the page
+  nothing is thrown away that could hold a face: (1) a frame in which under 0.4 % of the picture changed since the
+  last one read is not read (a still scene is read again every 3 s; at 1.5 % and 10 s, until 2026-12-18, four of five frames were skipped, often the ones of a customer standing at the counter); the server checks that itself on the small
+  grey picture ffmpeg makes of every frame (`onFrame` in `server/faces.js`), so a still frame is never decoded and
+  costs nothing. (2) The other frames wait for a thread, a camera's in order, up to 12 per camera (3 s), and any
+  thread reads any camera's frame, the one that waited longest first; several threads read one camera's frames side
+  by side, and their faces are recognized in the frames' own order (`onMessage`). Until 2026-12-21 only the newest frame of a
+  camera was kept and each camera had one thread of its own: a thread busy for half a second threw away the frames
+  of a person walking through a door. A frame that still has to go because the threads do not keep up is counted,
+  and the Faces page then says so in red and asks for more worker threads. (3) A thread finds the faces in the frame
+  at its full width: the detector's input for a frame wider than 640 px is 1280 × 736, not the 640 × 640 square it
+  uses for photos (`WIDE` in `server/face-worker.js`). Shrunk into the square, a 1280 × 720 frame loses half its
+  width and with it the small faces: measured with InsightFace's test picture shrunk into such a frame (2026-12-21),
+  of 6 faces 24 px wide the detector found 4, of 6 at 20 px 3 and at 16 px 1; at full width all 6 each time, for
+  about 20 ms more a frame. A face at a door some metres from the camera is that small. It then aligns each one on its
+  eyes, nose and mouth, and turns it into a 512-number signature. Faces narrower than *Smallest face* (20 px; 40
+  until 2026-12-21) are left out and counted (the Faces page's status line says how many), and so is any detection not laid out like a face (`faceShape`: with the eyes level, head tilt under 45°,
   eye distance 0.2-0.8 of the box width, nose below and between the eyes, mouth below the nose, every landmark
   inside the box), and any detection the detector does not find again, with the same confidence, in a second look
   at the area around it zoomed to 320 px (`verify`). Together they drop the tops of heads, hands, lights and
@@ -1329,12 +1347,24 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   frames skipped because nothing moved keep the faces where they were) is that person when it is at least 0.20 alike:
   the face turned or blurred, the person did not change (tracks; such a sighting raises no watchlist alert and never
   becomes one of the person's signatures, so a wrong track cannot change who they look like). Otherwise
-  a clear face (detector confidence 0.1 above the setting, turned no further than 60 % of the way to a profile, and
-  not blurred) starts a new *Person #N*. **Blur** (`face-worker.js blurOf`, 0 sharp to 1): how much of the saved
+  the face starts a new *Person #N*: a clear face (detector confidence 0.1 above the setting, turned no further than 60 % of the way to a profile, and
+  not blurred) a person like any other, any other face an **unclear** person. Until 2026-12-21 such a face was
+  dropped, and with it every customer whose face was never clear on the camera. An unclear person is on the Faces
+  page with the picture (marked *Unclear*, with a filter of their own) and has the signature of the face that started
+  them, but no later face is matched to them (`bestMatch` leaves them out): a blurred signature is alike to many
+  people. Their entry lasts one visit: a face at the same place on the next frames joins it (tracks), and so does a face in
+  the site within 60 s that matches its signature as a person's must (`unclearNear`), so a customer walking in is one
+  entry and not one per frame. Within a visit blurred signatures do tell people apart: on InsightFace's test picture
+  with its 6 people 16-36 px wide in compressed 1280 × 720 frames (2026-12-21), two unclear faces of one person were
+  0.45 alike or more in 11 of 12 pairs, two of different people never over 0.27. A clear face among them takes the
+  entry over: when it starts a new person, the unclear entry becomes that person, known by
+  the clear face alone; when it is recognized as someone already known, the entry's sighting becomes theirs and the
+  entry goes (`takeOver`). Naming an unclear person, putting them in a group or on the watchlist, or adding a
+  photo makes them a person faces are matched to. **Blur** (`face-worker.js blurOf`, 0 sharp to 1): how much of the saved
   picture's pixel-to-pixel change survives blurring it once more (Crete-Roffet). It is a ratio, so dim light and darker
   skin do not count as blur. On MOBIL's 2,331 face pictures (2026-12-18) faces above 0.72, the blurriest quarter, were
   smeared by motion or zoomed up from a few pixels, and 3 in 4 of them were people never seen again: a face that
-  blurred still counts as a sighting of someone it matches, but never starts a new person or becomes a signature. The
+  blurred still counts as a sighting of someone it matches, but is never a signature anyone is recognized by (unmatched, it starts an unclear person). The
   saved picture of a visit and a person's cover are the most confident, biggest, most front-facing and sharpest face
   seen (a blurred face counts a fifth). With the detector before InsightFace's (YuNet), detection was measured on 200 of MOBIL's 1280-wide frames: running it
   on two near-full-size squares instead of the whole frame found no more faces at twice the time, so the frame is
@@ -1372,12 +1402,20 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   best picture, can be days older; it shows on the person's page and among *Looks like*, and on a card only for
   someone added from a photo or whose sightings are gone.
   After an error (a failed model download, a crashed worker) it tries again every minute.
-  The Faces page's status line counts the selected site's own frames checked and faces found since the server
+  The Faces page's status line counts the selected site's own frames checked, faces found, faces left out as under
+  the smallest size, and people (how many of them unclear) since the server
   started (`counts` in `server/faces.js`; until 2026-12-21 it showed the whole server's, so a new site showed another
   site's numbers); the threads are the server's, shared by every site.
-  The Faces page warns when a camera's frames are narrower than 16 smallest faces (640 px at the default 40 px):
-  where faces are only about 15-30 px, set *Smallest face* to 20 (faces then
-  come mostly from cameras at head height; overhead cameras rarely see one).
+  **One set of face settings for every site** (owner, 2026-12-21: "Face Setting should be same for all existing and
+  future created sites"): stream, picture width, frames per second, smallest face, match strictness, alert cooldown
+  and worker threads are the same in every site, and Faces → Settings saved in one site applies to all of them
+  (`shareFaces` in `server/db.js`, the one place that keeps them the same; the other sites' settings revision moves
+  on, so a page still showing the old values cannot save them back). A site's own are only its switch and its ticked
+  cameras. At the upgrade, where sites differed (AMOCO Rosedale read 1 frame a second and no face under 40 px, MOBIL
+  4 and 20), all took the main site's (MOBIL's, the site whose alert rules the others follow too); a new site starts as a
+  copy of the main site's.
+  The Faces page warns when a camera's frames are narrower than 16 smallest faces (320 px at the default 20 px);
+  faces come mostly from cameras at head height, overhead cameras rarely see one.
 - **Analytics** (`GET /api/analytics` in `server/api.js`): covers the cameras face recognition watches and no
   others (`watchesFaces` in `server/faces.js`, the one place that decides it: face recognition on for the site, the
   camera enabled and ticked in Faces → Settings, none ticked = every camera), of those the ones the user may see.
@@ -1760,7 +1798,7 @@ is kept per site, and every page shows and changes the selected site only:
 | DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Analytics), plate log (Vehicles), POS transactions | each record's `siteId` |
 | Alert rules and watchlist plates | `siteId` on each rule and plate in `db.json`; a rule watches cameras of its own site only |
 | People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
-| Settings: AI keys, providers and models, AI agents, analysis, face recognition, alert video clips, notifications, POS feed (registers, exceptions, token), Reports shifts | `siteSettings[<siteId>]` in `db.json` |
+| Settings: AI keys, providers and models, AI agents, analysis, face recognition (its switch and cameras; the rest is kept the same in every site, `shareFaces`), alert video clips, notifications, POS feed (registers, exceptions, token), Reports shifts | `siteSettings[<siteId>]` in `db.json` |
 | AI usage counters (calls, tokens, cost; each day also per camera, and per camera and model) | `siteUsage[<siteId>]` in `db.json` |
 | The picture check's answers (whether each model of Google or an OpenAI-compatible server sees pictures, for the key it was asked with) | `modelChecks[<siteId>]` in `db.json` |
 | The looks a second model answered beside the model in use (see *Compare a model*) | `shadow[<siteId>]` in `db.json` |
@@ -1806,7 +1844,7 @@ is kept per site, and every page shows and changes the selected site only:
 - **Applied without a restart.** Cameras read their settings at every frame (`camDetect`, `siteSettings`), agents
   and models at every call. Only two things are built into a running stream and restart it on a change, for the
   cameras concerned only: the AI frame width (the site's cameras that follow it) and the face stream, fps and width
-  (the site's cameras).
+  (every site's cameras: the face settings are one set for all sites).
 - **One place adds the site to requests.** `api()` in `public/js/core.js` sends the selected site as `?siteId=` with
   every call; `server/api.js` answers and acts for that site (`siteId(req)`). Switching sites reloads the site's rules,
   settings, AI status and open-alert count. Live events (alerts, pop-ups, sounds) are shown for the selected site only;
@@ -1850,7 +1888,7 @@ is kept per site, and every page shows and changes the selected site only:
   alert twice until one is switched off. The emptied site keeps its settings and plates; the moved cameras leave every site's POS register list, so the other site's registers are matched to them again in its Settings → POS.
 - **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
   subfolders, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
-  the security and audit log, the face worker threads (the largest *Worker threads* of any site), and the server lock
+  the security and audit log, the face worker threads and the other face settings (one set for every site: *Face recognition*), and the server lock
   `CLIP_DAYS` (see *Run on a rented server*). There is no server-wide AI key: every site saves its own provider keys.
 - **Upgrade.** A database from before sites were independent is converted when the app starts (`migrateToSites` in
   `server/db.js`, `splitBySite` in `server/faces.js`), losing nothing: every existing site gets the settings as they
@@ -2037,7 +2075,7 @@ average and slowest answer, and the looks they disagreed on with their pictures 
 | Case Management | Reports, investigations, suspects, each with who opened it and any number of alerts as its evidence: a strip of their snapshots, each opening its alert, × takes one out (an alert is added from its own **Add to case**). An alert in a case is kept as evidence while it is in it (see *Alert handling*); suspicious alerts in no case become report suggestions |
 | Reports | How the alerts of the last 1, 7, 14 or 31 days were handled (see *Reports*): alerts, reviewed, confirmed, false alarms and their rate, checks, the detection funnel per rule and camera, open, on it, kept, the AI's delay and the time to the first answer, by rule, camera, shift and day; what needs attention; the POS exceptions with what the camera saw (see *POS feed*); for administrators the AI calls and cost per day and per alert; *Export CSV*. Over the cameras the user may see |
 | Watchlist | Every watchlist person of the site, grouped by their group (Employee, Blacklisted…, A to Z; the same group in other letter case is one; those with no group last), each as their Faces card (a click opens the person to change their group or take them off the watchlist; **Add photo** adds one), and the findings: the latest watchlist plate and watchlist face alerts, newest first (each opens the alert) |
-| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with groups and severities (a face's popup marks it Employee, VIP customer, Official person, Blacklisted, Banned, Shoplifter or Dangerous in one click; each card shows the person's group), add a watchlist person from a photo, 200 people to a page (pager above and below), duplicates merged from a person's *Looks like* list, all per site; sightings kept 30 days; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, strictness, cooldown, worker threads) |
+| Faces | Everyone face recognition has seen (cover, last seen with date and time, sightings per camera, search, filters), face watchlist with groups and severities (a face's popup marks it Employee, VIP customer, Official person, Blacklisted, Banned, Shoplifter or Dangerous in one click; each card shows the person's group), add a watchlist person from a photo, 300 people to a page (pager above and below), duplicates merged from a person's *Looks like* list, all per site; faces too blurred or turned to recognize anyone by listed as *Unclear* people; sightings kept 30 days; settings (every camera of the site listed and ticked by default, Select all / Clear, cameras too small for faces marked; stream, frames per second, smallest face, strictness, cooldown, worker threads: the same for every site) |
 | Vehicles | The **License plate reading** switch (on or off for every camera of the site, with the cameras reading right now, or that none does) and, folded under it, **Cameras that read plates**: the cameras ticked there, saved with its button, are the only ones that read plates, with no AI call and no alert rule. Every plate the server's plate reader read in the last 30 days (the plate log, see *License plates*) on those cameras: a picture of the license plate alone (the picture the plate was read on, zoomed in on the plate by the browser, `plateImg` in `public/js/pages/vehicles.js` with `zoomImg` in `public/js/core.js`; the whole close-up for an older reading the AI gave no place for; a reading without such a picture, from before they were kept, shows the stored frame zoomed in on the vehicle instead), plate, vehicle, camera, last and first seen, how many times seen; search by plate, filter by camera and date range (the last 7 days at first; the date pickers go back 30 days; the quick ranges Today, Yesterday, This week, Last week, This month); the table holds the latest 100 plates the filters match, 20 to a page, every plate the filters match, 50 to a page (how many plates, Previous / Page n of m / Next above the table and below it: `pager` in `public/js/core.js`, shared with the Admin Panel; a new filter starts at page 1); open a plate for its picture, the whole frame with the vehicle marked, its visits (when, camera, how many times), and to add it to the plate watchlist or remove it (after a confirmation; it removes the watchlist entry the plate matches, named when that entry's plate is only part of the one read). This is the only place plates are added and removed: a plate needs at least 4 letters or digits, the fewest a read plate is matched on, and is listed once per site; the Watchlist page does not list plates; refreshes as new plates are read, and when the AI has read a saved rule's text (the cameras that read plates may have changed with it). Off, the switch stops the plate reader on every camera of the site |
 | Analytics | For the cameras face recognition watches only: people/vehicle/alert trends, busiest hours by weekday, alerts by type; and, for administrators only (the server sends them to no one else), the Cameras table: per camera, with the AI calls, tokens and cost of each of them, and AI usage: the whole site's AI calls and cost |
 | Alert Rules | 14 built-in rules in 4 groups (among them *Fuel pump safety*: smoking or a flame at the pumps, fuel spilling or pooling, a drive-off with the nozzle still in; and *Blocked exit*: an exit or the way to it blocked, a fire exit propped open) plus custom rules: instruction text (what to detect, mark and notify, read by the AI on save), severity, cameras (the AI analyzes only the cameras ticked in an enabled rule: none ticked = none), zones per camera (click corners on the camera's picture; numbering 1, 2, 3 optional per camera; the rule's words say what a zone is, e.g. "the register zone" or "zone 1 is the register"; none = whole picture), schedule, confidence, cooldown. A rule about vehicles makes the cameras ticked in it read license plates, with the server's plate reader (a *Plates* pill on its card; the form says on how many cameras, or that none is ticked); the cameras of the Outside group read them in any case |
@@ -2141,10 +2179,10 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   happen anyway (a few lines of text). Only an exception at a register a rule about the cash watches is a look of
   its own, one AI call at most every 8 s per camera; a store with many no sales or voids can turn some of the
   exception types off in Settings → POS. Reports and its POS part read what is stored and cost no AI call.
-- Face recognition costs CPU, not money: a 1280x720 frame takes about 100 ms of one core without faces and about
-  250 ms with one (most of it JPEG decoding and image work in JavaScript; the detector takes about 8 ms a look and the recognizer about 35 ms a face on 2 threads), so 13 cameras
-  at one frame per second need 2-3 worker threads. Lower *Frames per second* or use the sub stream on a small server. It needs faces of 40+ pixels:
-  a camera close to the door or counter at its main stream. Matching accuracy depends on angle, light and
+- Face recognition costs CPU, not money: a 1280x720 frame in which something moved takes about 120 ms of one core without faces and about
+  270 ms with one (most of it JPEG decoding and image work in JavaScript; the detector at the frame's full width takes about 30 ms a frame, its second look about 8 ms and the recognizer about 35 ms a face on 2 threads); a frame in which nothing moved takes none. Cameras come at 4 frames a second, so each camera with people moving in front of it all day
+  keeps about half a worker thread busy. When the threads do not keep up, the Faces page says how many pictures were not read: add *Worker threads*, or tick fewer cameras. A face is found from about 16 pixels wide, but recognized again reliably only from about 40:
+  a camera close to the door or counter at its main stream. A smaller or blurred face is kept as an *Unclear* person. Matching accuracy depends on angle, light and
   resolution: check watchlist alerts before acting on them.
 - Face recognition is biometric data, regulated in many places (for example Illinois BIPA, Texas CUBI, NYC Admin.
   Code 22-1201 signage). Check your local law before turning it on and post any notice it requires.

@@ -1,10 +1,16 @@
 // Face recognition. Runs locally (no AI key, no per-frame cost, faces never leave the server):
-// 1. Each watched camera's 'face' stream (stream.js) gives about one frame per second.
-// 2. A pool of face-worker.js threads finds the faces in it and turns each into a signature (512 numbers). Each
-//    camera always goes to the same thread (its motion check needs the previous frame).
+// 1. Each watched camera's 'face' stream (stream.js) gives a few frames a second (the face settings' fps), each
+//    with ffmpeg's small grey picture of it: a frame in which nothing moved since the last one read is not read
+//    (onFrame). The others wait their turn, a camera's in order, none thrown away while a thread is busy (waiting).
+// 2. A pool of face-worker.js threads finds the faces in a frame and turns each into a signature (512 numbers). Any
+//    thread reads any camera's frame, the frame that waited longest first; one camera's frames are read by several
+//    threads at once and recognized in their own order (onMessage).
 // 3. Here every signature is compared with the people already seen: a close enough match is the same person
-//    (a new sighting); a face where one was on the camera's last frames is that person (tracks); otherwise a clear face
-//    starts a new unknown person. All of them are listed on the Faces page, a page at a time; a person's page lists
+//    (a new sighting); a face where one was on the camera's last frames is that person (tracks); otherwise the face
+//    starts a new unknown person. No face a thread found is dropped (owner, 2026-12-21: "I don't want to miss any
+//    single customer face"): one too blurred, turned or unsure to recognize anyone by starts an unclear person, an
+//    entry with its picture that the faces of that visit join and no later face is matched to; a clear face of the
+//    visit takes it over (recognize). All of them are listed on the Faces page, a page at a time; a person's page lists
 //    the people who look most like them (similarPeople), to merge by hand. Nothing is merged automatically: in
 //    1.0.54-1.0.55 automatic merges chained different people into one entry (restoreBeforeMerges).
 // 4. A person on the watchlist raises a critical alert (with the frame) the moment they are recognized again,
@@ -12,7 +18,8 @@
 // 5. Anyone the operator named (a name, a group such as Employee, the watchlist) is told to the person tracker
 //    (people.js knownFace), which names the person it follows there in the AI's prompt: staff at work is not theft.
 // Each site is independent: a person belongs to one site (person.siteId) and is matched only against faces seen or
-// enrolled in that site, by that site's face settings (db.js siteSettings). Only the worker threads are shared.
+// enrolled in that site. The face settings are one set for every site (db.js shareFaces); a site's own are its
+// switch and its cameras. The worker threads are shared.
 // The face models are InsightFace's: its SCRFD face detector and its ArcFace recognizer (face-worker.js), downloaded
 // once into the storage folder's models/ (models.js). They replaced the OpenCV Zoo's YuNet and SFace on 2026-12-21:
 // a signature of the old model says nothing to the new one, so the people saved until then get new signatures from
@@ -26,6 +33,7 @@ import { Worker } from 'node:worker_threads';
 import { db, faceDb, saveFaces, saveDb, audit, siteSettings, camOn } from './db.js';
 import { FACES_DIR, FRAMES_DIR, STORAGE_DIR, DATA_DIR, FACE_DAYS } from './config.js'; // the folders are live: they follow a storage move, so read them at call time
 import { follow } from './stream.js';
+import { motionScore } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
 import { writeFileAtomic, removeStored } from './storage.js';
@@ -35,8 +43,8 @@ import { knownFace } from './people.js';
 const MAX_TEMPLATES = 12;   // signatures kept per person (different angles and light)
 const NEW_TEMPLATE_BELOW = 0.8; // a recognized face this different from what we have is worth keeping
 const MAX_SIGHTINGS = 300;
-const QUALITY_MARGIN = 0.1; // a new person or a new signature needs this much more detector confidence
-const MIN_FRONTAL = 0.4;    // ...and a face turned no further than this from the camera (face-worker.js faceShape)
+const QUALITY_MARGIN = 0.1; // a clear face (one to recognize people by) needs this much more detector confidence
+const MIN_FRONTAL = 0.4;    // ...and to be turned no further than this from the camera (face-worker.js faceShape)
 // The same face from one frame to the next (tracks): a face about where one was on the same camera's last frames
 // (within TRACK_FRAMES frame intervals, at least TRACK_MIN_MS, as the workers do not always keep up with the frame
 // rate; frames the worker skipped because nothing moved keep the faces where they were) is that person at a similarity of TRACK_MIN_SIM, below what a match needs: the face turned or blurred, the
@@ -46,25 +54,39 @@ const MIN_FRONTAL = 0.4;    // ...and a face turned no further than this from th
 const TRACK_FRAMES = 2.5, TRACK_MIN_MS = 2500, TRACK_MIN_SIM = 0.2;
 // How blurred a face picture is (face-worker.js blurOf, 0 sharp to 1). Measured on MOBIL's 2,331 face pictures
 // (2026-12-18): above BLUR_MAX (the blurriest quarter) faces are smeared by motion or zoomed up from a few pixels, and
-// 3 in 4 of them were people never seen again: such a face never starts a new person or becomes a signature (good).
+// 3 in 4 of them were people never seen again: such a face is not a clear one (good), so it never becomes a
+// signature anyone is recognized by; unmatched, it starts an unclear person (recognize).
 // In picture choice (quality) a face counts in full up to BLUR_CLEAR and a fifth at BLUR_MAX and over.
 const BLUR_CLEAR = 0.6, BLUR_MAX = 0.72;
 
 const state = { status: 'off', error: '', errorAt: 0, startedAt: 0 };
 // What the engine did for each site since the server started (the Faces page's status line is one site's: a site set
-// up a minute ago showed the frames and faces of the others): siteId -> { frames, skipped, detections, lastFaceAt }.
+// up a minute ago showed the frames and faces of the others): siteId -> { frames: read, skipped: not read as nothing
+// moved, late: thrown away unread because the threads did not keep up, detections: faces found, small: faces under
+// the smallest size, lastFaceAt }.
 const counts = new Map();
-const countOf = siteId => counts.get(siteId) || counts.set(siteId, { frames: 0, skipped: 0, detections: 0, lastFaceAt: 0 }).get(siteId);
-// Worker threads. One frame costs about 100-250 ms of one core (JPEG decode and image work in JavaScript; the models
-// themselves take about 30 ms), so 13 cameras at 1 fps need 2-3 threads.
+const countOf = siteId => counts.get(siteId) || counts.set(siteId, { frames: 0, skipped: 0, late: 0, detections: 0, small: 0, lastFaceAt: 0 }).get(siteId);
+// Worker threads. One frame read costs about 100-250 ms of one core (JPEG decode and image work in JavaScript; the
+// models themselves take about 50 ms); a frame in which nothing moved costs nothing (onFrame).
 let pool = [], starting = null, seq = 0, lastWork = 0;   // pool: [{ w, ready, busy }]
-// One pool for the whole server: the largest "workers" any site asks for, else automatic.
+// One pool for the whole server: the face settings' "workers" (the same in every site, db.js shareFaces), else automatic.
 const poolSize = () => Math.min(8, Math.max(0, ...db.sites.map(s => siteSettings(s.id).faces.workers || 0)) || Math.max(1, Math.min(4, Math.round(os.availableParallelism() / 4))));
 const facesOf = cam => siteSettings(cam.siteId).faces;
-const assigned = new Map();       // camId -> pool index
-let nextSlot = 0;
-const pendingFrames = new Map();  // camId -> latest unprocessed JPEG (older ones are dropped)
-const jobs = [];                  // uploaded photos, processed before camera frames
+// A frame in which under STILL_PCT % of the picture changed since the last one read is not read, and a still scene
+// is read again every STILL_RECHECK_MS. A face that turns or nods changes only a few of the grid's cells, and a
+// customer standing still at the counter gives the clearest faces: at 1.5 % and 10 s (until 2026-12-18) four of five
+// frames were skipped. Checked here on the grey picture ffmpeg makes of every frame (stream.js PROFILES gray: the
+// motion grid), so a still frame is never decoded; a frame that comes without one (a camera read by snapshots) is read.
+const STILL_PCT = 0.4, STILL_RECHECK_MS = 3000;
+const scenes = new Map();         // camId -> { grid, at }: the last frame sent on to be read
+// Frames waiting for a thread, by camera, oldest first. A person walks through a door in two or three seconds: with
+// only the newest frame kept (until 2026-12-21) a thread busy for half a second threw the frames with their face
+// away. WAIT_MAX frames wait per camera (3 s at 4 a second); past that the oldest goes, and is counted (late): the
+// Faces page then says the server does not keep up.
+const WAIT_MAX = 12;
+const waiting = new Map();        // camId -> [{ jpeg, t: when it came }]
+const reading = new Map();        // camId -> its frames in the threads now, the oldest first: read side by side, recognized in their order (onMessage)
+const jobs = [];                  // photos: uploaded ones before the cameras' frames, saved pictures read again (low) after them
 const inFlight = new Map();       // job id -> { camId, jpeg, t, resolve, reject }
 const follows = new Map();        // camId -> unsubscribe
 const camInfo = new Map();        // camId -> { w, h, faces, at }: frame size and faces found, for the Faces page
@@ -91,11 +113,12 @@ const simOf = (p, q) => { let s = -1; for (const v of vecsOf(p)) { const d = sim
 
 // The person of this site whose signatures are closest to this one, and how close (cosine similarity, -1..1). A watchlist
 // person who reaches the threshold wins over a closer one who is not on it: the same face can also exist as an
-// unmerged unknown entry, and that duplicate must never hide a watchlist match.
+// unmerged unknown entry, and that duplicate must never hide a watchlist match. An unclear person is nobody's
+// match: their signature is of a face too blurred or turned to tell people apart by.
 function bestMatch(emb, skip, threshold, siteId) {
   let best = null, sim = -1, watched = null, wsim = -1;
   for (const p of faceDb.people) {
-    if (p.siteId !== siteId || skip?.has(p.id)) continue;
+    if (p.siteId !== siteId || p.unclear || skip?.has(p.id)) continue;
     const d = simTo(emb, p);
     if (d > sim) { sim = d; best = p; }
     if (p.watch && d > wsim) { wsim = d; watched = p; }
@@ -114,7 +137,7 @@ function startEngine() {
       state.status = 'starting';
       const cache = engineCache(); // the engine's compiled models (models.js): a restart compiles them again in a fraction of the time
       const slots = Array.from({ length: poolSize() }, () => ({ w: new Worker(new URL('./face-worker.js', import.meta.url), { workerData: { det, rec, cache } }), ready: false, busy: false }));
-      pool = slots; assigned.clear(); nextSlot = 0;
+      pool = slots;
       await Promise.all(slots.map(slot => new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error('The face engine did not start within 60 s')), 60000);
         slot.w.once('message', m => { clearTimeout(t); m.type === 'ready' ? resolve() : reject(new Error(m.error || 'Face engine failed')); });
@@ -141,66 +164,96 @@ function terminatePool() {
 }
 function fail(msg) {
   state.status = 'error'; state.error = msg; state.errorAt = Date.now(); console.warn('[faces]', msg);
-  terminatePool();
+  terminatePool(); reading.clear();
   for (const [id, j] of inFlight) { j.reject?.(new Error(msg)); inFlight.delete(id); }
   while (jobs.length) jobs.shift().reject(new Error(msg));
 }
 function stopEngine() {
   if (!pool.length) return;
-  terminatePool(); state.status = 'off';
+  terminatePool(); state.status = 'off'; reading.clear();
   for (const [id, j] of inFlight) { j.reject?.(new Error('Face recognition was stopped')); inFlight.delete(id); }
 }
 
-// Give every idle thread its next piece of work: uploaded photos first, then the oldest-waiting camera of its own.
+// A camera's frame as it comes (stream.js follow), with ffmpeg's grey picture of it when there is one: not read
+// when nothing moved since the last one read (the faces are where they were: their tracks go on), else it waits
+// for a thread.
+function onFrame(camId, jpeg, gray) {
+  const cam = db.cameras.find(c => c.id === camId), t = Date.now(); if (!cam) return;
+  if (gray) {
+    const prev = scenes.get(camId);
+    if (prev && t - prev.at < STILL_RECHECK_MS && motionScore(prev.grid, gray) < STILL_PCT) { countOf(cam.siteId).skipped++; for (const k of tracks.get(camId) || []) k.t = t; return; }
+    scenes.set(camId, { grid: gray, at: t });
+  }
+  const q = waiting.get(camId) || waiting.set(camId, []).get(camId);
+  q.push({ jpeg, t });
+  if (q.length > WAIT_MAX) { q.shift(); if (state.status === 'ready') countOf(cam.siteId).late++; } // while the engine starts nothing is read yet: not its threads' doing
+  pump();
+}
+// The camera whose oldest waiting frame came first.
+function nextCamera() {
+  let id = '', at = Infinity;
+  for (const [camId, q] of waiting) if (q.length && q[0].t < at) { id = camId; at = q[0].t; }
+  return id;
+}
+// Give every idle thread its next piece of work: an uploaded photo first, then the frame that waited longest, then
+// a saved picture to read again (remakeSignatures: the cameras never wait for it).
 function pump() {
   const optsOf = siteId => { const f = siteSettings(siteId).faces; return { minFacePx: f.minFacePx, detectScore: f.detectScore }; };
-  pool.forEach((slot, i) => {
-    if (!slot.ready || slot.busy) return;
+  for (const slot of pool) {
+    if (!slot.ready || slot.busy) continue;
     let msg, job;
-    if (jobs.length) { job = jobs.shift(); msg = { type: 'image', jpeg: job.jpeg, pad: !!job.pad }; }
-    else if (remaking) return; // the cameras wait until the saved people have signatures a new face can match
-    else {
-      const camId = [...pendingFrames.keys()].find(id => slotOf(id) === i); if (!camId) return;
-      const jpeg = pendingFrames.get(camId); pendingFrames.delete(camId);
-      job = { camId, jpeg, t: Date.now(), siteId: db.cameras.find(c => c.id === camId)?.siteId }; msg = { type: 'frame', camId, jpeg };
-    }
+    const photo = jobs.findIndex(j => !j.low), camId = photo < 0 ? nextCamera() : '';
+    if (photo >= 0 || (!camId && jobs.length)) { job = jobs.splice(Math.max(0, photo), 1)[0]; msg = { type: 'image', pad: !!job.pad }; }
+    else if (camId) {
+      const { jpeg, t } = waiting.get(camId).shift();
+      job = { camId, jpeg, t, siteId: db.cameras.find(c => c.id === camId)?.siteId }; msg = { type: 'frame', camId };
+      (reading.get(camId) || reading.set(camId, []).get(camId)).push(job);
+    } else break;
     const id = ++seq, ab = job.jpeg.buffer.slice(job.jpeg.byteOffset, job.jpeg.byteOffset + job.jpeg.length);
     inFlight.set(id, job); slot.busy = true; lastWork = Date.now();
     slot.w.postMessage({ ...msg, id, jpeg: ab, opts: optsOf(job.siteId) }, [ab]);
-  });
-}
-function slotOf(camId) {
-  if (!assigned.has(camId)) assigned.set(camId, nextSlot++ % Math.max(1, pool.length));
-  return assigned.get(camId);
+  }
 }
 
+// A thread's answer. A camera's frames are read by several threads at once (one camera at a door keeps up with its
+// 4 frames a second that way), and their faces are recognized in the frames' own order: who a face is depends on
+// the faces of the frame before (tracks), so an answer waits for those of the camera's earlier frames.
 function onMessage(slot, m) {
   if (m.type !== 'result') return;
   const job = inFlight.get(m.id); inFlight.delete(m.id); slot.busy = false;
   try {
     if (job?.resolve) { m.error ? job.reject(new Error(m.error)) : job.resolve(m); }
-    else if (job && m.error) { state.error = m.error; }
     else if (job) {
-      if (m.skipped) { countOf(job.siteId).skipped++; for (const k of tracks.get(job.camId) || []) k.t = job.t; } // nothing moved: the faces are where they were
-      else countOf(job.siteId).frames++;
-      const ci = camInfo.get(job.camId) || { faces: 0 };
-      camInfo.set(job.camId, { ...ci, w: m.width, h: m.height, faces: ci.faces + m.faces.length, at: Date.now() });
-      if (m.faces.length) recognize(job, m);
+      job.r = m;
+      const q = reading.get(job.camId) || [];
+      while (q[0]?.r) frameRead(q.shift());
     }
   } catch (e) { console.warn('[faces]', e.message); }
   pump();
 }
+function frameRead(job) {
+  const m = job.r;
+  if (m.error) { state.error = m.error; return; }
+  if (!follows.has(job.camId)) return; // a camera that stopped being watched while its frame was read
+  const n = countOf(job.siteId); n.frames++; n.small += m.small || 0;
+  const ci = camInfo.get(job.camId) || { faces: 0 };
+  camInfo.set(job.camId, { ...ci, w: m.width, h: m.height, faces: ci.faces + m.faces.length, at: Date.now() });
+  if (m.faces.length) recognize(job, m);
+}
 
-// A photo's faces (face-worker.js 'image'), before the cameras' frames. pad: the photo is a saved face picture.
-const photoFaces = (jpeg, siteId, pad = false) => new Promise((resolve, reject) => { jobs.push({ jpeg, resolve, reject, siteId, pad }); if (starting) starting.then(pump); else pump(); });
+// A photo's faces (face-worker.js 'image'). pad: the photo is a saved face picture; low: it is read when no camera's
+// frame waits (an uploaded photo goes before them).
+const photoFaces = (jpeg, siteId, { pad = false, low = false } = {}) => new Promise((resolve, reject) => { jobs.push({ jpeg, resolve, reject, siteId, pad, low }); if (starting) starting.then(pump); else pump(); });
 
 // Upgrade to InsightFace's recognizer (2026-12-21): a person whose signatures are another model's (SIG_LEN numbers
 // each now; the old model's were 128) gets new ones from their saved face pictures: the cover, then the best
 // pictures of their sightings, REMAKE_PICS at most. A person the operator added from a photo keeps the cover's as a
 // pinned one. A person in none of whose pictures the new detector finds a face is left without a signature: they
 // match nothing until a photo is added, and an unknown one goes with their last sighting (cleanup). Runs when the
-// engine starts, on every thread at once, and does nothing once everyone is done; the cameras' frames wait for it
-// (pump), or every face of those minutes would start a new person. remaking: { done, total } while it runs.
+// engine starts and does nothing once everyone is done. The cameras' frames go first (pump: on MOBIL's 4,006 people
+// it took over an hour, 2026-12-21, and until then the cameras waited for it: every customer of that hour was
+// missed). A face of someone whose saved entry has no new signature yet starts a new entry meanwhile, to merge by
+// hand. remaking: { done, total } while it runs.
 const SIG_LEN = 512, REMAKE_PICS = 4;
 const sigLen = x => Buffer.byteLength(x.e, 'base64') / 4;
 let remaking = null;
@@ -216,7 +269,7 @@ export async function remakeSignatures() { // exported for a check by hand; the 
       ...[...p.sightings].sort((a, b) => (b.q ?? 0) - (a.q ?? 0)).filter(x => x.thumb && x.thumb !== p.cover).map(x => ({ file: x.thumb, t: x.t }))].slice(0, REMAKE_PICS);
     for (const pic of pics) {
       try {
-        const r = await photoFaces(fs.readFileSync(path.join(FRAMES_DIR, pic.file)), p.siteId, true);
+        const r = await photoFaces(fs.readFileSync(path.join(FRAMES_DIR, pic.file)), p.siteId, { pad: true, low: true });
         const face = r.faces.sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])[0];
         if (face) made.push({ t: pic.t, e: toB64(new Float32Array(face.emb)), pinned: pinned && !!pic.cover });
       } catch { /* a missing picture, or the engine stopped: the next start goes on */ }
@@ -285,44 +338,88 @@ function trackOf(cam, box, t, used) {
   return best && findPerson(best.id);
 }
 
+// The unclear person this face is: one seen in the site within the visit gap (the face settings' sightingGapSec)
+// whose signature this one matches as closely as a person's must. Within one visit the signatures of blurred faces
+// do tell people apart: measured on InsightFace's test picture (2026-12-21, its 6 people 16-36 px wide in 15
+// compressed 1280x720 frames, the 59 faces that were not clear), two faces of one person were 0.45 alike or more in
+// 11 of 12 pairs, two of different people at most 0.27. So a customer walking in is one entry, not one per frame.
+function unclearNear(emb, t, f, siteId, used) {
+  let best = null, sim = f.matchThreshold;
+  for (const p of faceDb.people) {
+    if (!p.unclear || p.siteId !== siteId || used.has(p.id) || t - p.lastSeen > f.sightingGapSec * 1000) continue;
+    const d = simTo(emb, p);
+    if (d >= sim) { sim = d; best = p; }
+  }
+  return best && { person: best, sim };
+}
+// A sighting of p on a camera (cam: its id and siteId): frames t..last (n of them), their best picture (thumb, a
+// JPEG) and its quality q. The same visit as the camera's last sighting of p when it began within the site's gap
+// of it, else a new one. Returns true when the person's card on the pages changed: a new visit, or a better picture
+// of this one (the picture a page shows is deleted then: until 2026-12-21 the card showed a broken picture).
+function see(p, cam, f, { t, last = t, n = 1, thumb, q, sim }) {
+  const was = p.sightings.find(s => s.camId === cam.id), near = Math.round(sim * 100) / 100, fresh = !(was && t - was.last < f.sightingGapSec * 1000);
+  let shown = fresh;
+  if (!fresh) {
+    was.t = Math.min(was.t, t); was.last = Math.max(was.last, last); was.n = (was.n || 1) + n;
+    if (q > was.q) { removeFile(was.thumb); was.thumb = writeCrop(p, `${was.t}-${last}.jpg`, thumb); was.q = q; was.sim = near; shown = true; }
+  } else {
+    p.sightings.unshift({ t, last, n, camId: cam.id, siteId: cam.siteId, thumb: writeCrop(p, `${t}.jpg`, thumb), q, sim: near });
+    p.count++;
+    for (const s of p.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
+  }
+  if (!p.firstSeen || t < p.firstSeen) p.firstSeen = t;
+  p.lastSeen = Math.max(p.lastSeen, last);
+  setCover(p, thumb, q, last);
+  return shown;
+}
+// An unclear person turned out to be p (a clear face of the same visit): their sightings become p's, each joined to
+// p's own of that camera and visit, and the entry goes. Their signature goes with it: p is never recognized by it.
+function takeOver(p, unclear, f) {
+  for (const s of [...unclear.sightings].reverse()) {
+    try { see(p, { id: s.camId, siteId: s.siteId }, f, { ...s, thumb: fs.readFileSync(path.join(FRAMES_DIR, s.thumb)) }); } catch { /* its picture is missing: p has their own */ }
+  }
+  p.sightings.sort((a, b) => b.t - a.t);
+  for (const list of tracks.values()) for (const k of list) if (k.id === unclear.id) k.id = p.id;
+  removePerson(unclear);
+}
+
 export function recognize(job, r) { // exported for test/faces.test.js; frames come through onMessage
   const cam = db.cameras.find(c => c.id === job.camId); if (!cam) return;
-  const f = facesOf(cam), t = job.t, used = new Set(), changed = [], here = [];
+  const f = facesOf(cam), t = job.t, used = new Set(), changed = new Set(), here = [];
   const n = countOf(cam.siteId); n.detections += r.faces.length; n.lastFaceAt = t;
   for (const face of [...r.faces].sort((a, b) => b.score - a.score)) {
     const emb = face.emb instanceof Float32Array ? face.emb : new Float32Array(face.emb);
+    // A clear face: sure, facing the camera and sharp enough to recognize a person by.
     const good = face.score >= Math.min(0.95, f.detectScore + QUALITY_MARGIN) && (face.frontal ?? 1) >= MIN_FRONTAL && (face.blur ?? 0) <= BLUR_MAX;
     let { person: p, sim } = bestMatch(emb, used, f.matchThreshold, cam.siteId);
-    const matched = !!p && sim >= f.matchThreshold;
-    if (!matched) {
-      const tracked = trackOf(cam, face.box, t, used), ts = tracked ? simTo(emb, tracked) : -1;
-      if (ts >= TRACK_MIN_SIM) { p = tracked; sim = ts; }
-      else if (good) { p = newPerson(t, { siteId: cam.siteId }); sim = 1; }
-      else continue; // a blurry, partial or turned-away face may match someone known but never starts a new person
+    const tracked = trackOf(cam, face.box, t, used), ts = tracked ? simTo(emb, tracked) : -1, stays = ts >= TRACK_MIN_SIM ? tracked : null;
+    if (p && sim >= f.matchThreshold) {
+      // Someone known by their face: the unclear entry this face made a moment ago (it was here, or it matches) is theirs.
+      const u = stays?.unclear ? stays : unclearNear(emb, t, f, cam.siteId, used)?.person;
+      if (u && u !== p) { takeOver(p, u, f); changed.add(p); }
+    } else if (stays) { p = stays; sim = ts; }
+    else {
+      const u = unclearNear(emb, t, f, cam.siteId, used);
+      if (u) ({ person: p, sim } = u);
+      // Nobody known: a new person. From a face that is not clear, an unclear one: the customer is on the Faces page
+      // with this picture, and nobody is matched to it (bestMatch).
+      else { p = newPerson(t, { siteId: cam.siteId, ...(!good && { unclear: true }) }); sim = 1; }
     }
+    // An unclear person's first clear face: a person like any other from here on, known by this face's signature alone.
+    if (p.unclear && good) { delete p.unclear; p.templates = []; vecCache.delete(p.id); changed.add(p); }
     used.add(p.id); here.push({ id: p.id, box: face.box, t });
     // Someone the operator named: the person tracker names the person this face belongs to in the AI's prompt.
     if (!unknown(p)) knownFace(cam.id, t, [face.box[0] / r.width, face.box[1] / r.height, face.box[2] / r.width, face.box[3] / r.height], whoOf(p));
-    const q = quality(face), thumb = Buffer.from(face.thumb);
-    const last = p.sightings.find(s => s.camId === cam.id);
-    if (last && t - last.last < f.sightingGapSec * 1000) {
-      last.last = t; last.n = (last.n || 1) + 1;
-      if (q > last.q) { removeFile(last.thumb); last.thumb = writeCrop(p, `${last.t}-${t}.jpg`, thumb); last.q = q; last.sim = Math.round(sim * 100) / 100; }
-    } else {
-      p.sightings.unshift({ t, last: t, n: 1, camId: cam.id, siteId: cam.siteId, thumb: writeCrop(p, `${t}.jpg`, thumb), q, sim: Math.round(sim * 100) / 100 });
-      p.count++; changed.push(p);
-      for (const s of p.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
-    }
-    if (!p.firstSeen) p.firstSeen = t;
-    p.lastSeen = t;
-    setCover(p, thumb, q, t);
-    if (good && (p.templates.length === 0 || (sim >= f.matchThreshold && sim < NEW_TEMPLATE_BELOW))) addTemplate(p, emb, t);
+    if (see(p, cam, f, { t, thumb: Buffer.from(face.thumb), q: quality(face), sim })) changed.add(p);
+    // Signatures: an unclear person keeps the one of the face that started them (their track and look-alikes go by
+    // it); anyone else gets a clear face's when they have none, or when it matched but shows them differently.
+    if (p.unclear ? !p.templates.length : good && (p.templates.length === 0 || (sim >= f.matchThreshold && sim < NEW_TEMPLATE_BELOW))) addTemplate(p, emb, t);
     if (p.watch && sim >= f.matchThreshold && t - (p.lastAlert || 0) >= f.alertCooldownSec * 1000) alertFor(p, cam, job, r, face, sim);
   }
   // The faces of this frame, and those of the last frames not seen again yet (a face the detector missed once).
   tracks.set(cam.id, [...here, ...(tracks.get(cam.id) || []).filter(k => t - k.t <= trackGap(cam) && !used.has(k.id))]);
   saveFaces();
-  for (const p of new Set(changed)) broadcast('face', personView(p));
+  for (const p of changed) if (faceDb.people.includes(p)) broadcast('face', personView(p));
 }
 
 function alertFor(p, cam, job, r, face, sim) {
@@ -342,8 +439,8 @@ export const watchesFaces = cam => { const f = facesOf(cam); return !!f.enabled 
 export const faceCameraIds = () => db.cameras.filter(watchesFaces).map(c => c.id);
 export function reconcile() {
   const want = new Set(faceCameraIds());
-  for (const [id, un] of follows) if (!want.has(id)) { un(); follows.delete(id); pendingFrames.delete(id); camInfo.delete(id); tracks.delete(id); }
-  for (const id of want) if (!follows.has(id)) follows.set(id, follow(id, 'face', jpeg => { pendingFrames.set(id, jpeg); pump(); }));
+  for (const [id, un] of follows) if (!want.has(id)) { un(); follows.delete(id); waiting.delete(id); scenes.delete(id); camInfo.delete(id); tracks.delete(id); }
+  for (const id of want) if (!follows.has(id)) follows.set(id, follow(id, 'face', (jpeg, gray) => onFrame(id, jpeg, gray)));
   // After an error (failed download, crashed worker) it tries again every minute.
   if (want.size && !pool.length && (state.status !== 'error' || Date.now() - state.errorAt > 60000)) startEngine();
   // Off and idle for a minute: free the models' memory (an uploaded photo starts the engine again).
@@ -492,8 +589,8 @@ export function startFaces() {
 export function facesStatus(siteId) {
   const f = siteSettings(siteId).faces, mine = id => db.cameras.find(c => c.id === id)?.siteId === siteId, people = faceDb.people.filter(p => p.siteId === siteId);
   return { enabled: f.enabled, status: f.enabled ? state.status : 'off', workers: pool.length, error: state.error, ...countOf(siteId), cameras: [...follows.keys()].filter(mine).map(id => ({ id, ...camInfo.get(id), small: (camInfo.get(id)?.w || Infinity) < MIN_USEFUL_FACES * (f.minFacePx || 40) })),
-    queue: pendingFrames.size + jobs.length, faceDays: FACE_DAYS, remaking,
-    people: people.length, watched: people.filter(p => p.watch).length };
+    queue: [...waiting.values()].reduce((n, q) => n + q.length, 0) + jobs.length, faceDays: FACE_DAYS, remaking,
+    people: people.length, watched: people.filter(p => p.watch).length, unclear: people.filter(p => p.unclear).length };
 }
 // After a settings change: retry at once after an error, and rebuild the pool when its size setting changed.
 export function restartFaces() {
@@ -509,7 +606,7 @@ export function personView(p, full = false, sees = null) {
   const seen = sees ? { sightings: p.sightings.filter(sees) } : p, s = latestSighting(seen);
   const v = { id: p.id, siteId: p.siteId, num: p.num, name: p.name, label: displayName(p), list: p.list, note: p.note, watch: p.watch, severity: p.severity,
     createdAt: p.createdAt, firstSeen: p.firstSeen, lastSeen: p.lastSeen, count: p.count, cover: p.cover, photos: p.templates.length,
-    lastCamId: s?.camId || '', last: s ? { t: s.last, camId: s.camId, thumb: s.thumb } : null, source: p.source || 'camera' };
+    lastCamId: s?.camId || '', last: s ? { t: s.last, camId: s.camId, thumb: s.thumb } : null, source: p.source || 'camera', unclear: !!p.unclear };
   if (full) v.sightings = seen.sightings.map(s => ({ t: s.t, last: s.last, n: s.n, camId: s.camId, siteId: s.siteId, thumb: s.thumb, sim: s.sim }));
   return v;
 }
@@ -527,6 +624,7 @@ export function updatePerson(p, b) {
   if (typeof b.note === 'string') p.note = b.note.trim().slice(0, 300);
   if (typeof b.watch === 'boolean') p.watch = b.watch;
   if (['info', 'warning', 'critical'].includes(b.severity)) p.severity = b.severity;
+  if (!unknown(p)) delete p.unclear; // the operator says who this is: faces are matched to them from here on
   saveFaces();
   return p;
 }
@@ -574,6 +672,8 @@ export function mergePeople(src, dst) {
   for (const s of src.sightings) s.thumb = move(s.thumb);
   dst.sightings = [...dst.sightings, ...src.sightings].sort((a, b) => b.t - a.t);
   for (const s of dst.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
+  // An unclear entry's signature is not one to recognize the other by: it goes, unless both are unclear.
+  if (src.unclear !== dst.unclear) { (src.unclear ? src : dst).templates = []; delete dst.unclear; }
   const pinned = [...dst.templates, ...src.templates].filter(x => x.pinned), rest = [...dst.templates, ...src.templates].filter(x => !x.pinned).sort((a, b) => a.t - b.t);
   // Every pinned one (an uploaded photo's) stays; the newest of the others fill what is left of MAX_TEMPLATES.
   dst.templates = [...pinned, ...rest.slice(rest.length - Math.max(0, MAX_TEMPLATES - pinned.length))];
@@ -602,6 +702,7 @@ export async function enroll(jpeg, fields, person, siteId) {
   const t = Date.now(), emb = new Float32Array(face.emb), thumb = Buffer.from(face.thumb);
   const p = person || newPerson(t, { watch: true, source: 'photo', siteId });
   if (!person) updatePerson(p, fields);
+  if (p.unclear) { delete p.unclear; p.templates = []; } // a reference photo: known by it from here on
   addTemplate(p, emb, t, true);
   setCover(p, thumb, Math.max(quality(face), (p.coverQ ?? 0) + 1e-6), t); // an uploaded photo is the reference picture
   vecCache.delete(p.id);

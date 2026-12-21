@@ -1,8 +1,9 @@
 // Faces: the people the face recognition saw in a period (server/faces.js; the last 24 hours at first), the last seen
 // first, PER_PAGE to a page with the pager above and below the grid (core.js pager, the server's shared.js paged), the
-// face watchlist, uploaded reference photos, and the face recognition settings. A watchlist person raises a critical
-// alert when seen again. A person's page lists the people who look most like them (possible duplicates) to merge with
-// one click.
+// face watchlist, uploaded reference photos, and the face recognition settings (one set for every site; a site's own
+// are its switch and its cameras). A watchlist person raises a critical alert when seen again. A person's page lists
+// the people who look most like them (possible duplicates) to merge with one click. An unclear person is a face too
+// blurred, small or turned to recognize anyone by: listed with its picture, never matched to (server faces.js).
 import { $, esc, ic, S, api, camOf, camChecks, camsOfSite, frameUrl, fmt, ago, dayOf, addDays, dayStart, dayEnd, dayTime, onAct, onChange, onForm, modal, closeModal, toast, confirmBox, cap, debounce, saveSettings, savedToast, pager, can, dateField } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
@@ -10,7 +11,7 @@ const PER_PAGE = 300;
 // page: from 1; a new filter, period or search starts again at 1. from/fromT, to/toT: the Custom period (New York day
 // and time).
 const F = { filter: 'all', q: '', page: 1, period: '24h', from: dayOf(), fromT: '00:00', to: dayOf(), toT: '23:59' };
-const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown']];
+const FILTERS = [['all', 'All faces'], ['watch', 'Watchlist'], ['named', 'Named'], ['unknown', 'Unknown'], ['unclear', 'Unclear']];
 // Any time also lists the people added from a photo and never seen (no sighting falls in a period).
 const PERIODS = [['24h', 'Last 24 hours'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['custom', 'Custom'], ['any', 'Any time']];
 // The period's first and last moment (ms, 0 when open), worked out at each load: the last 24 hours move on.
@@ -31,6 +32,8 @@ export const GROUPS = [
   { name: 'Employee', watch: false }, { name: 'VIP customer', watch: true, severity: 'info' }, { name: 'Official person', watch: true, severity: 'info' },
   { name: 'Blacklisted', watch: true, severity: 'critical' }, { name: 'Banned', watch: true, severity: 'critical' },
   { name: 'Shoplifter', watch: true, severity: 'critical' }, { name: 'Dangerous', watch: true, severity: 'critical' }];
+// What an unclear person is (a card's hint, a person's page).
+const UNCLEAR = 'Too blurred, small or turned away to recognize this person by: no face of a later visit is matched to this entry.';
 const groupOf = name => GROUPS.find(g => g.name.toLowerCase() === String(name || '').trim().toLowerCase());
 const groupEffect = g => g.watch ? `on the watchlist, a${g.severity === 'info' ? 'n' : ''} ${g.severity} alert when seen` : 'known as staff, no alerts';
 // Puts a person in one of GROUPS (on or off the watchlist as it says); returns that group.
@@ -85,9 +88,10 @@ function statusCard(st) {
   return `<section class="card" style="margin-bottom:14px"><div class="row">
       <label class="sw"><input type="checkbox" data-chg="faces-on" ${f.enabled ? 'checked' : ''} aria-label="Face recognition"><span></span></label>
       <b>Face recognition</b><span class="pill ${st.status === 'ready' ? 'ok' : st.status === 'error' ? 'critical' : ''}">${STATUS[st.status] || esc(st.status)}</span>
-      <span class="sp"></span><span class="muted small">${f.enabled ? `Watching ${watching}${st.workers ? ` with ${st.workers} thread${st.workers === 1 ? '' : 's'}` : ''} · ${st.frames} frames checked · ${st.detections} faces found${st.lastFaceAt ? ` · last ${ago(st.lastFaceAt)}` : ''}` : 'Turn on to start finding faces on your cameras.'} · ${st.people} people, ${st.watched} on the watchlist · sightings kept ${st.faceDays} days</span></div>
+      <span class="sp"></span><span class="muted small">${f.enabled ? `Watching ${watching}${st.workers ? ` with ${st.workers} thread${st.workers === 1 ? '' : 's'}` : ''} · ${st.frames} frames checked · ${st.detections} faces found${st.small ? ` · ${st.small} more under ${f.minFacePx || 20} pixels, left out` : ''}${st.lastFaceAt ? ` · last ${ago(st.lastFaceAt)}` : ''}` : 'Turn on to start finding faces on your cameras.'} · ${st.people} people${st.unclear ? ` (${st.unclear} unclear)` : ''}, ${st.watched} on the watchlist · sightings kept ${st.faceDays} days</span></div>
     ${st.error ? `<div class="note err" style="margin-top:10px">${esc(st.error)}</div>` : ''}
-    ${st.remaking ? `<div class="note" style="margin-top:10px"><b>Reading the saved faces again:</b> ${st.remaking.done} of ${st.remaking.total} people done. The face models changed, so each saved person gets a new signature from their saved pictures; the cameras' faces are read again when it is finished (a few minutes).</div>` : ''}
+    ${f.enabled && st.late ? `<div class="note err" style="margin-top:10px"><b>The server does not keep up with the cameras:</b> ${st.late} camera picture${st.late === 1 ? ' was' : 's were'} not read since it started, so a face in ${st.late === 1 ? 'it' : 'them'} was missed. Give face recognition more worker threads in Settings (now ${st.workers}), or tick fewer cameras.</div>` : ''}
+    ${st.remaking ? `<div class="note" style="margin-top:10px"><b>Reading the saved faces again:</b> ${st.remaking.done} of ${st.remaking.total} people done. The face models changed, so each saved person gets a new signature from their saved pictures. The cameras' faces are read meanwhile: someone whose saved entry is not done yet gets a new entry, which you can merge on their page.</div>` : ''}
     ${f.enabled && small.length ? `<div class="note" style="margin-top:10px"><b>Pictures too small for faces:</b> ${small.map(c => `${esc(camOf(c.id)?.name || c.id)} (${c.w}×${c.h})`).join(', ')}. A face needs about ${f.minFacePx || 40} pixels across to be recognized. Use these cameras' main stream.</div>` : ''}</section>`;
 }
 
@@ -109,7 +113,7 @@ export function faceCard(p, href = '', at = p.last) {
   const cam = camOf(at?.camId), photo = at?.thumb || p.cover, t = at ? at.last || at.t : p.lastSeen;
   return `<${href ? `a href="${href}"` : 'button'} class="fcard ${p.watch ? 'watch' : ''}" ${href ? '' : `data-act="face-open" data-id="${p.id}"`}>
     ${photo ? `<img class="fcover" src="${frameUrl(photo)}" alt="" loading="lazy">` : `<span class="fcover">${ic('user')}</span>`}
-    <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : p.list ? `<span class="pill">${esc(p.list)}</span>` : ''}
+    <div><b>${esc(p.label)}</b>${p.watch ? `<span class="pill ${p.severity}">${esc(p.list || 'Watchlist')}</span>` : p.list ? `<span class="pill">${esc(p.list)}</span>` : p.unclear ? `<span class="pill" title="${UNCLEAR}">Unclear</span>` : ''}
     <small class="muted">${t ? `${ago(t)}${cam ? ' · ' + esc(cam.name) : ''}` : 'Added from a photo'}</small>
     <small class="muted">${fmt(t || p.createdAt)}</small></div></${href ? 'a' : 'button'}>`;
 }
@@ -120,6 +124,7 @@ export async function openPerson(id) {
   modal(p.label, `<div class="facemodal">
     <div class="stack">${p.cover ? `<img class="fcover" src="${frameUrl(p.cover)}" alt="">` : `<span class="fcover">${ic('user')}</span>`}
       <small class="muted">${p.photos} face signature${p.photos === 1 ? '' : 's'} · first seen ${p.firstSeen ? fmt(p.firstSeen) : 'never'}</small>
+      ${p.unclear ? `<small class="muted"><b>Unclear face.</b> ${UNCLEAR} If you know who it is, merge it into that person, or name it.</small>` : ''}
       <label class="btn" style="justify-content:center">${ic('plus', 'sm')} Add reference photo<input type="file" accept="image/*" data-chg="face-photo" data-id="${p.id}" hidden></label></div>
     <form data-form="face" data-id="${p.id}" class="stack">
       ${can('watchlist.edit') ? `<div class="stack" style="gap:6px"><span class="muted small">Mark as (one click saves)</span>
@@ -222,7 +227,7 @@ onAct('face-settings', () => {
       <label class="f">Match strictness <small id="fmt">${Math.round(f.matchThreshold * 100)}%</small><input type="range" name="matchThreshold" min="0.3" max="0.7" step="0.01" value="${f.matchThreshold}" oninput="fmt.textContent=Math.round(this.value*100)+'%'"></label>
       <label class="f">Watchlist alert cooldown (s)<input type="number" name="alertCooldownSec" min="10" value="${f.alertCooldownSec}"></label>
       <label class="f">Worker threads <small>0 = automatic</small><input type="number" name="workers" min="0" max="8" value="${f.workers || 0}"></label></div>
-    <p class="muted small" style="margin:0">Stricter matching means fewer wrong matches but more duplicate entries for the same person (merge them on their page: it lists the people who look most like them). Sightings are kept ${S.faceDays} days, then deleted with their pictures; an unknown person goes with their last sighting, while named, grouped and watchlist people are kept until you delete them.</p>
+    <p class="muted small" style="margin:0">These settings are the same for every site: saved here, they apply to all of them. Only the cameras ticked above are this site's own. Stricter matching means fewer wrong matches but more duplicate entries for the same person (merge them on their page: it lists the people who look most like them). Sightings are kept ${S.faceDays} days, then deleted with their pictures; an unknown person goes with their last sighting, while named, grouped and watchlist people are kept until you delete them.</p>
     <div class="row"><button class="btn primary">Save</button></div></form>`);
 });
 // The picture sizes the face engine gets now ('now 1280×720'): a camera never sends more than its own video has, so

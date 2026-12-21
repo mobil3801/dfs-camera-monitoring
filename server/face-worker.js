@@ -3,27 +3,32 @@
 //   SCRFD-500M  det_500m.onnx   finds faces and 5 landmarks (eyes, nose, mouth corners)
 //   ArcFace     w600k_r50.onnx  turns an aligned 112x112 face into a 512-number signature (ResNet-50, WebFace600K);
 //               two signatures of the same person have a high cosine similarity.
-// Messages in:  {type:'frame', id, camId, jpeg, opts}  a camera frame (skipped when the scene did not change)
-//               {type:'image', id, jpeg, opts, pad}    a photo (always processed): an uploaded one, or with pad a saved
+// Messages in:  {type:'frame', id, camId, jpeg, opts}  a camera frame (faces.js sends only those in which something
+//                                                      moved: it checks that itself, on ffmpeg's small grey picture)
+//               {type:'image', id, jpeg, opts, pad}    a photo: an uploaded one, or with pad a saved
 //                                                      face picture, which is all face (framed first)
 //               {type:'close'}                         finish the current job, free the models and end the thread
-// Messages out: {type:'ready'} | {type:'error', error} | {type:'result', id, camId, skipped, width, height, faces:[
+// Messages out: {type:'ready'} | {type:'error', error} | {type:'result', id, camId, width, height, small, faces:[
 //               {box:[x,y,w,h] in pixels, score, frontal 0-1, blur 0-1, emb: Float32Array(512) unit length, thumb: JPEG bytes}]}
+//               small: how many faces were under the smallest size asked for (opts.minFacePx) and so left out.
+// The thread keeps nothing about a camera from one frame to the next, so any thread reads any camera's frame.
 // Both models run on the detection engine (inference.js: OpenVINO) at full precision (f32), so a signature is the
 // same number on every server (saved faces still match after a site moves), and OpenCV cuts, scales and aligns their
 // input (cv.js), as InsightFace's own code does.
 import { parentPort, workerData } from 'node:worker_threads';
-import { decode, encode, gridOf, motionScore, nms } from './motion.js';
+import { decode, encode, nms } from './motion.js';
 import { loadCv, Picture } from './cv.js';
 import { load } from './inference.js';
 
-const DET = 640;                         // the detector's input size (InsightFace's det_size)
+const DET = 640;                         // the detector's square input (InsightFace's det_size): photos, the second look
+// ...and its input for a picture wider than that (a camera frame): the picture at its full width, up to WIDE. Shrunk
+// into the 640 square a 1280 x 720 frame loses half its width, and with it the small faces: of 6 faces 24 pixels wide
+// the detector then found 4, of 6 at 20 pixels 3 and at 16 pixels 1; at full width all 6 each time, for 20 ms more
+// a frame (InsightFace's test picture shrunk into such a frame, 2026-12-21). A face at a door some metres from the
+// camera is that small. 736: the 720 rows and what the detector's strides need (a multiple of 32).
+const WIDE = [1280, 736];
 const STRIDES = [8, 16, 32], ANCHORS = 2; // SCRFD: 2 anchors in every cell of each stride's grid
 const NMS_IOU = 0.4;
-// A frame in which under STILL_PCT % of the picture changed is skipped, and a still scene is re-checked every
-// STILL_RECHECK_MS. A face that turns or nods changes only a few of the grid's cells, and a customer standing still at
-// the counter gives the clearest faces: at 1.5 % and 10 s (until 2026-12-18) four of five frames were skipped.
-const STILL_PCT = 0.4, STILL_RECHECK_MS = 3000;
 // Where the 5 landmarks of a 112x112 aligned face belong (ArcFace's template).
 const TEMPLATE = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
 // Saved face pictures: the face alone, zoomed to FACE_PX square. The square is the detected face box's longer side
@@ -33,20 +38,22 @@ const FACE_PX = 224, FACE_MARGIN = 0.1;
 await loadCv();
 const opts = { threads: workerData.threads || 2, precision: 'f32', cache: workerData.cache || '' };
 const det = await load(workerData.det, { ...opts, shape: [1, 3, DET, DET] }); // the file takes any size: fixed, it runs faster
+const detWide = await load(workerData.det, { ...opts, shape: [1, 3, WIDE[1], WIDE[0]] });
 const rec = await load(workerData.rec, { ...opts, shape: [1, 3, 112, 112] });
-const scenes = new Map(); // camId -> { grid, at }
 
 // SCRFD output decoding, as InsightFace's detector does it; boxes and landmarks in frame pixels. Its input: the
-// picture (a cv.js Picture) letterboxed into 640x640 with zero padding, red-green-blue planes of (byte - 127.5) / 128.
+// picture (a cv.js Picture) letterboxed into 640x640, or with wide into WIDE, with zero padding, red-green-blue
+// planes of (byte - 127.5) / 128.
 // Its 9 outputs, for each stride: the scores (1 number an anchor), the boxes (4: the distances from a cell's corner
 // to the box's four sides, in strides) and the landmarks (10: their offsets from it, in strides). They are told
 // apart by their shape: the file names them with numbers, which say nothing and do not keep their order.
-async function detect(pic, minScore) {
-  const { data, scale } = pic.input({ size: DET, scale: 1 / 128, mean: [127.5 / 128, 127.5 / 128, 127.5 / 128] });
-  const out = Object.values(await det.run(data, [1, 3, DET, DET]));
+async function detect(pic, minScore, wide = false) {
+  const [W, H] = wide ? WIDE : [DET, DET];
+  const { data, scale } = pic.input({ size: [W, H], fit: true, scale: 1 / 128, mean: [127.5 / 128, 127.5 / 128, 127.5 / 128] });
+  const out = Object.values(await (wide ? detWide : det).run(data, [1, 3, H, W]));
   const found = [];
   STRIDES.forEach(st => {
-    const cols = DET / st, of = n => out.find(o => o.dims.at(-1) === n && o.data.length === n * ANCHORS * cols * cols).data;
+    const cols = W / st, of = n => out.find(o => o.dims.at(-1) === n && o.data.length === n * ANCHORS * cols * (H / st)).data;
     const sc = of(1), bb = of(4), kp = of(10);
     for (let idx = 0; idx < sc.length; idx++) {
       const score = sc[idx];
@@ -159,16 +166,19 @@ function thumb(pic, f) {
   return { thumb: jpegOf(true), blur: blurOf(decode(jpegOf(false)).data, FACE_PX) }; // blur: of the JPEG, as it was measured (faces.js BLUR_MAX)
 }
 
-// The faces of a picture, each with its signature and saved picture.
+// The faces of a picture, each with its signature and saved picture, and how many more were under minPx (small).
+// A picture wider than the detector's square and no taller than wide is read at its full width (WIDE).
 async function facesIn(pic, minPx, minScore) {
   const found = [], faces = [];
-  for (const f of await detect(pic, minScore)) {
-    if (Math.min(f.w, f.h) < minPx || (f.frontal = faceShape(f)) < 0) continue;
+  let small = 0;
+  for (const f of await detect(pic, minScore, pic.width > DET && pic.width >= pic.height)) {
+    if ((f.frontal = faceShape(f)) < 0) continue;
+    if (Math.min(f.w, f.h) < minPx) { small++; continue; }
     if (!(await verify(pic, f, minScore))) continue; // the second look must be as sure as the first
     found.push(f);
   }
   for (const f of found) faces.push({ box: [f.x, f.y, f.w, f.h].map(Math.round), score: f.score, frontal: f.frontal, emb: await embed(pic, f.lm), ...thumb(pic, f) });
-  return faces;
+  return { faces, small };
 }
 // A picture that is all face (a saved face picture, a close portrait) in the middle of a grey square twice its size,
 // at most FRAMED_PX: the detector was trained on faces with a head's surroundings and misses one that fills its picture.
@@ -177,21 +187,16 @@ const framed = pic => { const side = 2 * Math.max(pic.width, pic.height); return
 
 async function handle(m) {
   const img = decode(Buffer.from(m.jpeg));
-  const base = { type: 'result', id: m.id, camId: m.camId, width: img.width, height: img.height, faces: [] };
-  if (m.type === 'frame') {
-    const g = gridOf(img), prev = scenes.get(m.camId), now = Date.now();
-    if (prev && now - prev.at < STILL_RECHECK_MS && motionScore(prev.grid, g) < STILL_PCT) return { ...base, skipped: true };
-    scenes.set(m.camId, { grid: g, at: now });
-  }
+  const base = { type: 'result', id: m.id, camId: m.camId, width: img.width, height: img.height, small: 0, faces: [] };
   const o = m.opts || {};
   const minPx = m.type === 'image' ? 24 : o.minFacePx || 40, minScore = o.detectScore || 0.5;
   let pic = new Picture(img);
   const frame = () => { const p = framed(pic); pic.free(); pic = p; };
   try {
     if (m.pad) frame();
-    base.faces = await facesIn(pic, minPx, minScore);
+    Object.assign(base, await facesIn(pic, minPx, minScore));
     // An uploaded photo with no face found: perhaps it is all face. Its boxes are then the framed picture's.
-    if (!base.faces.length && m.type === 'image' && !m.pad) { frame(); base.faces = await facesIn(pic, minPx, minScore); }
+    if (!base.faces.length && m.type === 'image' && !m.pad) { frame(); Object.assign(base, await facesIn(pic, minPx, minScore)); }
   } finally { pic.free(); }
   return base;
 }
