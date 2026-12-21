@@ -3,17 +3,17 @@
 // (heldAlerts), and the alerts as the pages get them (alertsOut).
 import path from 'node:path';
 import { db, saveDb, uid, audit } from './db.js';
-import { FRAMES_DIR, ALERT_DAYS } from './config.js';
+import { siteDir, ALERT_DAYS } from './config.js';
 import { writeFileAtomic } from './storage.js';
 import { broadcast } from './events.js';
 import { recordClip } from './clips.js';
 import { noteAlert } from './track.js';
 
-// Store a frame as <storage>/images/<camId>/<t>.jpg (<t>-1.jpg... if that name is taken: nothing is overwritten)
-// and return its path relative to the images folder.
-export function saveFrame(camId, t, jpeg) {
-  const file = writeFileAtomic(path.join(FRAMES_DIR, camId, `${t}.jpg`), jpeg, { unique: true });
-  return path.relative(FRAMES_DIR, file).split(path.sep).join('/');
+// Store a camera's frame in its site's own images folder (config.js siteDir), as <camId>/<t>.jpg (<t>-1.jpg... if
+// that name is taken: nothing is overwritten), and return its path in that folder.
+export function saveFrame(cam, t, jpeg) {
+  const dir = siteDir(cam.siteId, 'images'), file = writeFileAtomic(path.join(dir, cam.id, `${t}.jpg`), jpeg, { unique: true });
+  return path.relative(dir, file).split(path.sep).join('/');
 }
 
 // notify: channels the rule's text chose ({ browser, telegram, webhook }), else the notification settings decide.

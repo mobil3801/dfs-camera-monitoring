@@ -105,7 +105,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, siteShadow, camDetect, camRules, camOn } from './db.js';
-import { FRAMES_DIR, FACES_DIR, SEVERITIES, PLATE_DAYS } from './config.js';
+import { siteDir, SEVERITIES, PLATE_DAYS } from './config.js';
 import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia, STRIP_PAD } from './stream.js';
 import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday, countLook } from './openrouter.js';
 import { grid, gridChange, MotionGate, SENSITIVITY } from './motion.js';
@@ -622,8 +622,8 @@ async function readPlates(cam, objects, jpeg, t) {
     }));
   } finally { platesBusy -= cars.length; }
   if (!read.length) return;
-  const frame = keepFrame(cam.id, t, jpeg);
-  const rec = { camId: cam.id, siteId: cam.siteId, t, frame, objects: read.map(({ o, best, cut }) => ({ label: o.label, attributes: '', box: o.box, rules: [], plate: best.text, conf: best.conf, plateShot: { frame: cut ? keepFrame(cam.id, t, cut) : frame, box: best.box } })) };
+  const frame = keepFrame(cam, t, jpeg);
+  const rec = { camId: cam.id, siteId: cam.siteId, t, frame, objects: read.map(({ o, best, cut }) => ({ label: o.label, attributes: '', box: o.box, rules: [], plate: best.text, conf: best.conf, plateShot: { frame: cut ? keepFrame(cam, t, cut) : frame, box: best.box } })) };
   logPlates(rec);
   plateAlerts(cam, rec, jpeg);
 }
@@ -1033,7 +1033,7 @@ const kindOf = label => PERSON.test(label) ? 'person' : VEHICLE.test(label) ? 'v
 // look has no verdict on. When every call failed it throws the first one's error, with failed on it.
 // The look's picture, stored for its observation and alerts. One that cannot be stored (a full disk) leaves them
 // without a picture ('') and never without the look: its AI answer is in, and paid for.
-const keepFrame = (camId, t, jpeg) => { try { return saveFrame(camId, t, jpeg); } catch (e) { console.error('[ai] a look\'s picture could not be stored:', e.message); return ''; } };
+const keepFrame = (cam, t, jpeg) => { try { return saveFrame(cam, t, jpeg); } catch (e) { console.error('[ai] a look\'s picture could not be stored:', e.message); return ''; } };
 // An observation into the store (a look's, or a record of the server's own detectors: localRecord), and to the browsers.
 function keepObs(obs) {
   observations.items.unshift(obs);
@@ -1100,7 +1100,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
       return [];
     });
   if (!answers.length) throw Object.assign(failed[0].error, { failed });
-  const frame = keepFrame(cam.id, t, jpeg);
+  const frame = keepFrame(cam, t, jpeg);
   // The look's scene (description, tags and the objects in view) is the answer of a call with a rule that matched,
   // else the first one's (a look is one call while the agents share a model). From the others come only what their
   // rules tie to themselves (evidence, the cash they follow), put on the scene's own object where it has the same one
@@ -1185,7 +1185,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     // may still be recording.
     if (outcome) noteIncident(cam.id, t, rule.name, objects.filter(o => o.box && o.rules.includes(rule.id) && PERSON.test(o.label)).map(o => o.box));
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
-    if (close && trackOf(rule)) closeFrame ||= { frame: keepFrame(cam.id, t, close.jpeg), box: close.region };
+    if (close && trackOf(rule)) closeFrame ||= { frame: keepFrame(cam, t, close.jpeg), box: close.region };
     const check = outcome === 'checks', notify = check ? quietNotify(act?.notify) : act?.notify;
     const a = makeAlert({ cam, t, frame, severity: check ? 'info' : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify, began, check, unseen, ...(close && trackOf(rule) && { closeUp: closeFrame }) });
     alerts.push(a);
@@ -1439,7 +1439,7 @@ function localAlert(cam, rule, m, shot, eventAt) {
   subOf(rule.id, cam.id).matches++;
   noteIncident(cam.id, shot.t, rule.name, m.boxes);
   if (cooled) return;
-  const a = makeAlert({ cam, t: shot.t, frame: keepFrame(cam.id, shot.t, shot.jpeg), severity: rule.severity, title: rule.name, summary: m.summary, confidence: m.confidence, ruleId: rule.id, objects: act?.mark === 'none' ? [] : m.objects, notify: act?.notify, began: incidentStart(cam.id, shot.t, eventAt), local: true });
+  const a = makeAlert({ cam, t: shot.t, frame: keepFrame(cam, shot.t, shot.jpeg), severity: rule.severity, title: rule.name, summary: m.summary, confidence: m.confidence, ruleId: rule.id, objects: act?.mark === 'none' ? [] : m.objects, notify: act?.notify, began: incidentStart(cam.id, shot.t, eventAt), local: true });
   notifyAlert(a, cam, db.sites.find(s => s.id === cam.siteId), shot.jpeg, act?.notify).catch(e => console.warn('[notify]', e.message));
 }
 // The camera's record of what the server's own detectors see while no AI look is made (on cues): an observation with
@@ -1455,7 +1455,7 @@ function localRecord(cam, w, facts, objects, shot) {
   const other = objects.filter(o => o.label !== 'person' && !VEHICLES.has(o.label) && o.score >= SURE);
   const list = [...who.map(p => ({ label: 'person', attributes: p.staff ? 'staff' : '', box: p.box.map(x => Math.round(x * 1000) / 1000), rules: [] })), ...[...cars, ...other].map(o => ({ label: o.label, attributes: '', box: o.box, rules: [] }))].slice(0, RECORD_OBJECTS);
   const said = [n && `${n} ${n === 1 ? 'person' : 'people'}`, v && `${v} vehicle${v === 1 ? '' : 's'}`, ...new Set(other.map(o => o.label))].filter(Boolean).join(', ');
-  keepObs({ id: uid('o_'), t: shot.t, camId: cam.id, siteId: cam.siteId, frame: keepFrame(cam.id, shot.t, shot.jpeg), model: 'local', ms: 0, manual: false, local: true,
+  keepObs({ id: uid('o_'), t: shot.t, camId: cam.id, siteId: cam.siteId, frame: keepFrame(cam, shot.t, shot.jpeg), model: 'local', ms: 0, manual: false, local: true,
     description: `Seen by the server's own detectors, with no AI look: ${said || 'nobody and no vehicle'} in view.`, people: n, vehicles: v, objects: list, tags: [...new Set(list.map(o => o.label))], tokens: 0, rules: [] });
 }
 
@@ -1979,19 +1979,21 @@ export function cleanup() {
   vehicleLog.visits = vehicleLog.visits.filter(v => v.lastSeen >= plateCut); visitOf.clear();
   if (vehicleLog.visits.length !== visits) { saveVehicles(); console.log(`[ai] Deleted ${visits - vehicleLog.visits.length} plate log entries older than ${PLATE_DAYS} days.`); }
   for (const v of vehicleLog.visits) { keep.add(v.frame); if (v.shot) keep.add(v.shot.frame); }
-  if (!fs.existsSync(FRAMES_DIR)) return;
-  // Camera folders only: a file put next to them (Thumbs.db) is left alone. This runs from a timer, where an error
-  // would stop the server, so a folder that cannot be listed is skipped and a file that cannot be removed stays for
-  // the next sweep (storage.js removeStored).
-  let dirs; try { dirs = fs.readdirSync(FRAMES_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return; }
+  // Each site's own images folder, its camera folders only: a file put next to them (Thumbs.db) is left alone. This
+  // runs from a timer, where an error would stop the server, so a folder that cannot be listed is skipped and a file
+  // that cannot be removed stays for the next sweep (storage.js removeStored).
   const settled = Date.now() - ORPHAN_GRACE_MS;
-  for (const dir of dirs) {
-    const full = path.join(FRAMES_DIR, dir);
-    if (full === FACES_DIR) continue; // face crops have their own retention (faces.js)
-    let files; try { files = fs.readdirSync(full); } catch { continue; }
-    for (const f of files) {
-      const t = parseInt(f, 10);
-      if (t < settled && !keep.has(`${dir}/${f}`)) removeStored(path.join(full, f));
+  for (const site of db.sites) {
+    const images = siteDir(site.id, 'images');
+    let dirs; try { dirs = fs.readdirSync(images, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { continue; } // nothing stored yet
+    for (const dir of dirs) {
+      if (dir === 'faces') continue; // face crops have their own retention (faces.js)
+      const full = path.join(images, dir);
+      let files; try { files = fs.readdirSync(full); } catch { continue; }
+      for (const f of files) {
+        const t = parseInt(f, 10);
+        if (t < settled && !keep.has(`${dir}/${f}`)) removeStored(path.join(full, f));
+      }
     }
   }
 }

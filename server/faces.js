@@ -18,8 +18,9 @@
 // 5. Anyone the operator named (a name, a group such as Employee, the watchlist) is told to the person tracker
 //    (people.js knownFace), which names the person it follows there in the AI's prompt: staff at work is not theft.
 // Each site is independent: a person belongs to one site (person.siteId) and is matched only against faces seen or
-// enrolled in that site. The face settings are one set for every site (db.js shareFaces); a site's own are its
-// switch and its cameras. The worker threads are shared.
+// enrolled in that site, is numbered by that site's own count (nextNum: every site's first person is Person #1) and
+// has their pictures in that site's own folder (fileOf). The face settings are one set for every site (db.js
+// shareFaces); a site's own are its switch and its cameras. The worker threads are shared.
 // The face models are InsightFace's: its SCRFD face detector and its ArcFace recognizer (face-worker.js), downloaded
 // once into the storage folder's models/ (models.js). They replaced the OpenCV Zoo's YuNet and SFace on 2026-12-21:
 // a signature of the old model says nothing to the new one, so the people saved until then get new signatures from
@@ -31,12 +32,12 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { db, faceDb, saveFaces, saveDb, audit, siteSettings, camOn } from './db.js';
-import { FACES_DIR, FRAMES_DIR, STORAGE_DIR, DATA_DIR, FACE_DAYS } from './config.js'; // the folders are live: they follow a storage move, so read them at call time
+import { siteDir, storedPath, STORAGE_DIR, DATA_DIR, FACE_DAYS } from './config.js'; // the folders are live: they follow a storage move, so read them at call time
 import { follow } from './stream.js';
 import { motionScore } from './motion.js';
 import { broadcast, notifyAlert } from './events.js';
 import { saveFrame, makeAlert } from './alerts.js';
-import { writeFileAtomic, removeStored } from './storage.js';
+import { writeFileAtomic, removeStored, moveFolder } from './storage.js';
 import { MODELS, ensureModel, engineCache, dropRetiredModels } from './models.js';
 import { knownFace } from './people.js';
 
@@ -269,7 +270,7 @@ export async function remakeSignatures() { // exported for a check by hand; the 
       ...[...p.sightings].sort((a, b) => (b.q ?? 0) - (a.q ?? 0)).filter(x => x.thumb && x.thumb !== p.cover).map(x => ({ file: x.thumb, t: x.t }))].slice(0, REMAKE_PICS);
     for (const pic of pics) {
       try {
-        const r = await photoFaces(fs.readFileSync(path.join(FRAMES_DIR, pic.file)), p.siteId, { pad: true, low: true });
+        const r = await photoFaces(fs.readFileSync(fileOf(p, pic.file)), p.siteId, { pad: true, low: true });
         const face = r.faces.sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])[0];
         if (face) made.push({ t: pic.t, e: toB64(new Float32Array(face.emb)), pinned: pinned && !!pic.cover });
       } catch { /* a missing picture, or the engine stopped: the next start goes on */ }
@@ -290,16 +291,19 @@ export async function remakeSignatures() { // exported for a check by hand; the 
 // The best picture of a face: confident, big, facing the camera (a profile counts half) and sharp (a blurred one a fifth).
 const clarity = f => Math.min(1, Math.max(0, (BLUR_MAX - (f.blur ?? BLUR_CLEAR)) / (BLUR_MAX - BLUR_CLEAR)));
 const quality = f => f.score * Math.min(f.box[2], f.box[3]) * (0.5 + 0.5 * (f.frontal ?? 1)) * (0.2 + 0.8 * clarity(f));
-const personDir = id => path.join(FACES_DIR, id);
-const rel = file => path.relative(FRAMES_DIR, file).split(path.sep).join('/');
+// A person's pictures are in their site's own images folder (config.js siteDir), in faces/<person id>/; a record
+// keeps the path in that folder (faces/<person id>/<name>.jpg), and the person's site says which site's it is.
+const fileOf = (p, r) => storedPath(p.siteId, 'images', r);
+const personDir = p => fileOf(p, `faces/${p.id}`);
+const rel = (p, file) => path.relative(siteDir(p.siteId, 'images'), file).split(path.sep).join('/');
 // unique: an existing crop is never overwritten (/frames is cached as immutable); a taken name gets -1, -2...
-const writeCrop = (p, name, jpeg) => rel(writeFileAtomic(path.join(personDir(p.id), name), jpeg, { unique: true }));
-const removeFile = r => { if (r) removeStored(path.join(FRAMES_DIR, r)); };
+const writeCrop = (p, name, jpeg) => rel(p, writeFileAtomic(path.join(personDir(p), name), jpeg, { unique: true }));
+const removeFile = (p, r) => { if (r) removeStored(fileOf(p, r)); };
 // Cover image: the best face so far (a new file name each time: /frames is cached as immutable).
 function setCover(p, thumb, q, t) {
   if (p.coverQ != null && q <= p.coverQ) return;
   const old = p.cover; p.cover = writeCrop(p, `cover-${t}.jpg`, thumb); p.coverQ = q; p.coverT = t;
-  if (old && old !== p.cover && !p.sightings.some(s => s.thumb === old)) removeFile(old);
+  if (old && old !== p.cover && !p.sightings.some(s => s.thumb === old)) removeFile(p, old);
 }
 function addTemplate(p, emb, t, pinned = false) {
   p.templates.push({ t, e: toB64(emb), pinned });
@@ -309,9 +313,16 @@ function addTemplate(p, emb, t, pinned = false) {
   }
   vecCache.delete(p.id); // the list changed, also when it is as long as before (one in, the oldest out)
 }
+// Each site numbers its own people from 1 (owner, 2026-12-21: "Maintain independent person numbering and
+// identification for each site"): faceDb.seqs[siteId] is the number the site's last new person got. A number is the
+// site's alone: Person #12 of one site and of another are two people.
+const nextNum = siteId => ((faceDb.seqs ||= {})[siteId] = (faceDb.seqs[siteId] || 0) + 1);
+// People who came into a site from another one (one site moved into another, api.js) get that site's next numbers.
+export function renumber(people) { for (const p of [...people].sort((a, b) => a.num - b.num)) p.num = nextNum(p.siteId); saveFaces(); }
 function newPerson(t, fields = {}) {
-  const p = { id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), num: ++faceDb.seq, name: '', list: '', note: '', watch: false, severity: 'critical',
+  const p = { id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), num: 0, name: '', list: '', note: '', watch: false, severity: 'critical',
     createdAt: t, firstSeen: 0, lastSeen: 0, count: 0, cover: '', coverQ: null, lastAlert: 0, templates: [], sightings: [], ...fields };
+  p.num = nextNum(p.siteId); // its own site's next number, whatever the fields brought (a copy of a person: splitBySite)
   faceDb.people.push(p);
   return p;
 }
@@ -361,11 +372,11 @@ function see(p, cam, f, { t, last = t, n = 1, thumb, q, sim }) {
   let shown = fresh;
   if (!fresh) {
     was.t = Math.min(was.t, t); was.last = Math.max(was.last, last); was.n = (was.n || 1) + n;
-    if (q > was.q) { removeFile(was.thumb); was.thumb = writeCrop(p, `${was.t}-${last}.jpg`, thumb); was.q = q; was.sim = near; shown = true; }
+    if (q > was.q) { removeFile(p, was.thumb); was.thumb = writeCrop(p, `${was.t}-${last}.jpg`, thumb); was.q = q; was.sim = near; shown = true; }
   } else {
     p.sightings.unshift({ t, last, n, camId: cam.id, siteId: cam.siteId, thumb: writeCrop(p, `${t}.jpg`, thumb), q, sim: near });
     p.count++;
-    for (const s of p.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
+    for (const s of p.sightings.splice(MAX_SIGHTINGS)) removeFile(p, s.thumb);
   }
   if (!p.firstSeen || t < p.firstSeen) p.firstSeen = t;
   p.lastSeen = Math.max(p.lastSeen, last);
@@ -376,7 +387,7 @@ function see(p, cam, f, { t, last = t, n = 1, thumb, q, sim }) {
 // p's own of that camera and visit, and the entry goes. Their signature goes with it: p is never recognized by it.
 function takeOver(p, unclear, f) {
   for (const s of [...unclear.sightings].reverse()) {
-    try { see(p, { id: s.camId, siteId: s.siteId }, f, { ...s, thumb: fs.readFileSync(path.join(FRAMES_DIR, s.thumb)) }); } catch { /* its picture is missing: p has their own */ }
+    try { see(p, { id: s.camId, siteId: s.siteId }, f, { ...s, thumb: fs.readFileSync(fileOf(unclear, s.thumb)) }); } catch { /* its picture is missing: p has their own */ }
   }
   p.sightings.sort((a, b) => b.t - a.t);
   for (const list of tracks.values()) for (const k of list) if (k.id === unclear.id) k.id = p.id;
@@ -466,13 +477,13 @@ export function cleanup() {
   let gone = 0;
   for (const p of [...faceDb.people]) {
     const old = p.sightings.filter(s => s.last < cutoff);
-    for (const s of old) removeFile(s.thumb);
+    for (const s of old) removeFile(p, s.thumb);
     if (old.length) { p.sightings = p.sightings.filter(s => s.last >= cutoff); gone += old.length; }
     if (!unknown(p)) continue;
     if (!p.sightings.length) { removePerson(p); continue; }
     if (p.cover && (p.coverT ?? Number(/cover-(\d+)/.exec(p.cover)?.[1] || 0)) < cutoff) {
       const s = p.sightings.reduce((a, b) => ((b.q ?? 0) > (a.q ?? 0) ? b : a));
-      try { const jpeg = fs.readFileSync(path.join(FRAMES_DIR, s.thumb)); p.coverQ = null; setCover(p, jpeg, s.q ?? 0, s.last); } catch { /* its picture is missing: keep the cover */ }
+      try { const jpeg = fs.readFileSync(fileOf(p, s.thumb)); p.coverQ = null; setCover(p, jpeg, s.q ?? 0, s.last); } catch { /* its picture is missing: keep the cover */ }
     }
     if (p.templates.some(x => !x.pinned && x.t < cutoff)) {
       const keep = p.templates.filter(x => x.pinned || x.t >= cutoff);
@@ -486,25 +497,28 @@ export function cleanup() {
 // Upgrade from people shared by every site to people per site (runs at every start; does nothing once each person
 // has a site). A person stays in the first site they were seen in; every other site they were seen in gets a copy
 // with that site's sightings, and a watchlist or named person is copied to every site, so each site keeps the
-// watchlist it had. Copies get their own crop files, as removePerson deletes a person's folder.
+// watchlist it had. Copies get their own crop files, as removePerson deletes a person's folder. Such a person's
+// pictures are where every site's were then (the storage folder's images/faces/, `was`); they go to the folder of
+// the site the person stays in.
 function splitBySite() {
   const loose = faceDb.people.filter(p => !p.siteId);
   if (!loose.length || !db.sites.length) return;
-  const known = new Set(db.sites.map(s => s.id));
-  const copyFile = (r, to) => { if (!r) return r; const dst = path.join(personDir(to.id), path.basename(r)); try { fs.mkdirSync(personDir(to.id), { recursive: true }); fs.copyFileSync(path.join(FRAMES_DIR, r), dst); return rel(dst); } catch { return ''; } };
+  const known = new Set(db.sites.map(s => s.id)), was = r => path.join(STORAGE_DIR, 'images', r);
+  const copyFile = (r, to) => { if (!r) return r; const dst = path.join(personDir(to), path.basename(r)); try { fs.mkdirSync(personDir(to), { recursive: true }); fs.copyFileSync(was(r), dst); return rel(to, dst); } catch { return ''; } };
   for (const p of loose) {
     const seen = [...new Set(p.sightings.map(s => s.siteId).filter(id => known.has(id)))];
     const sites = p.watch || p.name || p.source === 'photo' ? [...new Set([...seen, ...db.sites.map(s => s.id)])] : seen.length ? seen : [db.sites[0].id];
     const all = p.sightings;
     const own = id => all.filter(s => s.siteId === id || (id === sites[0] && !known.has(s.siteId)));
     for (const id of sites.slice(1)) {
-      const c = newPerson(p.createdAt, { ...structuredClone({ ...p, sightings: [] }), id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), num: ++faceDb.seq, siteId: id });
+      const c = newPerson(p.createdAt, { ...structuredClone({ ...p, sightings: [] }), id: 'f_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12), siteId: id });
       c.sightings = own(id).map(s => ({ ...s, thumb: copyFile(s.thumb, c) }));
       c.cover = copyFile(p.cover, c); c.count = c.sightings.length;
       c.firstSeen = c.sightings.at(-1)?.t || 0; c.lastSeen = latestSighting(c)?.last || 0; c.lastAlert = 0;
-      for (const s of own(id)) removeFile(s.thumb);
+      for (const s of own(id)) if (s.thumb) removeStored(was(s.thumb));
     }
     p.siteId = sites[0]; p.sightings = own(sites[0]);
+    moveFolder(was(`faces/${p.id}`), personDir(p));
     if (sites.length > 1) { p.count = p.sightings.length; p.firstSeen = p.sightings.at(-1)?.t || 0; p.lastSeen = latestSighting(p)?.last || 0; }
   }
   saveFaces();
@@ -541,36 +555,59 @@ function restoreBeforeMerges() {
   const people = [...old.people, ...added], refs = p => [p.cover, ...p.sightings.map(s => s.thumb)].filter(Boolean);
   // Where each face picture is now, by file name, leaving out pictures already where a restored person wants them
   // (two faces of one frame have pictures of the same name, each in its own person's folder).
-  const wanted = new Set(people.flatMap(refs).map(r => path.join(FRAMES_DIR, r))), where = new Map();
-  for (const d of fs.existsSync(FACES_DIR) ? fs.readdirSync(FACES_DIR, { withFileTypes: true }) : []) if (d.isDirectory()) for (const f of fs.readdirSync(path.join(FACES_DIR, d.name))) {
-    const full = path.join(FACES_DIR, d.name, f);
+  const wanted = new Set(people.flatMap(p => refs(p).map(r => fileOf(p, r)))), where = new Map(), dirs = d => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
+  for (const faces of db.sites.map(x => path.join(siteDir(x.id, 'images'), 'faces'))) for (const d of dirs(faces)) if (d.isDirectory()) for (const f of fs.readdirSync(path.join(faces, d.name))) {
+    const full = path.join(faces, d.name, f);
     if (!wanted.has(full)) { if (!where.has(f)) where.set(f, []); where.get(f).push(full); }
   }
   let moved = 0, lost = 0;
-  const bring = r => {
-    const want = path.join(FRAMES_DIR, r);
+  const bring = (p, r) => {
+    const want = fileOf(p, r);
     if (fs.existsSync(want)) return r;
     const from = (where.get(path.basename(r)) || []).find(x => fs.existsSync(x));
     try { if (!from) throw new Error(); fs.mkdirSync(path.dirname(want), { recursive: true }); fs.renameSync(from, want); moved++; return r; } catch { lost++; return ''; }
   };
   for (const p of old.people) {
-    p.sightings = p.sightings.filter(s => (s.thumb = s.thumb && bring(s.thumb)));
-    if (p.cover && !(p.cover = bring(p.cover))) {
+    p.sightings = p.sightings.filter(s => (s.thumb = s.thumb && bring(p, s.thumb)));
+    if (p.cover && !(p.cover = bring(p, p.cover))) {
       const s = [...p.sightings].sort((a, b) => (b.q ?? 0) - (a.q ?? 0))[0];
       p.coverQ = null;
-      if (s) try { setCover(p, fs.readFileSync(path.join(FRAMES_DIR, s.thumb)), s.q ?? 0, s.last); } catch { /* no picture left */ }
+      if (s) try { setCover(p, fs.readFileSync(fileOf(p, s.thumb)), s.q ?? 0, s.last); } catch { /* no picture left */ }
     }
   }
-  faceDb.people = people; faceDb.seq = Math.max(faceDb.seq || 0, old.seq || 0); faceDb.qualityV = old.qualityV; faceDb.restored = path.basename(file);
+  faceDb.people = people; if (faceDb.seq !== undefined) faceDb.seq = Math.max(faceDb.seq, old.seq || 0); faceDb.qualityV = old.qualityV; faceDb.restored = path.basename(file);
   vecCache.clear(); tracks.clear();
   saveFaces();
   console.log(`[faces] Restored ${old.people.length} people from ${faceDb.restored} (undoing the automatic merges of 1.0.54-1.0.55), kept ${added.length} seen since; ${moved} pictures moved back, ${lost} missing.`);
+}
+
+// Upgrade from one count of people for the whole server (faceDb.seq) to each site's own (nextNum; runs once). The
+// site the shared count began in, the one with the lowest number, keeps its people's numbers and counts on past
+// every number the shared count gave out. Every other site's people are numbered again from 1, in the order they
+// were first seen: AMOCO Rosedale's first person had been Person #3966, after MOBIL's 3,965. Then, at every start,
+// no site's count is behind its people's numbers (people put back from a backup: restoreBeforeMerges).
+export function numberBySite() {
+  const by = new Map();
+  for (const p of faceDb.people) (by.get(p.siteId) || by.set(p.siteId, []).get(p.siteId)).push(p);
+  const seqs = faceDb.seqs ||= {}, top = list => list.reduce((m, p) => Math.max(m, p.num || 0), 0);
+  if (faceDb.seq !== undefined) {
+    const low = list => list.reduce((m, p) => Math.min(m, p.num || 0), Infinity), first = [...by].reduce((a, b) => (!a || low(b[1]) < low(a[1]) ? b : a), null)?.[0], again = [];
+    for (const [siteId, list] of by) {
+      if (siteId === first) { seqs[siteId] = Math.max(faceDb.seq || 0, top(list)); continue; }
+      [...list].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.num - b.num).forEach((p, i) => { p.num = i + 1; });
+      again.push(`${db.sites.find(x => x.id === siteId)?.name || siteId} (${list.length})`);
+    }
+    delete faceDb.seq; saveFaces();
+    if (again.length) console.log(`[faces] Each site numbers its own people now. Numbered again from Person #1: ${again.join(', ')}.`);
+  }
+  for (const [siteId, list] of by) if ((seqs[siteId] || 0) < top(list)) { seqs[siteId] = top(list); saveFaces(); }
 }
 
 export function startFaces() {
   dropRetiredModels();
   splitBySite();
   restoreBeforeMerges();
+  numberBySite();
   // Picture quality counts blur since 1.0.57 (quality: a fifth to all of what it was without it): the stored ones,
   // chosen without it, are scaled by 0.6, so a sharp picture takes over a blurred cover and a blurred one does not.
   if (faceDb.qualityV !== 3) {
@@ -648,36 +685,36 @@ export function facesAround(alert) {
 
 export function removePerson(p) {
   faceDb.people = faceDb.people.filter(x => x !== p); vecCache.delete(p.id);
-  removeStored(personDir(p.id), { recursive: true });
+  removeStored(personDir(p), { recursive: true });
   saveFaces();
 }
 
 export function removeSighting(p, t) {
   const s = p.sightings.find(x => x.t === t); if (!s) return false;
-  removeFile(s.thumb); p.sightings = p.sightings.filter(x => x !== s); p.count = Math.max(0, p.count - 1);
+  removeFile(p, s.thumb); p.sightings = p.sightings.filter(x => x !== s); p.count = Math.max(0, p.count - 1);
   // The signature learned from that sighting goes too: it may have been someone else.
   p.templates = p.templates.filter(x => x.pinned || x.t < s.t || x.t > s.last);
   saveFaces();
   return true;
 }
 
-// Two entries that are the same person: move everything of `src` into `dst`.
+// Two entries of one site that are the same person: move everything of `src` into `dst`.
 export function mergePeople(src, dst) {
-  fs.mkdirSync(personDir(dst.id), { recursive: true });
+  fs.mkdirSync(personDir(dst), { recursive: true });
   const move = r => {
     if (!r) return r;
-    const from = path.join(FRAMES_DIR, r), to = path.join(personDir(dst.id), path.basename(r));
-    try { fs.renameSync(from, to); return rel(to); } catch { return r; }
+    const from = fileOf(src, r), to = path.join(personDir(dst), path.basename(r));
+    try { fs.renameSync(from, to); return rel(dst, to); } catch { return r; }
   };
   for (const s of src.sightings) s.thumb = move(s.thumb);
   dst.sightings = [...dst.sightings, ...src.sightings].sort((a, b) => b.t - a.t);
-  for (const s of dst.sightings.splice(MAX_SIGHTINGS)) removeFile(s.thumb);
+  for (const s of dst.sightings.splice(MAX_SIGHTINGS)) removeFile(dst, s.thumb);
   // An unclear entry's signature is not one to recognize the other by: it goes, unless both are unclear.
   if (src.unclear !== dst.unclear) { (src.unclear ? src : dst).templates = []; delete dst.unclear; }
   const pinned = [...dst.templates, ...src.templates].filter(x => x.pinned), rest = [...dst.templates, ...src.templates].filter(x => !x.pinned).sort((a, b) => a.t - b.t);
   // Every pinned one (an uploaded photo's) stays; the newest of the others fill what is left of MAX_TEMPLATES.
   dst.templates = [...pinned, ...rest.slice(rest.length - Math.max(0, MAX_TEMPLATES - pinned.length))];
-  if ((src.coverQ ?? -1) > (dst.coverQ ?? -1)) { removeFile(dst.cover); dst.cover = move(src.cover); dst.coverQ = src.coverQ; dst.coverT = src.coverT; } else removeFile(src.cover);
+  if ((src.coverQ ?? -1) > (dst.coverQ ?? -1)) { removeFile(dst, dst.cover); dst.cover = move(src.cover); dst.coverQ = src.coverQ; dst.coverT = src.coverT; } else removeFile(src, src.cover);
   dst.count += src.count;
   const firsts = [dst.firstSeen, src.firstSeen].filter(Boolean);
   dst.firstSeen = firsts.length ? Math.min(...firsts) : 0; // neither seen on a camera yet: 0

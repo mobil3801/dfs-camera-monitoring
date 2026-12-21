@@ -614,7 +614,7 @@ test('what keeps a camera busy: someone in view, a rule match or an object tied 
 test('the clean-up deletes a frame nothing points to, also one whose observation the cap dropped before its retention', async () => {
   const { cleanup } = await import('../server/analyzer.js');
   const { observations } = await import('../server/db.js');
-  const { FRAMES_DIR } = await import('../server/config.js');
+  const FRAMES_DIR = (await import('../server/config.js')).siteDir(site, 'images');
   const dir = path.join(FRAMES_DIR, 'c_cleanup'), file = t => path.join(dir, `${t}.jpg`);
   // An hour old with no observation left (the cap dropped it), an hour old with its observation, and one saved just now.
   const dropped = Date.now() - 3600e3, kept = dropped + 1, fresh = Date.now();

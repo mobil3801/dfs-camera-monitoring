@@ -32,7 +32,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings, aiWatched } from './db.js';
-import { VIDEOS_DIR, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
+import { siteDir, storedPath, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT, fitScale } from './stream.js';
 import { tempPath, commitTempAsync, removeStored } from './storage.js';
 import { broadcast } from './events.js';
@@ -300,11 +300,13 @@ async function saveCut(camId, rec, from, to, name) {
   }
   if (!cut) throw new Error(noVideo(camId, rec, from, to));
   const { t0, t1, gap } = cut;
-  const file = await encode(cut, path.join(VIDEOS_DIR, camId, name), prof.width);
+  // In the videos folder of the site the recording's alerts belong to (config.js siteDir).
+  const videos = siteDir(rec.alerts[0]?.siteId ?? db.cameras.find(c => c.id === camId)?.siteId, 'videos');
+  const file = await encode(cut, path.join(videos, camId, name), prof.width);
   const marks = clipMarks(camId, t0, t1, rec.ts ? HELD_LAG_MS : 0);
   const seconds = Math.round((t1 - t0) / 1000), want = Math.round((to - from) / 1000);
   const note = seconds < want - 2 ? ` of ${want} s: the camera's stream sent no more video` : gap > 3000 ? `, frozen for ${Math.round(gap / 1000)} s where the camera's stream stalled` : '';
-  return { file: path.relative(VIDEOS_DIR, file).split(path.sep).join('/'), seconds, marks, note };
+  return { file: path.relative(videos, file).split(path.sep).join('/'), seconds, marks, note };
 }
 
 // Save an alert's own clip (alerts whose clips start within a second of each other share one file). Resolves to
@@ -394,16 +396,19 @@ export function cleanupClips() {
   for (const a of saved) if (!past(a)) for (const f of clipFiles(a.clip)) refs.add(f);
   for (const a of saved) {
     if (!past(a)) continue;
-    for (const f of clipFiles(a.clip)) if (!refs.has(f)) removeStored(path.join(VIDEOS_DIR, f));
+    for (const f of clipFiles(a.clip)) if (!refs.has(f)) removeStored(storedPath(a.siteId, 'videos', f));
     a.clip = { status: 'deleted', error: `Deleted after ${clipDays(a.siteId)} days` }; changed = true;
   }
   if (changed) saveDb();
-  let dirs; try { dirs = fs.readdirSync(VIDEOS_DIR, { withFileTypes: true }).filter(d => d.isDirectory()); } catch { return; }
-  for (const d of dirs) {
-    let files; try { files = fs.readdirSync(path.join(VIDEOS_DIR, d.name)); } catch { continue; } // removed meanwhile
-    for (const f of files) {
-      const full = path.join(VIDEOS_DIR, d.name, f);
-      try { if (!refs.has(`${d.name}/${f}`) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) removeStored(full); } catch { /* gone */ }
+  for (const site of db.sites) {
+    const videos = siteDir(site.id, 'videos');
+    let dirs; try { dirs = fs.readdirSync(videos, { withFileTypes: true }).filter(d => d.isDirectory()); } catch { continue; } // nothing stored yet
+    for (const d of dirs) {
+      let files; try { files = fs.readdirSync(path.join(videos, d.name)); } catch { continue; } // removed meanwhile
+      for (const f of files) {
+        const full = path.join(videos, d.name, f);
+        try { if (!refs.has(`${d.name}/${f}`) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) removeStored(full); } catch { /* gone */ }
+      }
     }
   }
 }

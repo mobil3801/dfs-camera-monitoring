@@ -457,8 +457,9 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; drop
 
 // ---------- small shared renderers ----------
 export const sevPill = s => `<span class="pill ${s}">${cap(s)}</span>`;
-// Stored files: a path relative to the storage folder's images (/frames) or videos (/clips) folder -> its URL. It
-// names the selected site like every API call (withSite): the files of a site that runs on its own server are there.
+// Stored files: a path in the images (/frames) or videos (/clips) folder of the record's site -> its URL (the
+// server finds that folder from the path's camera or person). It names the selected site like every API call
+// (withSite): the files of a site that runs on its own server are there.
 const storedUrl = (base, f) => f ? withSite(base + f.split('/').map(encodeURIComponent).join('/')) : '';
 export const frameUrl = f => storedUrl('/frames/', f);
 export const clipUrl = f => storedUrl('/clips/', f);

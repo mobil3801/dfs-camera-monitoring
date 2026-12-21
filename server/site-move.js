@@ -23,9 +23,9 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { db, observations, vehicleLog, posLog, faceDb, saveDb, flushAll, audit, heldSites } from './db.js';
-import { DB_DIR, BUILD, SITE_SERVER } from './config.js';
-import { recordFiles, storedPath, purgeGoneSites } from './purge.js';
+import { db, observations, faceDb, saveDb, flushAll, audit, heldSites, SITE_LISTS as LISTS, SITE_BOXES as BOXES } from './db.js';
+import { DB_DIR, BUILD, SITE_SERVER, siteDir, storedPath } from './config.js';
+import { recordFiles, purgeGoneSites } from './purge.js';
 import { reconcile } from './analyzer.js';
 import { reconcile as reconcileFaces } from './faces.js';
 import { tempPath, commitTempAsync, removeStored } from './storage.js';
@@ -36,11 +36,8 @@ import { SYSTEM } from './hub.js';
 import { ask, request, tell, noteInfo, linked, lockServer, unlockServer } from './servers.js';
 
 // ---------- what a site owns in the stores ----------
-// Every list whose records carry their site (siteId), by the name it has in a bundle, and the per-site boxes of
-// db.json. The stores' lists are replaced, never changed in place, so each is named by its store and key.
-const LISTS = { recorders: [db, 'recorders'], cameras: [db, 'cameras'], rules: [db, 'rules'], alerts: [db, 'alerts'], cases: [db, 'cases'], plates: [db, 'plates'],
-  observations: [observations, 'items'], visits: [vehicleLog, 'visits'], pos: [posLog, 'items'], people: [faceDb, 'people'] };
-const BOXES = ['siteSettings', 'siteUsage', 'modelChecks', 'shadow'];
+// LISTS: every list whose records carry their site (siteId), by the name it has in a bundle; BOXES: the per-site
+// boxes of db.json. They are db.js's own (SITE_LISTS, SITE_BOXES): what a site's files hold on disk is what goes.
 const CUT = 'No video clip: the site moved to its own server while the clip was recording';
 // The site in one piece, as the new server takes it: its records, settings, counters and its cameras' person check
 // records. A clip that is still recording here ends with this server's part in the site, so its alert says so.
@@ -49,7 +46,7 @@ export function bundleOf(site) {
   lists.alerts = lists.alerts.map(a => (a.clip?.status === 'recording' ? { ...a, clip: { ...a.clip, status: 'failed', error: CUT }, log: [...(a.log || []), { t: Date.now(), msg: CUT }] } : a));
   return { v: 1, build: BUILD, site: { id: site.id, name: site.name, address: site.address || '' }, lists,
     boxes: Object.fromEntries(BOXES.filter(b => db[b]?.[site.id] !== undefined).map(b => [b, db[b][site.id]])),
-    checks: Object.fromEntries(lists.cameras.filter(c => db.checks[c.id]).map(c => [c.id, db.checks[c.id]])), faceSeq: faceDb.seq || 0 };
+    checks: Object.fromEntries(lists.cameras.filter(c => db.checks[c.id]).map(c => [c.id, db.checks[c.id]])), faceSeq: faceDb.seqs?.[site.id] || 0 };
 }
 // A site's records leave the stores; its files stay where they are.
 function takeOut(siteId) {
@@ -62,22 +59,24 @@ function takeOut(siteId) {
 const fail = (status, msg) => Object.assign(new Error(msg), { status });
 // Where the site's bundle waits between its arrival and its import.
 const staged = () => path.join(DB_DIR, 'site-move.json');
-// A stored file's path as the console names it: folders and a file name, nothing that leaves the folder.
+// A stored file's path as the console names it: folders and a file name, nothing that leaves the folder; and a
+// site's id, which is its folder's name here as there (config.js siteDir).
 const safe = rel => typeof rel === 'string' && rel.length < 400 && rel.split('/').every(p => p && p !== '.' && p !== '..' && !/[\\:\0]/.test(p));
-const placeOf = (kind, rel) => (kind === 'bundle' ? staged() : (kind === 'images' || kind === 'videos') && safe(rel) ? storedPath(kind, rel) : null);
-// Which of the console's files are not here yet, or not whole: files = [[kind, path, size], ...] -> their indexes.
-export async function missingFiles(files) {
+const isSite = id => typeof id === 'string' && path.basename(siteDir(id)) === id;
+const placeOf = (siteId, kind, rel) => (kind === 'bundle' ? staged() : (kind === 'images' || kind === 'videos') && safe(rel) && isSite(siteId) ? storedPath(siteId, kind, rel) : null);
+// Which of the files of the console's site are not here yet, or not whole: files = [[kind, path, size], ...] -> their indexes.
+export async function missingFiles(siteId, files) {
   const list = (Array.isArray(files) ? files : []).slice(0, 2000), missing = [];
   await mapLimit(list.map((f, i) => [f, i]), 16, async ([f, i]) => {
-    const file = Array.isArray(f) ? placeOf(String(f[0]), f[1]) : null;
+    const file = Array.isArray(f) ? placeOf(siteId, String(f[0]), f[1]) : null;
     const st = file && f[0] !== 'bundle' ? await fsp.stat(file).catch(() => null) : null;
     if (!st?.isFile() || st.size !== Number(f[2])) missing.push(i);
   });
   return missing.sort((a, b) => a - b);
 }
-// One file from the console (req: its content), written whole or not at all.
-export async function takeFile(req, kind, rel) {
-  const file = placeOf(kind, rel);
+// One file of the console's site (req: its content), written whole or not at all, into that site's folder.
+export async function takeFile(req, siteId, kind, rel) {
+  const file = placeOf(siteId, kind, rel);
   if (!file) throw fail(400, 'Not a stored file.');
   const tmp = tempPath(file);
   try { await pipeline(req, fs.createWriteStream(tmp, { flags: 'wx' })); } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
@@ -88,17 +87,21 @@ export async function takeFile(req, kind, rel) {
 // same site (a hand-over run again). A server whose site has cameras of its own takes no other.
 export async function importSite() {
   let b = null; try { b = JSON.parse(await fsp.readFile(staged(), 'utf8')); } catch { /* none sent, or not whole */ }
-  if (b?.v !== 1 || !b.site?.id || !b.lists) throw fail(409, 'No site was sent to this server.');
+  if (b?.v !== 1 || !isSite(b.site?.id) || !b.lists) throw fail(409, 'No site was sent to this server.');
   if (b.build !== BUILD) throw fail(409, 'The console runs another build than this server.');
   const mine = db.sites[0];
   if ((db.cameras.length || db.recorders.length) && mine?.id !== b.site.id) throw fail(409, `This server holds ${mine?.name || 'a site'} with its cameras already. A site server holds one site.`);
+  const before = db.sites.map(x => x.id).filter(id => id !== b.site.id);
   for (const x of db.sites) takeOut(x.id);
   db.sites = [b.site];
   for (const [name, [store, key]] of Object.entries(LISTS)) store[key] = [...(Array.isArray(b.lists[name]) ? b.lists[name] : []), ...store[key]];
   for (const box of BOXES) if (b.boxes?.[box] !== undefined) (db[box] ||= {})[b.site.id] = b.boxes[box];
   Object.assign(db.checks, b.checks || {});
-  faceDb.seq = Math.max(faceDb.seq || 0, Number(b.faceSeq) || 0);
+  faceDb.seqs = { [b.site.id]: Math.max(faceDb.seqs?.[b.site.id] || 0, Number(b.faceSeq) || 0) }; // the site goes on counting its people where it was
   flushAll(true); // on disk before the console is told: it deletes its own copy on this answer
+  // The folder of the site this server had goes with it, once no save is on its way there (the flush overtook
+  // them); the new site's own folder holds the files sent ahead.
+  for (const id of before) removeStored(siteDir(id), { recursive: true });
   removeStored(staged());
   reconcile(); reconcileFaces();
   const n = { cameras: db.cameras.length, recorders: db.recorders.length, rules: db.rules.length, alerts: db.alerts.length, observations: observations.items.length, people: faceDb.people.length };
@@ -121,15 +124,15 @@ function targetsOf(site) {
   } catch { /* not an address: nothing to ask */ }
   return [...out.values()];
 }
-// One file (or the bundle) to the server: body is a Buffer, or none for the stored file itself.
-function put(s, kind, rel, size, body) {
+// One file of the site (or its bundle) to the server: body is a Buffer, or none for the stored file itself.
+function put(s, site, kind, rel, size, body) {
   return new Promise((resolve, reject) => {
-    let req; try { req = request(s, 'PUT', `/api/hub/file?kind=${kind}&path=${encodeURIComponent(rel)}`, SYSTEM, { 'content-type': 'application/octet-stream', 'content-length': size }, true); } catch (e) { return reject(e); }
+    let req; try { req = request(s, 'PUT', `/api/hub/file?site=${site.id}&kind=${kind}&path=${encodeURIComponent(rel)}`, SYSTEM, { 'content-type': 'application/octet-stream', 'content-length': size }, true); } catch (e) { return reject(e); }
     req.setTimeout(180e3, () => req.destroy(new Error('no answer in time')));
     req.on('error', reject);
     req.on('response', res => { res.resume(); res.on('end', () => (res.statusCode === 200 ? resolve() : reject(new Error(`${s.name} answered HTTP ${res.statusCode}`)))); });
     if (body) return req.end(body);
-    const src = fs.createReadStream(storedPath(kind, rel));
+    const src = fs.createReadStream(storedPath(site.id, kind, rel));
     src.on('error', e => req.destroy(e)); src.pipe(req);
   });
 }
@@ -137,16 +140,16 @@ function put(s, kind, rel, size, body) {
 // (its record's keeping time ended) is no failure.
 async function sendFiles(s, site) {
   const sized = [];
-  await mapLimit(recordFiles(id => id === site.id), 16, async ([kind, rel]) => { const st = await fsp.stat(storedPath(kind, rel)).catch(() => null); if (st?.isFile()) sized.push([kind, rel, st.size]); });
+  await mapLimit(recordFiles(id => id === site.id), 16, async ([kind, rel]) => { const st = await fsp.stat(storedPath(site.id, kind, rel)).catch(() => null); if (st?.isFile()) sized.push([kind, rel, st.size]); });
   const need = [];
   for (let i = 0; i < sized.length; i += 1000) {
-    const part = sized.slice(i, i + 1000), r = await ask(s, 'POST', '/api/hub/files', { files: part }, { timeoutMs: 60e3 });
+    const part = sized.slice(i, i + 1000), r = await ask(s, 'POST', '/api/hub/files', { site: site.id, files: part }, { timeoutMs: 60e3 });
     need.push(...r.missing.map(j => part[j]));
   }
   let done = sized.length - need.length, failed = 0, first = null;
   note(s, { done, total: sized.length }, false);
   await mapLimit(need, 4, async ([kind, rel, size]) => {
-    try { await put(s, kind, rel, size); } catch (e) { if (e.code !== 'ENOENT') { failed++; first ||= e; } }
+    try { await put(s, site, kind, rel, size); } catch (e) { if (e.code !== 'ENOENT') { failed++; first ||= e; } }
     done++; note(s, { done, total: sized.length }, false);
   });
   if (failed) throw new Error(`${failed} of the site's ${sized.length} stored files could not be copied to ${s.name}: ${first.message}`);
@@ -169,7 +172,7 @@ function finish(s, site, info) {
   Object.assign(s, { siteId: site.id, move: { phase: 'done', msg: '', at: Date.now(), done: s.move?.done || 0, total: s.move?.total || 0 } });
   delete s.forSiteId;
   noteInfo(s, info);
-  const n = purgeGoneSites(); // this console's copy of the site, with its files
+  const n = purgeGoneSites([site.id]); // this console's copy of the site, with its files and its folder
   heldSites.delete(site.id);
   reconcile(); reconcileFaces();
   audit(`Site ${site.name} moved to its own server ${s.name} (${s.host}): ${info.cameras.length} cameras, ${n.alerts} alerts, ${n.observations} AI observations and ${n.faces} face sightings now on it`, 'system');
@@ -195,7 +198,7 @@ async function move(s, site) {
   try {
     await sendFiles(s, site); // what was stored since the first copy began
     const body = Buffer.from(JSON.stringify(bundleOf(site)));
-    await put(s, 'bundle', '', body.length, body);
+    await put(s, site, 'bundle', '', body.length, body);
     await ask(s, 'POST', '/api/hub/site', {}, { timeoutMs: 5 * 60e3 });
   } catch (e) {
     const at = await settle(s, site);

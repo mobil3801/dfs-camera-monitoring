@@ -3,8 +3,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, shareFaces, siteUsage, initSite, syncRules, followsMain, mainSiteName, RULE_OWN, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
-import { storageStatus, browse, checkTarget, moveStorage } from './storage.js';
-import { FRAMES_DIR, VIDEOS_DIR, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
+import { storageStatus, browse, checkTarget, moveStorage, moveSiteFiles } from './storage.js';
+import { siteDir, storedPath, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays, heldNow } from './clips.js';
 import { BRANDS, recorderUrl, maskUrl, unmaskUrl, retargetUrl, publicBrands, remoteSteps, typedAddress } from './brands.js';
 import { findRecorder, tcpCheck } from './find-recorder.js';
@@ -34,7 +34,7 @@ import { heldAlerts, alertsOut, alertOut, acted as actedBy, setAck, setVerdict }
 import { posIngest, newPosToken, POS_KEYS } from './pos.js';
 import { buildReport } from './reports.js';
 import { clock, dayOf, addDays, dayStart, fmtFull, fmtT } from '../public/js/time.js';
-import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople, facesAround } from './faces.js';
+import { facesStatus, restartFaces, watchesFaces, personView, findPerson, displayName, updatePerson, removePerson, removeSighting, mergePeople, enroll, similarPeople, facesAround, renumber } from './faces.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '2mb' }));
@@ -220,8 +220,8 @@ api.post('/hub/tune', hubOnly, async (req, res) => { try { res.json(await retune
 // its stored files are missing here, one file (the request's content), and the site itself taken from what was sent.
 const hub = fn => async (req, res) => { try { res.json(await fn(req)); } catch (e) { bad(res, e.message, e.status || 500); } };
 api.post('/hub/reach', hubOnly, hub(req => reach(req.body.targets)));
-api.post('/hub/files', hubOnly, hub(async req => ({ missing: await missingFiles(req.body.files) })));
-api.put('/hub/file', hubOnly, hub(async req => { await takeFile(req, String(req.query.kind || ''), String(req.query.path || '')); return { ok: true }; }));
+api.post('/hub/files', hubOnly, hub(async req => ({ missing: await missingFiles(req.body.site, req.body.files) })));
+api.put('/hub/file', hubOnly, hub(async req => { await takeFile(req, String(req.query.site || ''), String(req.query.kind || ''), String(req.query.path || '')); return { ok: true }; }));
 api.post('/hub/site', hubOnly, hub(() => importSite()));
 api.get('/status', (req, res) => res.json({ relay: relayStatus(), ai: aiOf(req, siteId(req)), cameras: Object.fromEntries(db.cameras.filter(c => sc(req).cam(c.id)).map(c => [c.id, cameraStatus(c.id)])), pipelines: pipelineStats().filter(p => sc(req).cam(String(p.key).split(':')[0])), tracks: ownCams(req, trackStatus()),
   usage: siteTotals(req, siteId(req)) }));
@@ -264,7 +264,9 @@ api.put('/sites/:id', async (req, res) => {
 // people and their face sightings, and its alert rules, each with the moved cameras it has ticked, so they keep watching what they watched
 // and never the other site's cameras. The other site's own
 // rules, settings and watchlist plates apply to the moved cameras too from then on. The emptied site keeps its
-// settings and plates, and its rules when it had no camera to limit them to.
+// settings and plates, and its rules when it had no camera to limit them to. The stored pictures and clips go from
+// its folder to the other site's (storage.js moveSiteFiles), and the people who come in get the other site's next
+// numbers (faces.js renumber): a number is one person's in a site.
 api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to || !sc(req).site(from.id) || !sc(req).site(to.id)) return bad(res, 'Not found', 404);
@@ -277,9 +279,12 @@ api.post('/sites/:id/move', (req, res) => {
   const models = siteSettings(from.id).agents.models, theirs = siteSettings(to.id).agents.models;
   if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; if (models[r.id]) { theirs[r.id] = models[r.id]; delete models[r.id]; } }
   unlinkCameras(camIds, false); // the old site's face recognition forgets them; the moved rules keep them (and are their agents in the new site)
+  const people = faceDb.people.filter(p => p.siteId === from.id);
   for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, posLog.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
+  moveSiteFiles(from.id, to.id); renumber(people);
   reconcile();
-  audit(`Site ${from.name} moved into ${to.name}`); saveDb(); saveObs(); saveVehicles(); saveFaces(); savePos(); res.json({ ok: true, moved: n });
+  audit(`Site ${from.name} moved into ${to.name}`); flushAll(); // at once: the files are in the other site's folder already
+  res.json({ ok: true, moved: n });
 });
 // Deletes the site with everything of it: its recorders and cameras, and (purge.js) its settings, rules, watchlist
 // plates, alerts, cases, AI observations, plate log, POS transactions, people and face sightings, files included. ?everything=1 confirms it for a site that still
@@ -295,7 +300,7 @@ api.delete('/sites/:id', async (req, res) => {
     if (srv) try { removed = (await emptyServer(srv, s.id, req.query.everything === '1')).removed; }
       catch (e) { if (e.status !== 404) return bad(res, e.status === 409 ? e.message : `${e.message} The site's data is on that server, so it cannot be deleted now. If the server is gone for good, remove it from the list (Admin Panel → Site servers), which takes the site off the console too.`, e.status === 409 ? 409 : 502); delete srv.siteId; } // 404: that server no longer holds this site
     db.sites = db.sites.filter(x => x !== s);
-    purgeGoneSites();
+    purgeGoneSites([s.id]);
     audit(`Site deleted: ${s.name}${srv ? `, on the site server ${srv.name}` : ''}`); saveDb();
     return res.json({ ok: true, removed });
   }
@@ -304,7 +309,7 @@ api.delete('/sites/:id', async (req, res) => {
   dropCameras(cams); db.recorders = db.recorders.filter(r => r.siteId !== s.id);
   db.sites = db.sites.filter(x => x !== s);
   if (SITE_SERVER && !db.sites.length) { const fresh = { id: uid('s_'), name: 'Main site', address: '' }; db.sites.push(fresh); initSite(fresh); }
-  const n = purgeGoneSites();
+  const n = purgeGoneSites([s.id]);
   audit(`Site deleted: ${s.name} (${cams.length} cameras, ${recs.length} recorders, ${n.alerts} alerts, ${n.observations} AI observations, ${n.faces} face sightings, ${n.cases} cases, ${n.pos} POS transactions)`);
   saveDb(); res.json({ ok: true, removed: { cameras: cams.length, recorders: recs.length, ...n } });
 });
@@ -867,7 +872,7 @@ async function writeReport(a, who) {
   let notes = `${a.title} at ${cam?.name || 'camera'} (${site?.name || ''}) on ${fmtFull(a.time)}.\n${a.summary}`;
   if (hasKey(a.siteId)) {
     try {
-      const img = a.frame && fs.existsSync(path.join(FRAMES_DIR, a.frame)) ? [fs.readFileSync(path.join(FRAMES_DIR, a.frame))] : [];
+      const file = a.frame && storedPath(a.siteId, 'images', a.frame), img = file && fs.existsSync(file) ? [fs.readFileSync(file)] : [];
       const r = await chat({ siteId: a.siteId, messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${fmtFull(a.time)}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, maxTokens: 700, temperature: 0.2 });
       notes = r.text.trim() || notes;
     } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
@@ -1378,7 +1383,7 @@ api.post('/notifications/test', async (req, res) => {
 api.get('/rules/active/:camId', (req, res) => { const cam = sc(req).cam(req.params.camId) && find(db.cameras, req.params.camId); res.json(cam ? rulesFor(cam).map(r => r.name) : []); });
 
 // ---------- local storage (server/storage.js) ----------
-api.get('/storage', async (req, res) => res.json(await storageStatus()));
+api.get('/storage', async (req, res) => res.json(await storageStatus(db.sites)));
 api.get('/storage/browse', async (req, res) => { try { res.json(await browse(String(req.query.path || ''))); } catch (e) { bad(res, e.message); } });
 api.post('/storage/check', async (req, res) => res.json(await checkTarget(req.body.dir)));
 // Body: { dir, mode: '' | 'use' | 'replace', keepOld }. The move runs in the background; GET /storage follows it.
@@ -1387,17 +1392,22 @@ api.post('/storage/move', async (req, res) => {
   try {
     const job = await moveStorage({ dir: b.dir, mode: String(b.mode || ''), keepOld: b.keepOld !== false }, flushAll);
     audit(job.restart ? `Storage folder set to ${job.to} (used after the next restart)` : `Storage moving to ${job.to}`);
-    res.json(await storageStatus());
+    res.json(await storageStatus(db.sites));
   } catch (e) { bad(res, e.message); }
 });
 
 // ---------- stored frames (/frames) and alert video clips (/clips) ----------
-// Served from wherever the folder is now (it follows a storage move, storage.js). File names are never reused,
-// so they are cached for 7 days (by the signed-in browser only). Range requests let the browser seek in a clip.
-// A file's first folder is its camera (or faces/<person>): the user must be allowed to see that camera or person.
-function storedFiles(dirNow, perms) {
-  const r = express.Router();
-  let cur = null;
+// A site's stored pictures (kind 'images') or clips ('videos'), served from that site's own folder, wherever the
+// storage folder is now (it follows a storage move, storage.js). File names are never reused, so they are cached for
+// 7 days (by the signed-in browser only). Range requests let the browser seek in a clip.
+// A file's first folder is its camera (or faces/<person>): the user must be allowed to see that camera or person,
+// and the camera's or person's site says whose folder it is in. No path reaches another site's folder: a file is
+// looked for in the one folder of the site its camera or person belongs to.
+function storedFiles(kind, perms) {
+  const r = express.Router(), serving = new Map(); // folder -> express.static of it
+  // The site of a camera that still has a record: the camera itself, or what it left (a deleted camera's alerts,
+  // observations and plate log keep their pictures).
+  const camSite = id => (find(db.cameras, id) || db.alerts.find(x => x.camId === id) || observations.items.find(x => x.camId === id) || vehicleLog.visits.find(x => x.camId === id))?.siteId;
   r.use(requireAuth);
   r.use((req, res, next) => {
     // The folder checked here must be the folder served: express.static resolves ".." after this check, so a path
@@ -1408,17 +1418,19 @@ function storedFiles(dirNow, perms) {
     const a = req.auth, s = a.scope, person = top === 'faces' && faceDb.people.find(p => p.id === sub);
     const ok = (!perms || a.can(...perms)) && (top === 'faces' ? person && a.can('watchlist.view', 'alerts.view') && seesPerson(req, person)
       : s.all || s.cam(top) || db.alerts.some(x => x.camId === top && s.rec(x))); // a deleted camera's alerts keep their pictures
-    if (!ok) return bad(res, 'Not found', 404);
+    const siteId = ok && (top === 'faces' ? person.siteId : camSite(top));
+    if (!siteId) return bad(res, 'Not found', 404);
+    req.storedIn = siteDir(siteId, kind);
     next();
   });
   r.use((req, res, next) => {
-    const dir = dirNow();
+    const dir = req.storedIn;
     // The 7-day header goes on a file that is served, never on the "not found" of one that is missing for a moment
     // (the storage disk away, a move in progress): a browser would keep that answer for the 7 days too.
-    if (cur?.dir !== dir) cur = { dir, serve: express.static(dir, { cacheControl: false, index: false, setHeaders: res => res.set('Cache-Control', 'private, max-age=604800, immutable') }) };
-    cur.serve(req, res, next);
+    if (!serving.has(dir)) { if (serving.size > 200) serving.clear(); serving.set(dir, express.static(dir, { cacheControl: false, index: false, setHeaders: res => res.set('Cache-Control', 'private, max-age=604800, immutable') })); }
+    serving.get(dir)(req, res, next);
   });
   return r;
 }
-export const frames = storedFiles(() => FRAMES_DIR);
-export const clips = storedFiles(() => VIDEOS_DIR, ['recordings.view']);
+export const frames = storedFiles('images');
+export const clips = storedFiles('videos', ['recordings.view']);

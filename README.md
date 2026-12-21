@@ -1347,7 +1347,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   frames skipped because nothing moved keep the faces where they were) is that person when it is at least 0.20 alike:
   the face turned or blurred, the person did not change (tracks; such a sighting raises no watchlist alert and never
   becomes one of the person's signatures, so a wrong track cannot change who they look like). Otherwise
-  the face starts a new *Person #N*: a clear face (detector confidence 0.1 above the setting, turned no further than 60 % of the way to a profile, and
+  the face starts a new *Person #N* (the site's own next number: every site counts its people from 1, see *Sites are
+  independent*): a clear face (detector confidence 0.1 above the setting, turned no further than 60 % of the way to a profile, and
   not blurred) a person like any other, any other face an **unclear** person. Until 2026-12-21 such a face was
   dropped, and with it every customer whose face was never clear on the camera. An unclear person is on the Faces
   page with the picture (marked *Unclear*, with a filter of their own) and has the signature of the face that started
@@ -1640,7 +1641,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   what a clip is recorded from (the stream's own compressed video or JPEG frames, and how many seconds from before
   the alert), and that it was saved or why not. On the server: `docker compose logs app`, or the hosting panel's
   container logs.
-- **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
+- **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files, each site's in its own folder
+  and the server's own in `database/`, with debounced
   atomic writes that do not hold up the server's thread (`faces.json` holds the people and their signatures). Observations older than the retention period
   are deleted hourly, and with them every frame nothing points to any more (`cleanup` in `server/analyzer.js`): the
   frame of an observation that went, also one the site's observation cap dropped long before its retention
@@ -1653,7 +1655,7 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   evidence (kept by hand, marked Suspicious, or in a case: see *Alert handling*) is not deleted, nor are its
   snapshot and clips, until it is released. POS transactions (`pos.json`) are kept 31 days too (`cleanupPos` in
   `server/pos.js`). Face crops live in
-  `images/faces/<person>/`: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
+  `faces/<person>/` of their site's images folder: each is the face alone (the detected face box plus 10 % on each side, forehead to chin)
   zoomed to 224 px square (`face-worker.js thumb`). A face is often only 40-60 pixels wide in the frame (MOBIL,
   2026-12-21: its face frames are 1280 × 720), so the zoom is 4 to 6 times and the picture can never be sharper than
   those pixels. Since 2026-12-21 the zoom is the sharp one (`Picture.warp` `sharp` in `server/cv.js`: OpenCV's bicubic
@@ -1791,17 +1793,31 @@ servers* below): the console then hands the site over by itself, and its recorde
 and settings are on that server, where this console only shows them.
 
 A site (the site button at the top of the sidebar, for example *MOBIL 24/26*) is a project of its own. Everything
-is kept per site, and every page shows and changes the selected site only:
+is kept per site, and every page shows and changes the selected site only. On disk everything of a site is in **the
+site's own folder**, `sites/<site id>/` of the storage folder (see *Local storage*), which holds nothing of another
+site: the `db.json`, `faces.json`... named below are the ones in that folder.
 
 | Per site | Where it lives |
 |---|---|
 | DVR/NVRs, cameras, alerts, cases, AI observations (AI Search, Analytics), plate log (Vehicles), POS transactions | each record's `siteId` |
 | Alert rules and watchlist plates | `siteId` on each rule and plate in `db.json`; a rule watches cameras of its own site only |
 | People and the face watchlist | `siteId` on each person in `faces.json`; a face is matched only against people of the camera's site |
+| The numbers of its people (*Person #N*) | `seqs[<siteId>]` in `faces.json`: every site counts its own people from 1, so a number is one person's in a site and never says how many people another site has seen (`nextNum` in `server/faces.js`) |
+| Snapshots, AI-analyzed frames, plate close-ups, face crops, alert clips | the site's `images/` and `videos/` folders |
 | Settings: AI keys, providers and models, AI agents, analysis, face recognition (its switch and cameras; the rest is kept the same in every site, `shareFaces`), alert video clips, notifications, POS feed (registers, exceptions, token), Reports shifts | `siteSettings[<siteId>]` in `db.json` |
 | AI usage counters (calls, tokens, cost; each day also per camera, and per camera and model) | `siteUsage[<siteId>]` in `db.json` |
 | The picture check's answers (whether each model of Google or an OpenAI-compatible server sees pictures, for the key it was asked with) | `modelChecks[<siteId>]` in `db.json` |
 | The looks a second model answered beside the model in use (see *Compare a model*) | `shadow[<siteId>]` in `db.json` |
+
+- **No mixing** (owner, 2026-12-21: "Enforce strict data isolation to prevent cross-site mixing, numbering conflicts,
+  or data overwrites across all existing and future sites"). A record is written to the folder of the site it names
+  and to no other (`Store` in `server/db.js`); a picture or clip is saved in the folder of its camera's site and
+  read from the folder of its record's site (`siteDir` and `storedPath` in `server/config.js`, the one place a
+  stored file's path is made); `/frames/` and `/clips/` look for a file in the one folder of the site its camera or
+  person belongs to, after the usual check that the user may see that camera or person. A new site's folder is made
+  with its first save; a deleted site's goes whole, and so does the console's copy of a site handed to a server of
+  its own (`server/purge.js`). Until 2026-12-21 all sites shared one set of files, one `images/` and `videos/`
+  folder and one count of people: AMOCO Rosedale's first person was *Person #3966*, after MOBIL's 3,965.
 
 - **One accessor.** Every server module reads settings through `siteSettings(siteId)` in `server/db.js`, with the
   site of the camera (analysis, agents, faces, clips), of the alert (notifications) or of the request
@@ -1882,12 +1898,12 @@ is kept per site, and every page shows and changes the selected site only:
   the new site ticks its own cameras. Its watchlists start empty. Only the first site of a server (a new install, a
   site server that was emptied) starts from the defaults: default settings, no AI key, the built-in rules.
   **Deleting a site** deletes its settings, rules and watchlists with the rest of
-  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, POS transactions, people and their
-  sightings, and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
+  its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, POS transactions, people (who get the other site's next numbers) and their
+  sightings, its stored pictures and clips (into the other site's folder), and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
   alert twice until one is switched off. The emptied site keeps its settings and plates; the moved cameras leave every site's POS register list, so the other site's registers are matched to them again in its Settings → POS.
-- **One per server, shared by all sites**, because the server has only one of each: the storage folder and its
-  subfolders, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
+- **One per server, shared by all sites**, because the server has only one of each: the storage folder (each site
+  has its own folder in it), the downloaded AI models and the logs, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
   the security and audit log, the face worker threads and the other face settings (one set for every site: *Face recognition*), and the server lock
   `CLIP_DAYS` (see *Run on a rented server*). There is no server-wide AI key: every site saves its own provider keys.
 - **Upgrade.** A database from before sites were independent is converted when the app starts (`migrateToSites` in
@@ -1895,6 +1911,13 @@ is kept per site, and every page shows and changes the selected site only:
   were and its own copy of each rule and watchlist plate (limited to its own cameras; a rule that only named cameras
   of other sites is copied switched off), the site with the most cameras keeps the AI usage counters, and a person
   seen in several sites becomes one person per site (a watchlist or named person is copied to every site).
+  A database from before every site had its own folder and its own count of people (until 2026-12-21) is converted
+  the same way at the first start, by itself: each store is read whole and written one file per site from then on,
+  every camera's `images/<camera>/` and `videos/<camera>/` folder and every person's `images/faces/<person>/`
+  folder is moved (renamed, nothing copied or deleted) into the folder of the site its records name
+  (`moveLegacyFiles` in `server/storage.js`; a folder no record names a site for stays where it is), and the site the
+  shared count began in keeps its people's numbers while every other site's people are numbered again from 1 in the
+  order they were first seen (`numberBySite` in `server/faces.js`).
   Built-in rules added to the catalog later come to every existing site once, switched off and with no camera
   ticked (`rulesCatalogV` in `server/db.js`, `CATALOG_V` and `RULES_ADDED` in `server/rules-catalog.js`: *Fuel
   pump safety* and *Blocked exit*); a rule the owner deleted earlier is not brought back. A case made from one alert
@@ -1978,7 +2001,8 @@ console looks every 5 s for a server that is installed and has a site meant for 
    or given an address. A server on another build gets the console's build first.
 2. **The files**, while the site keeps running on the console: every stored picture and clip of the site's records
    (`recordFiles` in `server/purge.js`: alerts, close-ups, clips, AI observations, plate pictures, face crops) is
-   copied over the pinned https link, four at a time; the server is asked first which it lacks
+   copied over the pinned https link, four at a time, into the site's folder there (the same `sites/<site id>/`:
+   the site keeps its id); the server is asked first which it lacks
    (`/api/hub/files`, by path and size), so a copy that was cut off goes on where it stopped.
 3. **The switch** (some seconds): the site's cameras stop being read on the console (`heldSites` and `camOn` in
    `server/db.js`: its AI workers, plate readers, face recognition and clip buffers end; a change to the site is
@@ -2190,24 +2214,32 @@ average and slowest answer, and the looks they disagreed on with their pictures 
 ## Local storage
 
 Everything the app records goes into one **storage folder** on the server, chosen in **Settings → Local
-storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfolder per kind (`STORAGE_LAYOUT` in
-`server/config.js` is the one list):
+storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). **Every site has its own folder in it**,
+`sites/<site id>/`, made by itself with the site's first save, with everything of that site and nothing of another
+(see *Sites are independent*); beside the sites' folders is what belongs to the whole server (`STORAGE_LAYOUT` and
+`SITE_LAYOUT` in `server/config.js` are the one list of each):
 
 | Subfolder | Contents |
 |---|---|
-| `database/` | `db.json` (sites, each site's settings and AI usage, users, roles, sessions and sign-in settings, recorders, cameras, rules, alerts, cases, plates, audit log), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (face recognition), `pos.json` (POS transactions, see *POS feed*), each with a `.bak` of the previous save |
-| `images/` | AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
-| `videos/` | Alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
+| `sites/<site id>/database/` | The site's own records, in files named like the server's: `db.json` (its recorders, cameras, rules, alerts, cases, plates, settings, AI usage, picture checks, compared looks and each camera's person-check record), `observations.json` (AI frame descriptions), `vehicles.json` (the plate log, Vehicles), `faces.json` (its people, their signatures and sightings, and its count of people), `pos.json` (POS transactions, see *POS feed*), each with a `.bak` of the previous save |
+| `sites/<site id>/images/` | The site's AI-analyzed frames, alert snapshots and plate close-ups (`<camera>/<time>.jpg`, a close-up as `<time>-1.jpg`; served at `/frames/`), face crops (`faces/<person>/`) |
+| `sites/<site id>/videos/` | The site's alert video clips (`<camera>/<time>.mp4`, see *Alert video clips*) |
+| `database/` | What belongs to the whole server, in `db.json`: the list of sites, users, roles, sessions and sign-in settings, the audit log, the site servers. The other four files hold only what is not a site's (the plate log's `seeded` mark). Each file carries the mark `bySite`: the records are in the sites' folders |
 | `models/` | The local AI models (face recognition, the person check and its pose model, the cash watch's palm and bank note models, the plate reader's plate finder and plate reader), downloaded on first use (`server/models.js`) |
 | `logs/` | The server's console output, one file a day (`server-YYYY-MM-DD.log`), kept 30 days |
 
+- **A site's folder is named by the site's id** (`s_…`, never reused, the same on a server of its own), not by its
+  name, which can change. **Settings → Local storage** lists every site's folder by the site's name, with its
+  files and size. A folder in `sites/` that belongs to no site of the database (a database restored without it, or
+  lost) is never read, written or deleted: the server's log names it at the start and the Local storage table
+  lists it as *No site of this server*.
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
   (`writeFileAtomic`), so a crash or power cut leaves the old file or the new one, never half of one. Images never
   replace an existing file (a name already taken gets `-1`, `-2`...). **The database files and the alert clips are
   written without holding up the server's one thread** (`writeFileAtomicAsync`, `commitTempAsync`; MOBIL, 2026-12-21:
   34 MB of them, each written whole and flushed on that thread, which was held up 0.7 s at a time): the write and the
   flush wait for the disk off the thread, the lists of records (observations, the plate log, POS) are turned into
-  text a few milliseconds at a time (`recordsText` in `server/db.js`), one save of a file runs at a time, and a
+  text a few milliseconds at a time (`recordsText` in `server/db.js`), one save of a store runs at a time (each site's file, then the server's own), and a
   save that a later one overtook (the exit's, a settings save) is dropped. A temporary file a stopped server left
   is removed at the next start. Database changes are saved within 0.4 s
   (observations and the plate log within 15 s, faces within 2 s) and on exit; a failed save (disk full, drive removed) keeps the data
@@ -2229,7 +2261,9 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 - `data/` itself keeps the files the app and its scripts look for there: `server.pid`, `go2rtc.*`,
   `app.log` and `storage.json`. If the storage folder is missing at start (a disconnected
   drive), the app does not start rather than starting empty: reconnect the drive or delete `data/storage.json`.
-- Data from before the subfolders existed (`data/db.json`, `data/frames/`...) is moved into them at the first start.
+- Data from before the subfolders existed (`data/db.json`, `data/frames/`...) is moved into them at the first start,
+  and data from before every site had its own folder (`images/`, `videos/` and whole files in `database/`, until
+  2026-12-21) into the sites' folders (see *Sites are independent*, Upgrade).
   An older version of the app (from before this) does not find it there.
 
 ## Security
@@ -2421,13 +2455,14 @@ server first; without a domain the script offers `<server-ip>.sslip.io`.
   turns `ufw` on when it is off, so nothing else on the server can be reached from the internet. `FIREWALL=0` in
   `.env` leaves the firewall alone (a server that runs other things as well). The app's own port is never published.
 - **Backup before every update**: each run (the automatic update too) first packs `database/db.json`,
-  `faces.json`, `observations.json`, `vehicles.json`, `pos.json` and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
+  `faces.json`, `observations.json`, `vehicles.json`, `pos.json`, every site's own five files
+  (`sites/*/database/`) and `.env` into `<STORAGE_PATH>/backups/<time>-before-<commit>.tar.gz`
   (readable by root only; the newest 14 are kept). Images and clips are not in it: an update does not touch them.
 - **Going back after an update**: `bash scripts/setup-server.sh --rollback` runs the build that ran before the
   last update (each update keeps it as the image `dfs-camera-app:previous`, and removes the older images that no
   longer have a name: `docker image prune`) and stops the automatic updates, which
   would bring the newer build back within a minute. To put a database backup back as well:
-  `docker compose stop app && tar -xzf <backup> -C <STORAGE_PATH> database && docker compose start app`. When a
+  `docker compose stop app && tar -xzf <backup> -C <STORAGE_PATH> --exclude=.env && docker compose start app`. When a
   fixed version is on GitHub, `git pull && bash scripts/setup-server.sh` updates to it and turns the automatic
   updates on again.
 - **Memory limit**: `APP_MEMORY` in `.env` (the script sets it once, to three quarters of the server's memory) is
@@ -2485,8 +2520,8 @@ server/
   look-marks.js     The marks on the pictures a look gives the AI: every detection of the server's own as a box with its name (Person A, Employee B, Merchandise A, Hand 3 Cash 90%, Car and its plate) on the look's frame and on the motion strip's moments, the words that say what the boxes are, the AI's own boxes fit to the detector's size, and the names the tiles use too
   people.js         The person tracker: people the detector finds followed from frame to frame (ByteTrack, the faint ones keeping a track), their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
-  faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention
-  purge.js          Deleting a site deletes everything of it, and so does its move to a server of its own on the console: recorders, cameras, settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people; the one list of a site's stored files (recordFiles)
+  faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention, each site's own count of people (nextNum)
+  purge.js          Deleting a site deletes everything of it, and so does its move to a server of its own on the console: recorders, cameras, settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people, and the site's own folder; the one list of a site's stored files (recordFiles)
   site-move.js      A console's site handed over to a server of its own, both ends: the reach check, the files copied while the site runs, the switch (cameras held, the site in one piece, imported under the same ids), the console's copy deleted, an unfinished switch settled
   face-worker.js    Face worker thread: InsightFace's SCRFD face detection, alignment, its ArcFace signatures, face crops and how blurred they are (OpenVINO at full precision, inference.js)
   detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
@@ -2515,8 +2550,8 @@ server/
   rules-catalog.js  Default alert rules and their visual criteria, tracked objects, whether they need someone in view, which person tracker cues they are about, what else gets them a look on a site that looks on cues and what the server can decide of them by itself (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, with the server's own marks drawn on it as labeled boxes (the cash watch's hands and cash: look-marks.js), each zone filled with a light tint of its color, marks on the moments of a motion strip, the rule's zone text; where a point is in words, whether it is in a zone
   image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines and the server's marks on a frame (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
-  storage.js        Local storage folder: atomic writes (also ones that wait for the disk off the server's thread: writeFileAtomicAsync, commitTempAsync), removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
-  db.js, config.js  JSON stores (saved off the server's thread, lists of records in slices) and defaults; paths, storage layout
+  storage.js        Local storage folder: atomic writes (also ones that wait for the disk off the server's thread: writeFileAtomicAsync, commitTempAsync), removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, a site's files into another site's folder (moveSiteFiles), the files of before the sites' folders into them (moveLegacyFiles), daily logs, folder browser
+  db.js, config.js  JSON stores (one file per site and the server's own, saved off the server's thread, lists of records in slices) and defaults; paths, storage layout, each site's folder (siteDir, storedPath)
 scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
   clip-words.mjs    Makes server/cash-words.json and server/scene-words.json: the picture model's lines of words and their vectors (run again after changing the words; `cash` or `scene` as its first argument makes one of them); each cash line has a plain name for what a hand holds, and a line marked extra is there for its name only

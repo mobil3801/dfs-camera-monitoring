@@ -16,7 +16,7 @@ import { startAnalyzer } from './analyzer.js';
 import { startRelay, stopRelay, bridge, relayStatus } from './relay.js';
 import { startFaces } from './faces.js';
 import { purgeGoneSites } from './purge.js';
-import { startLogging } from './storage.js';
+import { startLogging, strayFolders } from './storage.js';
 import { startClips } from './clips.js';
 import { startAlerts } from './alerts.js';
 import { startTelegram } from './telegram.js';
@@ -130,9 +130,12 @@ server.listen(PORT, HOST, () => {
   if (!SITE_SERVER) announceSetup(); // says how the first administrator account is made, while there is none (a site server has no accounts)
   // Data of sites deleted before deleting took it along. Not beside a database that is new (no account) while people
   // are on file: db.json was lost or could not be read, its sites have new ids, and every record of the old ones
-  // would go, which a restored db.json still needs.
+  // would go, which a restored db.json still needs. (A site's folder that names no site of this database is never
+  // removed at a start: purge.js; storage.js says so in the log.)
   if (SITE_SERVER || db.users.length || !faceDb.people.length) purgeGoneSites(); // a site server never has accounts
   else console.warn('[data] The database is new but older data is on file: nothing of other sites was removed. Restore db.json, or delete the old data by hand.');
+  const strays = strayFolders(db.sites.map(s => s.id));
+  if (strays.length) console.warn(`[data] ${strays.length} folder${strays.length === 1 ? '' : 's'} in the storage folder's sites/ belong${strays.length === 1 ? 's' : ''} to no site of this database (${strays.slice(0, 5).join(', ')}): left as ${strays.length === 1 ? 'it is' : 'they are'}. Restore the database they came with, or delete them by hand.`);
   startMoves(); // before the cameras start: a site in the switch to its own server is read by neither until that is settled (site-move.js)
   startAlerts(); // first: the sweeps of the next two then take the files of the alerts that went
   startAnalyzer();

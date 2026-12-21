@@ -164,9 +164,15 @@ test('camera-level access: other cameras, their alerts and events do not exist f
   assert.equal(db.alerts.find(x => x.id === 'a_back').status, 'open');
   assert.equal((await bob.get(`/frames/${b.id}/1.jpg`)).status, 404);
   // The same for a picture that exists, also when the path starts at the user's own camera and climbs out of it.
-  const { FRAMES_DIR } = await import('../server/config.js');
+  const { siteDir } = await import('../server/config.js'), FRAMES_DIR = siteDir(b.siteId, 'images');
   fs.mkdirSync(path.join(FRAMES_DIR, b.id), { recursive: true }); fs.writeFileSync(path.join(FRAMES_DIR, b.id, '1.jpg'), 'jpg');
   assert.equal(await rawGet(`/frames/${b.id}/1.jpg`, admin.cookie()), 200);
+  // A site's pictures are in its own folder and are read from no other: a file under the same camera's name in
+  // another site's folder is not there for anyone.
+  const other = path.join(siteDir('s_other', 'images'), b.id);
+  fs.mkdirSync(other, { recursive: true }); fs.writeFileSync(path.join(other, '2.jpg'), 'jpg');
+  assert.equal(await rawGet(`/frames/${b.id}/2.jpg`, admin.cookie()), 404);
+  assert.equal(await rawGet(`/frames/../../s_other/images/${b.id}/2.jpg`, admin.cookie()), 404);
   for (const u of [`/frames/${a.id}/../${b.id}/1.jpg`, `/frames/${a.id}/%2e%2e/${b.id}/1.jpg`, `/frames/${a.id}/..%2f${b.id}/1.jpg`, `/frames/${a.id}/..%5c${b.id}/1.jpg`]) assert.equal(await rawGet(u, bob.cookie()), 404, u);
   // Server status: only the user's cameras, in every part of it.
   const st = (await bob.get('/api/status')).data;
@@ -381,8 +387,8 @@ test('input the pages never send is refused, and the server stays up', async () 
   assert.equal((await admin.put('/api/cases/' + k.id, { title: ' ' })).status, 400);
   assert.equal((await fetch(BASE + '/api/search', { method: 'POST', headers: { Cookie: admin.cookie() } })).status, 200);
   // Old pictures: a file beside the camera folders does not stop the clean-up.
-  const { FRAMES_DIR } = await import('../server/config.js');
-  fs.writeFileSync(path.join(FRAMES_DIR, 'Thumbs.db'), 'x');
+  const FRAMES_DIR = (await import('../server/config.js')).siteDir(db.sites[0].id, 'images');
+  fs.mkdirSync(FRAMES_DIR, { recursive: true }); fs.writeFileSync(path.join(FRAMES_DIR, 'Thumbs.db'), 'x');
   (await import('../server/analyzer.js')).cleanup();
   assert.ok(fs.existsSync(path.join(FRAMES_DIR, 'Thumbs.db')));
 });
@@ -411,9 +417,9 @@ test('Playback lists the decided alerts of a period; an alert is deleted after 3
 });
 
 test('Vehicles lists the plate log: one entry per visit, kept PLATE_DAYS with its pictures, whatever the AI retention', async () => {
-  const { vehicleLog } = await import('../server/db.js'), { FRAMES_DIR, PLATE_DAYS } = await import('../server/config.js');
+  const { vehicleLog } = await import('../server/db.js'), { siteDir, PLATE_DAYS } = await import('../server/config.js');
   const { logPlates, cleanup } = await import('../server/analyzer.js');
-  const site = db.sites[0].id, cam = db.cameras.find(c => c.siteId === site), day = 864e5, min = 60e3, now = Date.now();
+  const site = db.sites[0].id, FRAMES_DIR = siteDir(site, 'images'), cam = db.cameras.find(c => c.siteId === site), day = 864e5, min = 60e3, now = Date.now();
   const car = (plate, plateShot) => ({ label: 'car', attributes: 'white van', box: [0.3, 0.3, 0.2, 0.2], plate, rules: [], ...(plateShot && { plateShot }) });
   const look = (t, objects) => ({ id: 'o_' + t, t, camId: cam.id, siteId: site, frame: `${cam.id}/${t}.jpg`, objects });
   // A visit a day short of PLATE_DAYS (far past the AI retention), one a day past it, and a close-up nothing points to.

@@ -1,7 +1,8 @@
-// Tiny JSON-file store. Five files: db.json (config, per-site settings, alerts, cases...), observations.json
+// Tiny JSON-file store. Five stores: db.json (config, per-site settings, alerts, cases...), observations.json
 // (high-volume AI frame descriptions), vehicles.json (plates seen), faces.json (face recognition) and pos.json (the
-// POS feed's transactions, pos.js), in the storage folder's database/
-// subfolder (storage.js). Writes are batched (a change is on disk within the save delay), atomic and flushed to disk, and keep the previous version as .bak.
+// POS feed's transactions, pos.js). Each is one set of lists in memory and one file per site on disk: what a site
+// owns of a store is in that site's own folder (sites/<site id>/database/<store>, config.js siteDir), and the
+// storage folder's database/ subfolder keeps only what belongs to the whole server (Store, below). Writes are batched (a change is on disk within the save delay), atomic and flushed to disk, and keep the previous version as .bak.
 // While the server runs the disk's work is not waited for on the server's thread, and the long record lists
 // (observations, plate visits, transactions) are put into text a slice at a time (Store.write).
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
@@ -10,8 +11,8 @@ import './instance.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DB_DIR, ALERT_DAYS, CLIP_AFTER_SEC } from './config.js';
-import { initStorage, loadJson, writeFileAtomic, writeFileAtomicAsync } from './storage.js';
+import { DB_DIR, siteDir, ALERT_DAYS, CLIP_AFTER_SEC } from './config.js';
+import { initStorage, loadJson, writeFileAtomic, writeFileAtomicAsync, moveLegacyFiles } from './storage.js';
 import { DEFAULT_RULES, CATALOG_V, RULES_ADDED } from './rules-catalog.js';
 import { SEED_ROLES } from './permissions.js';
 
@@ -162,20 +163,81 @@ async function* recordsText(data, key) {
   yield part + ']}';
 }
 
+// Several lists, each kept by their own site's file, as one list in the order the server keeps it: newest first by
+// `key` (alerts, observations: the lists the sweeps and pages walk from the newest), a list's own order never changed;
+// with no key, one site's after another's.
+function inOrder(lists, key) {
+  lists = lists.filter(l => l.length);
+  if (lists.length < 2 || !key) return lists.flat();
+  const out = [], at = lists.map(() => 0);
+  for (;;) {
+    let best = -1, top = -Infinity;
+    for (let i = 0; i < lists.length; i++) { if (at[i] >= lists[i].length) continue; const v = Number(lists[i][at[i]][key]) || 0; if (v > top) { top = v; best = i; } }
+    if (best < 0) return out;
+    out.push(lists[best][at[best]++]);
+  }
+}
+
+// One store: one object in memory (data), as every module reads and changes it, and on disk one file per site plus
+// the server's own (owner, 2026-12-21: "automatically create a dedicated storage folder for each site and store all
+// site-specific data ... separately. Enforce strict data isolation"). What of the store a site owns:
+//   lists: lists whose records carry their site (siteId); boxes: objects with one entry per site id; byCam: objects
+//   with one entry per camera id (the camera's site owns it).
+// A site's file holds its records of those lists and its own entries, and nothing of another site; a record is
+// written to the folder of the site it names and to no other, whatever file it was read from. The server's file
+// (database/<name>) holds everything else, a record that names no site of this server until purge.js takes it, and
+// the mark bySite. A file without that mark is one store for every site, as it was until 2026-12-21: it is read
+// whole and written by site from then on (the storage folder's own first write does the same for every store).
+// newest: list -> the key its records are newest first by (inOrder). sites: the store that lists the sites (none:
+// this one). A site that runs on a server of its own has its files there, none here.
 class Store {
   // records: the key of the store's one long list of records that each stand on their own (recordsText), if it is such a store.
-  constructor(name, defaults, records = '') {
-    this.name = name;
-    this.records = records;
+  constructor(name, defaults, { records = '', lists = [], boxes = [], byCam = [], newest = {}, sites = null } = {}) {
+    Object.assign(this, { name, records, lists, boxes, byCam, newest, sites });
     this.timer = null;
     this.failing = false;
     this.writing = false;  // a write is on its way to the disk (write)
     this.again = false;    // ...and the data was due again meanwhile
     this.version = 0;      // counts the writes begun: the newest one is the one that may take the file's place
-    this.data = { ...structuredClone(defaults), ...(loadJson(this.file) || {}) };
+    const { bySite, ...whole } = loadJson(this.file) || {};
+    this.data = { ...structuredClone(defaults), ...whole };
+    if (bySite) this.join();
+    else if (this.split) this.save(1000); // one file for every site until now: each site gets its own
   }
+  get split() { return this.lists.length + this.boxes.length + this.byCam.length > 0; }
   // Follows the storage folder when it moves (storage.js).
   get file() { return path.join(DB_DIR, this.name); }
+  siteFile(siteId) { return path.join(siteDir(siteId, 'database'), this.name); }
+  siteIds() { return (this.sites || this).data.sites.filter(x => !x.serverId).map(x => x.id); }
+  // The sites' files joined to what the server's own file gave (the constructor).
+  join() {
+    const per = Object.fromEntries(this.lists.map(k => [k, [this.data[k] || []]]));
+    for (const id of this.siteIds()) {
+      const part = loadJson(this.siteFile(id));
+      if (!part) continue;
+      for (const k of this.lists) if (Array.isArray(part[k])) per[k].push(part[k]);
+      for (const k of this.boxes) if (part[k] !== undefined) (this.data[k] ||= {})[id] = part[k];
+      for (const k of this.byCam) Object.assign(this.data[k] ||= {}, part[k]);
+    }
+    for (const k of this.lists) this.data[k] = inOrder(per[k], this.newest[k]);
+  }
+  // What goes to disk: [[file, data], ...], each site's file and the server's own last (a site's records are in
+  // its folder before the server's file stops holding them, the first time).
+  parts() {
+    if (!this.split) return [[this.file, this.data]];
+    const ids = this.siteIds(), per = new Map(ids.map(id => [id, {}])), rest = { ...this.data, bySite: 1 };
+    for (const k of this.boxes) { rest[k] = {}; for (const [id, v] of Object.entries(this.data[k] || {})) if (per.has(id)) per.get(id)[k] = v; else rest[k][id] = v; }
+    if (this.byCam.length) {
+      const siteOf = new Map(this.data.cameras.map(c => [c.id, c.siteId]));
+      for (const k of this.byCam) { rest[k] = {}; for (const [camId, v] of Object.entries(this.data[k] || {})) { const part = per.get(siteOf.get(camId)); if (part) (part[k] ||= {})[camId] = v; else rest[k][camId] = v; } }
+    }
+    for (const k of this.lists) {
+      const mine = new Map(ids.map(id => [id, []])); rest[k] = [];
+      for (const x of this.data[k] || []) (mine.get(x.siteId) || rest[k]).push(x);
+      for (const id of ids) per.get(id)[k] = mine.get(id);
+    }
+    return [...ids.map(id => [this.siteFile(id), per.get(id)]), [this.file, rest]];
+  }
   // Written at most `delay` ms after the first unsaved change: a later save() never pushes a pending write back
   // (with a camera analyzed every few seconds, a write that waited for a quiet moment never happened).
   save(delay = 400) {
@@ -188,22 +250,27 @@ class Store {
   saved() { if (this.failing) console.log(`${this.file} saved again.`); this.failing = false; }
   // A failed write (disk full, drive removed) is retried every 10 s and never loses the data in memory.
   failed(e) {
-    if (!this.failing) console.error(`Could not save ${this.file} (${e.code || e.message}). Retrying every 10 s.`);
+    if (!this.failing) console.error(`Could not save ${this.name} (${e.code || e.message}${e.path ? `, ${e.path}` : ''}). Retrying every 10 s.`);
     this.failing = true;
     this.save(10000);
   }
   // The write of a save that is due, while the server runs: the data is put into text on the server's thread (a
   // record list a slice at a time), and the disk's work (writing it, flushing it, tens of megabytes of it) is not
-  // waited for there (storage.js writeFileAtomicAsync). One write at a time: data due again meanwhile is written
-  // right after it. A write that flush overtook is dropped, so the file never goes back to an older version.
+  // waited for there (storage.js writeFileAtomicAsync). One write at a time, one file after another: data due again
+  // meanwhile is written right after it. A write that flush overtook is dropped, so a file never goes back to an
+  // older version.
   async write() {
     clearTimeout(this.timer); this.timer = null;
     if (this.writing) { this.again = true; return; }
     this.writing = true;
     const v = ++this.version;
     try {
-      const text = Array.isArray(this.data[this.records]) ? recordsText(this.data, this.records) : JSON.stringify(this.data);
-      if (await writeFileAtomicAsync(this.file, text, { backup: true, current: () => this.version === v })) this.saved();
+      let whole = true;
+      for (const [file, data] of this.parts()) {
+        const text = Array.isArray(data[this.records]) ? recordsText(data, this.records) : JSON.stringify(data);
+        if (!await writeFileAtomicAsync(file, text, { backup: true, current: () => this.version === v })) { whole = false; break; }
+      }
+      if (whole) this.saved();
     } catch (e) { this.failed(e); }
     this.writing = false;
     if (this.again) { this.again = false; this.save(0); }
@@ -214,7 +281,7 @@ class Store {
     clearTimeout(this.timer); this.timer = null;
     this.version++;
     try {
-      writeFileAtomic(this.file, JSON.stringify(this.data), { backup: true });
+      for (const [file, data] of this.parts()) writeFileAtomic(file, JSON.stringify(data), { backup: true });
       this.saved();
     } catch (e) {
       if (strict) throw e;
@@ -237,17 +304,28 @@ const main = new Store('db.json', {
   shadow: {},
   // The person check's record per camera (analyzer.js trustOf): how often it found what the AI's looks found.
   checks: {}
-});
-const obs = new Store('observations.json', { items: [] }, 'items');
+}, { lists: ['recorders', 'cameras', 'rules', 'alerts', 'cases', 'plates'], boxes: ['siteSettings', 'siteUsage', 'modelChecks', 'shadow'], byCam: ['checks'], newest: { alerts: 'time' } });
+const obs = new Store('observations.json', { items: [] }, { records: 'items', lists: ['items'], newest: { items: 't' }, sites: main });
 // The plate log (analyzer.js logPlates, the Vehicles page): one entry per visit of a plate to a camera, kept
 // config.js PLATE_DAYS, apart from the observations (which go after the AI retention or the observation cap).
 // seeded: the plates the observations held when the log came in were copied into it once.
-const vstore = new Store('vehicles.json', { visits: [], seeded: false }, 'visits');
+const vstore = new Store('vehicles.json', { visits: [], seeded: false }, { records: 'visits', lists: ['visits'], newest: { visits: 'lastSeen' }, sites: main });
 // Face recognition: people with their face signatures and sightings (faces.js). Kept apart from db.json because
-// the signatures are bulky and change with every recognized face.
-const fstore = new Store('faces.json', { people: [], seq: 0 });
+// the signatures are bulky and change with every recognized face. seqs: per site, the number its last new person got
+// (each site counts its own people from 1: faces.js nextNum).
+const fstore = new Store('faces.json', { people: [], seqs: {} }, { lists: ['people'], boxes: ['seqs'], sites: main });
 // The POS feed's transactions (pos.js), every site's, newest first, kept config.js ALERT_DAYS.
-const pstore = new Store('pos.json', { items: [] }, 'items');
+const pstore = new Store('pos.json', { items: [] }, { records: 'items', lists: ['items'], newest: { items: 't' }, sites: main });
+
+// Pictures and clips stored before every site had its own folder go into the folder of the site their camera or
+// person belongs to (storage.js): a camera's site is its own, or for a deleted camera the one its records name.
+moveLegacyFiles(() => {
+  const cam = new Map();
+  for (const list of [vstore.data.visits, obs.data.items, main.data.alerts]) for (const x of list) if (x.siteId && x.camId) cam.set(x.camId, x.siteId);
+  for (const c of main.data.cameras) if (c.siteId) cam.set(c.id, c.siteId);
+  const person = new Map(fstore.data.people.map(p => [p.id, p.siteId]));
+  return { cam: id => cam.get(id), person: id => person.get(id) };
+});
 
 // ---------- per-site data ----------
 // Everything a site owns carries its siteId: recorders, cameras, rules, alerts, cases, plates, observations and
@@ -620,6 +698,11 @@ export const faceDb = fstore.data;
 export const saveFaces = () => fstore.save(2000);
 export const posLog = pstore.data;
 export const savePos = () => pstore.save(2000);
+// What a site owns in the stores, as site-move.js hands it to a server of its own: every list whose records carry
+// their site, by the name it has there ([the store's data, its key]: the lists are replaced, never changed in place),
+// and db.json's boxes with one entry per site. The same lists and boxes each site's own files hold (Store).
+export const SITE_LISTS = { ...Object.fromEntries(main.lists.map(k => [k, [main.data, k]])), observations: [obs.data, 'items'], visits: [vstore.data, 'visits'], pos: [pstore.data, 'items'], people: [fstore.data, 'people'] };
+export const SITE_BOXES = main.boxes;
 export const DEFAULTS = SITE_DEFAULTS;
 export const AUTH_DEFAULTS = SERVER_DEFAULTS.auth;
 

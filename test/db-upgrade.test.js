@@ -3,7 +3,8 @@
 // a rule the owner deleted earlier is not brought back; a case made from one alert (alertId) holds it in alertIds;
 // settings saved before the POS feed and the Reports shifts get their defaults; the 20 AI agent slots become one
 // agent per alert rule, keeping the model the calls asked; the vision model server (a machine with a graphics card)
-// is gone, with every pick of its models; the face settings become one set for every site. Run with: npm test
+// is gone, with every pick of its models; the face settings become one set for every site; every site gets its own
+// folder (its records, pictures and clips) and its own count of people. Run with: npm test
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -29,6 +30,11 @@ fs.writeFileSync(DB_FILE, JSON.stringify({
   cases: [{ id: 'k_old', siteId: 's_old', type: 'report', title: 'Old report', notes: '', alertId: 'a_old', status: 'open', created: 1 }],
   alerts: [{ id: 'a_old', time: Date.now(), siteId: 's_old', camId: 'c_till', kind: 'rule', ruleId: 'r_cash', severity: 'critical', title: 'Cash', summary: '', status: 'open', verdict: null, comments: [], log: [], objects: [] }]
 }));
+// The same store's people, numbered by one count for the whole server, and every site's pictures and clips in one
+// images/ and one videos/ folder; a camera and a person that no record names a site for.
+const person = (id, siteId, num, createdAt) => ({ id, siteId, num, name: '', createdAt, firstSeen: createdAt, lastSeen: createdAt, count: 1, templates: [], cover: `faces/${id}/cover-1.jpg`, sightings: [] });
+fs.writeFileSync(path.join(DATA, 'database', 'faces.json'), JSON.stringify({ seq: 7, people: [person('f_a', 's_old', 1, 10), person('f_b', 's_old', 2, 20), person('f_c', 's_gpu', 3, 30), person('f_d', 's_gpu', 4, 40), person('f_e', 's_old', 5, 50), person('f_f', 's_gpu', 7, 35)] }));
+for (const f of ['images/c_till/1.jpg', 'videos/c_till/1.mp4', 'images/faces/f_a/cover-1.jpg', 'images/faces/f_c/cover-1.jpg', 'images/c_nobody/9.jpg', 'images/faces/f_nobody/1.jpg']) { fs.mkdirSync(path.dirname(path.join(DATA, f)), { recursive: true }); fs.writeFileSync(path.join(DATA, f), f); }
 const realLog = console.log; console.log = () => {};
 const { db, siteSettings, shareFaces, posLog, DEFAULTS, flushAll } = await import('../server/db.js');
 const { RULES_ADDED, CATALOG_V } = await import('../server/rules-catalog.js');
@@ -95,4 +101,38 @@ test('the face settings are one set for every site; a site keeps its own switch 
   assert.deepEqual(shareFaces('s_gpu').map(x => x.id), ['s_old']);
   assert.deepEqual([old.fps, old.matchThreshold, old.enabled, siteSettings('s_old').rev], [5, 0.5, true, rev + 1]);
   assert.deepEqual(shareFaces('s_gpu'), [], 'nothing to change the second time');
+});
+
+test("every site gets its own folder and its own count of people: nothing of one site is in another's", async () => {
+  const { faceDb } = await import('../server/db.js'), { numberBySite } = await import('../server/faces.js');
+  const at = f => fs.existsSync(path.join(DATA, f)), read = f => JSON.parse(fs.readFileSync(path.join(DATA, f), 'utf8'));
+  // The pictures and clips: moved into the folder of the site their camera or person belongs to.
+  assert.deepEqual(['sites/s_old/images/c_till/1.jpg', 'sites/s_old/videos/c_till/1.mp4', 'sites/s_old/images/faces/f_a/cover-1.jpg', 'sites/s_gpu/images/faces/f_c/cover-1.jpg'].map(at), [true, true, true, true]);
+  assert.deepEqual(['images/c_till', 'videos', 'images/faces/f_a', 'sites/s_gpu/images/c_till'].map(at), [false, false, false, false], 'moved, not copied, and into one site only');
+  assert.deepEqual(['images/c_nobody/9.jpg', 'images/faces/f_nobody/1.jpg'].map(at), [true, true], 'what no record names a site for stays where it was');
+  // The people: the site the shared count began in keeps its numbers, the other is numbered again from 1 in the
+  // order its people were first seen.
+  const nums = id => faceDb.people.filter(p => p.siteId === id).map(p => [p.id, p.num]);
+  for (let i = 0; i < 2; i++) { // once: a second start changes nothing
+    numberBySite();
+    assert.deepEqual(nums('s_old'), [['f_a', 1], ['f_b', 2], ['f_e', 5]]);
+    assert.deepEqual(nums('s_gpu'), [['f_c', 1], ['f_d', 3], ['f_f', 2]]);
+    assert.deepEqual([faceDb.seqs, 'seq' in faceDb], [{ s_old: 7, s_gpu: 3 }, false]);
+  }
+  // The records: each site's in its own files.
+  flushAll(true);
+  const old = read('sites/s_old/database/db.json'), gpu = read('sites/s_gpu/database/db.json'), own = read('database/db.json');
+  assert.deepEqual([old.cameras.map(c => c.id), old.alerts.map(a => a.id), old.cases.map(k => k.id), old.siteSettings.openrouter.model], [['c_till'], ['a_old'], ['k_old'], 'old/vision']);
+  assert.deepEqual([gpu.cameras, gpu.alerts, gpu.cases], [[], [], []]);
+  assert.ok(old.rules.length && old.rules.every(r => r.siteId === 's_old') && gpu.rules.every(r => r.siteId === 's_gpu'));
+  assert.deepEqual([own.bySite, own.cameras, own.alerts, own.rules, own.siteSettings, own.sites.map(x => x.id)], [1, [], [], [], {}, ['s_old', 's_gpu']]);
+  const faces = id => read(`sites/${id}/database/faces.json`);
+  assert.deepEqual([faces('s_old').people.map(p => p.id), faces('s_old').seqs, faces('s_gpu').people.map(p => p.id), faces('s_gpu').seqs], [['f_a', 'f_b', 'f_e'], 7, ['f_c', 'f_d', 'f_f'], 3]);
+  assert.deepEqual([read('database/faces.json').people, read('database/faces.json').bySite], [[], 1]);
+  // Read back by a second process: the sites' files joined are what was in memory.
+  fs.rmSync(path.join(DATA, 'server.pid'), { force: true });
+  const script = `const { db, faceDb } = await import(${JSON.stringify(new URL('../server/db.js', import.meta.url).href)}); process.stdout.write('\\nback ' + JSON.stringify([db.cameras.map(c => [c.id, c.siteId]), db.alerts.map(a => a.id), db.rules.length, faceDb.people.map(p => [p.id, p.siteId, p.num]), faceDb.seqs, db.siteSettings.s_old.openrouter.model]));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, DATA_DIR: DATA }, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out.split('\n').find(l => l.startsWith('back ')).slice(5)),
+    [[['c_till', 's_old']], ['a_old'], db.rules.length, [...nums('s_old'), ...nums('s_gpu')].map(([id, num]) => [id, faceDb.people.find(p => p.id === id).siteId, num]), { s_old: 7, s_gpu: 3 }, 'old/vision']);
 });

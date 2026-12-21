@@ -41,7 +41,7 @@ if [ "${1:-}" = --rollback ]; then
   echo
   echo "The earlier build is running again, and automatic updates are off."
   echo "The database as it was before each update is in $STORAGE_PATH/backups (newest: $(ls -1t "$STORAGE_PATH/backups" 2>/dev/null | head -1))."
-  echo "To put one back:  docker compose stop app && tar -xzf <backup> -C $STORAGE_PATH database && docker compose start app"
+  echo "To put one back:  docker compose stop app && tar -xzf <backup> -C $STORAGE_PATH --exclude=.env && docker compose start app"
   echo "When a fixed version is on GitHub:  git pull && bash scripts/setup-server.sh"
   exit 0
 fi
@@ -89,12 +89,13 @@ if command -v ufw >/dev/null 2>&1 && [ "${FIREWALL:-1}" != 0 ]; then
   ufw status | grep -q "Status: active" || ufw --force enable >/dev/null
 fi
 
-# Before anything changes: the database and .env as they are now, and which build runs now (--rollback).
+# Before anything changes: the database (the server's own files and each site's, in its folder) and .env as they
+# are now, and which build runs now (--rollback).
 echo "[4/5] Backing up the database"
 if [ -f "$STORAGE_PATH/database/db.json" ]; then
   mkdir -p "$STORAGE_PATH/backups"; chmod 700 "$STORAGE_PATH/backups"
   backup="$STORAGE_PATH/backups/$(date +%Y%m%d-%H%M%S)-before-$(git rev-parse --short HEAD 2>/dev/null || echo update).tar.gz"
-  if (umask 077; tar -czf "$backup" -C "$STORAGE_PATH" $(cd "$STORAGE_PATH" && ls database/db.json database/faces.json database/observations.json database/vehicles.json database/pos.json 2>/dev/null) -C "$PWD" .env); then
+  if (umask 077; tar -czf "$backup" -C "$STORAGE_PATH" $(cd "$STORAGE_PATH" && ls database/db.json database/faces.json database/observations.json database/vehicles.json database/pos.json sites/*/database/*.json 2>/dev/null) -C "$PWD" .env); then
     ls -1t "$STORAGE_PATH/backups"/*.tar.gz | tail -n +15 | xargs -r rm -f   # the newest 14 are kept
     echo "  $backup"
   else

@@ -240,9 +240,9 @@ test('a site server that is away: its part says so, the console and its other si
 });
 
 test('a site that runs on the console goes to a server added for it: its records and files go, nothing stays, and it waits while its camera does not answer from there', async () => {
-  const { FRAMES_DIR } = await import('../server/config.js');
+  const { siteDir } = await import('../server/config.js');
   db.servers.push({ ...structuredClone(SERVER), id: 'sv_two' });
-  const id = (await con('POST', '/api/sites', { name: 'Parkside' })).data.id;
+  const id = (await con('POST', '/api/sites', { name: 'Parkside' })).data.id, FRAMES_DIR = siteDir(id, 'images');
   // Its camera answers from the new server (the address is that server's own port); a second one does not.
   const cam = (await con('POST', `/api/cameras?siteId=${id}`, { name: 'Counter', sourceType: 'rtsp', url: `rtsp://127.0.0.1:${FAR_PORT}/s` })).data;
   const deaf = (await con('POST', `/api/cameras?siteId=${id}`, { name: 'Back door', sourceType: 'rtsp', url: 'rtsp://127.0.0.1:1/s' })).data;
@@ -262,8 +262,8 @@ test('a site that runs on the console goes to a server added for it: its records
   assert.deepEqual(await moved(id), { id, name: 'Parkside', serverId: 'sv_two' });
   assert.equal(srv.move.phase, 'done');
   for (const list of [db.cameras, db.rules, db.alerts]) assert.equal(list.filter(x => x.siteId === id).length, 0);
-  assert.equal(db.siteSettings[id], undefined); assert.equal(fs.existsSync(path.join(FRAMES_DIR, frame)), false, "the console's copy of its picture is gone");
-  assert.deepEqual(fs.readFileSync(path.join(FAR_DATA, 'images', frame)), bytes, 'the picture is on its server, whole');
+  assert.equal(db.siteSettings[id], undefined); assert.equal(fs.existsSync(siteDir(id)), false, "the console's copy of its picture is gone, with the site's whole folder");
+  assert.deepEqual(fs.readFileSync(path.join(FAR_DATA, 'sites', id, 'images', frame)), bytes, "the picture is on its server, whole, in the site's own folder there");
   const info = (await asked(SYSTEM, 'GET', '/api/hub/info')).data;
   assert.equal(info.site.id, id); assert.deepEqual(info.cameras, [{ id: cam.id, name: 'Counter' }]);
   // Used through the console as before: the same camera id, the same alert, the same picture, the site's own key.

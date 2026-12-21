@@ -3,7 +3,7 @@
 // nothing is merged automatically, a person's look-alikes are listed instead; no face found is dropped: one too
 // blurred or unsure to recognize anyone by starts an unclear person, whom a clear face of the same visit takes over;
 // sightings go after FACE_DAYS, and an unknown person with them. The people seen around an alert. What a person's
-// card shows.
+// card shows. Each site numbers its own people from 1 and keeps their pictures in its own folder.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,9 +12,9 @@ import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-faces-test-'));
 const { db, faceDb } = await import('../server/db.js');
-const { recognize, cleanup, similarPeople, facesAround, personView } = await import('../server/faces.js');
+const { recognize, cleanup, similarPeople, facesAround, personView, removePerson, renumber } = await import('../server/faces.js');
 const { dayOf, dayStart } = await import('../public/js/time.js');
-const { FACE_DAYS } = await import('../server/config.js');
+const { FACE_DAYS, storedPath } = await import('../server/config.js');
 
 const T0 = Date.now() - 3600e3;
 db.sites.push({ id: 's_t', name: 'Test' });
@@ -160,4 +160,32 @@ test('the people seen around an alert, nearest first', () => {
   faceDb.people.find(p => p.id === 'p4').sightings.push(...at([T + 30e3]));
   assert.deepEqual(facesAround({ time: T, siteId: 's_t' }).map(x => x.person.id), ['p4', 'p1', 'p2', 'p3'], 'seen 30 s after it: nearest');
   reset();
+});
+
+test('each site numbers its own people from 1 and keeps their pictures in its own folder', () => {
+  reset(); for (const id of Object.keys(faceDb.seqs)) delete faceDb.seqs[id];
+  db.sites.push({ id: 's_u', name: 'Other store' });
+  db.cameras.push({ id: 'cU', siteId: 's_u', enabled: true });
+  const T = T0 + 3000e3; // after the frames above
+  frame('cA', T, face(sig(100)));
+  frame('cU', T + 1e3, face(sig(100)));                        // the same face in another site: that site's own person
+  frame('cU', T + 2e3, face(sig(110), [1000, 200, 90, 90]));
+  frame('cA', T + 3e3, face(sig(120), [1000, 200, 90, 90]));
+  frame('cU', T + 60e3, face(sig(130), [200, 500, 90, 90]));
+  assert.deepEqual(faceDb.people.map(p => [p.siteId, p.num]), [['s_t', 1], ['s_u', 1], ['s_u', 2], ['s_t', 2], ['s_u', 3]]);
+  assert.deepEqual(faceDb.seqs, { s_t: 2, s_u: 3 });
+  for (const p of faceDb.people) {
+    assert.ok(p.cover && fs.existsSync(storedPath(p.siteId, 'images', p.cover)), `Person #${p.num} of ${p.siteId}: the cover is in the site's folder`);
+    assert.equal(fs.existsSync(storedPath(p.siteId === 's_t' ? 's_u' : 's_t', 'images', p.cover)), false, 'and in no other');
+  }
+  // A number is never given twice in a site: the last person deleted, the next one still gets the next number.
+  removePerson(faceDb.people.find(p => p.siteId === 's_u' && p.num === 3));
+  frame('cU', T + 120e3, face(sig(140), [600, 500, 90, 90]));
+  assert.deepEqual(faceDb.people.filter(p => p.siteId === 's_u').map(p => p.num), [1, 2, 4]);
+  // People who come into a site (one site moved into another) get its next numbers, in the order they had.
+  const moved = faceDb.people.filter(p => p.siteId === 's_u');
+  for (const p of moved) p.siteId = 's_t';
+  renumber(moved);
+  assert.deepEqual(faceDb.people.map(p => p.num).sort((a, b) => a - b), [1, 2, 3, 4, 5]);
+  assert.deepEqual(moved.map(p => p.num), [3, 4, 5]);
 });

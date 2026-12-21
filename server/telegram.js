@@ -9,9 +9,8 @@
 // public address or webhook needs to be set up. A bot that has a webhook set elsewhere answers 409: it is then asked
 // again every minute, and the alerts are still sent with their buttons. Never throws.
 import fs from 'node:fs';
-import path from 'node:path';
 import { db, saveDb, siteSettings } from './db.js';
-import { VIDEOS_DIR } from './config.js';
+import { storedPath } from './config.js';
 import { broadcast } from './events.js';
 import { fmtT } from '../public/js/time.js';
 
@@ -41,7 +40,7 @@ export async function sendClip(a) {
   try {
     const n = siteSettings(a.siteId).notifications;
     if (!a.tg || a.tg.clip || a.clip?.status !== 'saved' || !n.telegramToken || String(n.telegramChatId) !== a.tg.chat) return;
-    const file = path.join(VIDEOS_DIR, a.clip.file);
+    const file = storedPath(a.siteId, 'videos', a.clip.file);
     if (!fs.existsSync(file) || fs.statSync(file).size > CLIP_MAX_BYTES) return;
     a.tg.clip = true; saveDb();
     const cam = db.cameras.find(c => c.id === a.camId), fd = new FormData();

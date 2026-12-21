@@ -1,7 +1,9 @@
 // Local storage: the one place that decides where the app's files go and how they are written.
-// - The storage folder (Settings > Local storage) holds everything the app records, one subfolder per kind
-//   (STORAGE_LAYOUT in config.js). data/storage.json remembers the choice across restarts; without it the
-//   storage folder is DATA_DIR itself.
+// - The storage folder (Settings > Local storage) holds everything the app records: a folder per site in sites/,
+//   with everything of that site, and beside it what belongs to the whole server (STORAGE_LAYOUT and SITE_LAYOUT in
+//   config.js). data/storage.json remembers the choice across restarts; without it the storage folder is DATA_DIR
+//   itself. moveLegacyFiles takes what was stored before sites had their own folders into them, and moveSiteFiles
+//   a site's files into another site's.
 // - writeFileAtomic is how every file is saved: a temporary file, flushed to disk, then renamed into place, so a
 //   crash or power cut leaves the old file or the new one, never half of one. unique:true never replaces a file.
 //   writeFileAtomicAsync does the same for the large files written while the server runs (the data files, alert
@@ -17,8 +19,8 @@ import path from 'node:path';
 import util from 'node:util';
 import crypto from 'node:crypto';
 import {
-  ROOT, DATA_DIR, STORAGE_LAYOUT, STORAGE_POINTER, readStoragePointer, setStorageDir, pauseSync,
-  STORAGE_DIR, DB_DIR, FRAMES_DIR, LOGS_DIR
+  ROOT, DATA_DIR, STORAGE_LAYOUT, SITE_LAYOUT, STORAGE_POINTER, readStoragePointer, setStorageDir, pauseSync,
+  STORAGE_DIR, DB_DIR, LOGS_DIR, siteDir
 } from './config.js';
 import { processName } from './instance.js';
 import { dayOf, addDays, stamp, fileStamp } from '../public/js/time.js';
@@ -26,8 +28,19 @@ import { dayOf, addDays, stamp, fileStamp } from '../public/js/time.js';
 const WIN = process.platform === 'win32';
 const LOG_DAYS = 30;
 const OWNER = '.owner.json';                 // { pid } of the server using a storage folder
-const DB_FILES = ['db.json', 'observations.json', 'vehicles.json', 'faces.json'];
+const DB_FILES = ['db.json', 'observations.json', 'vehicles.json', 'faces.json']; // as they lay in data/ before the storage folder had subfolders (migrateLegacy)
 const folderOf = k => STORAGE_LAYOUT[k][0];
+// Where the pictures and clips of every site lay together until 2026-12-21, one folder per camera (and
+// images/faces/<person>): the storage folder's images/ and videos/ (moveLegacyFiles).
+const LEGACY = ['images', 'videos'];
+// The folders of a storage folder that hold data files (the stores write them from memory: db.js): the server's
+// own and each site's; and those files, with their .bak copies.
+function dataDirs(dir) {
+  const sites = path.join(dir, folderOf('sites')), out = [path.join(dir, folderOf('database'))];
+  try { for (const d of fs.readdirSync(sites, { withFileTypes: true })) if (d.isDirectory()) out.push(path.join(sites, d.name, SITE_LAYOUT.database[0])); } catch { /* no site has a folder yet */ }
+  return out;
+}
+const dataFiles = dir => dataDirs(dir).flatMap(d => { try { return fs.readdirSync(d).filter(f => /\.json(\.bak)?$/.test(f)).map(f => path.join(d, f)); } catch { return []; } });
 const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB';
 
 // ---------- paths ----------
@@ -141,7 +154,7 @@ export function loadJson(file) {
 // Data from before the storage folder had subfolders (data/db.json, data/frames...) is moved into them.
 function migrateLegacy() {
   if (!samePath(STORAGE_DIR, DATA_DIR)) return;
-  const moves = [...DB_FILES.map(f => [f, path.join(DB_DIR, f)]), ['frames', FRAMES_DIR]];
+  const moves = [...DB_FILES.map(f => [f, path.join(DB_DIR, f)]), ['frames', path.join(STORAGE_DIR, LEGACY[0])]];
   for (const [name, to] of moves) {
     const from = path.join(DATA_DIR, name);
     if (!fs.existsSync(from)) continue;
@@ -166,9 +179,60 @@ export function initStorage() {
   ensureLayout(STORAGE_DIR);
   // A data file's write that the last run did not finish (the server ended while the disk was still working: an
   // unfinished copy of up to tens of megabytes): nothing reads it, and no other copy of the app runs on this folder.
-  try { for (const f of fs.readdirSync(DB_DIR)) if (f.endsWith('.tmp')) fs.rmSync(path.join(DB_DIR, f), { force: true }); } catch { /* nothing to clear */ }
+  for (const d of dataDirs(STORAGE_DIR)) try { for (const f of fs.readdirSync(d)) if (f.endsWith('.tmp')) fs.rmSync(path.join(d, f), { force: true }); } catch { /* nothing to clear */ }
   writeOwner(STORAGE_DIR);
   process.on('exit', () => { if (readOwner(STORAGE_DIR)?.pid === process.pid) fs.rmSync(path.join(STORAGE_DIR, OWNER), { force: true }); });
+}
+
+// ---------- a site's own folder ----------
+// Everything in a folder goes into another (which may exist): a folder whole when the other has none of that name,
+// else what is in it; a file never over one that is there. The emptied folder is removed. Only names change (both
+// are in the storage folder), so it takes no time worth counting. Returns how many files or folders could not go.
+export function moveFolder(from, to) {
+  let entries; try { entries = fs.readdirSync(from, { withFileTypes: true }); } catch { return 0; } // nothing stored there
+  let left = 0;
+  if (!fs.existsSync(to)) {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    try { renameRetry(from, to); return 0; } catch { /* in use as a whole: what is in it, one by one */ }
+  }
+  fs.mkdirSync(to, { recursive: true });
+  for (const e of entries) {
+    const a = path.join(from, e.name), b = path.join(to, e.name);
+    if (e.isDirectory()) left += moveFolder(a, b);
+    else if (fs.existsSync(b)) { left++; console.warn(`[storage] ${a} left in place: ${b} already exists.`); }
+    else try { renameRetry(a, b); } catch (err) { left++; console.warn(`[storage] ${a} could not be moved to ${b}: ${err.code || err.message}`); }
+  }
+  try { fs.rmdirSync(from); } catch { /* something stayed */ }
+  return left;
+}
+// One site moved into another (api.js): its stored pictures and clips become the other site's.
+export function moveSiteFiles(fromId, toId) {
+  for (const kind of LEGACY) moveFolder(siteDir(fromId, kind), siteDir(toId, kind));
+}
+// What was stored before every site had its own folder goes into them (run by db.js at every start, once its
+// stores are read; it does nothing when nothing is left there). sites(): { cam, person }, each id -> the site its
+// records name. A camera's or person's folder that no record names a site for stays where it is: nothing is
+// deleted here.
+export function moveLegacyFiles(sites) {
+  const old = LEGACY.map(k => path.join(STORAGE_DIR, k)).filter(d => fs.existsSync(d));
+  if (!old.length) return;
+  const { cam, person } = sites(), list = d => { try { return fs.readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name); } catch { return []; } };
+  let moved = 0, left = 0;
+  const take = (from, siteId, kind, rel) => { if (siteId && !moveFolder(from, path.join(siteDir(siteId, kind), rel))) moved++; else left++; };
+  for (const kind of LEGACY) {
+    const dir = path.join(STORAGE_DIR, kind);
+    for (const name of list(dir)) {
+      if (kind === 'images' && name === 'faces') { for (const id of list(path.join(dir, name))) take(path.join(dir, name, id), person(id), kind, path.join(name, id)); try { fs.rmdirSync(path.join(dir, name)); } catch { /* some stayed */ } }
+      else take(path.join(dir, name), cam(name), kind, name);
+    }
+    try { fs.rmdirSync(dir); } catch { /* some stayed */ }
+  }
+  if (moved || left) console.log(`Storage: every site has its own folder now (${path.join(STORAGE_DIR, folderOf('sites'))}): the pictures and clips of ${moved} cameras and people moved into their site's${left ? `; ${left} folders that no camera, person or record of this database names stay in ${old.join(' and ')}` : ''}.`);
+}
+// The folders in sites/ that belong to no site of this server (ids: its sites'): left by a database that was
+// restored without them, or lost. Nothing reads or removes them.
+export function strayFolders(ids) {
+  try { return fs.readdirSync(path.join(STORAGE_DIR, folderOf('sites')), { withFileTypes: true }).filter(d => d.isDirectory() && !ids.includes(d.name)).map(d => d.name); } catch { return []; }
 }
 
 // ---------- logs ----------
@@ -245,12 +309,13 @@ export async function checkTarget(input) {
   return { ok: true, dir, existing, occupied, free, need };
 }
 
-// Files to move: every storage subfolder except database (the stores are written from memory at the switch).
+// Files to move: every storage subfolder except the data files, the server's and each site's (the stores are
+// written from memory at the switch).
 async function filesToCopy(from) {
   const out = [];
   for (const k of Object.keys(STORAGE_LAYOUT)) {
     if (k === 'database') continue;
-    for (const f of await walk(path.join(from, folderOf(k)))) out.push({ rel: path.join(folderOf(k), f.rel), size: f.size });
+    for (const f of await walk(path.join(from, folderOf(k)))) if (!(k === 'sites' && f.rel.split(path.sep)[1] === SITE_LAYOUT.database[0])) out.push({ rel: path.join(folderOf(k), f.rel), size: f.size });
   }
   return out;
 }
@@ -335,11 +400,11 @@ async function runMove(j, occupied, flush) {
   try {
     ensureLayout(to);
     flush(true);
-    for (const f of DB_FILES) { const p = path.join(DB_DIR, f); if (fs.existsSync(p)) JSON.parse(fs.readFileSync(p, 'utf8')); }
+    for (const f of dataFiles(to)) if (f.endsWith('.json')) JSON.parse(fs.readFileSync(f, 'utf8'));
     writeOwner(to);
     writePointer(to); // last: until here a restart still uses the old folder
   } catch (e) {
-    for (const f of [...DB_FILES.flatMap(n => [n, n + '.bak']).map(n => path.join(to, folderOf('database'), n)), path.join(to, OWNER)]) fs.rmSync(f, { force: true });
+    for (const f of [...dataFiles(to), path.join(to, OWNER)]) fs.rmSync(f, { force: true });
     setStorageDir(from); flush(false); throw new Error(`switching failed (${e.message})`); }
   j.switched = true; // from here on the new folder is live: a later error never removes its files
   fs.rmSync(path.join(from, OWNER), { force: true });
@@ -351,7 +416,7 @@ async function runMove(j, occupied, flush) {
     for (const f of await filesToCopy(from)) {
       try { const a = fs.statSync(path.join(from, f.rel)), b = fs.statSync(path.join(to, f.rel)); if (a.size === b.size) { fs.rmSync(path.join(from, f.rel)); removed++; } } catch { /* kept */ }
     }
-    for (const f of DB_FILES) for (const s of ['', '.bak']) fs.rmSync(path.join(from, folderOf('database'), f + s), { force: true });
+    for (const f of dataFiles(from)) fs.rmSync(f, { force: true });
     for (const [f] of Object.values(STORAGE_LAYOUT)) removeEmptyDirs(path.join(from, f));
     j.removed = removed;
   } catch (e) { console.error(`Storage: removing the old copies in ${from} stopped: ${e.message}. They can be deleted by hand.`); }
@@ -365,13 +430,19 @@ function removeEmptyDirs(dir) {
 }
 
 // ---------- views ----------
-// Settings > Local storage: where everything is, how much it takes, and the last move.
-export async function storageStatus() {
-  const folders = [];
+// Settings > Local storage: where everything is, how much it takes, and the last move. sites: the server's sites;
+// each has a row of its own, its folder (a folder in sites/ of no site here too: strayFolders).
+export async function storageStatus(sites = []) {
+  const folders = [], sum = files => files.reduce((s, f) => s + f.size, 0);
+  const row = async (key, name, label, desc) => { const files = await walk(path.join(STORAGE_DIR, name)), bytes = sum(files); folders.push({ key, name, label, desc, path: path.join(STORAGE_DIR, name), files: files.length, bytes, sizeText: fmtBytes(bytes) }); return files; };
   for (const [key, [name, label, desc]] of Object.entries(STORAGE_LAYOUT)) {
-    const files = await walk(path.join(STORAGE_DIR, name));
-    const bytes = files.reduce((s, f) => s + f.size, 0);
-    folders.push({ key, name, label, desc, path: path.join(STORAGE_DIR, name), files: files.length, bytes, sizeText: fmtBytes(bytes) });
+    if (key !== 'sites') { await row(key, name, label, desc); continue; }
+    const here = sites.filter(x => !x.serverId);
+    for (const id of [...here.map(x => x.id), ...strayFolders(here.map(x => x.id))]) {
+      const site = here.find(x => x.id === id), files = await row(`site:${id}`, path.join(name, id), site ? site.name : 'No site of this server', '');
+      folders.at(-1).desc = site ? `Everything ${site.name} records, and nothing of another site. ${Object.values(SITE_LAYOUT).map(([f, l, d]) => `${l} (${f}/, ${fmtBytes(sum(files.filter(x => x.rel.split(path.sep)[0] === f)))}): ${d}`).join('. ')}`
+        : 'A folder left by a site that is not in this database (the database was restored without it, or lost). Nothing uses it and nothing deletes it.';
+    }
   }
   const pointed = readStoragePointer(), total = folders.reduce((s, f) => s + f.bytes, 0), d = disk(STORAGE_DIR);
   return {
