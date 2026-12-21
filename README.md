@@ -1683,7 +1683,7 @@ is kept per site, and every page shows and changes the selected site only:
   `hint(text, true)` makes a field's help line one. **Settings → AI models** uses it for the three texts of the AI agents card, for
   every help line, mode and switch text of the Monitoring card, its AI engine line and the *Compare a model* text.
   The Monitoring card's fields keep their name, box and help line on the same three lines across a row
-  (`#moncard .formgrid` in `app.css`), so a name that takes two lines leaves the boxes level. The *AI providers* and
+  (`#moncard .formgrid` in `app.css`), so a name that takes two lines leaves the boxes level. The Alert Rules page folds its opening text the same way. The *AI providers* and
   *Compare a model* cards there open closed (`details.fold`), with what is set up or compared in their heading,
   and so does *This site's AI calls* in the AI usage card (its heading has the calls and cost since the counters
   began; the provider's account above it stays in view, and a live refresh leaves the section as the reader has it).
