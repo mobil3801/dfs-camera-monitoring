@@ -2000,12 +2000,14 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   they are read, at every frame, so a change applies at once (a new frame width restarts that camera's AI stream).
   **The frame width is automatic** (owner, 2026-12-21; `settings.analysis.frameWidth` 0, the default, and every
   existing site's once: `frameWidthV`): the AI's pictures are as wide as the stream it reads comes from the
-  recorder (the sub or main stream picked for the camera, in its true shape: *Half-width video*), at most 1920 px
-  (`FRAME_MAX`); the server reads that width from the stream's first picture (`camWidths`, `jpegWidth` in
+  recorder (the sub or main stream picked for the camera, in its true shape: *Half-width video*), at most 1280 px
+  (`FRAME_MAX`; a typed width may be up to 1920); the server reads that width from the stream's first picture (`camWidths`, `jpegWidth` in
   `server/stream.js`). *Frame width sent to AI* left blank in **Settings → AI models → Monitoring** is automatic; a
   number there, or in a camera's own Detection settings, makes the pictures at most that wide. A wider picture
-  costs more tokens a look with most models: a camera whose AI reads a 1280 px main stream sends 1280 px pictures on
-  automatic, where 768 px was the default before.
+  costs more tokens a look with most models and more of the server's CPU: a camera whose AI reads a main stream sends
+  1280 px pictures on automatic, where 768 px was the default before. Without the 1280 limit (the first hour of
+  1.0.98 on MOBIL, 2026-12-21) the 13 cameras on a 1920 × 1080 main stream sent pictures of that size, and the
+  server's CPU went from about 40 % to 60-70 %.
   The camera form names the alert rules that have the camera ticked; after a save it says when the camera is in a
   rule but not analyzed now, and why.
 - Each AI camera makes at most `86400 / interval` calls a day (exactly that in continuous mode; on motion, plus the
