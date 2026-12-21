@@ -358,11 +358,7 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .login .card{width:min(380px,100%);padding:26px}
 .login .card:has(form[data-form="auth-setup"]),.login .card:has(form[data-form="auth-register"]){width:min(460px,100%)}
 .login h3{font-size:17px}
-/* Admin Panel (pages/admin.js): tab bar, tables that become cards on a phone, the permission matrix */
-.admtabs{display:flex;gap:4px;padding:4px;margin-bottom:14px;background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow-x:auto}
-.admtabs a{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:8px;color:var(--ink);text-decoration:none;white-space:nowrap;font-weight:500;margin:0}
-.admtabs a:hover{background:var(--surface2)}
-.admtabs a.on{background:var(--accent);color:var(--accent-ink)}
+/* Admin Panel (pages/admin.js): tables that become cards on a phone, the permission matrix */
 a.kpi{color:var(--ink);text-decoration:none}
 a.kpi:hover{border-color:var(--accent)}
 .rtable td.acts{text-align:right;white-space:nowrap}
@@ -383,9 +379,6 @@ a.kpi:hover{border-color:var(--accent)}
  .rtable td[data-l]::before{content:attr(data-l);flex:0 0 96px;color:var(--muted);font-size:12px}
  .rtable td.acts{text-align:left;white-space:normal;flex-wrap:wrap;gap:6px;padding-top:8px}
  .rtable td.acts>*{margin:0}
- .admtabs a span{display:none}
- .admtabs a.on span{display:inline}
- .admtabs a{padding:9px 12px}
 }
 /* AI agents table (Settings → AI models) */
 .agtable td{vertical-align:top}
@@ -393,7 +386,7 @@ table.rowtable td>input,table.rowtable td>select{width:100%}
 .agmodel{min-width:240px;max-width:320px}
 label.f .agmodel{max-width:none}
 #moncard[data-mon="continuous"] .motion-only{display:none!important}
-/* An agent's sub-agents, one line per camera */
+/* An agent's sub-agents: a closed section (its heading counts them), one line per camera */
 .agsubs{min-width:200px}
 .agsub{padding:3px 0}
 .agsub+.agsub{border-top:1px solid var(--line)}

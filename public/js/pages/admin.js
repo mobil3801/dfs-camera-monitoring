@@ -1,13 +1,20 @@
 // Admin Panel: dashboard, users, roles, the permission matrix, the security and audit log (server/admin.js), the
 // server's health and the site servers (server/servers.js).
-// Each tab needs its own permission; the sign-in settings are Settings → Security (settings.js).
-import { $, esc, ic, S, api, can, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload, busy, DETECTOR_STATES } from '../core.js';
+// It opens on the list of its sections, one card each (core.js hubList, as Settings does); a section shows under a
+// way back to the list. Each section needs its own permission; the sign-in settings are Settings → Security
+// (settings.js), listed here as a card too.
+import { $, esc, ic, S, api, can, hubList, backLink, onAct, onChange, onForm, modal, closeModal, toast, fmt, fmtHM, ago, copyText, areaChart, pager, kpi, reload, busy, DETECTOR_STATES } from '../core.js';
 import { setTop, refresh } from '../app.js';
 
+// [key, title, who sees it (any of these permissions), icon, description]
 const TABS = [
-  ['', 'Dashboard', ['security.view', 'users.view', 'roles.view'], 'dashboard'], ['users', 'Users', ['users.view'], 'watchlist'], ['roles', 'Roles', ['roles.view'], 'shield'],
-  ['permissions', 'Permissions', ['roles.view'], 'key'], ['logs', 'Security & audit logs', ['security.view'], 'log'], ['system', 'System', ['security.view'], 'analytics'],
-  ['servers', 'Site servers', ['servers.view'], 'site']
+  ['dashboard', 'Dashboard', ['security.view', 'users.view', 'roles.view'], 'dashboard', 'Users by status, roles, recent sign-ins and security events at a glance'],
+  ['users', 'Users', ['users.view'], 'watchlist', 'The people who can sign in: their roles, camera access, invitations, passwords and sessions'],
+  ['roles', 'Roles', ['roles.view'], 'shield', 'Named sets of permissions that are given to users'],
+  ['permissions', 'Permissions', ['roles.view'], 'key', 'What each role may see and do, permission by permission'],
+  ['logs', 'Security & audit logs', ['security.view'], 'log', 'Sign-ins, security events and changes made in this console'],
+  ['system', 'System', ['security.view'], 'analytics', 'The server\'s health: processor, memory, storage, video streams and AI calls'],
+  ['servers', 'Site servers', ['servers.view'], 'site', 'A server of its own for a new site, apart from every other site']
 ];
 // What is on screen: filters and pages of the lists, kept while moving between tabs.
 const A = { users: { q: '', status: '', role: '', page: 1 }, logs: { type: '', q: '', page: 1 } };
@@ -18,13 +25,16 @@ const roleOf = id => meta.roles.find(r => r.id === id);
 export default {
   title: 'Admin Panel',
   async render(view, [tab = '', arg]) {
-    const tabs = TABS.filter(t => can(...t[2]));
-    if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
-    setTop({ title: 'Admin Panel', crumb: tabs.find(t => t[0] === tab)[1] });
-    view.innerHTML = `<div class="admtabs" role="navigation" aria-label="Admin Panel sections">${tabs.map(([k, l, , i]) => `<a href="#admin${k ? '/' + k : ''}" class="${k === tab ? 'on' : ''}">${ic(i, 'sm')}<span>${l}</span></a>`).join('')}
-      ${can('security.view') ? `<a href="#settings/security">${ic('lock', 'sm')}<span>Sign-in settings</span></a>` : ''}</div><div id="adm"></div>`;
+    const tabs = TABS.filter(t => can(...t[2])), meta = tabs.find(t => t[0] === tab);
+    setTop({ title: meta ? meta[1] : 'Admin Panel', crumb: meta ? 'Admin Panel' : '' });
     clearInterval(sysTimer);
-    await ({ '': dashboard, users, roles, permissions, logs, system, servers })[tab]($('#adm'), arg);
+    if (!meta) { // the list of sections; also for a section that does not exist or is not this user's
+      view.innerHTML = hubList([...tabs.map(([k, l, , i, d]) => [`#admin/${k}`, l, d, i]),
+        ...(can('security.view') ? [['#settings/security', 'Sign-in settings', 'Registration, password rules, sessions, lockout, invitations and outgoing email (Settings → Security)', 'lock']] : [])]);
+      return;
+    }
+    view.innerHTML = `${backLink('#admin', 'Admin Panel')}<div id="adm"></div>`;
+    await ({ dashboard, users, roles, permissions, logs, system, servers })[tab]($('#adm'), arg);
     return () => clearInterval(sysTimer); // leaving the page stops the System tab's refresh (app.js render)
   }
 };

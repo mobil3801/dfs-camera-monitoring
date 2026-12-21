@@ -15,6 +15,10 @@ export const cap = s => String(s || '').charAt(0).toUpperCase() + String(s || ''
 // A long explanation, the one way a page folds it: its first line, cut with "…", and a Read more button that shows
 // all of it (and Read less). t is HTML; a text that changes later is set on its first span (.more > span).
 export const more = t => `<span class="more"><span>${t}</span><button type="button" data-act="more" aria-expanded="false">Read more</button></span>`;
+// A page's sections as a list of cards (Settings, the Admin Panel): items are [href, title, description, icon].
+export const hubList = items => `<div class="setlist">${items.map(([h, t, d, i]) => `<a href="${h}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`;
+// The way back from one of those sections to its list.
+export const backLink = (href, label) => `<a href="${href}" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} ${label}</a>`;
 // A field's help line under it; fold: as a folded explanation (more).
 export const hint = (t, fold) => `<small>${fold ? more(t) : t}</small>`;
 export const debounce = (fn, ms = 300) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };

@@ -1,6 +1,6 @@
 // Settings hub: AI models (the providers a site has a key for), notifications, POS (cash registers), Reports shifts, sites, local storage,
 // security (how people sign in), appearance. Each section shows for the users who may read it (SECTIONS).
-import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint, more } from '../core.js';
+import { $, esc, ic, S, api, ago, plural, sevPill, DETECTOR_STATES, reload, saveSettings, savedToast, appliedText, onAct, onChange, onForm, toast, fmt, fmtT, fmtWD, fmtHMZ, utcStart, pref, busy, camsOfSite, camOf, aiInterval, aiWatched, SENSITIVITY_OPTS, siteOf, modal, closeModal, can, canPage, dateField, fmtDayLong, kpi, copyText, camOptions, checkList, money, frameUrl, hint, more, hubList, backLink } from '../core.js';
 import { setTop, drawShell } from '../app.js';
 import { POS_TYPES } from '../pos.js';
 import { onWake } from '../update.js';
@@ -32,8 +32,8 @@ export default {
     if (sec === 'audit') { location.hash = '#admin/logs'; return; } // the one log is the Admin Panel's
     const shown = SECTIONS.filter(s => s[4]()), meta = shown.find(s => s[0] === sec);
     setTop({ title: meta ? meta[1] : 'Settings', crumb: meta ? 'Settings' : '' });
-    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, POS, the Reports shifts and the alert clip settings under Local storage are those')}<div class="setlist">${shown.map(([k, t, d, i]) => `<a href="#${k === 'devices' ? 'devices' : k === 'audit' ? 'admin/logs' : 'settings/' + k}"><i>${ic(i)}</i><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`; return; }
-    view.innerHTML = `<div style="max-width:980px"><a href="#settings" class="btn sm ghost" style="margin-bottom:10px">${ic('prev', 'sm')} Settings</a><div id="sec"></div></div>`;
+    if (!meta) { view.innerHTML = `${siteNote('AI models, Notifications, POS, the Reports shifts and the alert clip settings under Local storage are those')}${hubList(shown.map(([k, t, d, i]) => [`#${k === 'devices' ? 'devices' : k === 'audit' ? 'admin/logs' : 'settings/' + k}`, t, d, i]))}`; return; }
+    view.innerHTML = `<div style="max-width:980px">${backLink('#settings', 'Settings')}<div id="sec"></div></div>`;
     return ({ ai, notifications, pos: posSection, reports: shiftsSection, sites, storage, security, appearance })[sec]($('#sec'));
   }
 };
@@ -75,7 +75,7 @@ async function ai(el) {
     ${agentRules().map(r => `<tr data-rule="${r.id}">
       <td><div><b>${esc(r.name)}</b> ${sevPill(r.severity)}<div class="small" id="agst-${r.id}"></div></div></td>
       <td data-l="Model"><div class="row agmodelrow" style="gap:6px;flex-wrap:nowrap"><select name="models_${r.id}" class="agmodel" data-label="${esc(r.name)}: model">${agentModelOptions(ag.models?.[r.id] || '')}</select><button type="button" class="btn sm" data-act="ag-copy" data-id="${r.id}" title="Copy this agent's model to other agents">Copy to…</button></div></td>
-      <td data-l="Sub-agents" class="small"><div class="agsubs" id="agsub-${r.id}"></div></td></tr>`).join('') || '<tr><td colspan="3"><div class="empty">No alert rule is on, so there is no agent and no camera is analyzed. Turn rules on in <a href="#rules">Alerts</a>.</div></td></tr>'}</tbody></table></div>
+      <td data-l="Sub-agents" class="small"><details class="fold agsubs"><summary id="agsubn-${r.id}"></summary><div id="agsub-${r.id}"></div></details></td></tr>`).join('') || '<tr><td colspan="3"><div class="empty">No alert rule is on, so there is no agent and no camera is analyzed. Turn rules on in <a href="#rules">Alerts</a>.</div></td></tr>'}</tbody></table></div>
     ${(off => off.length ? `<div class="muted small">${more(`Off, so no agent: ${off.map(r => esc(r.name)).join(', ')}. Turning a rule on in <a href="#rules">Alerts</a> gives it its agent, with the model picked for it before.`)}</div>` : '')(S.rules.filter(r => !r.enabled))}
     <div class="muted small">${more(`<b>Model</b>: which AI the agent asks, from the live list of the models your API keys can use (vision models first: camera analysis needs one; <i>Default</i> follows the default vision model). <b>Copy to…</b> gives the same model to the agents you pick. Sub-agents make no AI calls of their own: all of a camera's sub-agents go through one AI call a look while their agents ask the same model, and in it each rule is judged, counted and alerted on its own. So a camera in several rules costs one call a look, as with one rule. An agent given a different model adds a call a look on its cameras (one call asks one model).`)}</div></section>
 
@@ -261,7 +261,10 @@ function drawAgents() {
     const state = $('#agst-' + r.id), subs = $('#agsub-' + r.id);
     if (!state || !subs) continue; // a rule another console just enabled: its row comes with the page's next drawing
     state.innerHTML = agentState(st);
-    subs.innerHTML = subCams(r).map(c => subLine(c, st?.cameras?.[c.id])).join('') || '<span class="muted">No camera ticked: tick cameras in the rule to give it sub-agents.</span>';
+    const cams = subCams(r), working = cams.filter(c => st?.cameras?.[c.id]?.busy).length, failing = cams.filter(c => st?.cameras?.[c.id]?.lastError).length;
+    // The closed section's heading: how many, and what is worth opening it for.
+    $('#agsubn-' + r.id).innerHTML = `<b>${plural(cams.length, 'sub-agent')}</b>${working ? ` · ${working} working` : ''}${failing ? ` · <span style="color:var(--crit)">${failing} with an error</span>` : ''}`;
+    subs.innerHTML = cams.map(c => subLine(c, st?.cameras?.[c.id])).join('') || '<span class="muted">No camera ticked: tick cameras in the rule to give it sub-agents.</span>';
   }
 }
 // An agent's state: resting after a rate limit, outside its rule's hours, its sub-agents' looks added up.
@@ -324,15 +327,24 @@ const tokens = n => n ? n.toLocaleString() : '—';
 const sees = m => m.vision ? ' <span class="pill accent">vision</span>' : m.vision === false ? ' <span class="pill">no pictures</span>' : m.checkError ? '' : ' <span class="pill">not checked</span>';
 const checkNote = m => !m.checkError ? '' : m.vision === false ? `<br><span class="muted small">${esc(m.checkError)}</span>`
   : `<br><span class="small" style="color:var(--crit)">Check failed: ${esc(m.checkError)}</span>`;
-// The model browser: the site's models, filtered by words, vision and provider ('' = every provider that has a key).
+// The model browser: the site's models, filtered by words, vision and provider ('' = every provider that has a key),
+// in the providers' order or by price (MODEL_ORDERS). It reads its own fields; before they exist: no filter, vision only.
 // Vision only: the models whose provider said they see pictures, and no others.
-function fillModels(filter = '', visionOnly = true, prov = '') {
+// A model's price to sort by: input first (a look is mostly its pictures), then output, then a price per call. A
+// model with no price to compare (your plan with the provider, a router's) comes last in either order.
+const priceKey = m => m.priced === false || m.promptPrice < 0 || m.completionPrice < 0 ? null : [m.promptPrice || 0, m.completionPrice || 0, m.requestPrice || 0];
+const byPrice = dir => (x, y) => { const a = priceKey(x), b = priceKey(y); return !a || !b ? !a - !b : dir * (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]); };
+const MODEL_ORDERS = [['', 'Order: as the providers list them'], ['cheap', 'Cheapest first'], ['dear', 'Most expensive first']];
+function fillModels() {
+  const filter = $('#mfilter')?.value || '', visionOnly = $('#mvision')?.checked ?? true, order = $('#mprice')?.value || '';
+  let prov = $('#mprov')?.value || '';
   const provs = Object.keys(S.aiProviders).filter(p => models.some(m => (m.provider || 'openrouter') === p));
   if (!provs.includes(prov)) prov = '';
   const list = models.filter(m => (!visionOnly || m.vision === true) && (!prov || (m.provider || 'openrouter') === prov) && (!filter || (m.id + ' ' + m.name + ' ' + providerName(m)).toLowerCase().includes(filter.toLowerCase())));
+  if (order) list.sort(byPrice(order === 'cheap' ? 1 : -1));
   // The providers shown with models no answer has placed yet: their list does not say which see pictures.
   const unchecked = (prov ? [prov] : provs).map(p => [p, models.filter(m => (m.provider || 'openrouter') === p && m.vision == null)]).filter(([, ms]) => ms.length);
-  $('#mbrowse').innerHTML = `<div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="Filter models (gemini, gpt, claude, qwen, anthropic…)" value="${esc(filter)}" style="flex:1;min-width:180px" data-chg="models-filter"><select id="mprov" data-chg="models-filter"><option value="">All providers set up (${provs.length})</option>${provs.map(p => `<option value="${p}" ${p === prov ? 'selected' : ''}>${esc(providerName({ provider: p }))}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="mvision" ${visionOnly ? 'checked' : ''} data-chg="models-filter"> Vision only</label><span class="muted small">${list.length} models</span></div>
+  $('#mbrowse').innerHTML = `<div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="Filter models (gemini, gpt, claude, qwen, anthropic…)" value="${esc(filter)}" style="flex:1;min-width:180px" data-chg="models-filter"><select id="mprov" data-chg="models-filter"><option value="">All providers set up (${provs.length})</option>${provs.map(p => `<option value="${p}" ${p === prov ? 'selected' : ''}>${esc(providerName({ provider: p }))}</option>`).join('')}</select><select id="mprice" data-chg="models-filter" aria-label="Order of the models">${MODEL_ORDERS.map(([v, t]) => `<option value="${v}" ${v === order ? 'selected' : ''}>${t}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="mvision" ${visionOnly ? 'checked' : ''} data-chg="models-filter"> Vision only</label><span class="muted small">${list.length} models</span></div>
   ${modelsFailed.map(x => `<div class="note err small" style="margin-bottom:8px"><b>${esc(x.provider)}: its models could not be read</b> (${esc(x.error)}), so none of them are listed. Check its key with <b>Test</b> under AI providers, then <b>Browse models</b> again.</div>`).join('')}
   ${unchecked.map(([p, ms]) => {
     const failed = ms.filter(m => m.checkError).length, fresh = ms.length - failed, name = esc(providerName({ provider: p }));
@@ -352,11 +364,11 @@ onAct('models-check', async t => busy(t, async () => {
     const out = $('#mcheck-' + p); if (out) out.textContent = `${n.checked} checked, ${r.left} to go…`;
     if (!r.checked) break;
   }
-  await loadModels(); fillModels($('#mfilter')?.value || '', $('#mvision')?.checked ?? true, $('#mprov')?.value || ''); fillAgentModels();
+  await loadModels(); fillModels(); fillAgentModels();
   toast(`${providerName({ provider: p })}: ${n.checked} model${n.checked === 1 ? '' : 's'} checked. ${n.vision} ${n.vision === 1 ? 'sees' : 'see'} pictures, ${n.noPictures} ${n.noPictures === 1 ? 'does' : 'do'} not${n.failed ? `, ${n.failed} could not be checked` : ''}.`, n.failed ? 'plain' : undefined);
 }));
-onChange('models-filter', () => fillModels($('#mfilter').value, $('#mvision').checked, $('#mprov').value));
-document.addEventListener('input', e => { if (e.target.id === 'mfilter' && models) { const v = e.target.value, pos = e.target.selectionStart; fillModels(v, $('#mvision').checked, $('#mprov').value); const f = $('#mfilter'); f.focus(); f.setSelectionRange(pos, pos); } });
+onChange('models-filter', fillModels);
+document.addEventListener('input', e => { if (e.target.id === 'mfilter' && models) { const pos = e.target.selectionStart; fillModels(); const f = $('#mfilter'); f.focus(); f.setSelectionRange(pos, pos); } });
 onAct('model-use', t => {
   const f = $('form[data-form="set-ai"]'); f.model.value = t.dataset.v;
   f.model.dispatchEvent(new Event('change', { bubbles: true })); // asks about the agents
