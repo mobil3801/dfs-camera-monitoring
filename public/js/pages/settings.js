@@ -472,15 +472,17 @@ function drawUsage() {
   const select = (k, label, list) => `<label class="f">${label}<select data-uf="${k}" data-chg="usage-filter">${opts(list)}</select></label>`;
   // An empty day filter means every day kept: it shows the first or the last of them.
   const day = (k, label, empty) => dateField(label, `data-uf="${k}" data-chg="usage-filter" min="${days[0]}" max="${days.at(-1)}"`, uf[k], fmtDayLong(empty));
+  const open = $('#usagecalls')?.open; // a redraw (the live read, a cleared filter) leaves the section as the reader has it
   el.innerHTML = `<div id="usageacct" class="stack">${usageAccount(usage)}</div>
-    <div class="hd" style="margin-top:8px"><h3>This site's AI calls</h3><span class="sp"></span>${rows.length ? '<button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button>' : ''}</div>
+    <details class="fold" id="usagecalls" ${open ? 'open' : ''}><summary><h3>This site's AI calls</h3> <span class="muted small">${rows.length ? `${count(a.calls)} calls, ${money(a.cost)} since this site's counters began` : 'None counted yet'}</span></summary><div class="stack">
     ${!rows.length ? '<div class="note info">No AI call has been counted for this site yet.</div>' : `<div class="formgrid">${day('from', 'From', days[0])}${day('to', 'To', days.at(-1))}
       ${select('model', 'Model', [[ANY, 'All models'], ...uniq(r => r.model ?? NONE).map(m => [m, m === NONE ? 'Not recorded (earlier version)' : esc(m)])])}
       ${select('cam', 'Camera', [[ANY, 'All cameras and other calls'], ...uniq(r => r.camId || NONE).map(c => [c, c === NONE ? 'No camera (search, reports, Ask AI)' : esc(camOf(c)?.name || 'Deleted camera')])])}
       ${select('prov', 'Provider', [[ANY, 'All providers'], ...uniq(rowProvider).filter(Boolean).map(p => [p, esc(p)])])}
       ${select('group', 'One row per', USAGE_GROUPS)}</div>
+    <div class="row"><button type="button" class="btn sm ghost" data-act="usage-clear">Clear filters</button></div>
     <div id="usageres"></div>
-    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a New York day, midnight to midnight (OpenRouter's own figures above count its days from midnight UTC, which is ${fmtHMZ(utcStart('day', usage.at))} here). Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}`;
+    <div class="muted small">Counted on this server from the usage every provider sends with its reply, kept for 60 days (${days[0]} to ${days.at(-1)}); a day is a New York day, midnight to midnight (OpenRouter's own figures above count its days from midnight UTC, which is ${fmtHMZ(utcStart('day', usage.at))} here). Since this site's counters began: ${count(a.calls)} calls, ${count(a.errors)} failed, ${count(a.promptTokens)} input and ${count(a.completionTokens)} output tokens, ${money(a.cost)}. A failed call reports no tokens and no cost. Cost is what OpenRouter charged for the call; providers called with their own key send none.</div>`}</div></details>`;
   // The filters as they were (a refresh keeps them); one that names something no longer in the list shows everything.
   for (const i of el.querySelectorAll('[data-uf]')) { i.value = uf[i.dataset.uf]; if (i.selectedIndex < 0) i.value = ANY; }
   drawUsageRows();

@@ -114,9 +114,9 @@ textarea{width:100%;resize:vertical}
 .more>button:hover{text-decoration:underline}
 .more.open{display:block}
 .more.open>span{white-space:normal;overflow:visible;margin-right:6px}
-.card>details.fold>summary{cursor:pointer}
-.card>details.fold>summary h3{display:inline-flex;align-items:center;gap:8px;margin:0 8px 0 4px;font-size:15px;font-weight:600;vertical-align:middle}
-.card>details.fold>.stack{margin-top:12px}
+details.fold>summary{cursor:pointer}
+details.fold>summary h3{display:inline-flex;align-items:center;gap:8px;margin:0 8px 0 4px;font-size:15px;font-weight:600;vertical-align:middle}
+details.fold>.stack{margin-top:12px}
 .card.flush{padding:0;overflow:hidden}
 .card.flush>.hd{padding:12px 14px;margin:0;border-bottom:1px solid var(--line)}
 .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
