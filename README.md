@@ -740,7 +740,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   **Zones** (`server/zones.js`): a rule can carry, per camera, one or more marked areas of the picture
   (`rule.zones`: `{ camId: [[[x, y], ...], ...] }`, polygons with corners as fractions of the picture, up to 8 per
   camera), drawn on the camera's current picture in the rule form (the picture the AI sees: its pipeline's last
-  frame up to a minute old, else a quick grab from the AI's stream; every camera of the rule is fetched once when
+  frame up to a minute old, else a quick grab from the AI's stream, which is the stream's next keyframe, a wait of up to a few seconds: the first frames of a stream joined mid-way decode to an even gray picture, which is what every camera with no stream running showed until 2026-12-21; every camera of the rule is fetched once when
   the form opens, so switching cameras is instant). The rule's words say what the zones are ("I marked the register
   zone"), and the AI uses them that way; a rule whose words say nothing about zones, or say to watch only inside
   them, is judged on that camera only by what is inside them. The reading of the rule's words says which

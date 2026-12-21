@@ -286,8 +286,10 @@ class JpegSplitter {
 
 // One-shot frame grab: used for connection tests, channel scans and snapshots when no pipeline is running.
 // region: [x, y, w, h] as fractions of the picture: only that part of the source's full-size picture, at its own
-// size but at least `width` wide and at most twice that (the plate close-up, analyzer.js readPlates). It
-// waits for a keyframe: the first frames of a stream joined mid-way decode to a gray picture.
+// size but at least `width` wide and at most twice that (the plate close-up, analyzer.js readPlates).
+// One picture of a live stream is its first keyframe: the first frames of a stream joined mid-way decode to an
+// even gray picture (MOBIL, 2026-12-21: 20 of 20 cameras with no stream running, so the staff area and zone editors
+// and a recorder's channel list showed gray for them; until then only a region waited for the keyframe).
 // A source of type 'ts' ({ chunks, ss }: compressed video the server already holds, clips.js heldVideo) is decoded
 // from memory: no connection to the camera.
 // strip: { frames, seconds, cols }: instead of one picture, `frames` pictures evenly over `seconds` of the video (from
@@ -338,7 +340,7 @@ function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = 
     const cut = strip && src.type === 'ts';
     const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
       : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
-    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region).filter(a => a !== '-re'),
+    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const out = []; let err = '';
