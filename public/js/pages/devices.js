@@ -24,11 +24,14 @@ const again = async () => { await reload(); drawShell(); window.dispatchEvent(ne
 export default {
   title: 'DVR / NVR & Cameras',
   async render(view, [tab = '']) {
-    setTop({ title: 'DVR / NVR & Cameras', crumb: 'Settings', center: `<div class="seg">${TABS.map(([k, l, i]) => `<button class="${tab === k ? 'on' : ''}" data-act="dev-tab" data-v="${k}">${ic(i, 'sm')} ${l}</button>`).join('')}</div>`,
+    setTop({ title: 'DVR / NVR & Cameras', crumb: 'Settings',
       actions: tab === 'cameras' ? `<button class="btn primary" data-act="cam-new">${ic('plus', 'sm')} Add camera</button>` : `<button class="btn primary" data-act="rec-new">${ic('plus', 'sm')} Add DVR / NVR</button>` });
-    if (tab === 'cameras') return camerasTab(view);
-    if (tab === 'discover') return discoverTab(view);
-    return recordersTab(view);
+    // The tabs row sits at the top of the page body (on a narrow screen it scrolls sideways); the tab draws itself in the block under it.
+    view.innerHTML = `<div class="toolbar" style="flex-wrap:nowrap;overflow-x:auto"><div class="seg" style="flex:none">${TABS.map(([k, l, i]) => `<button class="${tab === k ? 'on' : ''}" data-act="dev-tab" data-v="${k}">${ic(i, 'sm')} ${l}</button>`).join('')}</div></div><div></div>`;
+    const body = view.lastElementChild;
+    if (tab === 'cameras') return camerasTab(body);
+    if (tab === 'discover') return discoverTab(body);
+    return recordersTab(body);
   }
 };
 onAct('dev-tab', t => { location.hash = '#devices' + (t.dataset.v ? '/' + t.dataset.v : ''); });
