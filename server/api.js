@@ -844,7 +844,7 @@ async function writeReport(a, who) {
   if (hasKey(a.siteId)) {
     try {
       const img = a.frame && fs.existsSync(path.join(FRAMES_DIR, a.frame)) ? [fs.readFileSync(path.join(FRAMES_DIR, a.frame))] : [];
-      const r = await chat({ siteId: a.siteId, messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${fmtFull(a.time)}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, model: siteSettings(a.siteId).openrouter.chatModel || undefined, maxTokens: 700, temperature: 0.2 });
+      const r = await chat({ siteId: a.siteId, messages: [{ role: 'user', content: `Write a short, factual security incident report (plain text, sections: Summary, Timeline, Description of persons/vehicles, Recommended actions) for this alert. Only describe what is visible.\nAlert: ${a.title}\nCamera: ${cam?.name}\nSite: ${site?.name}\nTime: ${fmtFull(a.time)}\nAI finding: ${a.summary}\nOperator comments: ${a.comments.map(c => c.text).join(' | ') || 'none'}` }], images: img, maxTokens: 700, temperature: 0.2 });
       notes = r.text.trim() || notes;
     } catch (e) { notes += `\n\n(AI report failed: ${e.message})`; }
   }
@@ -886,7 +886,7 @@ api.post('/search', async (req, res) => {
       try {
         // The same search over the same frames (another user, a repeated search) is ranked once and kept a minute.
         const m = await once('search:' + digest(site, q.toLowerCase(), cands.map(o => o.id)), async () => {
-          const r = await chat({ siteId: site, json: true, model: siteSettings(site).openrouter.chatModel || undefined, maxTokens: 600, temperature: 0,
+          const r = await chat({ siteId: site, json: true, maxTokens: 600, temperature: 0,
             messages: [{ role: 'user', content: `A security operator searches recorded camera frames for: "${q}".\nHere are frame descriptions (id: text). Return JSON {"matches":[{"id":"...","score":0-1}]} listing only frames that truly match, best first.\n` + cands.map(o => `${o.id}: ${o.description} [${o.tags.join(', ')}] ${o.objects.map(x => x.label + ' ' + x.attributes).join('; ')}`).join('\n') }] });
           return parseJson(r.text).matches || [];
         }, 60e3);
@@ -914,7 +914,7 @@ api.post('/ask', async (req, res) => {
   if (cam) { try { images = [await latestFrame(cam, { width: 1024 })]; } catch (e) { return bad(res, `Could not get a frame from ${cam.name}: ${e.message}`, 502); } }
   try {
     const r = await chat({
-      siteId: site, model: cam ? undefined : (siteSettings(site).openrouter.chatModel || undefined), maxTokens: 700, temperature: 0.2, images,
+      siteId: site, maxTokens: 700, temperature: 0.2, images,
       messages: [
         { role: 'system', content: `You are the assistant of a video surveillance console. Answer the operator briefly and concretely using the context${cam ? ' and the attached live frame from camera "' + cam.name + '"' : ''}. If the context does not contain the answer, say so.\n\n${ctx}` },
         ...history.slice(-8).map(m => ({ role: m?.role === 'assistant' ? 'assistant' : 'user', content: String(m?.content ?? '').slice(0, 2000) })),
@@ -1184,11 +1184,11 @@ api.put('/settings', (req, res) => {
   if (sections.length) {
     const cams = db.cameras.filter(c => c.siteId === site.id), ownCam = id => cams.some(c => c.id === id);
     if (b.openrouter) {
-      const o = pick(b.openrouter, ['model', 'chatModel', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'thinkingTokens', 'referer']);
+      const o = pick(b.openrouter, ['model', 'maxTokens', 'temperature', 'jsonMode', 'thinking', 'thinkingTokens', 'referer']);
       if (typeof b.openrouter.apiKey === 'string' && !isMasked(b.openrouter.apiKey)) o.apiKey = b.openrouter.apiKey.trim();
       if ('model' in o && !String(o.model || '').trim()) delete o.model; // the default vision model is never empty: every agent set to Default uses it
       Object.assign(s.openrouter, o);
-      for (const k of ['model', 'chatModel', 'referer']) s.openrouter[k] = String(s.openrouter[k] ?? '').trim();
+      for (const k of ['model', 'referer']) s.openrouter[k] = String(s.openrouter[k] ?? '').trim();
       s.openrouter.maxTokens = Math.min(200000, Math.max(100, Math.round(Number(s.openrouter.maxTokens)) || old.openrouter.maxTokens));
       s.openrouter.temperature = Math.min(2, Math.max(0, Number(s.openrouter.temperature) || 0));
       s.openrouter.thinking = !!s.openrouter.thinking; s.openrouter.jsonMode = !!s.openrouter.jsonMode;

@@ -24,8 +24,7 @@ const SITE_DEFAULTS = {
   // is the default: the site picks its vision model from the providers it has a key for (openrouter.js aiMissing).
   openrouter: {
     apiKey: '',
-    model: '',                             // vision model used for camera analysis: an OpenRouter id or "<provider>:<model>"; '' = none picked yet
-    chatModel: '',                         // optional text model for search re-ranking / summaries ('' = same as model)
+    model: '',                             // the site's one AI model (every call: looks, search, reports, Ask AI): an OpenRouter id or "<provider>:<model>"; '' = none picked yet
     maxTokens: 900,
     temperature: 0.1,
     jsonMode: true,
@@ -214,6 +213,7 @@ function complete(s, siteId = '') {
   s.clips.preSeconds = Math.max(0, Math.min(s.clips.preSeconds, s.clips.clipSeconds - CLIP_AFTER_SEC)); // the old limit was 30: the clip must reach past the alert's frame
   if (typeof s.openrouter.thinking !== 'boolean') s.openrouter.thinking = s.openrouter.thinking !== 'off'; // was 'short' | 'off'
   delete s.analysis.maxConcurrent; // calls at the same time were the old agents' (oldAgents)
+  delete s.openrouter.chatModel; // one field sets the AI model (owner, 2026-12-20): text calls use the default vision model too
   if (Array.isArray(s.agents.slots)) s.agents = { models: oldAgents(s.agents, siteId) };
   if (!s.agents.models || typeof s.agents.models !== 'object' || Array.isArray(s.agents.models)) s.agents.models = {};
   // The vision model server (a machine with a graphics card, provider `local`) is gone: a model of it picked as the

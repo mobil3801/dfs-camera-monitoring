@@ -21,7 +21,7 @@ fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
 fs.writeFileSync(DB_FILE, JSON.stringify({
   sites: [{ id: 's_old', name: 'Old store', address: '' }, { id: 's_gpu', name: 'GPU store', address: '' }], sitesSeeded: true, rolesSeeded: true, aiByRules: true,
   cameras: [{ id: 'c_till', siteId: 's_old', name: 'Till', sourceType: 'demo', ai: {} }],
-  siteSettings: { s_old: { agents: { mode: 'auto', maxAgents: 20, slots: [{ id: 'a1', name: 'Agent 1', enabled: true, model: 'old/vision', cameraIds: [], calls: 2 }, { id: 'a2', name: 'Agent 2', enabled: false, model: 'other/model', cameraIds: ['c_till'], calls: 1 }] } },
+  siteSettings: { s_old: { openrouter: { model: 'old/vision', chatModel: 'old/text' }, agents: { mode: 'auto', maxAgents: 20, slots: [{ id: 'a1', name: 'Agent 1', enabled: true, model: 'old/vision', cameraIds: [], calls: 2 }, { id: 'a2', name: 'Agent 2', enabled: false, model: 'other/model', cameraIds: ['c_till'], calls: 1 }] } },
     s_gpu: { openrouter: { model: 'local:nemotron-3.5-bolt:74b-a9b' }, analysis: { shadowModel: 'local:gemma3:12b' }, agents: { models: { r_a: 'local:nemotron-3.5-bolt:74b-a9b', r_b: 'google:gemini-2.5-flash' } } } },
   rules: [rule('cash'), rule('shoplift')],
   // The vision model server of 1.0.87-1.0.88, and a site that picked its model everywhere a model is picked.
@@ -60,10 +60,16 @@ test('the 20 AI agent slots become one agent per alert rule, whose calls keep th
   assert.deepEqual(siteSettings('s_old').agents, { models: { r_cash: 'old/vision', r_shoplift: 'old/vision' } });
 });
 
+test('a text model saved apart is dropped: the default vision model is the site\'s one AI model', () => {
+  const o = siteSettings('s_old').openrouter;
+  assert.deepEqual([o.model, 'chatModel' in o], ['old/vision', false]);
+});
+
 test('the vision model server is gone: its address and certificates are dropped, and a pick of its models is no model', () => {
   assert.deepEqual([db.modelServer, db.modelClient], [undefined, undefined]);
   const s = siteSettings('s_gpu');
   assert.deepEqual([s.openrouter.model, s.analysis.shadowModel, s.agents.models], ['', '', { r_b: 'google:gemini-2.5-flash' }]);
+  assert.equal(siteSettings('s_old').openrouter.model, 'old/vision', 'a hosted model stays');
 });
 
 test('a case made from one alert holds it', () => {

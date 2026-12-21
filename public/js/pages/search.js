@@ -1,5 +1,5 @@
 // AI Search: natural-language search over everything the vision model has described,
-// with optional AI re-ranking by the site's text model (through its provider's key).
+// with optional AI re-ranking by the site's default vision model (through its provider's key).
 import { $, esc, ic, S, api, camOf, siteOf, frameUrl, fmt, dayStart, dayEnd, onAct, onForm, modal, drawBoxes, camOptions, dateField, siteCam, lastDays } from '../core.js';
 import { setTop } from '../app.js';
 

@@ -283,7 +283,7 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // 'no', number, seconds }), which is what lets the server decide the rule by itself (localPlan).
 const READ_V = 6; // raise when the prompt below changes what a reading means: enabled rules are then read again
 // The same text is read once (for an hour), however many rules or saves carry it.
-export const readRuleText = (text, siteId, check = '') => once('read:' + digest(siteId, text, READ_V, siteSettings(siteId).openrouter.chatModel, check), () => readText(text, siteId, check), READ_KEEP_MS)
+export const readRuleText = (text, siteId, check = '') => once('read:' + digest(siteId, text, READ_V, check), () => readText(text, siteId, check), READ_KEEP_MS)
   .then(a => ({ ...a, notify: a.notify && { ...a.notify }, ...(a.local && { local: { ...a.local } }) })); // each rule keeps its own copy
 // The reading's check of a rule: what the server could decide of it by itself, in plain words ('' = nothing).
 export const localCheck = rule => ruleGuide(rule)?.local?.asks || '';
@@ -291,7 +291,7 @@ const count = v => { const n = Math.round(Number(v)); return Number.isFinite(n) 
 async function readText(text, siteId, check = '') {
   const cfg = siteSettings(siteId).openrouter;
   const { text: out } = await chat({
-    siteId, json: true, model: cfg.chatModel || undefined, temperature: 0, maxTokens: Math.max(600, cfg.maxTokens || 0),
+    siteId, json: true, temperature: 0, maxTokens: Math.max(600, cfg.maxTokens || 0),
     messages: [{ role: 'user', content: `An operator wrote this alert rule for the vision AI of a CCTV system. It may say what to detect, what to mark on the video, how to be notified, and whether to alert. Split it into parts, keeping the operator's meaning exactly: add nothing, drop nothing.
 Rule: "${text}"
 Reply with JSON only:
