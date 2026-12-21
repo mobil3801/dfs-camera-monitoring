@@ -149,6 +149,14 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   camera's frames.
   ffmpeg errors are translated into plain advice (wrong password, wrong path, unreachable host), including the
   bare error numbers Windows builds of ffmpeg print for network failures ("Error number -107" = refused).
+  **Half-width video** (`SQUEEZE`, `fitScale` in `server/stream.js`): a recorder's "lite" modes (4 MP lite 1280 × 1440,
+  1080p lite 960 × 1080, 5 MP lite 1280 × 1944) send each picture squeezed to half its width. Every picture the server
+  makes of such a stream is in its true shape (1280 × 1440 becomes 1280 × 720, or 1920 × 1080 at that width): the
+  pipelines' frames, single pictures and their cut parts (plate and cash close-ups, motion strips) and alert clips.
+  Left squeezed, the face detector found none of the people coming in at AMOCO Rosedale's FRONT DOOR (2026-12-21),
+  and people, plates and the AI's pictures were half as wide as they are. A picture is taken for one by its shape
+  (8 wide to 9 high, or 2 to 3), so a camera turned on its side (9 to 16, 3 to 4) is left alone. The live tiles that
+  play the camera's own video (the relay) show it as the recorder sends it.
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
   the Docker image includes it), the server starts it on a random 127.0.0.1 port with only its API
   enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded). Within 5 s of a

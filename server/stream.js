@@ -222,12 +222,23 @@ function inputArgs(src, keyOnly = false) {
 // half the starts of a recorder's H.265 main stream, whose pictures are large and few); such a piece is dropped
 // here instead. It reads H.264 and H.265.
 const COPY_ARGS = ['-map', '0:v:0', '-c', 'copy', '-bsf:v', 'filter_units=remove_types=63', '-f', 'mpegts', '-mpegts_flags', '+pat_pmt_at_frames', '-flush_packets', '1', 'pipe:4'];
+// Half-width video. A recorder's "lite" modes (4 MP lite 1280 x 1440, 1080p lite 960 x 1080, 5 MP lite 1280 x 1944)
+// send every picture squeezed to half its width, to be shown twice as wide. Left as it comes, people and faces are
+// half as wide as they are: the face detector found none of the people coming in at a door filmed this way (AMOCO
+// Rosedale's FRONT DOOR, 2026-12-21: 1280 x 1440), and a plate's letters are half as wide for its reader. SQUEEZE is
+// how many times wider a picture is to be shown, by its shape (ffmpeg's filter words): 2 for a picture 8 wide to 9
+// high or 2 to 3, else 1. A camera turned on its side (9 to 16, 3 to 4) is not one of them.
+const SQUEEZE = 'if(between(iw/ih,0.86,0.92)+between(iw/ih,0.64,0.69),2,1)';
+// ffmpeg's scale for a picture at most `width` wide in its true shape (even height), and for one at its true width
+// and own height (before a part of it is cut: the part's own shape says nothing about the camera's).
+export const fitScale = width => `scale=w='min(${width},iw*${SQUEEZE})':h='trunc(ow*ih/(iw*${SQUEEZE})/2)*2'`;
+const TRUE_WIDTH = `scale=w='iw*${SQUEEZE}':h=ih,`;
 // threads: PROFILES threads (the JPEG encoder's here; the decoder's and the filters' are set in Pipeline.start).
 function outputArgs(fps, width, q, asCome = false, gray = null, threads = 0) {
   const pick = asCome ? `select='isnan(prev_selected_t)+gte(t-prev_selected_t,${(0.95 / fps).toFixed(3)})'` : `fps=${fps}`;
   const vfr = asCome ? ['-fps_mode', 'vfr'] : [], jpeg = [...vfr, ...(threads ? ['-threads', String(threads)] : []), '-q:v', String(q), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
-  if (!gray) return ['-an', '-sn', '-dn', '-vf', `${pick},scale='min(${width},iw)':-2`, ...jpeg];
-  return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]scale='min(${width},iw)':-2[jo];[g]scale=${gray[0]}:${gray[1]}:flags=area,format=gray[go]`,
+  if (!gray) return ['-an', '-sn', '-dn', '-vf', `${pick},${fitScale(width)}`, ...jpeg];
+  return ['-filter_complex', `[0:v]${pick},split=2[j][g];[j]${fitScale(width)}[jo];[g]scale=${gray[0]}:${gray[1]}:flags=area,format=gray[go]`,
     '-map', '[jo]', ...jpeg, '-map', '[go]', ...vfr, '-flush_packets', '1', '-f', 'rawvideo', 'pipe:3'];
 }
 
@@ -329,7 +340,7 @@ function endProcess(p) {
 // input: what to feed on stdin (a fetched snapshot to cut a region from, or held video). strip: grabOnce's.
 function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null) {
   return new Promise((resolve, reject) => {
-    const crop = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
+    const crop = region ? `${TRUE_WIDTH}crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
     // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
     // wide, tiled (the last row is padded when the video ends sooner). Of held video the start is `ss` seconds in, and
     // those seconds are skipped inside the filter, before the moments are picked (cut): ffmpeg applies an output's -ss
@@ -338,8 +349,8 @@ function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = 
     // late, white where the video ended; and no picture at all, ffmpeg's "Conversion failed!", when the video ended
     // before a second strip began (MOBIL, 2026-12-21: 60 of 1,606 strips since that night's restart).
     const cut = strip && src.type === 'ts';
-    const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
-      : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
+    const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
+      : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : fitScale(width);
     const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });

@@ -33,7 +33,7 @@ import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings, aiWatched } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
-import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
+import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT, fitScale } from './stream.js';
 import { tempPath, commitTempAsync, removeStored } from './storage.js';
 import { broadcast } from './events.js';
 import { heldAlerts, alertOut } from './alerts.js';
@@ -354,7 +354,7 @@ function encode(cut, file, width) {
     : [...TS_INPUT, '-ss', cut.ss.toFixed(3), '-t', ((cut.t1 - cut.t0) / 1000).toFixed(3)];
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', ...input,
-      '-an', '-sn', '-dn', '-vf', `${cut.fps ? '' : `fps=${TS_FPS},tpad=stop_mode=clone:stop_duration=10,`}scale='min(${width},iw)':-2,format=yuv420p`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF), '-force_key_frames', 'expr:gte(t,n_forced*2)',
+      '-an', '-sn', '-dn', '-vf', `${cut.fps ? '' : `fps=${TS_FPS},tpad=stop_mode=clone:stop_duration=10,`}${fitScale(width)},format=yuv420p`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(CRF), '-force_key_frames', 'expr:gte(t,n_forced*2)',
       '-movflags', '+faststart', '-f', 'mp4', '-y', tmp], { windowsHide: true });
     let err = '';
     const timer = setTimeout(() => p.kill('SIGKILL'), ENCODE_TIMEOUT_MS);
