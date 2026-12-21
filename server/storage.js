@@ -4,6 +4,8 @@
 //   storage folder is DATA_DIR itself.
 // - writeFileAtomic is how every file is saved: a temporary file, flushed to disk, then renamed into place, so a
 //   crash or power cut leaves the old file or the new one, never half of one. unique:true never replaces a file.
+//   writeFileAtomicAsync does the same for the large files written while the server runs (the data files, alert
+//   clips) without holding up its one thread while the disk works.
 // - loadJson reads a JSON store and falls back to its .bak copy when the file is damaged; a damaged file is kept
 //   aside, never overwritten.
 // - moveStorage copies everything to a new folder, checks each file, switches over without a restart, and only
@@ -58,18 +60,36 @@ export function tempPath(file) {
   return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
 
-// Put a finished temporary file in place as file: flushed to disk, then renamed. unique: keep an existing file
-// and use the next free name. backup: the replaced version is kept as file.bak. The temporary file is removed on
-// failure. Returns the path written.
-export function commitTemp(tmp, file, { unique = false, backup = false } = {}) {
+// A finished, flushed temporary file takes its place as file. unique: keep an existing file and use the next free
+// name. backup: the replaced version is kept as file.bak. Returns the path written. Only names change here, so it
+// takes no time worth counting.
+function place(tmp, file, { unique = false, backup = false } = {}) {
+  const target = unique ? freeName(file) : file;
+  if (backup && fs.existsSync(target)) renameRetry(target, target + '.bak');
+  renameRetry(tmp, target);
+  return target;
+}
+// Put a finished temporary file in place as file: flushed to disk, then renamed (place). The temporary file is
+// removed on failure. Returns the path written.
+function commitTemp(tmp, file, opts = {}) {
   try {
     const fd = fs.openSync(tmp, 'r+');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    const target = unique ? freeName(file) : file;
-    if (backup && fs.existsSync(target)) renameRetry(target, target + '.bak');
-    renameRetry(tmp, target);
-    return target;
+    return place(tmp, file, opts);
   } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+// The same without holding up the server's one thread while the disk works: a flush of tens of megabytes (a data
+// file, an alert clip) takes the disk from a tenth of a second to a second, and nothing else runs in that time when
+// it is waited for on that thread (seen on the VPS, 2026-12-21: the thread held up 0.4 to 1.6 s at a time).
+// current: asked once the file is flushed; false = a newer version was written meanwhile, so this one is dropped
+// (resolves null).
+export async function commitTempAsync(tmp, file, { current, ...opts } = {}) {
+  try {
+    const fh = await fsp.open(tmp, 'r+');
+    try { await fh.sync(); } finally { await fh.close(); }
+    if (current && !current()) { await fsp.rm(tmp, { force: true }); return null; }
+    return place(tmp, file, opts);
+  } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
 }
 
 // Save data to file atomically (see commitTemp for unique and backup). Returns the path written.
@@ -77,6 +97,13 @@ export function writeFileAtomic(file, data, opts = {}) {
   const tmp = tempPath(file);
   try { fs.writeFileSync(tmp, data, { flag: 'wx' }); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
   return commitTemp(tmp, file, opts);
+}
+// The same without holding up the server's thread (commitTempAsync). data: a string, a Buffer, or the text piece by
+// piece (an async iterable of strings: db.js writes a long list of records that way).
+export async function writeFileAtomicAsync(file, data, opts = {}) {
+  const tmp = tempPath(file);
+  try { await fsp.writeFile(tmp, data, { flag: 'wx' }); } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
+  return commitTempAsync(tmp, file, opts);
 }
 
 // Remove a stored file (recursive: a folder with everything in it) that is no longer needed. It never throws: the
@@ -137,6 +164,9 @@ export function initStorage() {
     throw new Error(`The storage folder ${STORAGE_DIR} (Settings > Local storage) is not there. Connect the drive it is on, or delete ${STORAGE_POINTER} to use the default folder ${DATA_DIR}.`);
   migrateLegacy();
   ensureLayout(STORAGE_DIR);
+  // A data file's write that the last run did not finish (the server ended while the disk was still working: an
+  // unfinished copy of up to tens of megabytes): nothing reads it, and no other copy of the app runs on this folder.
+  try { for (const f of fs.readdirSync(DB_DIR)) if (f.endsWith('.tmp')) fs.rmSync(path.join(DB_DIR, f), { force: true }); } catch { /* nothing to clear */ }
   writeOwner(STORAGE_DIR);
   process.on('exit', () => { if (readOwner(STORAGE_DIR)?.pid === process.pid) fs.rmSync(path.join(STORAGE_DIR, OWNER), { force: true }); });
 }

@@ -34,7 +34,7 @@ import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings, aiWatched } from './db.js';
 import { VIDEOS_DIR, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
 import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT } from './stream.js';
-import { tempPath, commitTemp, removeStored } from './storage.js';
+import { tempPath, commitTempAsync, removeStored } from './storage.js';
 import { broadcast } from './events.js';
 import { heldAlerts, alertOut } from './alerts.js';
 import { marksBetween } from './track.js';
@@ -364,7 +364,7 @@ function encode(cut, file, width) {
     p.on('close', code => {
       clearTimeout(timer);
       if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 1000) { removeStored(tmp); return reject(new Error(`encoding failed (${err.trim().split(/\r?\n/).pop() || 'ffmpeg exit ' + code})`)); }
-      try { resolve(commitTemp(tmp, file, { unique: true })); } catch (e) { reject(e); }
+      commitTempAsync(tmp, file, { unique: true }).then(resolve, reject); // tens of megabytes flushed to disk: not waited for on the server's thread
     });
     for (const chunk of cut.chunks) p.stdin.write(chunk);
     p.stdin.end();

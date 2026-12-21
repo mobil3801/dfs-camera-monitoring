@@ -2,7 +2,8 @@
 // nothing is offline, and well again once it does; one that repeats its picture byte for byte is frozen; a "No video"
 // screen is no picture; one far slower than its usual rate is slow; a blurred picture and a turned camera are told
 // against its own usual look, which a lasting new view becomes; what is told goes to the audit log once; and the
-// detector, while it runs, reads a camera's picture about once a minute. Run with: npm test
+// detector, while it runs, reads a camera's picture about once a minute; and a restart keeps when a camera last sent a
+// picture and what was told of it. Run with: npm test
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ import path from 'node:path';
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-camera-health-test-'));
 process.env.DATA_DIR = DATA;
 const { db } = await import('../server/db.js');
-const { watchHealth, healthFrame, healthPicture, healthTick, forgetHealth, cameraHealth, healthWarnings } = await import('../server/camera-health.js');
+const { watchHealth, healthFrame, healthPicture, healthTick, forgetHealth, cameraHealth, healthWarnings, saveHealth } = await import('../server/camera-health.js');
 const { useDetector } = await import('../server/detector.js');
 const { EDGE_W, EDGE_H } = await import('../server/cv.js');
 const { GW, GH } = await import('../server/motion.js');
@@ -102,8 +103,33 @@ test('blurred and turned: against the camera\'s own usual look, learned first; a
   assert.deepEqual([stateOf('h6').mode, stateOf('h6').state], ['night', 'learning']);
 });
 
+test('a restart keeps when a camera last sent a picture: it is offline since then, told once, and its return is told', async () => {
+  db.cameras.push({ id: 'h8', siteId: 's_h', name: 'Cam h8', enabled: true });
+  play('h8', 0, 60);
+  for (let s = 70; s <= 180; s += 10) healthTick(T0 + s * 1000);
+  assert.deepEqual(kinds('h8'), ['offline']);
+  const told = db.audit.length, since = /since (.*?) \(/.exec(db.audit[0].msg)[1];
+  saveHealth();
+  // The server starts anew ten minutes later (the service loaded again reads what the last run saved).
+  const again = await import('../server/camera-health.js?restarted'), RESTART = T0 + 600e3;
+  again.watchHealth('h8', RESTART);
+  for (let s = 0; s <= 120; s += 10) again.healthTick(RESTART + s * 1000);
+  const c = again.cameraHealth().find(x => x.camId === 'h8');
+  assert.deepEqual(c.problems.map(p => p.kind), ['offline']);
+  assert.equal(c.lastAt, T0 + 60e3, 'its last picture: the one before the restart');
+  assert.match(c.problems[0].text, new RegExp(`^Cam h8 is offline: no picture from it since ${since.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(the camera`), 'since its last picture, not since the server started');
+  assert.equal(db.audit.length, told, 'the same problem is not told a second time');
+  again.healthFrame('h8', jpeg('back'), grid(), RESTART + 125e3); again.healthTick(RESTART + 130e3);
+  assert.match(db.audit[0].msg, /^Cam h8 is well again: offline from .* for 11 min/, 'its return is told, with how long it really was down');
+  // A camera with no picture on record says so.
+  db.cameras.push({ id: 'h9', siteId: 's_h', name: 'Cam h9', enabled: true });
+  again.watchHealth('h9', RESTART);
+  for (let s = 0; s <= 120; s += 10) again.healthTick(RESTART + s * 1000);
+  assert.match(again.cameraHealth().find(x => x.camId === 'h9').problems[0].text, /^Cam h9 is offline: no picture from it since the server began reading it at .* \(when its last one came is not on record; the camera/);
+});
+
 test('the detector reads a camera\'s picture about once a minute, while it runs; a camera no longer watched goes', async () => {
-  for (const id of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) forgetHealth(id);
+  for (const id of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h8']) forgetHealth(id);
   play('h7', 0, 0);
   assert.equal(stateOf('h7').state, 'ok', 'no detector running: only its frames are checked, and they are fine');
   let asked = 0;

@@ -247,7 +247,9 @@ export function explainError(stderr) {
   if (/No route to host|Network is unreachable|getaddrinfo|resolve/i.test(s)) return 'Network unreachable: check the host/IP.';
   if (/Invalid data found/i.test(s)) return 'The device answered but sent no playable video (check stream path).';
   if (/No such file/i.test(s)) return 'File not found on the server.';
-  const last = s.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
+  // ffmpeg ended without one picture: its last lines are then its progress line and "Conversion failed!", which say nothing.
+  if (/received no packets|Could not open encoder before EOF|Output file is empty/i.test(s)) return 'No picture could be made: the video has none at the moment asked for, or none that can be decoded.';
+  const last = s.trim().split(/[\r\n]+/).map(l => l.trim()).filter(l => l && !/^frame=\s*\d+\s+fps=/.test(l) && l !== 'Conversion failed!').slice(-2).join(' ');
   return last ? maskUrl(last).slice(0, 300) : 'Stream failed with no error message.';
 }
 
@@ -327,14 +329,22 @@ function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = 
   return new Promise((resolve, reject) => {
     const crop = region ? `crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
     // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
-    // wide, tiled (the last row is padded when the video ends sooner).
-    const size = strip ? `${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
+    // wide, tiled (the last row is padded when the video ends sooner). Of held video the start is `ss` seconds in, and
+    // those seconds are skipped inside the filter, before the moments are picked (cut): ffmpeg applies an output's -ss
+    // after the last filter, here to the finished strips. The first strip then began at the video's own start (the
+    // keyframe before the moments asked for) and was dropped for it, and the next one was sent: moments up to 3 s
+    // late, white where the video ended; and no picture at all, ffmpeg's "Conversion failed!", when the video ended
+    // before a second strip began (MOBIL, 2026-12-21: 60 of 1,606 strips since that night's restart).
+    const cut = strip && src.type === 'ts';
+    const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
       : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : `scale='min(${width},iw)':-2`;
-    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(src, !!region).filter(a => a !== '-re'),
+    const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region).filter(a => a !== '-re'),
       '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const out = []; let err = '';
-    const timer = setTimeout(() => { endProcess(p); reject(new Error(explainError(err + '\ntimed out'))); }, timeoutMs);
+    // What is fed on stdin is the server's own: no device is waited for, the server is busy.
+    const late = () => input ? `Not made within ${timeoutMs / 1000} s: the server is busy (it is cut from video and pictures the server already holds).` : explainError(err + '\ntimed out');
+    const timer = setTimeout(() => { endProcess(p); reject(new Error(late())); }, timeoutMs);
     p.stdout.on('data', d => out.push(d));
     p.stderr.on('data', d => { err += d; if (err.length > 20000) err = err.slice(-10000); });
     p.on('error', e => { clearTimeout(timer); reject(e); });

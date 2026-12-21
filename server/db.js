@@ -2,6 +2,8 @@
 // (high-volume AI frame descriptions), vehicles.json (plates seen), faces.json (face recognition) and pos.json (the
 // POS feed's transactions, pos.js), in the storage folder's database/
 // subfolder (storage.js). Writes are batched (a change is on disk within the save delay), atomic and flushed to disk, and keep the previous version as .bak.
+// While the server runs the disk's work is not waited for on the server's thread, and the long record lists
+// (observations, plate visits, transactions) are put into text a slice at a time (Store.write).
 // First: instance.js checks for a running copy with top-level await, and only modules that import it wait for
 // that check. This store writes db.json on load and on exit, so it must never load in a second copy.
 import './instance.js';
@@ -9,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DB_DIR, ALERT_DAYS, CLIP_AFTER_SEC } from './config.js';
-import { initStorage, loadJson, writeFileAtomic } from './storage.js';
+import { initStorage, loadJson, writeFileAtomic, writeFileAtomicAsync } from './storage.js';
 import { DEFAULT_RULES, CATALOG_V, RULES_ADDED } from './rules-catalog.js';
 import { SEED_ROLES } from './permissions.js';
 
@@ -135,11 +137,35 @@ export function mergeSection(target, defaults, input, limits = {}) {
 }
 const newUsage = () => ({ calls: 0, errors: 0, promptTokens: 0, completionTokens: 0, cost: 0, byDay: {} });
 
+// A record list's JSON text, a piece at a time: what else the store holds and which records it has are taken as they
+// are at this moment, and the records are then put into text SLICE_MS of work at a time, the thread free in between
+// (20,000 observations in one go held it up for a tenth of a second and more, every 15 s). Only for a store whose
+// records each stand on their own: one that changes meanwhile is written as it then is, and is saved again anyway.
+const SLICE_MS = 6;
+async function* recordsText(data, key) {
+  const { [key]: all, ...rest } = data, list = all.slice(), head = JSON.stringify(rest);
+  yield `${head === '{}' ? '{' : head.slice(0, -1) + ','}${JSON.stringify(key)}:[`;
+  let part = '', since = performance.now();
+  for (let i = 0; i < list.length; i++) {
+    part += (i ? ',' : '') + JSON.stringify(list[i]);
+    if (performance.now() - since < SLICE_MS) continue;
+    yield part; part = '';
+    await new Promise(setImmediate);
+    since = performance.now();
+  }
+  yield part + ']}';
+}
+
 class Store {
-  constructor(name, defaults) {
+  // records: the key of the store's one long list of records that each stand on their own (recordsText), if it is such a store.
+  constructor(name, defaults, records = '') {
     this.name = name;
+    this.records = records;
     this.timer = null;
     this.failing = false;
+    this.writing = false;  // a write is on its way to the disk (write)
+    this.again = false;    // ...and the data was due again meanwhile
+    this.version = 0;      // counts the writes begun: the newest one is the one that may take the file's place
     this.data = { ...structuredClone(defaults), ...(loadJson(this.file) || {}) };
   }
   // Follows the storage folder when it moves (storage.js).
@@ -151,22 +177,42 @@ class Store {
     if (this.timer && this.due <= due) return;
     clearTimeout(this.timer);
     this.due = due;
-    this.timer = setTimeout(() => this.flush(), delay);
+    this.timer = setTimeout(() => this.write(), delay);
   }
+  saved() { if (this.failing) console.log(`${this.file} saved again.`); this.failing = false; }
   // A failed write (disk full, drive removed) is retried every 10 s and never loses the data in memory.
-  // strict: throw instead (storage.js, when it switches folders).
+  failed(e) {
+    if (!this.failing) console.error(`Could not save ${this.file} (${e.code || e.message}). Retrying every 10 s.`);
+    this.failing = true;
+    this.save(10000);
+  }
+  // The write of a save that is due, while the server runs: the data is put into text on the server's thread (a
+  // record list a slice at a time), and the disk's work (writing it, flushing it, tens of megabytes of it) is not
+  // waited for there (storage.js writeFileAtomicAsync). One write at a time: data due again meanwhile is written
+  // right after it. A write that flush overtook is dropped, so the file never goes back to an older version.
+  async write() {
+    clearTimeout(this.timer); this.timer = null;
+    if (this.writing) { this.again = true; return; }
+    this.writing = true;
+    const v = ++this.version;
+    try {
+      const text = Array.isArray(this.data[this.records]) ? recordsText(this.data, this.records) : JSON.stringify(this.data);
+      if (await writeFileAtomicAsync(this.file, text, { backup: true, current: () => this.version === v })) this.saved();
+    } catch (e) { this.failed(e); }
+    this.writing = false;
+    if (this.again) { this.again = false; this.save(0); }
+  }
+  // Written now, before this returns (the server ends, a settings save waits for the disk, the storage folder
+  // moves). strict: throw when it fails (storage.js, when it switches folders; commitDb).
   flush(strict = false) {
     clearTimeout(this.timer); this.timer = null;
+    this.version++;
     try {
       writeFileAtomic(this.file, JSON.stringify(this.data), { backup: true });
-      if (this.failing) console.log(`${this.file} saved again.`);
-      this.failing = false;
+      this.saved();
     } catch (e) {
       if (strict) throw e;
-      if (!this.failing) console.error(`Could not save ${this.file} (${e.code || e.message}). Retrying every 10 s.`);
-      this.failing = true;
-      this.due = Date.now() + 10000;
-      this.timer = setTimeout(() => this.flush(), 10000);
+      this.failed(e);
     }
   }
 }
@@ -186,16 +232,16 @@ const main = new Store('db.json', {
   // The person check's record per camera (analyzer.js trustOf): how often it found what the AI's looks found.
   checks: {}
 });
-const obs = new Store('observations.json', { items: [] });
+const obs = new Store('observations.json', { items: [] }, 'items');
 // The plate log (analyzer.js logPlates, the Vehicles page): one entry per visit of a plate to a camera, kept
 // config.js PLATE_DAYS, apart from the observations (which go after the AI retention or the observation cap).
 // seeded: the plates the observations held when the log came in were copied into it once.
-const vstore = new Store('vehicles.json', { visits: [], seeded: false });
+const vstore = new Store('vehicles.json', { visits: [], seeded: false }, 'visits');
 // Face recognition: people with their face signatures and sightings (faces.js). Kept apart from db.json because
 // the signatures are bulky and change with every recognized face.
 const fstore = new Store('faces.json', { people: [], seq: 0 });
 // The POS feed's transactions (pos.js), every site's, newest first, kept config.js ALERT_DAYS.
-const pstore = new Store('pos.json', { items: [] });
+const pstore = new Store('pos.json', { items: [] }, 'items');
 
 // ---------- per-site data ----------
 // Everything a site owns carries its siteId: recorders, cameras, rules, alerts, cases, plates, observations and

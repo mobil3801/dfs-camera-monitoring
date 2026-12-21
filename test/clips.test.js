@@ -21,7 +21,7 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
-let FFMPEG, tsItems, tsCut, grabOnce, clipPlan, clipBefore, clipMarks;
+let FFMPEG, tsItems, tsCut, grabOnce, clipPlan, clipBefore, clipMarks, decode;
 
 // ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
 let matching = false;
@@ -87,6 +87,7 @@ before(async () => {
   ({ FFMPEG } = await import('../server/config.js'));
   ({ tsItems, tsCut, clipPlan, clipBefore, clipMarks } = await import('../server/clips.js'));
   ({ grabOnce } = await import('../server/stream.js'));
+  ({ decode } = await import('../server/motion.js'));
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); break; } catch { await sleep(100); } }
   if (GO2RTC) await startRtsp();
 });
@@ -122,10 +123,12 @@ test("the items in people's hands join a clip's marks: red, dashed out of sight,
 
 test('compressed video is cut at a keyframe, to the seconds asked for', async () => {
   // Eight seconds of video as a camera sends it (a keyframe every second), in the pieces ffmpeg writes them, each
-  // with the time it came.
-  const pieces = [];
+  // with the time it came. The middle of the picture is one gray that tells the video's own time, 25 steps brighter
+  // every second (TIME), so a picture cut from it says which moment it shows.
+  const pieces = [], middle = 'between(X,80,239)*between(Y,60,179)', chroma = c => `if(between(X,40,119)*between(Y,30,89),128,${c}(X,Y))`;
+  const TIME = `format=yuv420p,geq=lum='if(${middle},20+T*25,lum(X,Y))':cb='${chroma('cb')}':cr='${chroma('cr')}'`;
   await new Promise((resolve, reject) => {
-    const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10', '-t', '8', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '10', '-pix_fmt', 'yuv420p',
+    const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `testsrc2=size=320x240:rate=10,${TIME}`, '-t', '8', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '10', '-pix_fmt', 'yuv420p',
       '-f', 'mpegts', '-mpegts_flags', '+pat_pmt_at_frames', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     p.stdout.on('data', d => pieces.push({ t: Date.now(), d }));
     p.on('error', reject); p.on('close', resolve);
@@ -173,6 +176,17 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   };
   let [w, h] = sizeOf(strip.jpeg);
   assert.ok(w >= 480 && w <= 500 && h >= 240 && h <= 256, `three pictures side by side, two rows (${w}x${h})`);
+  // Its six pictures are the six moments asked for: the video's time at the cut's start (3.3 s in, as the pieces
+  // came), then half a second apart, each read from the gray of its picture's middle. (ffmpeg's own -ss cuts after
+  // the tiling: it sent the strip that began 3 s after the keyframe, two late moments and four white pictures.)
+  const img = decode(strip.jpeg), tw = (img.width - 2 * 4) / 3, th = (img.height - 4) / 2;
+  const moments = Array.from({ length: 6 }, (_, k) => {
+    const x = Math.round((k % 3) * (tw + 4) + tw / 2), y = Math.round(Math.floor(k / 3) * (th + 4) + th / 2);
+    return (img.data[(y * img.width + x) * 4 + 1] * 219 / 255 + 16 - 20) / 25; // full-range JPEG gray -> the video's luma -> its seconds
+  });
+  const said = moments.map(m => m.toFixed(2)).join(', ');
+  assert.ok(Math.abs(moments[0] - 3.3) < 0.45, `the strip begins at the moment asked for (${said})`);
+  for (let k = 1; k < 6; k++) assert.ok(Math.abs(moments[k] - moments[k - 1] - 0.5) < 0.16, `each picture half a second after the one before (${said})`);
   // The same strip of pictures the server already has (the AI's own frames, when it holds no video): each one moment.
   const frames = await grabOnce({ type: 'jpegs', jpegs: Array(6).fill(shot.jpeg) }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: STRIP });
   [w, h] = sizeOf(frames.jpeg);

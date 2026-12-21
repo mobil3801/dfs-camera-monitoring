@@ -4,9 +4,12 @@
 // connected browsers, and what the browsers report about their own trouble (script errors, live video that stalled
 // or fell back: public/js/core.js report()). A sample is taken every SAMPLE_MS and kept for an hour; trouble goes
 // to the server log when it starts and when it is over, and a summary line every LOG_MS, so the daily log files
-// (storage.js) show how the server did at any time.
+// (storage.js) show how the server did at any time. While the thread is held up, what it is busy with is measured
+// (measureThread) and said with the warning and in the log.
 import os from 'node:os';
 import fs from 'node:fs';
+import path from 'node:path';
+import { Session } from 'node:inspector/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { STORAGE_DIR, VERSION } from './config.js';
 import { disk } from './storage.js';
@@ -28,6 +31,61 @@ const reports = [];              // newest first: what browsers reported
 const gauges = {};               // name -> () => number: counts other modules keep (index.js: open video sockets)
 const loop = monitorEventLoopDelay({ resolution: 20 });
 let last = null, trouble = '';
+
+// ---------- what holds the thread up ----------
+// The thread is held up: HELD_MS or more at a time in each of the last six samples (a minute).
+const HELD_MS = 250;
+const threadHeld = () => { const recent = samples.slice(-6); return recent.length >= 6 && recent.every(x => x.loopMax >= HELD_MS); };
+// A held-up thread says nothing about what holds it, and the server cannot be looked into from outside (seen on the
+// VPS, 2026-12-21: 0.4 to 1.6 s at a time, the cause a guess). So while it is held up the server measures itself:
+// Node's own profiler samples the thread for PROFILE_MS, and every sample is counted for the function of the app's
+// own code that was running or had called what was (a file write counts for the function that wrote), else for the
+// package or the part of Node.js it was in. At most once every PROFILE_GAP_MS; the profiler costs the thread a few
+// percent while it runs. busiest: the last measurement, { t, ms, busy (% of the time the thread was not idle), top:
+// [{ what, share (% of the time), in (the built-in it spent most of that in, when it is not its own code), from (the
+// function of another of the app's files that called it for most of that: who had the shared helper do the work) }] }.
+const PROFILE_MS = 10e3, PROFILE_GAP_MS = 1800e3, TOP = 6, APP = new URL('..', import.meta.url).href;
+let busiest = null, measuring = false;
+export function busiestOf(profile) {
+  const nodes = new Map(profile.nodes.map(n => [n.id, n])), parent = new Map(), spent = new Map();
+  for (const n of profile.nodes) for (const c of n.children || []) parent.set(c, n.id);
+  profile.samples.forEach((id, i) => spent.set(id, (spent.get(id) || 0) + Math.max(0, profile.timeDeltas[i] || 0)));
+  const all = [...spent.values()].reduce((a, b) => a + b, 0) || 1, by = new Map();
+  let idle = 0;
+  for (const [id, us] of spent) {
+    const leaf = nodes.get(id).callFrame;
+    if (leaf.functionName === '(idle)') { idle += us; continue; }
+    let own = null, caller = null, pkg = '';
+    for (let n = id; n !== undefined && !caller; n = parent.get(n)) {
+      const f = nodes.get(n).callFrame, lib = /\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(f.url);
+      if (lib) { if (!own) pkg ||= lib[1]; } else if (f.url.startsWith(APP)) { if (!own) own = f; else if (f.url !== own.url) caller = f; }
+    }
+    const what = own ? `${path.posix.basename(own.url)} ${own.functionName || '(a callback)'}, line ${own.lineNumber + 1}` : pkg ? `the ${pkg} package` : leaf.functionName === '(garbage collector)' ? "freeing memory (Node's garbage collector)" : 'Node.js itself';
+    const e = by.get(what) || by.set(what, { us: 0, leaves: new Map(), callers: new Map() }).get(what), inside = own && leaf === own ? '' : leaf.functionName;
+    const from = caller ? `${path.posix.basename(caller.url)} ${caller.functionName || '(a callback)'}` : '';
+    e.us += us; if (inside) e.leaves.set(inside, (e.leaves.get(inside) || 0) + us); if (from) e.callers.set(from, (e.callers.get(from) || 0) + us);
+  }
+  const top = [...by].sort((a, b) => b[1].us - a[1].us).slice(0, TOP).map(([what, e]) => {
+    const most = m => [...m].sort((a, b) => b[1] - a[1])[0] || [], [name, us] = most(e.leaves), [from, fromUs] = most(e.callers);
+    return { what, share: Math.round(e.us / all * 100), in: name && !name.startsWith('(') && us >= e.us / 2 ? name : '', from: from && fromUs >= e.us / 2 ? from : '' };
+  }).filter(x => x.share >= 1);
+  return { busy: Math.round((all - idle) / all * 100), top };
+}
+export async function measureThread(ms = PROFILE_MS) {
+  if (measuring) return busiest;
+  measuring = true;
+  const session = new Session();
+  try {
+    session.connect();
+    await session.post('Profiler.enable'); await session.post('Profiler.start');
+    await new Promise(r => setTimeout(r, ms));
+    const { profile } = await session.post('Profiler.stop');
+    busiest = { t: Date.now(), ms, ...busiestOf(profile) };
+  } catch (e) { console.warn('[health] the thread could not be measured:', e.message); }
+  finally { try { session.disconnect(); } catch { /* never connected */ } measuring = false; }
+  return busiest;
+}
+const busiestText = b => `In ${Math.round(b.ms / 1000)} s measured at ${fmtHM(b.t)} the thread was busy ${b.busy}% of the time; most of it: ${b.top.map(x => `${x.what} ${x.share}%${x.in || x.from ? ` (${[x.in && `in ${x.in}`, x.from && `called from ${x.from}`].filter(Boolean).join(', ')})` : ''}`).join('; ') || 'nothing that stands out'}.`;
 
 export const gauge = (name, fn) => { gauges[name] = fn; };
 
@@ -74,13 +132,14 @@ const EASE_SAMPLES = 18;
 const cpuFull = (n = 6) => { const recent = samples.slice(-n); return recent.length >= n && recent.every(x => x.cpu >= 90); };
 // What is wrong right now, in words an operator can act on ([] = all well).
 // sees(siteId): the sites whose cameras' health is told (the System tab: the user's; the log: all).
-function warnings(s = samples.at(-1), sees = () => true) {
+// measured: with what the thread was last measured to be busy with (the System tab; the log has its own line of it).
+function warnings(s = samples.at(-1), sees = () => true, measured = false) {
   if (!s) return [];
-  const out = [], recent = samples.slice(-6), cores = os.cpus().length, d = disk(STORAGE_DIR), light = motionLight(), eased = motionEased();
+  const out = [], cores = os.cpus().length, d = disk(STORAGE_DIR), light = motionLight(), eased = motionEased();
   if (cpuFull()) out.push(`The server's CPU has been at ${s.cpu}% for a minute: video and AI results arrive late. Fewer cameras on the main stream, or a bigger server, help.`);
   if (light) out.push(`The CPU was full, so until ${fmtHM(light)} the AI follows movement on each stream's keyframes only: a movement is noticed up to a few seconds later.`);
   else if (eased) out.push(`${eased} camera${eased === 1 ? ' is' : 's are'} followed on keyframes only (a movement is noticed up to a few seconds later): decoding every frame of every sub-stream would take more than a tenth of the server's CPU.`);
-  if (recent.length >= 6 && recent.every(x => x.loopMax >= 250)) out.push(`The server's main thread is held up (up to ${s.loopMax} ms at a time): pages and live video react slowly.`);
+  if (threadHeld()) out.push(`The server's main thread is held up (up to ${s.loopMax} ms at a time): pages and live video react slowly.${measured && busiest && s.t - busiest.t < PROFILE_GAP_MS * 2 ? ' ' + busiestText(busiest) : ''}`);
   if (s.mem >= 92) out.push(`Memory is ${s.mem}% full.`);
   if (d.size && d.free / d.size < 0.08) out.push(`The storage disk is almost full: ${(d.free / 1e9).toFixed(1)} GB free.`);
   if (os.platform() !== 'win32' && s.load > cores * 1.5) out.push(`Load ${s.load} on ${cores} CPU cores: more work is waiting than the server can do.`);
@@ -110,7 +169,7 @@ export function noteReport(user, body, ua) {
 export function systemStatus(siteIds) {
   const s = samples.at(-1) || sample(), d = disk(STORAGE_DIR), day = usageDay();
   return {
-    now: s, warnings: warnings(s, siteIds), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
+    now: s, warnings: warnings(s, siteIds, true), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
     host: { name: os.hostname(), platform: `${os.type()} ${os.release()}`, cores: os.cpus().length, cpuModel: os.cpus()[0]?.model || '', memTotal: os.totalmem(), node: process.version, version: VERSION, startedAt, disk: d },
     relay: relayStatus(),
     pipelines: streams().filter(p => siteIds(p.siteId)),
@@ -132,6 +191,7 @@ export function startMetrics() {
     const s = sample();
     if (cpuFull(EASE_SAMPLES)) easeLoad();
     watchMotionCost();
+    if (threadHeld() && !measuring && s.t - (busiest?.t || 0) >= PROFILE_GAP_MS) measureThread().then(b => { if (b) console.warn(`[health] Main thread: ${busiestText(b)}`); });
     const w = warnings(s).join(' '), kind = w.replace(/[\d.]+/g, '#');
     // The log also names the streams that deliver nothing (the System tab lists them itself).
     const down = s.failing ? ' Not delivering: ' + streams().filter(p => p.status === 'error').map(p => `${p.name} (${p.profile}): ${p.error || 'no error message'}`).join('; ') : '';

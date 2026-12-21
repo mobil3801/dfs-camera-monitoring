@@ -1067,7 +1067,13 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   most (`heldUntil`: the held video runs a second ahead of the AI's frames, so it rarely waits). It is the second
   picture, or the third after a bank note close-up, and boxes stay in the first picture. No extra AI call, but those
   looks carry one more picture (more input tokens); none when the AI's pictures come too seldom (a recorder's
-  snapshots every 5 s with no held video), and a strip that fails or takes over 4 s leaves the look without it. The
+  snapshots every 5 s with no held video), and a strip that fails or takes over 4 s leaves the look without it. **From held
+  video the cut starts at a keyframe, up to a few seconds before the first moment, and those seconds are dropped
+  before the moments are picked** (`trim` and `setpts` ahead of `fps` in `ffmpegOnce`). Until 1.0.92 ffmpeg skipped
+  them after the tiling, by whole pictures of three seconds: a strip then showed moments up to 3 s late, some of its
+  six tiles white, and none was made when the video ended before the picture it kept began (MOBIL, 2026-12-21: 60 of
+  1,606 strips since that night's restart failed with "Conversion failed!"). ffmpeg also stops at the sixth moment now instead of
+  decoding to the video's end. The
   observation says it had one (`strip: true`); `/api/status` has each camera's `strip` (made and failed since the
   server started, and of those made, `held` from held video and `frames` from the AI's own frames). The shoplifting
   guide counts only an item seen going into clothing or a bag, in the frame or the strip, with the hand coming away
@@ -1078,7 +1084,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   shoplifting rule, older ones and those of sites made later, gets them. A look the pocket cue asked for (*Cash to a
   pocket*, above) on a camera of the cash rule carries the strip too (`stripWanted`), without the `inHandAfter` veto:
   cash still in a hand after the frame can be a sale's change. A rule whose own words say both ("an employee pockets cash") is a cash rule here (`asksHeld`). Settings' switch says so. `test/clips.test.js` makes a strip from held
-  video and from JPEG pictures, `test/closeup.test.js` checks its words.
+  video (and reads from its six tiles that each shows the moment asked for) and from JPEG pictures, `test/closeup.test.js` checks its words.
 - **AI agents** (owner, 2026-12-20; `server/analyzer.js`): each enabled alert rule is an AI agent, named after the
   rule, and each camera ticked in it is one of its *sub-agents*, named after the camera. A sub-agent watches only its
   camera, and only for its rule: what the rule's *What should the AI watch for?* box describes (the rule's reading,
@@ -1486,7 +1492,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   UTC time left is the ONVIF sign-in's `Created` stamp sent to cameras, which the protocol requires.
 - **System health** (`server/metrics.js`, **Admin Panel → System**, permission `security.view`): every 10 s the
   server measures itself: CPU and load, memory (the host's and its own), free space on the storage disk, how long
-  its one thread was held up (`monitorEventLoopDelay`: under 50 ms is smooth; at 250 ms pages and video feel it),
+  its one thread was held up (`monitorEventLoopDelay`: under 50 ms is smooth; at 250 ms pages and video feel it;
+  while it is held up that long the server measures for 10 s what the thread is busy with, at most once every 30
+  minutes: Node's own profiler, `measureThread`, and the warning and a `[health] Main thread:` log line name the
+  functions of the app, or the packages, that took most of its time, with the built-in each spent it in and the
+  function of another file that called it ("storage.js commitTemp 35% (in fsync, called from alerts.js saveFrame)"):
+  `busiestOf`),
   network in and out (Linux), every video stream (delivering or not, pictures a second, reconnects and stalls since
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
@@ -1506,7 +1517,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (YuNet + SFa
   the alert), and that it was saved or why not. On the server: `docker compose logs app`, or the hosting panel's
   container logs.
 - **Storage** (`server/db.js`, `server/storage.js`, see *Local storage*): JSON files in `database/` with debounced
-  atomic writes (`faces.json` holds the people and their signatures). Observations older than the retention period
+  atomic writes that do not hold up the server's thread (`faces.json` holds the people and their signatures). Observations older than the retention period
   are deleted hourly, and with them every frame nothing points to any more (`cleanup` in `server/analyzer.js`): the
   frame of an observation that went, also one the site's observation cap dropped long before its retention
   (`maxObservations`, 20,000 a site, which on a busy site is a few hours of looks; frames younger than 10 minutes are
@@ -1606,7 +1617,10 @@ The service goes by the camera's AI stream and reads no other (a recorder allows
 connection carries every stream). Per camera:
 
 - **Offline**: no frame for 2 minutes (the camera, its recorder or the way to it is down), also a camera that has
-  sent none since it was first watched.
+  sent none since it was first watched. The notice says since when: the time of its last picture, which the service
+  keeps over a restart (`seen` in `camera-health.json`), with the date when that was not today; with no picture on
+  record it says "since the server began reading it at ..., when its last one came is not on record" instead of
+  passing the server's start off as the camera's last picture.
 - **Frozen**: the same picture, byte for byte, for 2 minutes (a recorder repeats the last frame of a camera it lost;
   a camera's own picture always has some noise).
 - **No picture**: black, grey or one color for a minute (a recorder's "No video" screen: `blankFrame` in
@@ -1621,7 +1635,8 @@ connection carries every stream). Per camera:
 
 The usual sharpness and outline are learned per camera, by day and by night apart (an infrared picture has no color
 and looks nothing like the day's), from its pictures while nothing is wrong, and count from 30 pictures on; they are
-kept in `camera-health.json` of the data folder, so a restart does not learn them anew. A camera's picture is read
+kept in `camera-health.json` of the data folder, so a restart does not learn them anew (with each camera's last
+picture time and the notices sent for it, so a problem that lasts over a restart is not told a second time and its end still is). A camera's picture is read
 about once a minute on the detector's threads, at a low priority (`healthOf` in `server/cv.js`), while the detector
 runs for the person check, the person tracker or the plate reader. The service starts it for none of its own: without
 it the frame checks (offline, frozen, no picture, slow) run alone, and the card says so. A problem that begins is told to the site's notification channels (as an alert's severity: offline, frozen, no
@@ -1941,7 +1956,13 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). One subfo
 
 - **Saving**: every file is written to a temporary name, flushed to disk and renamed into place
   (`writeFileAtomic`), so a crash or power cut leaves the old file or the new one, never half of one. Images never
-  replace an existing file (a name already taken gets `-1`, `-2`...). Database changes are saved within 0.4 s
+  replace an existing file (a name already taken gets `-1`, `-2`...). **The database files and the alert clips are
+  written without holding up the server's one thread** (`writeFileAtomicAsync`, `commitTempAsync`; MOBIL, 2026-12-21:
+  34 MB of them, each written whole and flushed on that thread, which was held up 0.7 s at a time): the write and the
+  flush wait for the disk off the thread, the lists of records (observations, the plate log, POS) are turned into
+  text a few milliseconds at a time (`recordsText` in `server/db.js`), one save of a file runs at a time, and a
+  save that a later one overtook (the exit's, a settings save) is dropped. A temporary file a stopped server left
+  is removed at the next start. Database changes are saved within 0.4 s
   (observations and the plate log within 15 s, faces within 2 s) and on exit; a failed save (disk full, drive removed) keeps the data
   in memory and retries every 10 s. Settings and camera saves are written before they are confirmed (see *One way
   to save*): a failed write there is reported and undone.
@@ -2225,7 +2246,7 @@ server/
   cv.js             OpenCV (WebAssembly) for the models' pictures (Picture: decode, scale and pad to a model's input, turned and scaled cuts), the cash marks' template matching (GrayPicture) and the camera health reading (healthOf)
   bytetrack.js      ByteTrack, the one tracker of what the detectors find (people, hands, bags, vehicles): Kalman filter per box, two rounds of the Hungarian assignment (sure boxes, then faint ones), tracks that cover the same thing made one
   tuning.js         The CPU tuning: the layouts worth measuring (memoryWorkers: what the memory holds), the choice, tuning.json per processor
-  camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json), notices and audit lines, the System tab's table and warnings
+  camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json, with its last picture's time and the notices sent, kept over a restart), notices and audit lines, the System tab's table and warnings
   models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check, all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's), which are there (modelFiles), the engine's compiled-model cache (engineCache)
   hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
   servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install (with the models and the CPU tuning), Update and Remove over SSH, the pinned https requests, the health check every 10 s (with the detection status)
@@ -2235,7 +2256,7 @@ server/
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' overlap reduction (nms); a picture of one color (blankFrame); two still pictures compared with the people left out (gridChange)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows, the items in their hands and the vehicles and bags the detector found (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications (one sender for an alert's and the camera health's: sendNotice)
-  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status (Admin Panel > System)
+  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status, what the server's thread is busy with when it is held up (measureThread, busiestOf) (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
@@ -2245,8 +2266,8 @@ server/
   rules-catalog.js  Default alert rules and their visual criteria, tracked objects, whether they need someone in view, which person tracker cues they are about, what else gets them a look on a site that looks on cues and what the server can decide of them by itself (RULE_GUIDES)
   zones.js          Alert rule zones per camera: validation, outlines (numbered when asked) on the frame the AI gets, with the server's own marks drawn on it as labeled boxes (the cash watch's hands and cash: look-marks.js), each zone filled with a light tint of its color, marks on the moments of a motion strip, the rule's zone text; where a point is in words, whether it is in a zone
   image-worker.js   Worker thread for image work off the main thread (motion.js imageWork): zone outlines and the server's marks on a frame (zones.js drawZones), a snapshot's AI frame and motion grid (motion.js fitFrame)
-  storage.js        Local storage folder: atomic writes, removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
-  db.js, config.js  JSON stores and defaults; paths, storage layout
+  storage.js        Local storage folder: atomic writes (also ones that wait for the disk off the server's thread: writeFileAtomicAsync, commitTempAsync), removing stored files without ever stopping a sweep (removeStored), damaged-file recovery, moving the folder, daily logs, folder browser
+  db.js, config.js  JSON stores (saved off the server's thread, lists of records in slices) and defaults; paths, storage layout
 scripts/
   get-go2rtc.ps1    Downloads go2rtc into bin/ (npm run get-go2rtc)
   clip-words.mjs    Makes server/cash-words.json and server/scene-words.json: the picture model's lines of words and their vectors (run again after changing the words; `cash` or `scene` as its first argument makes one of them); each cash line has a plain name for what a hand holds, and a line marked extra is there for its name only
@@ -2264,7 +2285,7 @@ test/
   db-upgrade.test.js  An existing database upgraded on load: the built-in rules added since come to each site once, off and with no camera (a deleted one stays deleted, a second load adds nothing), a one-alert case holds its alert in alertIds, old settings get the POS and shift defaults, the vision model server's address and certificates go and a pick of its models becomes no model (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
-  clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
+  clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video (each of its six tiles the moment asked for) and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
   stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
@@ -2277,8 +2298,9 @@ test/
   bytetrack.test.js  ByteTrack on made-up boxes: a walker followed through a missed picture, one counted only once found twice, a faint box that keeps a track and starts none, a fall (standing to lying) as the same track, two people who cross, tracks gone after a time or a number of pictures (also with no picture in between), the assignment and the overlap (npm test)
   tuning.test.js    The CPU tuning: the layouts measured (by the cores and the memory), the choice, a tuning saved for its processor and read back, a layout that fails (npm test)
   cv.test.js        OpenCV's pictures: scaled and padded for a model (the pixels normalized, a part past the edge), a turned cut, a mark's template found again (also a big one, a flat one, a window too small), color to gray, a camera health reading (npm test)
-  camera-health.test.js  The camera health service on made-up frames: offline after 2 minutes and well again (told once each), frozen, no picture, slow against its own usual rate (not a camera that always sent keyframes only), blurred and turned against its learned look, a lasting new view learned, the night look learned apart, a reading about once a minute while the detector runs (a camera not read yet: well by its frames while it does not) (npm test)
+  camera-health.test.js  The camera health service on made-up frames: offline after 2 minutes and well again (told once each), frozen, no picture, slow against its own usual rate (not a camera that always sent keyframes only), blurred and turned against its learned look, a lasting new view learned, the night look learned apart, a reading about once a minute while the detector runs (a camera not read yet: well by its frames while it does not), a restart that keeps a camera's last picture time and tells a lasting problem once (npm test)
   closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words and the motion strip's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
+  storage.test.js   Saving off the server's thread: an atomic write that waits for the disk, an overtaken save dropped, 30,000 records saved in slices and read back the same while the thread stays free, no temporary file left; the thread's measurement names the function that held it (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a rule's match below its minimum confidence raising no alert and no check (a match from it alerts, both in the Reports funnel), and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto); and the looks on cues: a movement with no AI call, a count of people alerted on by the server alone with its record and funnel count, one look for a person who came in, one at the picture at rest; no call to a model that is not running (a model with a call left unanswered gets one call at a time until it answers); with the site's AI not set up, the cameras of an active rule still read for the camera health service (no AI worker, no AI call, no stream for a camera in no rule) (npm test)
   time.test.js      New York time: the clock, days and their first and last moment in winter, in summer and on the days the clocks change, the formats, rule hours, the email date (npm test)
