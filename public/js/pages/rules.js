@@ -77,17 +77,20 @@ function openRule(title, r) {
   zonePic(zoneCams(r.cameraIds || []).map(c => c.id)); zoneShow();
 }
 
+// A rule that follows the main site's (r.follows: that site's name; server db.js syncRules): its words and settings
+// are shown and not changed here (off), its cameras, zones and switch are this site's own.
 function ruleForm(r) {
   const hrs = r.schedule?.mode === 'hours'; // From/To apply only to "Only between"; hidden for "Always"
-  return `<form data-form="rule" data-id="${r.id || ''}" class="stack">
-    <div class="formgrid"><label class="f">Name<input name="name" required value="${esc(r.name || '')}"></label><label class="f">Group<input name="group" list="rgroups" value="${esc(r.group || 'Custom')}"><datalist id="rgroups">${S.ruleGroups.map(g => `<option value="${esc(g)}">`).join('')}</datalist></label></div>
-    <label class="f">What should the AI watch for? <small>Describe what is visible when this happens. You can also say what to mark on the video and how to notify, e.g. "Mark only the hand. Send to Telegram only." The AI follows these words exactly.</small><textarea name="prompt" rows="3" required placeholder="A person is carrying a gas can away from the pumps. Mark the person and the can. Notify by Telegram.">${esc(r.prompt || '')}</textarea></label>
+  const off = r.follows ? 'disabled' : '';
+  return `<form data-form="rule" data-id="${r.id || ''}" class="stack">${r.follows ? `<div class="note info small">This rule follows the same rule of <b>${esc(r.follows)}</b>: its name, words, severity, confidence, cooldown and hours are changed there and reach this site by themselves. The cameras, the zones and the switch below are this site's own.</div>` : ''}
+    <div class="formgrid"><label class="f">Name<input name="name" required ${off} value="${esc(r.name || '')}"></label><label class="f">Group<input name="group" list="rgroups" ${off} value="${esc(r.group || 'Custom')}"><datalist id="rgroups">${S.ruleGroups.map(g => `<option value="${esc(g)}">`).join('')}</datalist></label></div>
+    <label class="f">What should the AI watch for? <small>Describe what is visible when this happens. You can also say what to mark on the video and how to notify, e.g. "Mark only the hand. Send to Telegram only." The AI follows these words exactly.</small><textarea name="prompt" rows="3" required ${off} placeholder="A person is carrying a gas can away from the pumps. Mark the person and the can. Notify by Telegram.">${esc(r.prompt || '')}</textarea></label>
     ${understood(r)}
-    <label class="f">Short description<input name="description" value="${esc(r.description || '')}"></label>
-    <div class="formgrid"><label class="f">Severity<select name="severity">${['info', 'warning', 'critical'].map(s => `<option ${r.severity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
-      <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
-      <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" min="0" value="${r.cooldownSec ?? 180}"></label></div>
-    <div class="formgrid"><label class="f">Schedule<select name="mode" data-chg="rule-mode"><option value="always" ${hrs ? '' : 'selected'}>Always (24 hours)</option><option value="hours" ${hrs ? 'selected' : ''}>Only between</option></select></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>From <small>${ZONE_NAME}</small><input type="time" name="start" value="${esc(r.schedule?.start || '22:00')}"></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>To <small>${ZONE_NAME}</small><input type="time" name="end" value="${esc(r.schedule?.end || '06:00')}"></label></div>
+    <label class="f">Short description<input name="description" ${off} value="${esc(r.description || '')}"></label>
+    <div class="formgrid"><label class="f">Severity<select name="severity" ${off}>${['info', 'warning', 'critical'].map(s => `<option ${r.severity === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label class="f">Min. confidence <small id="mcv">${Math.round((r.minConfidence ?? 0.65) * 100)}%</small><input type="range" name="minConfidence" ${off} min="0.3" max="0.95" step="0.05" value="${r.minConfidence ?? 0.65}" oninput="mcv.textContent=Math.round(this.value*100)+'%'"></label>
+      <label class="f">Cooldown per camera (s)<input type="number" name="cooldownSec" ${off} min="0" value="${r.cooldownSec ?? 180}"></label></div>
+    <div class="formgrid"><label class="f">Schedule<select name="mode" data-chg="rule-mode" ${off}><option value="always" ${hrs ? '' : 'selected'}>Always (24 hours)</option><option value="hours" ${hrs ? 'selected' : ''}>Only between</option></select></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>From <small>${ZONE_NAME}</small><input type="time" name="start" ${off} value="${esc(r.schedule?.start || '22:00')}"></label><label class="f" data-hours ${hrs ? '' : 'hidden'}>To <small>${ZONE_NAME}</small><input type="time" name="end" ${off} value="${esc(r.schedule?.end || '06:00')}"></label></div>
     ${camChecks('cam', r.cameraIds || [], 'Cameras the AI watches for this rule (only the ticked ones: none ticked = none)')}
     ${zoneField(r.cameraIds || [])}
     <label class="ck"><span class="sw"><input type="checkbox" name="enabled" ${r.enabled !== false ? 'checked' : ''}><span></span></span> Enabled</label>

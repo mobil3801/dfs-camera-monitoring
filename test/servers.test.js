@@ -273,3 +273,33 @@ test('a site that runs on the console goes to a server added for it: its records
   assert.equal(pic.status, 200); assert.deepEqual(Buffer.from(await pic.arrayBuffer()), bytes);
   assert.ok(db.audit.some(x => /^Site Parkside moved to its own server Stand-in server/.test(x.msg)));
 });
+
+test("the other sites' rules follow the main site's: its words and settings, never their own cameras, zones or switch", async () => {
+  const { syncRules, followsMain } = await import('../server/db.js');
+  const main = db.sites.find(s => s.id === db.mainSiteId);
+  assert.ok(main && !main.serverId, 'a main site, on this server');
+  const added = await con('POST', '/api/sites', { name: 'Follower' });
+  assert.equal(added.status, 200);
+  const id = added.data.id, m = db.rules.find(r => r.siteId === main.id && r.key === 'intrusion'), x = db.rules.find(r => r.siteId === id && r.from === m.id);
+  assert.ok(x && followsMain(x) === m && !followsMain(m), 'the copy follows the main rule');
+  // The site's own: a camera ticked, a zone, the switch. The main site changes the rule's words and settings.
+  Object.assign(x, { enabled: !m.enabled, cameraIds: ['c_own'], zones: { c_own: [[[0, 0], [1, 0], [1, 1]]] } });
+  Object.assign(m, { prompt: 'A person is inside the marked yard.', severity: 'critical', minConfidence: 0.8, actions: { v: 99, text: 'A person is inside the marked yard.', detect: 'a person inside the marked yard', zones: 'only' } });
+  assert.ok(syncRules() > 0);
+  assert.deepEqual([x.prompt, x.severity, x.minConfidence, x.actions.detect, x.enabled, x.cameraIds, Object.keys(x.zones)], ['A person is inside the marked yard.', 'critical', 0.8, 'a person inside the marked yard', !m.enabled, ['c_own'], ['c_own']]);
+  assert.equal(syncRules(), 0, 'in step: nothing more to do');
+  // Saved in the following site: only its own part is taken.
+  const put = await con('PUT', '/api/rules/' + x.id, { prompt: 'Something else.', severity: 'info', enabled: m.enabled });
+  assert.equal(put.status, 200, JSON.stringify(put.data));
+  assert.deepEqual([put.data.prompt, put.data.severity, put.data.enabled, put.data.follows], ['A person is inside the marked yard.', 'critical', m.enabled, main.name]);
+  // A rule new on the main site reaches the site once; deleted there, it is not brought back. A rule of the site's own stays.
+  const fresh = { ...structuredClone(m), id: 'r_fresh', key: undefined, name: 'Yard at night', cameraIds: ['c_main'], zones: { c_main: [[[0, 0], [1, 0], [1, 1]]] } };
+  db.rules.push(fresh, { ...structuredClone(m), id: 'r_mine', siteId: id, from: undefined, key: undefined, name: 'Only here', prompt: 'A dog is in the yard.' });
+  syncRules();
+  const copy = db.rules.find(r => r.siteId === id && r.from === 'r_fresh');
+  assert.deepEqual([copy?.name, copy?.cameraIds, copy?.zones], ['Yard at night', [], {}]);
+  db.rules.splice(db.rules.indexOf(copy), 1);
+  assert.equal(syncRules(), 0);
+  assert.equal(db.rules.some(r => r.siteId === id && r.from === 'r_fresh'), false, 'not brought back');
+  assert.equal(db.rules.find(r => r.id === 'r_mine').prompt, 'A dog is in the yard.');
+});

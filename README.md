@@ -724,7 +724,7 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   alert (it is no cooldown and not in the prompt's "already alerted"). The Alerts page's filter has *To check*
   (`GET /api/alerts?ruleId=check`), and each check shows a *To check* pill. Marked Not suspicious it teaches the AI
   what does not count, as an alert does; Reports counts checks apart from the alerts.
-  **The detector veto** (`noPersonFound` in `server/analyzer.js`): a vision model sees people who are not there (at
+  **The detector veto** (`unseenBy` in `server/analyzer.js`): a vision model sees people who are not there (at
   night it took a tree trunk and a stand with garden hoses for "a person in dark clothing" in half its looks at an
   empty yard, and the intrusion rule alerted on each one it was sure enough of). So a match of a built-in rule that
   can only be met with someone in view (`needs: 'person'` in `server/rules-catalog.js`) is an alert only when the
@@ -734,9 +734,12 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   check), because the detector misses people too (far, dark, half hidden): seen and marked, never dropped. While the
   site's person check is off, or the detector is not running, busy or fails, the alert goes out as without the veto.
   Rules of the operator's own, and rules that need nobody in view (fire, a spill, a bag left behind), are not vetoed.
+  For a rule held to its zones on the camera (*Zones* below) the veto asks for a person **in those zones**: one the
+  detector finds standing in them, else enlarged where the AI marked a person in them. A passer-by elsewhere in the
+  picture does not bear out "a person in the yard" (owner, 2026-12-21).
   **The detection funnel** (`countLook` in `server/openrouter.js`, kept with the AI usage per day, 60 days): per rule
   and camera, every look counts what it saw and what came of it: `looks`, `people` (the look saw someone), `cue:<kind>`
-  (the cue that asked for it: the tracker's, or on a site that looks on cues `arrive`, `vehicle`, `object` or `scene`), `local` (not a look: a match of a rule the server decided by itself, counted with `alerts` or `cooled`), `matched`, `held` (a theft match the motion strip vetoed), `outside` (a match whose evidence was all outside the zones its rule is bound to), `unseen` (a match the detector veto or the bank note veto turned into a check: *Not seen by the server*), `cooled` (a match
+  (the cue that asked for it: the tracker's, or on a site that looks on cues `arrive`, `vehicle`, `object` or `scene`), `local` (not a look: a match of a rule the server decided by itself, counted with `alerts` or `cooled`), `matched`, `held` (a theft match the motion strip vetoed), `outside` (a match whose evidence was all outside the zones its rule is bound to, or, for a rule about people, with nobody standing in them), `unseen` (a match the detector veto or the bank note veto turned into a check: *Not seen by the server*), `cooled` (a match
   in the cooldown), `alerts` and `checks`. Reports shows it (*Detection funnel*) with how the alerts and the checks
   were marked, so where the detections are lost on a camera can be seen.
   `/api/status` gives per camera the AI call's `error`, and apart
@@ -758,17 +761,38 @@ ffmpeg 'face' profile (1 fps, 1280 px) ──► face worker thread (InsightFace
   zone"), and the AI uses them that way; a rule whose words say nothing about zones, or say to watch only inside
   them, is judged on that camera only by what is inside them. The reading of the rule's words says which
   (`rule.actions.zones`; the rule form's "The AI understood" shows it as *Marked zones*), and the rule's text in the
-  prompt says it plainly (`zoneText`: "This rule watches only this zone on this camera").
+  prompt says it plainly (`zoneText`: "This rule watches only this zone on this camera", and that a person is inside
+  where they stand: someone beyond the outline, on a street or a sidewalk it leaves out, is outside, also when their
+  head or shadow reaches over it). Words that say it outright are never left to the model (`zonesOnly` in
+  `server/analyzer.js`; owner, 2026-12-21): "never detect anyone outside the marked zone", "ignore everything outside
+  the zone", "only inside the marked area" hold the rule to its zones whatever the reading says, also while the rule
+  has no reading yet; and a rule with no reading (not read yet, or the AI could not read it) whose words do not
+  mention a zone at all is held to its zones too (`zoneReading`). Until then the reading took "Never detect Human outside the marked Zone" for a rule *about* a
+  place outside its zone (`named`), which the server does not hold to its zones, and people on the street behind a
+  marked yard went on alerting; the reading's own question now says so too (`READ_V` 8: enabled rules are read again).
   **The server holds such a rule to its zones** (owner, 2026-12-20: each agent monitors and alerts strictly by its own
   rule, cameras and marked zones; `boundZones` in `server/analyzer.js`), whatever the model answers: an object the
-  model ties to the rule that is wholly outside its zones on that camera is not the rule's (partly inside counts:
-  `touches` in `server/zones.js`), so it is neither drawn nor kept as evidence, and a match whose marked evidence is
+  model ties to the rule that is outside its zones on that camera is not the rule's (`inZones`: a person is in a zone
+  where they stand, their feet or the lower half of their box in it, `standsIn` in `server/local-rules.js`, as the
+  rules the server decides by itself count them; any other thing when its box reaches into one, `touches` in
+  `server/zones.js`), so it is neither drawn nor kept as evidence, and a match whose marked evidence is
   all outside is no match and no alert (`readAnswer`: the observation's rule entry says `outside`, the detection
-  funnel counts it). A match the model gave no boxed evidence for stays the model's. The person tracker's cues follow
+  funnel counts it). A match of a rule about people (`needs: 'person'`) that the model gave no boxed evidence for is
+  held to the zones too (owner, 2026-12-21: "Prevent AI analysis and alerts for detections outside configured
+  zones"; `analyze`): with people in the picture, the model's boxes or the detector's in that very frame, and none of
+  them standing in the rule's zones, it is no match and no alert (`outside`); with no person boxed by either, the
+  detector veto decides (a check). For any other rule, a match with no boxed evidence stays the model's. **No look for
+  a movement outside the zones** (on motion; `zonesOf`, `runCheck`): on a camera where every rule the AI judges is
+  held to its zones and can only be met with a person or a vehicle, each movement's frame goes to the detector first,
+  whether or not the person check has proven itself there, and a movement it explains by people or vehicles that are
+  all outside those zones gets no AI call (`checks.outside` in `/api/status`); the next movement is checked again 2 s
+  later at the earliest, so someone who then steps into a zone is looked at at once. A movement in which the detector
+  finds nobody at all is skipped only where the person check is trusted, as before. On cues the same holds through
+  the cues: the arrive cue asks for a person's feet in the zones. The person tracker's cues follow
   the same zones: a cue gets the camera a look only when its place is in what a rule about that cue watches there
   (`cueWatched`: the whole picture, or the rule's zones with a body's room around the cue). Each camera has its own
   zones in a rule, and a camera without any is watched whole. Not held this way: a rule whose words use a zone as a
-  place (`named`: what happens outside can be the very situation), a rule not read yet, and a cash rule, whose zones
+  place (`named`: what happens outside can be the very situation), a rule not read yet whose words mention a zone, and a cash rule, whose zones
   are the register (cash taken from it is followed out of them). **Numbering is optional** (owner, 2026-12-16), per camera: once a camera has zones the form
   offers *Number the zones on this camera 1, 2, 3* (`rule.zoneNums`: the cameras whose zones are numbered; off by
   default). Ticked, the zones are numbered in the order they were drawn, the form shows each number in a box at the
@@ -1794,8 +1818,24 @@ is kept per site, and every page shows and changes the selected site only:
   in the browser's local storage, and only a new tab starts with it. Until 2026-12-21 the tabs shared the one stored
   site and every tab wrote its own there whenever it loaded its data again, so a reload of a tab on another site
   opened the site of the tab that wrote last (MOBIL, with a MOBIL tab open).
+- **Every site's alert rules follow the main site's** (`syncRules` in `server/db.js`; owner, 2026-12-21:
+  "Automatically synchronize all detection improvements, AI instructions, verification logic, and alert
+  configurations from MOBIL to all existing and future sites and alert rules, while preserving each site's individual
+  camera settings and marked zones"). The main site is the console's own site with the most cameras when first asked
+  for (MOBIL), and stays that one (`db.mainSiteId`). Each of its rules has a copy in every other site on this
+  server (`rule.from`; a copy from before, found by the built-in rule's key or the rule's name), and the copy takes
+  the main rule's name, group, description, words, severity, cooldown, minimum confidence and hours whenever they
+  differ, and its reading when the copy has none as new: at the start, and whenever a rule is added, saved or read
+  (`shareRules` in `server/api.js`). A rule new on the main site is copied to every site once, with no camera
+  ticked (`db.rulesGiven`: one a site deleted is not brought back). **Each site's own, never touched**: the cameras
+  ticked in a rule, the zones marked on them and the rule's switch (`RULE_OWN`), the rules the site made itself, and
+  all its settings and AI keys. In such a site the rule form says that the rule follows the main site's and shows its
+  words and settings greyed (`rule.follows`); a save there changes only the site's own part (`PUT /api/rules/:id`).
+  A rule the main site deletes stays in the other sites as their own. The detectors, the prompts and the server's
+  own checks are code: every site on a server runs the same. A site on a server of its own keeps its rules there and
+  gets the code with that server's update.
 - **A new site starts as a copy of the main site** (`initSite` and `modelSite` in `server/db.js`; owner,
-  2026-12-21): the console's own site with the most cameras (MOBIL) gives it its alert rules, each with its text, its
+  2026-12-21): the main site (MOBIL) gives it its alert rules, each with its text, its
   reading, severity, hours, minimum confidence and switch, and its settings: the AI model and the agents' models,
   Monitoring, face recognition, alert clips, notifications (the same webhook and Telegram chat), the POS exceptions
   and the Reports shifts. Not copied: the **AI keys** (the new site enters its own under **Settings → AI models**;

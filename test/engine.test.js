@@ -743,6 +743,36 @@ test('a rule bound to its marked zones: a match whose evidence is all outside th
   }
 });
 
+test('a rule about people held to its zones: with the only person outside them a match is no alert, whatever the model boxed; words that say so hold a rule to its zones', async () => {
+  const { zonesOnly } = await import('../server/analyzer.js');
+  assert.deepEqual([
+    'At marked zone, Monitor any person in a restricted or closed area. Never detect Human outside the marked Zone.',
+    'Ignore everything outside the zone.', 'Watch only inside the marked area.', 'People outside the zone do not count.', "Don't alert for anyone beyond the drawn area.",
+    'A person leaves the zone with an item.', 'Alert when someone is outside the marked area after closing.', 'Zone 1 is the register.', 'A person is in a restricted area.'
+  ].map(zonesOnly), [true, true, true, true, true, false, false, false, false]);
+  const shelf = (await admin.get('/api/cameras' + q())).data.find(c => c.name === 'Shelf');
+  const built = (await admin.get('/api/rules' + q())).data.find(r => r.key === 'intrusion');
+  // The detector's stand-in finds one person, standing at (0.4, 0.8).
+  const right = [[0.7, 0], [1, 0], [1, 1], [0.7, 1]], left = [[0, 0], [0.6, 0], [0.6, 1], [0, 1]];
+  const watch = zone => admin.put(`/api/rules/${built.id}` + q(), { enabled: true, cooldownSec: 0, cameraIds: [shelf.id], schedule: { mode: 'always', start: '22:00', end: '06:00' }, zones: { [shelf.id]: [zone] } });
+  const look = async () => { await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+  ANSWERS.Shelf = { matched: true, confidence: 0.9 }; OBJECTS.Shelf = [];
+  try {
+    // The model is sure and boxed nobody; the one person in the picture stands outside the rule's zone.
+    assert.equal((await watch(right)).status, 200);
+    const out = await look();
+    assert.deepEqual(out.alerts.filter(a => a.ruleId === built.id), [], 'no alert, and no check, for someone outside the zone');
+    assert.deepEqual(out.observation.rules.find(x => x.id === built.id), { id: built.id, matched: false, confidence: 0.9, outside: true });
+    // The same person, the zone around where they stand: the alert.
+    assert.equal((await watch(left)).status, 200);
+    const [alert] = (await look()).alerts.filter(a => a.ruleId === built.id);
+    assert.ok(alert && !alert.check, JSON.stringify(alert));
+  } finally {
+    delete ANSWERS.Shelf; delete OBJECTS.Shelf;
+    assert.equal((await admin.put(`/api/rules/${built.id}` + q(), { enabled: false, cooldownSec: 180, cameraIds: [], zones: {} })).status, 200);
+  }
+});
+
 test('looks on cues: a movement alone is no AI call; the server decides a count of people by itself; someone who comes in gets one look', async () => {
   const hall = (await admin.post('/api/cameras' + q(), { name: 'Hall', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/hall.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   assert.ok(hall.id, JSON.stringify(hall));

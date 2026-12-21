@@ -366,14 +366,60 @@ export const siteUsage = siteId => ofSite('siteUsage', siteId, newUsage);
 export const siteModelChecks = siteId => ofSite('modelChecks', siteId, () => ({}));
 // A site's compared looks, newest first (analyzer.js shadowLook).
 export const siteShadow = siteId => { data.shadow ||= {}; return ofSite('shadow', siteId, () => []); };
-// The site a new site is made like (owner, 2026-12-21: a new site gets the same alert rules and settings as MOBIL):
-// the site of this server with the most cameras, other than the new one; none on a server whose only site is new.
-function modelSite(site) {
-  const cams = x => data.cameras.filter(c => c.siteId === x.id).length;
-  return data.sites.filter(x => x !== site && !x.serverId && data.siteSettings[x.id]).reduce((a, b) => (!a || cams(b) > cams(a) ? b : a), null);
+// The main site: the site a new site is made like, and whose alert rules every other site of this server follows
+// (owner, 2026-12-21: a new site gets the same alert rules and settings as MOBIL; syncRules). It is the site of this
+// server with the most cameras when first asked for, and stays that one for as long as it is here (data.mainSiteId):
+// a site that grows past it never takes its place and its rules. site: a site that cannot be it (the new one); none
+// on a server whose only site is new.
+function modelSite(site = null) {
+  const here = x => !x.serverId && data.siteSettings[x.id], cams = x => data.cameras.filter(c => c.siteId === x.id).length;
+  let main = data.sites.find(x => x.id === data.mainSiteId && here(x));
+  if (!main) { main = data.sites.filter(x => x !== site && here(x)).reduce((a, b) => (!a || cams(b) > cams(a) ? b : a), null); if (main) data.mainSiteId = main.id; }
+  return main && main !== site ? main : null;
 }
-// A new site starts as a copy of the model site: its alert rules with their texts, readings, severities, hours and
-// switches, and its settings (models, agents' models, monitoring, faces, clips, notifications, POS exceptions,
+// A site's copy of a rule of the main site: everything of it but what names the main site's cameras (the cameras
+// ticked and the zones: the site ticks and marks its own). from: the rule it is a copy of.
+const copyRule = (r, site) => ({ ...structuredClone(r), id: uid('r_'), siteId: site.id, from: r.id, cameraIds: [], ...(r.zones && { zones: {} }), ...(r.zoneNums && { zoneNums: [] }) });
+// What of a rule is each site's own, never taken from the main site's: its cameras, its zones on them and its switch.
+export const RULE_OWN = ['enabled', 'cameraIds', 'zones', 'zoneNums'];
+const RULE_KEPT = ['id', 'siteId', 'from', 'actions', ...RULE_OWN];
+// The main site's rule that a rule of another site follows (null for a rule of the main site, a site's own rule, and
+// a copy whose rule the main site deleted: that one is the site's own again).
+export const followsMain = rule => { const m = rule.from && data.rules.find(x => x.id === rule.from); return m && m.siteId === data.mainSiteId && m.siteId !== rule.siteId ? m : null; };
+export const mainSiteName = () => data.sites.find(x => x.id === data.mainSiteId)?.name || '';
+// The alert rules of every other site of this server follow the main site's (owner, 2026-12-21: "Automatically
+// synchronize all detection improvements, AI instructions, verification logic, and alert configurations from MOBIL
+// to all existing and future sites and alert rules, while preserving each site's individual camera settings and
+// marked zones"). Each rule of the main site has its copy in every site (found by `from`; a copy made before there
+// was one, by the built-in rule's key or the rule's name), which takes the main rule's name, group, description,
+// words, severity, cooldown, minimum confidence and hours whenever they differ, and its reading (actions) when the
+// copy has no good reading of those words as new as it. A rule new on the main site is copied to every site once
+// (data.rulesGiven: the main rules each site was given; one the site deleted is not brought back), switched as on the
+// main site, with no camera ticked. Each site's own stay: the cameras ticked, the zones on them and the switch
+// (RULE_OWN), the rules it made itself, and all its settings. A rule the main site deletes stays in the other sites,
+// as their own. The detectors, the prompts and the server's checks are this server's code: every site runs the same.
+// Sites on a server of their own keep their rules there. Returns how many things it changed (the caller saves).
+export function syncRules() {
+  const main = modelSite(); if (!main) return 0;
+  const theirs = data.rules.filter(r => r.siteId === main.id), good = a => !!a && !a.pending && !a.error, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let n = 0;
+  for (const site of data.sites) {
+    if (site === main || site.serverId || !data.siteSettings[site.id]) continue;
+    const given = data.rulesGiven ||= {}, mine = data.rules.filter(r => r.siteId === site.id), had = new Set(given[site.id] || []), taken = new Set();
+    for (const m of theirs) {
+      const x = mine.find(r => r.from === m.id) || mine.find(r => !r.from && !taken.has(r) && (m.key ? r.key === m.key : !r.key && r.name === m.name));
+      if (!x) { if (!had.has(m.id)) { data.rules.push(copyRule(m, site)); n++; } had.add(m.id); continue; }
+      taken.add(x); had.add(m.id);
+      if (x.from !== m.id) { x.from = m.id; n++; }
+      for (const k of Object.keys(m)) if (!RULE_KEPT.includes(k) && !same(x[k], m[k])) { x[k] = structuredClone(m[k]); n++; }
+      if (good(m.actions) && m.actions.text === x.prompt && !(good(x.actions) && x.actions.text === x.prompt && (x.actions.v || 0) >= (m.actions.v || 0))) { x.actions = structuredClone(m.actions); n++; }
+    }
+    if (had.size !== (given[site.id] || []).length) { given[site.id] = [...had]; n++; }
+  }
+  return n;
+}
+// A new site starts as a copy of the main site (modelSite): its alert rules with their texts, readings, severities,
+// hours and switches (copyRule; they follow the main site's from then on: syncRules), and its settings (models, agents' models, monitoring, faces, clips, notifications, POS exceptions,
 // shifts). Not copied: the AI keys (the new site enters its own: no site uses another's key), the POS token, and
 // what names the model site's cameras (the cameras ticked in a rule and its zones, the face and plate cameras, the
 // POS registers): the new site ticks its own. With no model site (the first site of a server) it starts from the
@@ -387,10 +433,8 @@ export function initSite(site) {
   if (loose.length) for (const r of loose) r.siteId = site.id;
   else if (like) {
     const ids = new Map(); // the model site's rule -> the new site's copy of it
-    for (const r of data.rules.filter(x => x.siteId === like.id)) {
-      const copy = { ...structuredClone(r), id: uid('r_'), siteId: site.id, cameraIds: [], ...(r.zones && { zones: {} }), ...(r.zoneNums && { zoneNums: [] }) };
-      ids.set(r.id, copy.id); data.rules.push(copy);
-    }
+    for (const r of data.rules.filter(x => x.siteId === like.id)) { const copy = copyRule(r, site); ids.set(r.id, copy.id); data.rules.push(copy); }
+    (data.rulesGiven ||= {})[site.id] = [...ids.keys()];
     s.agents.models = Object.fromEntries(Object.entries(s.agents.models).filter(([id]) => ids.has(id)).map(([id, m]) => [ids.get(id), m]));
   } else data.rules.push(...DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), siteId: site.id, cameraIds: [] })));
   if (like) {

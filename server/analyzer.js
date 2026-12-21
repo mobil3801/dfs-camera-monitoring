@@ -21,7 +21,9 @@
 //  1b. The person check, on the server, free (settings.analysis.personCheck, on motion; detector.js): on a camera
 //     whose rules can only be met with someone in view (checkPlan), a movement seen while the last look saw nobody
 //     goes to the AI only when a local detector finds a person (or a vehicle, for a rule about vehicles) in its
-//     frame, once the check has proven itself on that camera (trustOf). Night noise, shadows and flicker in an
+//     frame, once the check has proven itself on that camera (trustOf). Where every rule the AI judges on the camera
+//     is held to its marked zones (zonesOf), every movement is checked, and one the detector explains by people or
+//     vehicles that are all outside those zones gets no look either. Night noise, shadows and flicker in an
 //     empty aisle then cost no AI call. When the whole frame shows nobody, the detector looks once more at the part
 //     that moved, enlarged (detector-worker.js zoomRegion): a person far down an aisle is too small for it in the frame.
 //  1c. The person tracker, on the server, free (settings.analysis.personTrack; people.js): while a camera may have
@@ -228,6 +230,7 @@ export const keepsBusy = o => o.people > 0 || o.rules.some(r => r.matched) || o.
 const CHECK_V = 2;           // raise when what a check finds changes (the model, CHECK_SCORE: detector.js, the zoomed pass, what is learned from): every camera learns anew
 const CHECK_MIN = 50, CHECK_RECALL = 0.95, CHECK_WINDOW = 200, AUDIT_EVERY = 10;
 const CHECK_STALE_MS = 3000; // a check's answer is used for this long, then the movement is checked again
+const ZONE_CHECK_MS = 2000; // after a movement the check found to be all outside the camera's zones, the next check waits this long
 const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'bus', 'truck']);
 // The labels the AI gives people (the prompt asks for "person"; models also write who they are).
 const PERSON = /\b(person|people|man|men|woman|women|boy|girl|child|children|kid|customer|employee|staff|cashier|clerk|worker|shopper|pedestrian|individual|figure)\b/;
@@ -291,7 +294,7 @@ const CONFIDENCE_SCALE = 'confidence: 0.9-1.0 = unmistakable, 0.7-0.89 = clearly
 // 'no', which, number, seconds }), which is what lets the server decide the rule by itself (localPlan). A rule
 // operators write as one of two situations (rules-catalog.js local.or: the unattended counter) has both in the check,
 // and the reading's which (1 or 2) says which one its words are (formOf).
-const READ_V = 7; // raise when the prompt below changes what a reading means: enabled rules are then read again
+const READ_V = 8; // raise when the prompt below changes what a reading means: enabled rules are then read again
 // The same text is read once (for an hour), however many rules or saves carry it.
 export const readRuleText = (text, siteId, check = '') => once('read:' + digest(siteId, text, READ_V, check), () => readText(text, siteId, check), READ_KEEP_MS)
   .then(a => ({ ...a, notify: a.notify && { ...a.notify }, ...(a.local && { local: { ...a.local } }) })); // each rule keeps its own copy
@@ -312,7 +315,7 @@ Reply with JSON only:
  "mark": "auto" when the rule says nothing about marking, "none" when it says not to mark or draw anything, else what to mark on the video in the operator's words (e.g. "only the hand and the cash"),
  "notify": null when the rule says nothing about notifications, else {"browser": true|false, "telegram": true|false, "webhook": true|false}, true only for the channels the operator asks for (phone, Telegram, message -> telegram; pop-up, desktop, browser, screen -> browser; webhook, API, server, integration -> webhook; all or everyone -> all true; do not notify, silent, quietly -> all false),
  "alert": false only when the operator wants no alerts at all from this rule (for example only mark it on the video); a rule that alerts in some cases only is true,
- "zones": "named" only when the situation itself uses a marked zone as a place something leaves, enters, crosses, is taken out of, stays out of or happens outside of, or when the words say what a zone is (\"zone 1 is the register\", \"leaves the zone\", \"outside the marked area\"); "only" for every other rule, also one that says nothing about zones and one that says to watch, track or detect only inside its marked zones,
+ "zones": "named" only when the situation that raises the alert is itself about a marked zone as a place: something leaves it, enters it, crosses it, is taken out of it or must happen outside of it for the alert (\"leaves the zone\", \"alert when someone is outside the marked area\"), or when the words say what a zone is (\"zone 1 is the register\"); "only" for every other rule: one that says nothing about zones, one that says to watch, track or detect at, in or only inside its marked zones, and one that says what is outside them must be ignored or never detected (\"never detect a person outside the marked zone\", \"ignore everything outside the zone\": that limits the rule to its zones, it is not a situation outside them),
  "plates": true when the rule is about vehicles (cars, trucks, motorcycles: what they do or what happens to them) or asks to read, recognize, record or store their license (number) plates; false for every other rule, also one that only names a vehicle or a parking area as the place of something else,${check ? `
  "local": {"covers": compare the situation that raises an alert with this one, which the system can measure without you: ${check}. "all" when the rule alerts on exactly that and on nothing else, with no further condition; "part" when that alone, with no further condition, is one of several situations the rule alerts on; "no" when that alone would not make this rule alert, or the rule adds any condition to it (who the person is, what they do, what else must be seen): when in doubt "no", "which": 1 or 2, the number of the situation named above that the rule's words are (1 when only one is named), "number": the number named in that text for this rule, as an integer, or null when the rule gives none, "seconds": the time named in that text for this rule, in seconds, or null when the rule gives none},` : ''}
  "understood": "one short sentence to the operator restating what the AI will do"}` }]
@@ -321,7 +324,7 @@ Reply with JSON only:
   const n = j.notify && typeof j.notify === 'object' ? { browser: truthy(j.notify.browser), telegram: truthy(j.notify.telegram), webhook: truthy(j.notify.webhook) } : null;
   return {
     v: READ_V, text, detect: String(j.detect || '').trim() || text, mark: !m || /^auto$/i.test(m) ? 'auto' : /^none$/i.test(m) ? 'none' : m.slice(0, 300),
-    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), zones: /^named$/i.test(String(j.zones ?? '').trim()) ? 'named' : 'only', plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300),
+    notify: n, alert: !(j.alert === false || /^false$/i.test(String(j.alert))), zones: /^named$/i.test(String(j.zones ?? '').trim()) && !zonesOnly(text) ? 'named' : 'only', plates: truthy(j.plates), understood: String(j.understood || '').trim().slice(0, 300),
     ...(check && { local: { covers: /^(all|part)$/i.test(String(j.local?.covers ?? '').trim()) ? String(j.local.covers).trim().toLowerCase() : 'no', which: count(j.local?.which) === 2 ? 2 : 1, number: count(j.local?.number), seconds: count(j.local?.seconds) } })
   };
 }
@@ -330,17 +333,49 @@ export const ruleActions = rule => rule.actions && !rule.actions.error && !rule.
 // A good reading made by an older readRuleText prompt (READ_V): api.js reads the rule again, once.
 export const staleReading = rule => !!ruleActions(rule) && rule.actions.v !== READ_V;
 
+// Words that hold a rule to its marked zones outright, whatever a model makes of them (owner, 2026-12-21: "Never
+// detect Human outside the marked Zone" was read as a rule about a place outside its zone, 'named', which the server
+// does not hold to its zones, and people on the street behind the marked yard went on alerting): what is outside the
+// zone is not to be detected, watched or alerted on, or the rule watches only inside it. A zone here is the word
+// "zone", or a marked, drawn or outlined area.
+const ZONE_WORD = '(?:zones?|(?:marked|drawn|outlined|highlighted|selected) (?:areas?|regions?|parts?))';
+const ZONES_ONLY = new RegExp([
+  `\\b(?:never|don'?t|do not|does not|must not|should not|not|no|without|ignor\\w*|exclud\\w*|skip\\w*|disregard\\w*)\\b[^.;!?]{0,70}\\b(?:outside|beyond|out of)\\b[^.;!?]{0,30}\\b${ZONE_WORD}\\b`,
+  `\\b(?:outside|beyond)\\b[^.;!?]{0,30}\\b${ZONE_WORD}\\b[^.;!?]{0,50}\\b(?:ignor\\w*|(?:does|do|must|should) not count|never counts?|not (?:be )?(?:detected|alerted|watched|monitored|reported))`,
+  `\\bonly\\b[^.;!?]{0,50}\\b(?:in|inside|within|at)\\b[^.;!?]{0,30}\\b${ZONE_WORD}\\b`,
+  `\\b(?:in|inside|within|at)\\b[^.;!?]{0,30}\\b${ZONE_WORD}\\b[^.;!?]{0,15}\\bonly\\b`
+].join('|'), 'i');
+export const zonesOnly = text => ZONES_ONLY.test(String(text || ''));
+const ZONE_SAID = new RegExp(`\\b${ZONE_WORD}\\b`, 'i');
+// What a rule's words make of its zones: 'only' when they say so outright; else what its reading says; with no
+// reading (not read yet, failed), 'only' for words that do not mention a zone at all (a rule whose words say nothing
+// about zones watches only inside them: zones.js), and undefined for words that do: the model is then given both
+// meanings and decides. boundZones and the rule's text in the prompt (zoneText) go by this one answer.
+const zoneReading = rule => zonesOnly(rule.prompt) ? 'only' : ruleActions(rule)?.zones || (ZONE_SAID.test(rule.prompt) ? undefined : 'only');
+// A thing in a rule's zones: a person where they stand (their feet, or the lower half of their box, in a zone:
+// local-rules.js standsIn, as the rules the server decides by itself count them), so a passer-by whose head shows over
+// the zone's far edge is outside; anything else when its box reaches into one (zones.js touches).
+const inZones = (label, box, zones) => PERSON.test(label) ? standsIn(box, zones) : zones.some(z => touches(box, z));
+
 // The zones that bound a rule on a camera, or null: the zones the operator marked for it there, when its words watch
 // nothing but what is inside them (its reading's zones: 'only'). The server holds the rule to them, whatever the model
 // answers (owner, 2026-12-20: each agent monitors and alerts strictly by its own rule, cameras and marked zones):
-//  - an object the model ties to the rule that is wholly outside them is not the rule's (zones.js touches: partly
-//    inside counts), so it is neither drawn nor kept as its evidence, and a match whose evidence is all outside is no
-//    match and no alert (readAnswer: outside; the funnel counts it). A match with no boxed evidence stays the model's;
-//  - a cue of the person tracker asks for a look only where a rule about that cue watches (cueWatched).
+//  - an object the model ties to the rule that is outside them (inZones) is not the rule's, so it is neither drawn
+//    nor kept as its evidence, and a match whose evidence is all outside is no match and no alert (readAnswer:
+//    outside; the funnel counts it);
+//  - a match of a rule about people (needsPerson) the model gave no boxed evidence for is held to them too: with
+//    people in the picture, the model's or the detector's, and none of them in the zones, it is no match and no alert
+//    (analyze: outside); and the detector veto asks for a person in the zones, not anywhere in the picture (unseenBy);
+//  - a cue of the person tracker asks for a look only where a rule about that cue watches (cueWatched);
+//  - on motion, a movement the detector explains by people or vehicles that are all outside the zones of every rule
+//    the AI judges on the camera gets no look at all (onFrame: zonesOf, the check's outside).
 // Null for a rule without zones on the camera (the whole picture), one whose words use a zone as a place (reading
-// 'named': what happens outside can be the very situation), one not read yet, and a cash rule: its zones are the
+// 'named': what happens outside can be the very situation), one not read yet whose words mention a zone, and a cash rule: its zones are the
 // register (tillZonesOf), and cash taken from it is followed out of them (track.js, cash-watch.js).
-const boundZones = (rule, camId) => ruleActions(rule)?.zones === 'only' && !pockets(rule) && rule.zones?.[camId]?.length ? rule.zones[camId] : null;
+const boundZones = (rule, camId) => zoneReading(rule) === 'only' && !pockets(rule) && rule.zones?.[camId]?.length ? rule.zones[camId] : null;
+// The zones every one of these rules is bound to on the camera, together, or null when one of them watches the whole
+// picture there (or there is no rule): outside them nothing on the camera is anyone's to judge.
+const zonesOf = (rules, camId) => rules.length && rules.every(r => boundZones(r, camId)) ? rules.flatMap(r => boundZones(r, camId)) : null;
 // Whether a cue of the person tracker (kind, at: its place in the picture) is in what a rule about that cue watches
 // on the camera: the whole picture, or its bounding zones (the cue's place with a body's room around it: CUE_ROOM).
 const CUE_ROOM = 0.1;
@@ -461,7 +496,7 @@ Return JSON with exactly these keys:
 }
 "box" is the object's bounding box as fractions of ${closeUp ? 'the first picture\'s' : 'image'} width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
 ${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words, its own zones and its own notes below; what one rule describes, marks or is told never counts for another, and a rule is never matched because another one is. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
-` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && asksHeld(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)), ruleActions(r)?.zones)}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
+` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${strip && asksHeld(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)), zoneReading(r))}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
 // A rule's entry in the reply, found by "R<n>" (asked for), the rule id or its name (models sometimes echo those).
@@ -701,7 +736,7 @@ const tillZonesOf = (cam, rules) => rules.filter(pockets).flatMap(r => r.zones?.
 // (localAlert, on the detector's own score) alike. Below it nothing is raised, saved or sent, on any channel; the
 // look's record keeps the verdict (the funnel's Matches).
 const minOf = (rule, d) => Math.max(rule.minConfidence ?? 0.6, d.minConfidence);
-// Checks: a match the AI is sure enough of (minOf) that the server's own detectors do not bear out (noPersonFound,
+// Checks: a match the AI is sure enough of (minOf) that the server's own detectors do not bear out (unseenBy,
 // noCashSeen) becomes a quiet alert (alert.check, severity info: the Alerts page's "To check"), seen and marked instead
 // of lost: no sound, no desktop pop-up, no webhook, and on Telegram without a ring (quietNotify; the rule's own
 // channels still decide whether Telegram gets it at all). At most one per rule and camera every TO_CHECK_GAP_MS and
@@ -723,20 +758,30 @@ function checkDue(rule, camId, t) {
 // in the look's frame too: in the whole picture (objectsIn: the run the check already made), else enlarged where the
 // AI marked its people (the zoomed pass, VETO_ZOOMS of them at most, the largest first). Found nowhere, the match is
 // a check instead (alert.unseen; checkDue's limits): seen and marked, never lost, since the detector misses people
-// too (far, dark, half hidden). Resolves true when it looked and found no one; false when it found someone or could
-// not tell (the site has the person check off, the detector is not running, busy or failed): the alert then goes out
-// as without the veto.
+// too (far, dark, half hidden). A rule is in the answer when the detector looked and found no one for it; none is
+// when it could not tell (the site has the person check off, the detector is not running, busy or failed): the alert
+// then goes out as without the veto.
 const VETO_ZOOMS = 2;
+// A rule bound to its zones on the camera (boundZones) asks for the person there: one the detector finds standing in
+// its zones, else enlarged where the AI marked a person in them. A passer-by on the street no longer bears out "a
+// person in the yard" (owner, 2026-12-21). Resolves the rules whose match the detector does not bear out (a Set).
 const needsPerson = r => ruleGuide(r)?.needs === 'person';
-async function noPersonFound(jpeg, verdicts, objects, d) {
-  if (!d.personCheck || !detectorReady() || !verdicts.some(v => v.matched && needsPerson(v.rule))) return false;
-  const person = list => list.some(o => o.label === 'person');
+async function unseenBy(cam, jpeg, verdicts, objects, d) {
+  const out = new Set(), need = verdicts.filter(v => v.matched && needsPerson(v.rule));
+  if (!d.personCheck || !detectorReady() || !need.length) return out;
   try {
-    if (person(await objectsIn(jpeg))) return false;
-    const who = objects.filter(o => o.box && PERSON.test(o.label)).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3]).slice(0, VETO_ZOOMS);
-    for (const o of who) { const region = zoomRegion(o.box); if (region && person(await detect(jpeg, CHECK_SCORE, { region, want: ['person'] }))) return false; }
-    return true;
-  } catch { return false; }
+    const seen = (await objectsIn(jpeg)).filter(o => o.label === 'person').map(o => o.box);
+    const who = objects.filter(o => o.box && PERSON.test(o.label)).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3]), zoomed = new Map();
+    const zoom = o => zoomed.get(o) || zoomed.set(o, (async () => { const region = zoomRegion(o.box); return !!region && (await detect(jpeg, CHECK_SCORE, { region, want: ['person'] })).some(x => x.label === 'person'); })()).get(o);
+    for (const { rule } of need) {
+      const zones = boundZones(rule, cam.id), inside = box => !zones || standsIn(box, zones);
+      if (seen.some(inside)) continue;
+      let found = false;
+      for (const o of who.filter(x => inside(x.box)).slice(0, VETO_ZOOMS)) if (await zoom(o)) { found = true; break; }
+      if (!found) out.add(rule);
+    }
+    return out;
+  } catch { return new Set(); }
 }
 // The bank note veto (owner, 2026-12-20: "why so many false alerts"). A vision model reports cash that is not there:
 // a clerk with a phone in both hands was "cash moved from the register towards the waist", a clerk waving a hand
@@ -745,7 +790,7 @@ async function noPersonFound(jpeg, verdicts, objects, d) {
 // notes on any of them. So a sure match of a rule that follows cash (trackOf) is an alert only when the server saw
 // bank notes there too (cash-watch.js cashEvidence: in a hand or in a mark of the AI's within the last minute, or in
 // the look's own picture, at its hands and around its people). Seen nowhere, the match is a check instead
-// (alert.unseen 'cash'; checkDue's limits), as with a person the detector does not find (noPersonFound): seen and
+// (alert.unseen 'cash'; checkDue's limits), as with a person the detector does not find (unseenBy): seen and
 // marked, since bank notes can be too small, folded or covered for the model. Resolves true when it looked and saw
 // none; false when it saw some or could not tell (the site has the cash watch off, its models are not there, the
 // detector is busy or failed): the alert then goes out as without the veto.
@@ -960,7 +1005,7 @@ function readAnswer({ rules, r, close, strip }, camId) {
     for (const o of objects) {
       if (!o.box || !o.rules.includes(rule.id)) continue;
       tied++;
-      if (zones.some(z => touches(o.box, z))) inside++; else o.rules = o.rules.filter(id => id !== rule.id);
+      if (inZones(o.label, o.box, zones)) inside++; else o.rules = o.rules.filter(id => id !== rule.id);
     }
     if (v?.matched && tied && !inside) { v.matched = false; v.outside = true; }
   }
@@ -1080,6 +1125,18 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   // whatever the model saw.
   const standing = (found || []).filter(o => o.label === 'person').map(o => o.box);
   for (const v of verdicts) if (v.matched && formOf(v.rule)?.by === 'empty' && standing.some(b => standsIn(b, v.rule.zones?.[cam.id]))) { v.matched = false; v.attended = true; }
+  // A rule about people that is bound to its zones on the camera (boundZones) is met only by someone in them. The
+  // model's own boxes tied to it were held to them in readAnswer; here the match it gave no such box for: with people
+  // in the picture (the model's boxes of people and the detector's, in this very frame) and none of them standing in
+  // the rule's zones, it is no match and no alert (outside), whatever the model wrote (owner, 2026-12-21: "Prevent AI
+  // analysis and alerts for detections outside configured zones"). With no person boxed by either, the detector veto
+  // below decides (a check).
+  for (const v of verdicts) {
+    const zones = v.matched && needsPerson(v.rule) && boundZones(v.rule, cam.id);
+    if (!zones) continue;
+    const people = [...objects.filter(o => o.box && PERSON.test(o.label)).map(o => o.box), ...standing];
+    if (people.length && !people.some(b => standsIn(b, zones))) { v.matched = false; v.outside = true; }
+  }
   // The cash the AI marked, checked by the server's own bank note model on the same frame (cash-watch.js cashScores,
   // while the cash watch is on): a mark that does not look like bank notes to it (under CASH_MARK_MIN) is dropped, so
   // it is neither drawn nor followed (a touchscreen and a black thing on the counter were marked as cash for a whole
@@ -1108,15 +1165,15 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
 
   // Rule matches -> alerts (with per-rule, per-camera cooldown), each raised and sent at once, from the rule's minimum
   // confidence only (minOf): a match below it raises nothing. A sure match of a rule about people in whose frame the
-  // detector finds no person (noPersonFound), and one of a rule that follows cash where the server's bank note model
+  // detector finds no person, in the rule's zones when it is bound to some (unseenBy), and one of a rule that follows cash where the server's bank note model
   // saw no bank notes (noCashSeen), is a check instead (checkDue): a quiet alert to look at.
-  const alerts = [], nobody = await noPersonFound(jpeg, verdicts, objects, det);
+  const alerts = [], nobody = await unseenBy(cam, jpeg, verdicts, objects, det);
   const noCash = await noCashSeen(cam, jpeg, t, verdicts, objects, !!like && marked.some((o, i) => like[i] >= CASH_SURE));
   const site = db.sites.find(s => s.id === cam.siteId), began = incidentStart(cam.id, t, eventAt);
   let closeFrame = null; // the close-up, kept with an alert of the cash rule (the alert page shows it)
   for (const v of verdicts) {
     const { rule } = v, act = ruleActions(rule);
-    const quiet = !(v.confidence >= minOf(rule, det)), unseen = v.matched && !quiet && (nobody && needsPerson(rule) ? true : noCash && trackOf(rule) ? 'cash' : false);
+    const quiet = !(v.confidence >= minOf(rule, det)), unseen = v.matched && !quiet && (nobody.has(rule) ? true : noCash && trackOf(rule) ? 'cash' : false);
     const outcome = !v.matched || act?.alert === false ? '' // alert: false = the rule only marks
       : unseen ? (checkDue(rule, cam.id, t) ? 'checks' : '')
       : !quiet ? (!coolsDown(rule, cam.id, t) ? 'alerts' : 'cooled') : '';
@@ -1509,10 +1566,15 @@ function learn(camId, found, weight) {
 // someone; failed: it could not tell (the look then goes ahead, as without the check); audit: it saw nobody, and
 // this one of AUDIT_EVERY is looked at all the same.
 // region: where the picture moved, for the zoomed pass (zoomRegion).
-function runCheck(w, shot, plan, region) {
-  const c = w.check = { t: shot.t, jpeg: shot.jpeg, at: Date.now(), pending: true, found: false, failed: false, audit: false };
+// zones: the zones every rule the AI judges on the camera is bound to (zonesOf), or null; outside: the detector found
+// someone, and every person and vehicle it found is outside those zones.
+function runCheck(w, shot, plan, region, zones = null) {
+  const c = w.check = { t: shot.t, jpeg: shot.jpeg, at: Date.now(), pending: true, found: false, outside: false, failed: false, audit: false };
   w.checks.runs++;
-  objectsIn(shot.jpeg, region, plan).then(objects => { c.found = findsSomeone(objects, plan); }, () => { c.failed = true; })
+  objectsIn(shot.jpeg, region, plan).then(objects => {
+    c.found = findsSomeone(objects, plan);
+    c.outside = !!zones && c.found && !objects.some(o => (o.label === 'person' || (plan.vehicles && VEHICLES.has(o.label))) && inZones(o.label, o.box, zones));
+  }, () => { c.failed = true; })
     .finally(() => { c.pending = false; if (!c.found && !c.failed && ++w.checks.empty % AUDIT_EVERY === 0) c.audit = true; });
 }
 
@@ -1619,24 +1681,34 @@ function onFrame(cam, w, jpeg, g) {
     }
     // The person check (stage 1b), on a camera whose last look saw nobody, once the check is trusted there: the
     // look waits for the check of the frame it would be given (a few hundred ms).
-    if (plan && !w.inView && detectorReady() && trusted(trustOf(cam.id))) {
+    // A camera whose every rule the AI judges is bound to its zones (zonesOf) is checked at every movement, trusted
+    // or not, in view or not: a movement the detector explains by people or vehicles that are all outside those
+    // zones is nobody's to judge, and gets no look (ZONE_CHECK_MS apart at most; the next movement is checked anew,
+    // so someone who then steps into a zone is looked at at once: no look in hand is spent and no wait begins).
+    const zones = plan && detectorReady() ? zonesOf(ai, cam.id) : null, sure = !w.inView && trusted(trustOf(cam.id));
+    if (zones && !sure && now - w.zoneCheckAt < ZONE_CHECK_MS && !w.check) return;
+    if (plan && detectorReady() && (zones || sure)) {
       let c = w.check;
       if (c?.pending) return;
       // An answer about an older frame: check again. Not one a frame old, however far apart the camera's frames come
       // (a recorder's snapshots, every 5 s; keyframes only): each frame's check would be too old at the next frame,
       // and the camera would never get a look.
       if (c && !c.failed && now - c.at > Math.max(CHECK_STALE_MS, gap * 1.5)) c = null;
-      if (!c) { runCheck(w, peak || { t: now, jpeg }, plan, zoomRegion(w.box)); return; }
+      if (!c) { runCheck(w, peak || { t: now, jpeg }, plan, zoomRegion(w.box), zones); return; }
       w.check = null;
-      if (!c.found && !c.failed && !c.audit) {
+      if (c.outside && !c.failed) {
+        w.zoneCheckAt = now; w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null; w.skipped++; w.checks.outside++;
+        return;
+      }
+      if (sure && !c.found && !c.failed && !c.audit) {
         // Nobody in view: a look not made. The movement is over for the camera as after a look that saw nobody
         // (the next look waits as long), but no look in hand is spent.
         w.lastRun = now; w.motion = 0; w.movedAt = 0; w.hits = 0; w.box = null; w.peak = null;
         w.quiet = Math.min(QUIET_STEPS, w.quiet + 1); w.skipped++; w.checks.skipped++;
         return;
       }
-      if (c.audit) w.checks.audits++;
-      if (!c.failed) checkedShot = c;
+      if (c.audit && sure) w.checks.audits++;
+      if (!c.failed && (c.found || sure)) checkedShot = c;
     }
     // On motion, every look is part of an event (a movement too small to count when it was seen counts once
     // someone is in view: OCCUPIED_MOTION).
@@ -1775,7 +1847,7 @@ export function reconcile() {
     // record (localRecord), when a knife or bat last asked for a look, the scene pictures (watchScene), the last still
     // picture the AI saw and when (restChanged), and the movements that got no look since the start.
     // plateAt, plateBusy, plateMovedAt: the plate watch (watchPlates): its last picture, one in hand, the last frame that moved.
-    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0 }, plateAt: 0, plateBusy: false, plateMovedAt: 0 };
+    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0, outside: 0 }, zoneCheckAt: 0, plateAt: 0, plateBusy: false, plateMovedAt: 0 };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
     watchHealth(id); // the camera health service (camera-health.js): offline from here if no frame comes
