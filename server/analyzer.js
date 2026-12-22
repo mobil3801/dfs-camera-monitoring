@@ -743,16 +743,19 @@ const minOf = (rule, d) => Math.max(rule.minConfidence ?? 0.6, d.minConfidence);
 // Checks: a match the AI is sure enough of (minOf) that the server's own detectors do not bear out (unseenBy,
 // noCashSeen, untaken) becomes a quiet alert (alert.check, severity info: the Alerts page's "To check"), seen and marked instead
 // of lost: no sound, no desktop pop-up, no webhook, and on Telegram without a ring (quietNotify; the rule's own
-// channels still decide whether Telegram gets it at all). At most one per rule and camera every TO_CHECK_GAP_MS and
-// TO_CHECK_HOUR_MAX per camera an hour, none while the rule's own cooldown after a real alert runs. A check never holds
-// back a real alert (coolsDown) nor counts as one sent (alertMemory); one marked not suspicious teaches the model like
-// a false alarm (alertMemory). Reports count them apart.
+// channels still decide whether Telegram gets it at all). None while the rule's own cooldown after a real alert runs. A
+// theft rule's (asksHeld) have no other limit than that cooldown, after its last check too (owner, 2026-12-22: the item
+// tracker misses more than half of what is taken, so a real theft is often a check); of the other rules' at most one per
+// rule and camera every TO_CHECK_GAP_MS and TO_CHECK_HOUR_MAX per camera an hour. A check never holds back a real alert
+// (coolsDown) nor counts as one sent (alertMemory); one marked not suspicious teaches the model like a false alarm
+// (alertMemory). Reports count them apart.
 const TO_CHECK_GAP_MS = 600e3, TO_CHECK_HOUR_MAX = 4;
-// The rule's cooldown after its last real alert on the camera is still running at t.
-const coolsDown = (rule, camId, t) => { const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === camId && !a.check); return !!last && t - last.time < (rule.cooldownSec ?? 180) * 1000; };
+// The rule's cooldown after its last real alert (check: its last check) on the camera is still running at t.
+const coolsDown = (rule, camId, t, check = false) => { const last = db.alerts.find(a => a.ruleId === rule.id && a.camId === camId && !!a.check === check); return !!last && t - last.time < (rule.cooldownSec ?? 180) * 1000; };
 function checkDue(rule, camId, t) {
   if (coolsDown(rule, camId, t)) return false;
-  const mine = db.alerts.filter(a => a.check && a.camId === camId && t - a.time < 3600e3);
+  if (asksHeld(rule)) return !coolsDown(rule, camId, t, true);
+  const theft = new Set(db.rules.filter(asksHeld).map(r => r.id)), mine = db.alerts.filter(a => a.check && a.camId === camId && t - a.time < 3600e3 && !theft.has(a.ruleId));
   return mine.length < TO_CHECK_HOUR_MAX && !mine.some(a => a.ruleId === rule.id && t - a.time < TO_CHECK_GAP_MS);
 }
 // The detector veto (owner, 2026-12-20). A vision model sees people who are not there: at night it took a tree trunk

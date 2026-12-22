@@ -892,10 +892,13 @@ test('a theft match needs an item seen being taken: by the AI and the item track
     const [check] = (await look(true, false)).alerts;
     assert.deepEqual([check?.check, check?.unseen, check?.severity, check?.notify.browser], [true, 'item', 'info', false], 'the AI alone: a quiet check');
     assert.match(check.log[0].msg, /to check \(the AI or the server's item tracker did not see an item being taken from a shelf\)/);
-    const [sure] = (await look(true, true)).alerts;
+    assert.equal((await look(true, false)).alerts.length, 1, 'a theft rule\'s checks have no limit but its cooldown (0 s here)');
+    assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { cooldownSec: 300 })).status, 200);
+    assert.deepEqual((await look(true, false)).alerts, [], 'in the cooldown after its last check');
+    const [sure] = (await look(true, true)).alerts; // (a check holds back no alert)
     assert.ok(sure && !sure.check && !sure.unseen && sure.severity === 'warning', JSON.stringify(sure));
     const f = (await admin.get('/api/reports' + q() + '&days=4')).data.funnel.find(x => x.ruleId === rule.id && x.camId === nook.id);
-    assert.deepEqual([f?.matched, f?.untaken, f?.unseen, f?.checks, f?.alerts], [3, 1, 1, 1, 1], String(JSON.stringify(f)));
+    assert.deepEqual([f?.matched, f?.untaken, f?.unseen, f?.checks, f?.alerts], [5, 1, 3, 2, 1], String(JSON.stringify(f)));
   } finally {
     delete ANSWERS.Nook;
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);

@@ -789,8 +789,10 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   activity's first line "AI flagged it to check"), with no sound, browser pop-up or desktop notification and no
   webhook, and on Telegram as `[CHECK]` without a ring. Only the vetoes make one (the detector veto and the taken veto
   below, and the bank note veto of *Cash watch*): a match the AI is sure of
-  (from the rule's minimum confidence) that the server's own detectors do not bear out. At most one per rule and
-  camera every 10 minutes and 4 per camera an hour, none in the rule's cooldown after an alert; a check holds back no
+  (from the rule's minimum confidence) that the server's own detectors do not bear out. None in the rule's
+  cooldown after an alert. A theft rule's checks (`asksHeld`) have no other limit than that cooldown, which also runs
+  after its last check (owner, 2026-12-22, since the item tracker misses more than half of what is taken); of the
+  other rules' at most one per rule and camera every 10 minutes and 4 per camera an hour. A check holds back no
   alert (it is no cooldown and not in the prompt's "already alerted"). The Alerts page's filter has *To check*
   (`GET /api/alerts?ruleId=check`), and each check shows a *To check* pill. Marked Not suspicious it teaches the AI
   what does not count, as an alert does; Reports counts checks apart from the alerts.
