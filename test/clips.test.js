@@ -279,6 +279,12 @@ test('an RTSP camera: one connection for the AI and its clips, and a clip that s
     const rate = v.frames / v.seconds, want = cam === pattern ? 6 : 15;
     assert.ok(rate > want * 0.85 && rate < want * 1.15, `${cam.name}: ${rate.toFixed(1)} pictures a second, ${want} expected`);
   }
+  // The looks' videos are cut from the stream the AI reads: Yard's from the main stream, whose video the server keeps
+  // for them beside the clips' sub-stream (no third connection: the pipelines below are the same).
+  const looks = (await get('/api/status' + q())).data.ai.cameras;
+  assert.ok(looks[door.id].video.made >= 1 && looks[yard.id].video.made >= 1, JSON.stringify([looks[door.id].video, looks[yard.id].video]));
+  assert.equal(looks[door.id].video.source, 'sub', 'Door: the AI and the clips read the sub-stream');
+  assert.equal(looks[yard.id].video.source, 'main', 'Yard: the AI reads the main stream, and its looks\' videos are cut from it');
   // While the clips were made nothing else was started for these cameras.
   list = await pipes();
   assert.deepEqual(of(list, door), ['ai']);

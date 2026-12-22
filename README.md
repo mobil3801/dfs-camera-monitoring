@@ -100,7 +100,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   H.265 main stream).
   `videoProfile` says which pipeline carries it: the `ai` pipeline when the camera's AI reads the stream its site's
   clips are cut from (the default: both the sub-stream), so the AI and the clips of a camera share **one connection
-  to the recorder and one ffmpeg**; else a `rec` pipeline that only copies. A stream ffmpeg cannot repack (three
+  to the recorder and one ffmpeg**; else a `rec` pipeline that only copies, and the `ai` pipeline then passes its own
+  stream's compressed video on as well, for the looks' videos (`lookCopy`: *The look's video*). A stream ffmpeg cannot repack (three
   failed starts in a row with the camera reachable: a codec other than H.264/H.265) goes on without the copy
   (`noCopy`, until the camera is saved or the server restarts): the AI keeps its pictures, that camera's clips are
   made of JPEG frames as for a source that is not RTSP, and the log says so. A pipeline is started anew when the settings it was started for change (`checkPlan`:
@@ -928,7 +929,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   the camera's pictures (a car, motorcycle, bus or truck, from a score of 0.4 and 6% of the picture wide) is cut out of
   the camera's full-size picture (**Plate close-up**, **Settings → AI models → Monitoring**,
   `settings.analysis.plateZoom`, on by default: its box plus a margin, at least 1024 px wide, at the frame's own moment
-  where the server already holds the camera's main video for its alert clips, `heldVideo` in `server/clips.js`, else
+  where the server already holds the camera's main video, for its alert clips or for the looks of an AI that reads
+  the main stream, `heldVideo` in `server/clips.js`, else
   over a new connection to the camera, some seconds later; off, or when that picture does not come, the plate is read
   from the camera's frame itself). The plate finder finds the plates in it and the plate reader reads the 2 surest
   (`readPlates` in `server/analyzer.js`). A reading counts only when it can be a plate (4-10 letters and digits,
@@ -1132,8 +1134,9 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   it are often outside the zones (seen on the live COUNTER-GAS&REG, whose zones cover the register machines while the
   cashier's hands are below them). When the people make it more than 60 % of the picture, the zones' area alone.
   Without zones it is around the people the detector finds (none when that is more than 60 % of the picture). The cut
-  comes from the main video the server already holds for alert clips (`heldVideo` in `server/clips.js`): no new
-  connection to the camera, and no close-up without that video (clips off, or clips from the sub-stream) or for AI
+  comes from the main video the server already holds, for alert clips or for the looks of an AI that reads the main
+  stream (`heldVideo` in `server/clips.js`): no new
+  connection to the camera, and no close-up without that video (clips off, or the AI and the clips on the sub-stream) or for AI
   frames from recorder snapshots. It is as sharp as the camera records it, at least three quarters of the frame width
   wide and at most one and a half times the frame width (on the MOBIL counters: 1280×720 main video against 768 px AI
   frames, so a bill has about 1.7 times the pixels, and a small cash area is enlarged on top). A camera whose main
@@ -1251,8 +1254,18 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   video without that answer: cash still in a hand after the frame can be a sale's change. A rule whose own words say
   both ("an employee pockets cash") is a cash rule here (`asksHeld`).
   **Where it comes from**: pictures the server already has, with no new connection to the camera: the compressed video
-  it holds for alert clips (`heldVideo`, `heldStream`: the main stream or the sub-stream, whichever the clips are cut
-  from; a new site cuts them from the sub-stream), else the AI stream's own last 12 s of frames (`keepRecent`,
+  of the stream the camera's AI reads. That is the video it holds for alert clips when the clips are cut from the same
+  stream (`heldVideo`, `heldStream`; a new site cuts them from the sub-stream). **With the AI on the main stream and
+  the clips on the sub-stream** (owner, 2026-12-22: "Use sub stream for Live view and clips. For AI model, use main
+  stream") the AI's own ffmpeg passes the main stream's compressed video on as well (`lookCopy` in `server/stream.js`,
+  a second output, as for clips) and the server keeps its last 30 s for the looks (`lookBuffers` in `server/clips.js`,
+  at most 60 MB a camera): the AI's video is then as sharp as its picture, where until 1.0.112 it was cut from the
+  clips' 640 px video; the bank note close-up and the zoomed person check find the main stream's video there too.
+  What that split costs: each camera sends both streams all day (a main stream is 2-6 Mbit/s: AMOCO ROSEDALE's
+  line carries about 15 Mbit/s in all), a look's video is cut from up to 16 s of the larger video (more CPU a look),
+  and the AI's motion check and the trackers get the main stream's keyframes only (a picture every 1-4 s, not four a
+  second: *Streams*). `/api/status` says what each camera's last video was cut from (`video.source`: `main`, `sub`
+  or `frames`). Else the AI stream's own last 17 s of frames (`keepRecent`,
   `frameMoments`: clips off, or a source that is no RTSP stream; each moment the nearest frame no more than 1.5 s
   off, at least 3 different ones and one after the frame, so a camera read once a second still makes a video, a
   coarser one). The look's frame is often older than what the server already holds (a look gets the frame of the
@@ -1296,7 +1309,7 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   really pays shows in **AI usage**. **Not measured**: whether a model sees more in the video than it did in
   pictures; compare a site's alerts and checks in **Reports** with the days before.
   `/api/status` has each camera's `video` (made and failed since the server started; of those made, `held` from held
-  video and `frames` from the AI's own frames; `joined`, beginning where the last look's video ended; `filled`, made with good moments in place of damaged ones; `damaged`, not made because nearly all of it was
+  video and `frames` from the AI's own frames; `source`, what the last one was cut from; `joined`, beginning where the last look's video ended; `filled`, made with good moments in place of damaged ones; `damaged`, not made because nearly all of it was
   damaged). The shoplifting
   guide counts only an item seen going into clothing or a bag, in the frame or the video, with the hand coming away
   without it: an item that is simply no longer seen in a hand (put down, put back, brought to the counter to pay, out
@@ -2397,7 +2410,8 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   default, both the sub-stream): the pre-roll is the camera's compressed video from the AI's own connection, kept in
   memory (about 15–100 MB per camera) without decoding. With the AI on one stream and the clips on the other, the
   clips' stream is a second connection to the recorder (its bandwidth all the time; a `rec` pipeline that only
-  copies, a few percent of a CPU core). A source that is not RTSP keeps its `sub` or `main` JPEG pipeline running
+  copies, a few percent of a CPU core), and the server also keeps the last 30 s of the AI's own stream for the looks'
+  videos (`lookBuffers`: at most 60 MB a camera, no further connection). A source that is not RTSP keeps its `sub` or `main` JPEG pipeline running
   for the pre-roll (one ffmpeg that decodes all day and up to 450 MB of memory per camera on the main stream, 2 GB
   for all cameras together). Every alert costs CPU for a few seconds (decoding its seconds and H.264 encoding) and takes about 3–10 MB per 30 s of HD video on the
   local storage folder (an alert clip plus its extended video: up to 90 s per alert), less from the sub-stream (the default). Every camera that can raise an alert keeps a pre-roll buffer, whatever *Seconds before the alert* says: its alert clip starts where the incident began.

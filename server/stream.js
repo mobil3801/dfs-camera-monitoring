@@ -51,6 +51,14 @@ export function videoProfile(cam) {
 // Streams (camId:stream) whose compressed video ffmpeg could not pass on (COPY_FAILS starts in a row gave nothing,
 // with the camera reachable): not tried again until the camera is saved or the server restarts.
 const noCopy = new Set(), COPY_FAILS = 3;
+// Whether the AI's pipeline passes its own stream's compressed video on too, while the camera's clips are cut from
+// the other stream (owner, 2026-12-22: the main stream for the AI, the sub-stream for Live View and clips): the
+// looks' videos are then cut from what the AI reads (clips.js lookBuffers), not from the clips' small video. No new
+// connection: a second output of the AI's own ffmpeg, as for clips (COPY_ARGS).
+export function lookCopy(cam) {
+  const clip = clipStreamOf(cam), ai = cam.ai?.stream || 'sub';
+  try { return !!clip && ai !== clip && ai !== 'snapshot' && aiWatched(cam) && !noCopy.has(`${cam.id}:${ai}`) && sourceFor(cam, ai).type === 'rtsp'; } catch { return false; }
+}
 // The AI polls HTTP snapshots every 5 s: the motion gate compares consecutive snapshots, and a remote recorder
 // sends one JPEG per channel per 5 s instead of a continuous stream.
 const AI_SNAPSHOT_FPS = 0.2;
@@ -543,8 +551,9 @@ class Pipeline extends EventEmitter {
     // stream would give it.
     if (this.profileName === 'ai' && from.type === 'snapshot') prof.fps = Math.min(prof.fps, AI_POLL_FPS);
     const src = { ...from, fps: prof.fps };
-    // The compressed video goes along when this is the pipeline the camera's clips read it from (videoProfile).
-    const copy = src.type === 'rtsp' && videoProfile(cam) === this.profileName;
+    // The compressed video goes along when this is the pipeline the camera's clips read it from (videoProfile), or
+    // the AI's own while the clips read the other stream (lookCopy: for the looks' videos).
+    const copy = src.type === 'rtsp' && (videoProfile(cam) === this.profileName || (this.profileName === 'ai' && lookCopy(cam)));
     const keyOnly = keyframesOnly(prof, src, cam);
     return { prof, src, copy, keyOnly, chainLen: chain.length, plan: JSON.stringify([src.type, src.url, src.transport, prof.fps, prof.width, copy, keyOnly, chain.length]) };
   }
@@ -830,10 +839,11 @@ export function cameraStatus(camId) {
 export function pipelineStats() {
   return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, damaged: p.damaged, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? p.srcVia : '' }));
 }
-// Whether the compressed video the camera's clips and looks' videos are cut from (videoProfile) had damaged pictures
-// between from and to (times of the AI's frames). Known only when the AI's stream carries it: 'rec' has no pictures.
-export function damagedBetween(camId, from, to) {
-  const cam = db.cameras.find(c => c.id === camId), p = cam && pipelines.get(pipelineKey(camId, videoProfile(cam)));
+// Whether the compressed video the camera's clips and looks' videos are cut from (videoProfile; look: the AI's own
+// stream where the looks' videos are cut from that, lookCopy) had damaged pictures between from and to (times of the
+// AI's frames). Known only when the AI's stream carries it: 'rec' has no pictures.
+export function damagedBetween(camId, from, to, look = false) {
+  const cam = db.cameras.find(c => c.id === camId), p = cam && pipelines.get(pipelineKey(camId, look && lookCopy(cam) ? 'ai' : videoProfile(cam)));
   return !!p?.damage.during(from, to);
 }
 // The HTTP source a camera's AI reads because its RTSP stream cannot be reached ('RTSP over HTTP', 'HTTP stream',

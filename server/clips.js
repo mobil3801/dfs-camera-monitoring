@@ -33,7 +33,7 @@ import { spawn } from 'node:child_process';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, saveDb, siteSettings, aiWatched } from './db.js';
 import { siteDir, storedPath, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS } from './config.js';
-import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, TS_INPUT, fitScale } from './stream.js';
+import { follow, PROFILES, cameraStatus, clipStreamOf, videoProfile, lookCopy, TS_INPUT, fitScale } from './stream.js';
 import { tempPath, commitTempAsync, removeStored } from './storage.js';
 import { broadcast } from './events.js';
 import { heldAlerts, alertOut } from './alerts.js';
@@ -55,6 +55,9 @@ const TS_FPS = 15;                   // pictures a second of a clip cut from com
 const ENCODE_TIMEOUT_MS = 120000;
 const recording = new Map();         // camId -> { from, until, plan, stream, ts, alerts, frames, bytes, cuts, shorts }
 const buffers = new Map();           // camId -> the camera's pre-roll (openBuffer)
+const lookBuffers = new Map();       // camId -> the AI's own stream's compressed video, for its looks' videos (openLookBuffer)
+const LOOK_KEEP_MS = 30000;          // ... of the last half minute (a look's video reaches 15 s back and is cut seconds after its frame)
+const LOOK_BYTES = 60e6;             // ... and this much at most per camera (a main stream: 0.2-0.8 MB a second)
 
 const clipsOf = cam => siteSettings(cam.siteId).clips;
 // A site's clip settings as times in ms. pre: the alert clip starts at least this long before the alert's frame;
@@ -178,6 +181,22 @@ function openBuffer(cam) {
   b.stop = via ? follow(id, via, null, null, tsItems(add)) : follow(id, stream, jpeg => add({ t: Date.now(), data: jpeg, key: 0 }));
   return b;
 }
+// The AI's own stream's compressed video of a camera whose clips are cut from the other stream (stream.js lookCopy:
+// the main stream for the AI, the sub-stream for clips): { stream, ts, frames, bytes, stop }, the last LOOK_KEEP_MS
+// of it. The looks' videos are cut from it (heldStream and the others with look), so the AI gets the video of the
+// stream it reads, as sharp as its picture; alert clips keep their own stream.
+function openLookBuffer(cam) {
+  const b = { stream: cam.ai?.stream || 'sub', ts: true, frames: [], bytes: 0 };
+  const add = item => {
+    b.frames.push(item); b.bytes += item.data.length;
+    while (b.frames.length > 1 && (b.frames[0].t < item.t - LOOK_KEEP_MS || b.bytes > LOOK_BYTES)) b.bytes -= b.frames.shift().data.length;
+  };
+  b.stop = follow(cam.id, 'ai', null, null, tsItems(add));
+  return b;
+}
+// The buffer a camera's video is read from. look: for a look's video, the AI's own stream's where the server holds
+// some of it, else the clips' pre-roll.
+const heldOf = (camId, look) => { const own = look ? lookBuffers.get(camId) : null; return own?.frames.length ? own : buffers.get(camId); };
 // The camera's picture of the moment t, from the compressed video its pre-roll holds of that stream: a source for
 // stream.js grabOnce ({ type: 'ts', chunks, ss }), which needs no connection to the camera for it; null when no
 // such video is held (no pre-roll, one of JPEG frames or of another stream, or the video does not reach t).
@@ -187,18 +206,19 @@ function openBuffer(cam) {
 // before the alert's moment), so both ends are moved back by that.
 const HELD_LAG_MS = 1000;
 export function heldVideo(camId, t, stream = 'main', to = t + 1500) {
-  const b = buffers.get(camId), cut = b?.ts && b.stream === stream ? tsCut(b.frames, t - HELD_LAG_MS, to - HELD_LAG_MS) : null;
+  const b = [lookBuffers.get(camId), buffers.get(camId)].find(x => x?.ts && x.stream === stream && x.frames.length);
+  const cut = b ? tsCut(b.frames, t - HELD_LAG_MS, to - HELD_LAG_MS) : null;
   return cut && { type: 'ts', chunks: cut.chunks, ss: cut.ss };
 }
 // Which stream's compressed video the server holds of a camera ('main' or 'sub'), or null when it holds none (clips
 // off, a source that is no RTSP stream, or JPEG frames only): the stream to give heldVideo.
-export const heldStream = camId => { const b = buffers.get(camId); return b?.ts ? b.stream : null; };
+export const heldStream = (camId, look = false) => { const b = heldOf(camId, look); return b?.ts ? b.stream : null; };
 // The moment, as an AI frame's time, up to which that video is held (0 when none is): a cut that takes in the moments
 // after a frame just taken waits for it (the look's video). It runs HELD_LAG_MS ahead of the AI's frames.
-export const heldUntil = camId => { const b = buffers.get(camId); return b?.ts && b.frames.length ? b.frames.at(-1).t + HELD_LAG_MS : 0; };
+export const heldUntil = (camId, look = false) => { const b = heldOf(camId, look); return b?.ts && b.frames.length ? b.frames.at(-1).t + HELD_LAG_MS : 0; };
 // The moment, as an AI frame's time, from which that video can be cut (its first keyframe; 0 when none is held): a
 // cut asked for from before it would begin later than asked.
-export const heldFrom = camId => { const b = buffers.get(camId), f = b?.ts ? b.frames.find(it => it.key >= 0) || b.frames[0] : null; return f ? f.t + HELD_LAG_MS : 0; };
+export const heldFrom = (camId, look = false) => { const b = heldOf(camId, look), f = b?.ts ? b.frames.find(it => it.key >= 0) || b.frames[0] : null; return f ? f.t + HELD_LAG_MS : 0; };
 // The camera's newest picture from that video (a source for stream.js grabOnce, as heldVideo), or null when none is
 // held or it is older than maxAgeMs: a picture without a new connection to the camera (the zone editors, api.js).
 const HELD_NOW_MS = 3000; // how much of the video's end is given: it starts at the keyframe before that
@@ -219,6 +239,10 @@ function reconcileBuffers() {
   for (const x of db.cameras) if (clipStreamOf(x) && x.enabled !== false && (aiWatched(x) || faces.has(x.id))) want.set(x.id, sourceOf(x));
   for (const [id, b] of buffers) if (!recording.has(id) && want.get(id) !== b.source) { b.stop(); buffers.delete(id); } // not wanted, or wanted from another source
   for (const id of want.keys()) if (!buffers.has(id)) buffers.set(id, openBuffer(db.cameras.find(x => x.id === id)));
+  // The AI's own stream's video, for the looks of a camera whose clips are cut from the other stream.
+  const own = new Map(db.cameras.filter(x => x.enabled !== false && lookCopy(x)).map(x => [x.id, x]));
+  for (const [id, b] of lookBuffers) { const x = own.get(id); if (!x || (x.ai?.stream || 'sub') !== b.stream) { b.stop(); lookBuffers.delete(id); } }
+  for (const [id, x] of own) if (!lookBuffers.has(id)) lookBuffers.set(id, openLookBuffer(x));
 }
 
 // msg goes to the alert's own log and, with the camera's name, to the server log (`[clips]`); detail only to the

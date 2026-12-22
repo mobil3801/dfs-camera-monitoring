@@ -720,6 +720,8 @@ const incidentStart = (camId, t, eventAt) => inViewSince(camId, t) || (eventAt >
 // the bottle still in her hand (MOBIL, GROCERY-03, 2026-12-18). So a theft rule's entry says whether the item is still
 // in a hand afterwards (closeup.js HELD_TEXT, inHandAfter), and such a match is no alert (analyze).
 // It is made from pictures the server already has, with no new connection to the camera and no extra call: the
+// compressed video of the stream the AI reads (clips.js lookBuffers: kept for the looks while the clips are cut from
+// the other stream, so a camera whose AI reads the main stream gets its looks' videos from the main stream), else the
 // compressed video it holds for alert clips (clips.js heldVideo, main or sub-stream, whichever the clips are cut
 // from; the default is the sub-stream), else the AI stream's own recent frames (w.recent: clips off, a source that is
 // no RTSP stream). The frame was often taken while the server already holds what came after it (a look gets the
@@ -736,11 +738,12 @@ const CLIP_TIMEOUT = 4000, CLIP_WAIT_MS = 2000, CLIP_MIN_PICTURES = 3, CLIP_NEAR
 const even = v => 2 * Math.round(v / 2); // a video's pictures have even sides
 // camId -> { made, failed, held, frames, joined, filled, damaged } since the server started (aiStatus): the looks'
 // videos made and not made (those looks were not made either); held, frames: made from held video, from the AI's own
-// frames; joined: made beginning where the last look's video ended; filled: made with good moments in place of
+// frames; source: what the last one was cut from ('main' or 'sub': that stream's held video; 'frames'); joined: made
+// beginning where the last look's video ended; filled: made with good moments in place of
 // damaged ones; damaged: not made because the camera's video was damaged at nearly all of its moments (counted in
 // failed too).
 const clipStats = new Map();
-const clipOf = camId => clipStats.get(camId) || clipStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, joined: 0, filled: 0, damaged: 0 }).get(camId);
+const clipOf = camId => clipStats.get(camId) || clipStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, source: '', joined: 0, filled: 0, damaged: 0 }).get(camId);
 // A look that cannot have its video, and why. code NO_VIDEO: one that is not made again with its frame, since it would
 // fail the same way (a model that takes no video, a camera with too few pictures, a moment the server has no good
 // video of): the camera's next look is made when it is due.
@@ -906,10 +909,10 @@ function frameMoments(list, first, t, spec) {
 // videoFrom: from which moment the server has video of the camera to make one of (0: none): the compressed video it
 // holds, else the AI stream's own recent frames. The worker begins no look at a frame from before it has the video's
 // first moment (hasVideo: a stream that has just started; such a look could only fail).
-const videoFrom = (cam, w) => heldStream(cam.id) ? heldFrom(cam.id) : w?.recent?.[0]?.t || 0;
+const videoFrom = (cam, w) => heldStream(cam.id, true) ? heldFrom(cam.id, true) : w?.recent?.[0]?.t || 0;
 const hasVideo = (cam, w, t) => { const from = videoFrom(cam, w); return !!from && from <= t - CLIP.beforeMs; };
 async function lookClip(cam, rules, jpeg, t, began = 0) {
-  const stream = heldStream(cam.id), w = workers.get(cam.id), stats = clipOf(cam.id);
+  const stream = heldStream(cam.id, true), w = workers.get(cam.id), stats = clipOf(cam.id);
   const none = (why, again = false) => { stats.failed++; const text = `No video for this look, so it was not made: ${why}`; return again ? new Error(text) : noVideo(text); };
   if (!stream && !w?.recent) throw none('the server holds no video of this camera (it keeps some only of a camera an active rule watches)');
   // Around the people for a rule about what hands do: the detector's people in the frame (one run per frame: objectsIn).
@@ -918,7 +921,7 @@ async function lookClip(cam, rules, jpeg, t, began = 0) {
   // The moments after the frame: waited for while the server does not have them yet.
   const spec = videoSpec(CLIP, t, { prev: w?.clipEnd, began, from: videoFrom(cam, w) });
   const step = stepOf(spec), first = t - spec.beforeMs, last = first + (spec.frames - 1) * step, until = Date.now() + CLIP_WAIT_MS;
-  const reach = () => stream ? heldUntil(cam.id) : w.recent?.at(-1)?.t || 0;
+  const reach = () => stream ? heldUntil(cam.id, true) : w.recent?.at(-1)?.t || 0;
   while (reach() < last + step / 2 && Date.now() < until) await sleep(100);
   // From the AI's own frames, a first picture from after the frame is waited for as long again: on a camera read
   // once a second one that comes late would leave the video without its end.
@@ -928,7 +931,7 @@ async function lookClip(cam, rules, jpeg, t, began = 0) {
   // picture, with its boxes, and the prompt says which moments repeat). With fewer than CLIP_MIN_PICTURES good
   // moments there is no video.
   const good = [], bad = [];
-  for (let k = 0; stream && k < spec.frames; k++) (damagedBetween(cam.id, first + (k - 0.5) * step, first + (k + 0.5) * step) ? bad : good).push(k);
+  for (let k = 0; stream && k < spec.frames; k++) (damagedBetween(cam.id, first + (k - 0.5) * step, first + (k + 0.5) * step, true) ? bad : good).push(k);
   if (bad.length && good.length < CLIP_MIN_PICTURES) { stats.damaged++; throw none('the camera\'s video was damaged at that moment'); }
   const fill = bad.map(k => [k, good.reduce((a, g) => Math.abs(g - k) < Math.abs(a - k) ? g : a)]);
   const list = (!stream && w.recent) || [], moments = stream ? null : frameMoments(list, first, t, spec);
@@ -949,7 +952,7 @@ async function lookClip(cam, rules, jpeg, t, began = 0) {
     const { jpeg: tiles } = await grabOnce(src, { width: even(camDetect(cam).frameWidth * CLIP.width), region, strip: spec, timeoutMs: CLIP_TIMEOUT });
     const strip = await markStrip(cam, rules, { jpeg: tiles, region }, t, spec);
     const video = await stripVideo(strip.jpeg, { ...spec, fill }, CLIP_TIMEOUT);
-    stats.made++; stats[stream ? 'held' : 'frames']++; if (bad.length) stats.filled++; if (spec.joined) stats.joined++;
+    stats.made++; stats[stream ? 'held' : 'frames']++; stats.source = stream || 'frames'; if (bad.length) stats.filled++; if (spec.joined) stats.joined++;
     return { ...strip, video, repeats: bad, spec, end: last };
   } catch (e) { console.warn('[ai] look video', cam.name, e.message); throw none(e.message, true); }
 }
