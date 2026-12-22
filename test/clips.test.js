@@ -198,14 +198,18 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   assert.equal(mp4.subarray(4, 8).toString(), 'ftyp', 'an MP4');
   const whole = await probe(['-i', 'pipe:0'], [mp4]);
   assert.ok(whole.frames === 30 && Math.abs(whole.seconds - 6) < 0.3 && !whole.err, `six moments of one second each, five pictures a second (${whole.frames} pictures, ${whole.seconds} s) ${whole.err}`);
-  const read = await new Promise((resolve, reject) => {
+  // A video read at one picture a second: each picture's mean gray -> the video's seconds, as above.
+  const readAt1 = video => new Promise((resolve, reject) => {
     const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vf', 'fps=1,scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'], { windowsHide: true }), out = [];
-    p.stdout.on('data', d => out.push(d)); p.on('error', reject); p.on('close', () => resolve(Buffer.concat(out)));
-    p.stdin.on('error', () => {}); p.stdin.end(mp4);
+    p.stdout.on('data', d => out.push(d)); p.on('error', reject); p.on('close', () => resolve([...Buffer.concat(out)].map(v => (v - 20) / 25)));
+    p.stdin.on('error', () => {}); p.stdin.end(video);
   });
-  const seen = [...read].map(v => (v - 20) / 25); // each picture's mean gray -> the video's seconds, as above
+  const seen = await readAt1(mp4);
   assert.ok(seen.length === 6 || seen.length === 7, `read at one picture a second: ${seen.length} pictures (the last moment may be read twice)`);
   for (let k = 1; k < 6; k++) assert.ok(Math.abs(seen[k] - seen[k - 1] - 0.5) < 0.2, `each second of it is the next moment, half a second later (${seen.map(m => m.toFixed(2)).join(', ')})`);
+  // Damaged moments (fill): the second moment shows the first again, the fifth the sixth; the others are their own.
+  const filled = await readAt1(await stripVideo(strip.jpeg, { ...STRIP, fill: [[1, 0], [4, 5]] })), told = filled.map(m => m.toFixed(2)).join(', ');
+  for (const [k, g] of [[0, 0], [1, 0], [2, 2], [3, 3], [4, 5], [5, 5]]) assert.ok(Math.abs(filled[k] - seen[g]) < 0.1, `second ${k + 1} of the filled video shows moment ${g + 1} (${told}; unfilled: ${seen.map(m => m.toFixed(2)).join(', ')})`);
 
   // The same seconds of the second run come from the second run; seconds between the runs have no video.
   const later = tsCut(items, from + 60000, to + 60000);

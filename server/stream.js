@@ -375,12 +375,16 @@ async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, st
 // of a movement that takes a second in all. The file has VIDEO_FPS pictures a second, each moment repeated: a video
 // of one picture a second is one some readers do not take. Written to a temporary file (an MP4 a reader can open
 // from its start needs a file to be finished in) and read back; resolves the MP4.
+// fill: [[k, g]]: moment k shows moment g's picture (the camera's video was damaged at k: analyzer.js lookClip); the
+// tile is copied over it before the pictures are taken apart (format=auto: in the picture's own format; overlay's
+// default changed the copied tile's brightness, full range read as limited).
 const VIDEO_FPS = 5;
 let videos = 0;
-export async function stripVideo(jpeg, { frames, cols }, timeoutMs = 15000) {
-  const file = path.join(os.tmpdir(), `look-${process.pid}-${++videos}.mp4`);
+export async function stripVideo(jpeg, { frames, cols, fill = [] }, timeoutMs = 15000) {
+  const file = path.join(os.tmpdir(), `look-${process.pid}-${++videos}.mp4`), rows = Math.ceil(frames / cols);
+  const copy = fill.map(([k, g], i) => `split[a${i}][b${i}];[b${i}]crop=iw/${cols}:ih/${rows}:iw/${cols}*${g % cols}:ih/${rows}*${Math.floor(g / cols)}[c${i}];[a${i}][c${i}]overlay=main_w/${cols}*${k % cols}:main_h/${rows}*${Math.floor(k / cols)}:format=auto,`).join('');
   const args = ['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an',
-    '-vf', `untile=${cols}x${Math.ceil(frames / cols)},setpts=N/TB,tpad=stop_mode=clone:stop_duration=1,fps=${VIDEO_FPS},format=yuv420p`, '-frames:v', String(frames * VIDEO_FPS),
+    '-vf', `${copy}untile=${cols}x${rows},setpts=N/TB,tpad=stop_mode=clone:stop_duration=1,fps=${VIDEO_FPS},format=yuv420p`, '-frames:v', String(frames * VIDEO_FPS),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-movflags', '+faststart', '-f', 'mp4', '-y', file];
   try {
     const r = await runOnce(ffmpegPath, args, { input: jpeg, timeoutMs });

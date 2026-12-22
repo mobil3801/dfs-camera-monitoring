@@ -132,8 +132,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   of it and good ones 34% at most. It goes to neither the AI, the person, item and cash trackers, face recognition nor
   the camera health service, and is not the camera's latest picture; the stream stays live, and the look is made at the next good
   one (the damage lasted 0.6 s in the clip looked at). A picture that stays gray for 20 s is what the camera shows
-  and is passed on again (*Camera health*, *No picture*). A look's video is not made from held video that was damaged
-  at that moment (`damagedBetween`; known when the AI's stream carries the clips' video): the look goes without one. Each JPEG is
+  and is passed on again (*Camera health*, *No picture*). A look's video shows the nearest good moment in place of one the held video
+  was damaged at (`damagedBetween`; known when the AI's stream carries the clips' video; *The look's video*). Each JPEG is
   paired with its motion grid by number, so one left out on either pipe no longer shifts every later pair. The alert
   clips and the live tiles show the video as the camera sent it. **Admin Panel → System** counts the pictures left
   out (`streamCounts.damaged`; `damaged` per stream in `GET /api/admin/system`).
@@ -1261,7 +1261,10 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   - *The moment.* A camera whose stream has just started gets its first look once the server has the 3.3 s before a
     frame (`hasVideo`: no look is begun sooner), and a look takes the frame of the strongest movement only while
     the server has that moment's video, else the newest frame (held video reaches back two minutes; the AI
-    stream's own frames 12 s). Video that was damaged at that moment (*Streams*) or that the server
+    stream's own frames 12 s). **Damaged video** (*Streams*; owner, 2026-12-22: "Send good moments"; on AMOCO ROSEDALE's H.265 5% of the
+    looks had some): each damaged moment shows the nearest good moment in its place (`fill` in `stripVideo`), the
+    prompt says which seconds of the video repeat and that what happened in them is not known, and the look is
+    made. Video with fewer than 3 good moments, or video that the server
     no longer holds: that look is not made, and the camera's next look comes when it is due. A video ffmpeg could
     not make or that took over 4 s, or a picture that came late on a camera read once a second: that look is
     tried again within seconds, like a failed call. A look whose AI
@@ -1274,7 +1277,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   really pays shows in **AI usage**. **Not measured**: whether a model sees more in the video than it did in
   pictures; compare a site's alerts and checks in **Reports** with the days before.
   `/api/status` has each camera's `video` (made and failed since the server started; of those made, `held` from held
-  video and `frames` from the AI's own frames; `damaged`, not made because the video was damaged). The shoplifting
+  video and `frames` from the AI's own frames; `filled`, made with good moments in place of damaged ones; `damaged`, not made because nearly all of it was
+  damaged). The shoplifting
   guide counts only an item seen going into clothing or a bag, in the frame or the video, with the hand coming away
   without it: an item that is simply no longer seen in a hand (put down, put back, brought to the counter to pay, out
   of view), an item still held next to, over or in front of an open bag or the body (carried, often to the counter),

@@ -493,7 +493,7 @@ function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', cl
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, each filled with a light see-through tint of its color (a mask over the zone\'s whole area) and with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects, and remember that the tint slightly colors what is inside a zone. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? videoText(strip.region, CLIP, rules.some(r => conceals(r) || pockets(r))) + '\n' : ''}${sheet ? trackText(sheet) + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, each filled with a light see-through tint of its color (a mask over the zone\'s whole area) and with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects, and remember that the tint slightly colors what is inside a zone. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? videoText(strip.region, CLIP, rules.some(r => conceals(r) || pockets(r)), strip.repeats) + '\n' : ''}${sheet ? trackText(sheet) + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -732,11 +732,12 @@ const CLIP = { frames: 15, seconds: 5, cols: 5, beforeMs: 10 * 5000 / 15, width:
 // still makes a video, also when a picture of it comes late; a recorder's snapshot every 5 s does not).
 const CLIP_TIMEOUT = 4000, CLIP_WAIT_MS = 2000, CLIP_MIN_PICTURES = 3, CLIP_NEAR_MS = 1500, CLIP_MOVE_PAD = 0.25, RECENT_MS = 12e3;
 const even = v => 2 * Math.round(v / 2); // a video's pictures have even sides
-// camId -> { made, failed, held, frames, damaged } since the server started (aiStatus): the looks' videos made and not
-// made (those looks were not made either); held, frames: made from held video, from the AI's own frames; damaged: not
-// made because the camera's video was damaged at that moment (counted in failed too).
+// camId -> { made, failed, held, frames, filled, damaged } since the server started (aiStatus): the looks' videos made
+// and not made (those looks were not made either); held, frames: made from held video, from the AI's own frames;
+// filled: made with good moments in place of damaged ones; damaged: not made because the camera's video was damaged
+// at nearly all of its moments (counted in failed too).
 const clipStats = new Map();
-const clipOf = camId => clipStats.get(camId) || clipStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, damaged: 0 }).get(camId);
+const clipOf = camId => clipStats.get(camId) || clipStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, filled: 0, damaged: 0 }).get(camId);
 // A look that cannot have its video, and why. code NO_VIDEO: one that is not made again with its frame, since it would
 // fail the same way (a model that takes no video, a camera with too few pictures, a moment the server has no good
 // video of): the camera's next look is made when it is due.
@@ -912,8 +913,17 @@ async function lookClip(cam, rules, jpeg, t) {
   const step = stepOf(CLIP), first = t - CLIP.beforeMs, last = first + (CLIP.frames - 1) * step, until = Date.now() + CLIP_WAIT_MS;
   const reach = () => stream ? heldUntil(cam.id) : w.recent?.at(-1)?.t || 0;
   while (reach() < last + step / 2 && Date.now() < until) await sleep(100);
-  // Damaged video (stream.js damagedBetween: gray but for what moves) makes no video.
-  if (stream && damagedBetween(cam.id, first, last)) { stats.damaged++; throw none('the camera\'s video was damaged at that moment'); }
+  // From the AI's own frames, a first picture from after the frame is waited for as long again: on a camera read
+  // once a second one that comes late would leave the video without its end.
+  for (const end = until + CLIP_WAIT_MS; !stream && reach() <= t && Date.now() < end;) await sleep(100);
+  // Damaged video (stream.js damagedBetween: gray but for what moves): a damaged moment shows the nearest good one in
+  // its place (owner, 2026-12-22: "Send good moments"; fill, [[the moment, the good one]]: stripVideo copies the
+  // picture, with its boxes, and the prompt says which moments repeat). With fewer than CLIP_MIN_PICTURES good
+  // moments there is no video.
+  const good = [], bad = [];
+  for (let k = 0; stream && k < CLIP.frames; k++) (damagedBetween(cam.id, first + (k - 0.5) * step, first + (k + 0.5) * step) ? bad : good).push(k);
+  if (bad.length && good.length < CLIP_MIN_PICTURES) { stats.damaged++; throw none('the camera\'s video was damaged at that moment'); }
+  const fill = bad.map(k => [k, good.reduce((a, g) => Math.abs(g - k) < Math.abs(a - k) ? g : a)]);
   const list = (!stream && w.recent) || [], moments = stream ? null : frameMoments(list, first, t);
   const src = stream ? heldVideo(cam.id, first, stream, first + CLIP.seconds * 1000) : moments && { type: 'jpegs', jpegs: moments };
   // Too seldom: the frames the server has are more than twice CLIP_NEAR_MS apart on average; else one came late, and
@@ -928,9 +938,9 @@ async function lookClip(cam, rules, jpeg, t) {
   try {
     const { jpeg: tiles } = await grabOnce(src, { width: even(camDetect(cam).frameWidth * CLIP.width), region, strip: CLIP, timeoutMs: CLIP_TIMEOUT });
     const strip = await markStrip(cam, rules, { jpeg: tiles, region }, t);
-    const video = await stripVideo(strip.jpeg, CLIP, CLIP_TIMEOUT);
-    stats.made++; stats[stream ? 'held' : 'frames']++;
-    return { ...strip, video };
+    const video = await stripVideo(strip.jpeg, { ...CLIP, fill }, CLIP_TIMEOUT);
+    stats.made++; stats[stream ? 'held' : 'frames']++; if (bad.length) stats.filled++;
+    return { ...strip, video, repeats: bad };
   } catch (e) { console.warn('[ai] look video', cam.name, e.message); throw none(e.message, true); }
 }
 
@@ -2133,7 +2143,8 @@ export function applyReport(siteId) {
 // the close-ups made and failed, and noGain: its main video is not sharper than its AI frames (none for a while).
 // video: the looks' videos of the camera (lookClip), null until one was first tried: those made and failed since the
 // server started (a look whose video failed was not made), of those made how many came from held video (held) and
-// from the AI's own frames (frames), and those not made because the video was damaged at that moment (damaged).
+// from the AI's own frames (frames), those made with good moments in place of damaged ones (filled), and those not
+// made because the video was damaged at nearly all of its moments (damaged).
 // track: the person track review on the camera (trackSheet), null until a track was first tried: the tracks made and
 // failed and the looks asked for because a shopper left the view (left), since the server started.
 // sharp: the sharper poses (sharpPoses), null until one was first tried: the cuts made and failed, the people in

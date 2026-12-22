@@ -79,7 +79,10 @@ test('the prompt says what the look\'s video is: slowed, how its seconds map to 
   // A look with no rule about hands: the whole picture, and no words about hiding an item.
   const scene = videoText(null, CLIP);
   assert.match(scene, /the whole picture/); assert.match(scene, /Every box you give is in the first picture/);
-  assert.doesNotMatch(scene, /pocket|hid nothing/);
+  assert.doesNotMatch(scene, /pocket|hid nothing|damaged/);
+  // Moments the camera's video was damaged at show the nearest good one again: the prompt says which seconds.
+  assert.match(videoText(null, CLIP, false, [3, 4, 5]), /The camera's video was damaged at 3 of its moments \(seconds 4, 5, 6 of the video\): each of those shows the nearest good moment again, and what happened in them is not known\. Its timing is approximate\./);
+  assert.match(videoText(null, CLIP, true, [14]), /damaged at 1 of its moments \(second 15 of the video\)/);
 });
 
 test('a theft rule says, before its verdict, whether the item was seen being taken from its place', () => {
