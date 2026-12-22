@@ -181,6 +181,8 @@ legend{color:var(--muted);font-size:13px;padding:0 4px}
 .vid{position:relative;background:var(--video);border-radius:8px;overflow:hidden;aspect-ratio:16/9;min-width:0}
 .vid img,.vid video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
 .vid img:not([src]){visibility:hidden}
+/* A squeezed "lite" main stream in its true shape (video.js trueShape): as wide as its height allows, centered. */
+.vid video.lite{margin:auto;width:auto;max-width:100%;aspect-ratio:var(--shape);object-fit:fill}
 .vidstack{position:relative;min-width:0}
 .vidstack>.vid.under{position:absolute;inset:0;aspect-ratio:auto}
 .vidstack>.under+.vid:not([data-live]){background:transparent}

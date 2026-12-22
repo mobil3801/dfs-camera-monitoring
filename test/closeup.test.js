@@ -5,7 +5,7 @@
 // the model's boxes are read: [x, y, w, h], or two corners as some models give them (public/js/boxes.js normBox).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cashArea, meets, toFrame, closeUpText, videoText, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
+import { cashArea, meets, toFrame, closeUpText, videoText, videoSpec, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
 import { centerIn, normBox, cornerBoxes } from '../public/js/boxes.js';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
 
@@ -83,6 +83,33 @@ test('the prompt says what the look\'s video is: slowed, how its seconds map to 
   // Moments the camera's video was damaged at show the nearest good one again: the prompt says which seconds.
   assert.match(videoText(null, CLIP, false, [3, 4, 5]), /The camera's video was damaged at 3 of its moments \(seconds 4, 5, 6 of the video\): each of those shows the nearest good moment again, and what happened in them is not known\. Its timing is approximate\./);
   assert.match(videoText(null, CLIP, true, [14]), /damaged at 1 of its moments \(second 15 of the video\)/);
+  assert.doesNotMatch(text, /where the video of the last look/);
+});
+
+test('a look\'s video begins where the camera\'s last look\'s video ended, so no second between two looks goes unshown', () => {
+  const CLIP = { frames: 15, seconds: 5, cols: 5, beforeMs: 10 * 5000 / 15, width: 0.6, at: 10, backMs: 15e3 }, t = 1e6;
+  const stepOf = s => s.seconds * 1000 / s.frames, first = s => t - s.beforeMs, near = (a, b, why) => assert.ok(Math.abs(a - b) < 1, `${why}: ${a} for ${b}`);
+  // No look lately and nothing going on, or one whose video reaches the usual 3.3 s before the frame: as ever.
+  assert.equal(videoSpec(CLIP, t), CLIP); assert.equal(videoSpec(CLIP, t, { prev: t - 2000 }), CLIP); assert.equal(videoSpec(CLIP, t, { prev: t - 40e3 }), CLIP);
+  // The last look's video ended 11.4 s before the frame (AMOCO ROSEDALE, COOLER, 2026-12-22): this one begins there.
+  const s = videoSpec(CLIP, t, { prev: t - 11400 });
+  near(first(s), t - 11400, 'begins where the last ended'); assert.equal(s.frames, 15); assert.equal(s.joined, true);
+  near(first(s) + s.at * stepOf(s), t, 'the frame\'s moment is one of its moments'); assert.ok(s.at === 13 && stepOf(s) < 900, 'fifteen moments under a second apart, one after the frame');
+  near(s.seconds * 1000, 15 * stepOf(s), 'seconds: the time its moments cover, as the cut from the video takes it');
+  const text = videoText(null, s);
+  assert.match(text, /15 moments, 0\.9 s apart/); assert.match(text, /Its first 13 seconds are the 11\.4 s before the first picture's moment, the second after those is that moment, and its last second is the 0\.9 s after it\./);
+  assert.match(text, /It begins where the video of the last look at this camera ended: the two show the camera without a gap\./);
+  // 15 s back at most: with a look longer ago than that only while something has been going on, and never more than
+  // a second before that began.
+  const far = videoSpec(CLIP, t, { prev: t - 40e3, began: t - 60e3 });
+  near(first(far), t - 15e3, '15 s at most'); assert.equal(far.joined, false); assert.ok(stepOf(far) < 1200 && far.at === 13);
+  near(first(videoSpec(CLIP, t, { prev: t - 40e3, began: t - 6000 })), t - 7000, 'a second before what began');
+  near(first(videoSpec(CLIP, t, { prev: t - 9000, began: t - 6000 })), t - 7000, 'the camera was still until then');
+  assert.equal(videoSpec(CLIP, t, { prev: t - 9000, began: t - 1000 }), CLIP, 'never less than the usual 3.3 s');
+  // Not before the video the server has.
+  const short = videoSpec(CLIP, t, { prev: t - 11400, from: t - 8000 });
+  near(first(short), t - 8000, 'from where the server has video'); assert.equal(short.joined, false);
+  assert.doesNotMatch(videoText(null, short), /where the video of the last look/);
 });
 
 test('a theft rule says, before its verdict, whether the item was seen being taken from its place', () => {

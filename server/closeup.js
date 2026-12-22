@@ -66,8 +66,29 @@ export const closeUpText = r => `The second picture is a close-up of this camera
 // hand that takes three seconds of the video took one. The moments after the frame decide: a strip that ended at the
 // frame showed a hand lowering a bottle toward an open handbag, and the model called that putting it in; the next
 // second, which showed the bottle still in her hand, was not in it (MOBIL, GROCERY-03, 2026-12-18).
+// joined: the video begins where the last look's ended (videoSpec).
 const secs = v => `${Math.round(v * 10) / 10} s`;
-export const videoText = (r, { frames, seconds, at }, hands = false, repeats = []) => `With the first picture comes a short video of this camera in slow motion: ${frames} moments, ${secs(seconds / frames)} apart, each held for one second of the video, so one second of the video is ${secs(seconds / frames)} of real time. Its first ${at} seconds are the ${secs(at * seconds / frames)} before the first picture's moment, the second after those is that moment, and its last ${frames - 1 - at} seconds are the ${secs((frames - 1 - at) * seconds / frames)} after it. It is cut from the camera's full-resolution video, ${r ? partOf(r) : 'the whole picture'}, with no zone outlines on it. Use it to see what happened around the first picture's moment and how it ended, which no single picture shows: what its moments show is evidence like the first picture's.${hands ? ' Follow what hands did: an item going into a pocket, a waistband, a sleeve, a jacket or a bag, or being put back, put down, handed over or simply carried. An item went into one only when the video\'s last seconds show it inside or gone and the hand coming away without it; a hand that moves toward a bag, a pocket or the body while it still holds the item hid nothing.' : ''}${repeats.length ? ` The camera's video was damaged at ${repeats.length} of its moments (${repeats.length > 1 ? 'seconds' : 'second'} ${repeats.map(k => k + 1).join(', ')} of the video): each of those shows the nearest good moment again, and what happened in them is not known.` : ''} Its timing is approximate. Every box you give is in the first picture.`;
+// The make-up of the video of a look at the frame taken at t (base: analyzer.js CLIP). Every second is shown (owner,
+// 2026-12-22, "apply this for all camera and rules": on AMOCO ROSEDALE's COOLER camera a look's video ended as a
+// shopper opened the cooler door and the next began 7 s later, as they walked off; the drink went into their bag in
+// between, and no look showed it). So the video begins where the last look's video ended (prev), base.backMs before
+// the frame at most; with no look that recently, there while something has been going on (began: when the movement
+// or the person in view began, 0 for neither), else base.beforeMs before the frame as ever. Never before what began
+// (a second of room), nor before the video the server has (from). It keeps base.frames moments, so they are farther
+// apart the more time they cover (0.33 s to about 1.1 s); the frame's moment is one of them (at), and the time after
+// it stays about the base's.
+const VIDEO_ROOM_MS = 1000;
+export function videoSpec(base, t, { prev = 0, began = 0, from = 0 } = {}) {
+  const usual = t - base.beforeMs, floor = t - base.backMs;
+  let start = prev >= floor ? prev : began ? floor : usual;
+  if (began) start = Math.max(start, began - VIDEO_ROOM_MS);
+  start = Math.min(usual, Math.max(start, from));
+  const before = t - start, n = base.frames - 1, after = (n - base.at) * base.seconds * 1000 / base.frames;
+  if (before < base.beforeMs * 1.1) return base;
+  const at = n - Math.max(1, Math.round(n * after / (before + after)));
+  return { ...base, seconds: before / at * base.frames / 1000, beforeMs: before, at, joined: start === prev };
+}
+export const videoText = (r, { frames, seconds, at, joined = false }, hands = false, repeats = []) => `With the first picture comes a short video of this camera in slow motion: ${frames} moments, ${secs(seconds / frames)} apart, each held for one second of the video, so one second of the video is ${secs(seconds / frames)} of real time. Its first ${at} seconds are the ${secs(at * seconds / frames)} before the first picture's moment, the second after those is that moment, and ${frames - 1 - at === 1 ? 'its last second is' : `its last ${frames - 1 - at} seconds are`} the ${secs((frames - 1 - at) * seconds / frames)} after it.${joined ? ' It begins where the video of the last look at this camera ended: the two show the camera without a gap.' : ''} It is cut from the camera's full-resolution video, ${r ? partOf(r) : 'the whole picture'}, with no zone outlines on it. Use it to see what happened around the first picture's moment and how it ended, which no single picture shows: what its moments show is evidence like the first picture's.${hands ? ' Follow what hands did: an item going into a pocket, a waistband, a sleeve, a jacket or a bag, or being put back, put down, handed over or simply carried. An item went into one only when the video\'s last seconds show it inside or gone and the hand coming away without it; a hand that moves toward a bag, a pocket or the body while it still holds the item hid nothing.' : ''}${repeats.length ? ` The camera's video was damaged at ${repeats.length} of its moments (${repeats.length > 1 ? 'seconds' : 'second'} ${repeats.map(k => k + 1).join(', ')} of the video): each of those shows the nearest good moment again, and what happened in them is not known.` : ''} Its timing is approximate. Every box you give is in the first picture.`;
 // With the look's video, a theft rule's entry also says, before its verdict, whether the item is still in a hand
 // after the frame (HELD_KEY in the reply's form, HELD_TEXT on the rule): a match whose item is, is no alert
 // (analyzer.js).

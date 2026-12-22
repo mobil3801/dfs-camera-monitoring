@@ -19,6 +19,15 @@ const RELAY_RETRY_MS = 120000;
 const RELAY_STALL_MS = 10000;          // a playing relay tile with no data this long reconnects
 
 export const keyOf = (camId, profile = 'sub') => `${camId}|${profile}`;
+// A recorder's "lite" main stream comes squeezed to half its width (server/stream.js SQUEEZE: a picture 8 wide to 9
+// high, or 2 to 3). A tile that plays the camera's own video shows it in its true shape, twice as wide (trueShape:
+// the class and the shape for app.css), and its marks are placed on that shape (squeezeOf).
+const squeezeOf = v => { const r = v.videoWidth / v.videoHeight; return (r > 0.86 && r < 0.92) || (r > 0.64 && r < 0.69) ? 2 : 1; };
+function trueShape(video) {
+  const k = video.videoWidth ? squeezeOf(video) : 1;
+  video.classList.toggle('lite', k > 1);
+  if (k > 1) video.style.setProperty('--shape', `${video.videoWidth * k} / ${video.videoHeight}`);
+}
 
 // A tile's note while it has no picture yet (waiting puts it back on a tile that lost its video).
 const waitNote = text => `<span><span class="spin"></span><br>${text}</span>`;
@@ -149,7 +158,7 @@ class RelayPlayer {
       if (this.closed) return;
       // Playing again: earlier drops are over (drops counts only reconnects in a row that never played).
       this.playing = true; this.drops = 0; clearTimeout(this.timer);
-      video.hidden = false; el.querySelector('img').hidden = true; markLive(el); paintOverlays();
+      trueShape(video); video.hidden = false; el.querySelector('img').hidden = true; markLive(el); paintOverlays();
       // The relay can keep the socket open while the recorder stops sending: no video for 10 s means reconnect.
       clearInterval(this.stallTimer);
       this.stallTimer = setInterval(() => { if (Date.now() - (this.lastData || 0) > RELAY_STALL_MS) this.reconnect(); }, 2000);
@@ -354,7 +363,7 @@ export function paintOverlays(camId) {
     const fresh = o && cam && Date.now() - o.t < (aiInterval(cam) * 2 + 15) * 1000;
     const show = S.overlay && fresh;
     const v = el.querySelector('video'), img = el.querySelector('img'), relay = el.dataset.mode === 'relay' && v?.videoWidth;
-    drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
+    drawBoxes(cv, marksOf(el, o, show), (relay ? v.videoWidth * squeezeOf(v) : img.naturalWidth) || 16, (relay ? v.videoHeight : img.naturalHeight) || 9);
     paintTag(el, cam, o);
   }
   if (gliding.size && !glideFrame) glideFrame = requestAnimationFrame(glideLoop); // a mark is on its way: the next frame draws it further

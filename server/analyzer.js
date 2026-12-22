@@ -130,7 +130,7 @@ import { isGoods, notMoney, BAGS } from './goods.js';
 import { localState, decideLocal, standsIn, fallMatch, vehicleCue, vehiclesNow, SURE } from './local-rules.js';
 import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
 import { TRACK, trackMoments, trackWindow, trackTile, trackText } from './person-track.js';
-import { cashArea, meets, toFrame, closeUpText, videoText, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
+import { cashArea, meets, toFrame, closeUpText, videoText, videoSpec, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
 import { centerIn, normBox, cornerBoxes, overlap } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
 import { posText, onException, aboutRegister } from './pos.js';
@@ -493,7 +493,7 @@ function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', cl
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, each filled with a light see-through tint of its color (a mask over the zone\'s whole area) and with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects, and remember that the tint slightly colors what is inside a zone. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? videoText(strip.region, CLIP, rules.some(r => conceals(r) || pockets(r)), strip.repeats) + '\n' : ''}${sheet ? trackText(sheet) + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, each filled with a light see-through tint of its color (a mask over the zone\'s whole area) and with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects, and remember that the tint slightly colors what is inside a zone. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? videoText(strip.region, strip.spec || CLIP, rules.some(r => conceals(r) || pockets(r)), strip.repeats) + '\n' : ''}${sheet ? trackText(sheet) + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -727,17 +727,20 @@ const incidentStart = (camId, t, eventAt) => inViewSince(camId, t) || (eventAt >
 // runs a second ahead of the AI's frames, so it rarely waits long).
 // A clip's make-up: frames moments, one every seconds/frames (stepOf), the first beforeMs before the frame, each
 // `width` of the frame width wide, cols to a row while tiled (stream.js grabOnce's strip).
-const CLIP = { frames: 15, seconds: 5, cols: 5, beforeMs: 10 * 5000 / 15, width: 0.6, at: 10 }, stepOf = spec => spec.seconds * 1000 / spec.frames;
+// backMs: how far before the frame a video begins at most, when it begins where the last look's ended (closeup.js
+// videoSpec: every look's video has its own make-up, this one when no look was made lately).
+const CLIP = { frames: 15, seconds: 5, cols: 5, beforeMs: 10 * 5000 / 15, width: 0.6, at: 10, backMs: 15e3 }, stepOf = spec => spec.seconds * 1000 / spec.frames;
 // CLIP_NEAR_MS: from the AI's own frames, a moment takes the frame this near it at most (a camera read once a second
 // still makes a video, also when a picture of it comes late; a recorder's snapshot every 5 s does not).
-const CLIP_TIMEOUT = 4000, CLIP_WAIT_MS = 2000, CLIP_MIN_PICTURES = 3, CLIP_NEAR_MS = 1500, CLIP_MOVE_PAD = 0.25, RECENT_MS = 12e3;
+const CLIP_TIMEOUT = 4000, CLIP_WAIT_MS = 2000, CLIP_MIN_PICTURES = 3, CLIP_NEAR_MS = 1500, CLIP_MOVE_PAD = 0.25, RECENT_MS = CLIP.backMs + 2000;
 const even = v => 2 * Math.round(v / 2); // a video's pictures have even sides
-// camId -> { made, failed, held, frames, filled, damaged } since the server started (aiStatus): the looks' videos made
-// and not made (those looks were not made either); held, frames: made from held video, from the AI's own frames;
-// filled: made with good moments in place of damaged ones; damaged: not made because the camera's video was damaged
-// at nearly all of its moments (counted in failed too).
+// camId -> { made, failed, held, frames, joined, filled, damaged } since the server started (aiStatus): the looks'
+// videos made and not made (those looks were not made either); held, frames: made from held video, from the AI's own
+// frames; joined: made beginning where the last look's video ended; filled: made with good moments in place of
+// damaged ones; damaged: not made because the camera's video was damaged at nearly all of its moments (counted in
+// failed too).
 const clipStats = new Map();
-const clipOf = camId => clipStats.get(camId) || clipStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, filled: 0, damaged: 0 }).get(camId);
+const clipOf = camId => clipStats.get(camId) || clipStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, joined: 0, filled: 0, damaged: 0 }).get(camId);
 // A look that cannot have its video, and why. code NO_VIDEO: one that is not made again with its frame, since it would
 // fail the same way (a model that takes no video, a camera with too few pictures, a moment the server has no good
 // video of): the camera's next look is made when it is due.
@@ -863,13 +866,14 @@ function lookDrawn(cam, rules, t, found) {
 // this near the moment in ms (half the time between two moments); 0: without them.
 const staffAt = (cam, t) => new Set(peopleAt(cam.id, t).filter(p => p.staff).map(p => p.key));
 const momentOf = (cam, at, staff, cashNear = 0) => ({ people: peopleAt(cam.id, at, STRIP_NEAR_MS).filter(p => !p.lost).map(p => staff.has(p.key) ? { ...p, staff: true } : p), items: itemsAt(cam.id, at, STRIP_NEAR_MS), watch: cashNear ? watchNear(cam.id, at, cashNear) : [] });
-// strip: the clip's moments tiled in one picture ({ jpeg, region }), for the look at the frame taken at t.
-async function markStrip(cam, rules, strip, t) {
+// strip: the clip's moments tiled in one picture ({ jpeg, region }), for the look at the frame taken at t; spec: the
+// video's make-up (videoSpec).
+async function markStrip(cam, rules, strip, t, spec) {
   if (!marksOn(cam)) return strip;
-  const step = stepOf(CLIP), first = t - CLIP.beforeMs, cash = watchOn(cam, rules), staff = staffAt(cam, t);
-  const moments = Array.from({ length: CLIP.frames }, (_, k) => momentOf(cam, first + k * step, staff, cash ? step / 2 : 0));
+  const step = stepOf(spec), first = t - spec.beforeMs, cash = watchOn(cam, rules), staff = staffAt(cam, t);
+  const moments = Array.from({ length: spec.frames }, (_, k) => momentOf(cam, first + k * step, staff, cash ? step / 2 : 0));
   const marks = stripMarks(moments, strip.region);
-  return marks.length ? { ...strip, marked: true, items: moments.some(m => m.items.length), jpeg: await drawZones(strip.jpeg, [], marks, { cols: CLIP.cols, rows: Math.ceil(CLIP.frames / CLIP.cols) }) } : strip;
+  return marks.length ? { ...strip, marked: true, items: moments.some(m => m.items.length), jpeg: await drawZones(strip.jpeg, [], marks, { cols: spec.cols, rows: Math.ceil(spec.frames / spec.cols) }) } : strip;
 }
 const quietNotify = notify => ({ browser: false, webhook: false, telegram: notify ? !!notify.telegram : true });
 // The AI stream's recent frames of a camera whose video the server does not hold (onFrame), for its looks' videos:
@@ -883,9 +887,9 @@ function keepRecent(cam, w, jpeg, at) {
 // A video's moments from the AI stream's own frames (list: w.recent): for each, the frame nearest it, no farther than
 // CLIP_NEAR_MS; null when a moment has none, when fewer than CLIP_MIN_PICTURES different frames make them up, or when
 // none is from after the frame's moment t (the video is there to show how a movement ended).
-function frameMoments(list, first, t) {
-  const picked = [], step = stepOf(CLIP);
-  for (let k = 0; k < CLIP.frames; k++) {
+function frameMoments(list, first, t, spec) {
+  const picked = [], step = stepOf(spec);
+  for (let k = 0; k < spec.frames; k++) {
     const m = first + k * step;
     let best = null;
     for (const f of list) if (Math.abs(f.t - m) <= CLIP_NEAR_MS && (!best || Math.abs(f.t - m) < Math.abs(best.t - m))) best = f;
@@ -895,7 +899,8 @@ function frameMoments(list, first, t) {
   return new Set(picked).size >= CLIP_MIN_PICTURES && picked.at(-1).t > t ? picked.map(f => f.jpeg) : null;
 }
 // The video of a look at the frame jpeg taken at t (CLIP says what it is): { jpeg (its moments tiled in one picture,
-// as drawn on), region (where they were cut: null for the whole picture), marked, items (markStrip), video (the MP4) }.
+// as drawn on), region (where they were cut: null for the whole picture), marked, items (markStrip), video (the MP4),
+// spec (its make-up: videoSpec, with began: analyze's incidentStart), end (its last moment's time) }.
 // Rejects when there is none, with the reason: the look is then not made (analyze). With code NO_VIDEO but when
 // ffmpeg failed to make it or a picture came late (again: that look is tried again within seconds, like a failed call).
 // videoFrom: from which moment the server has video of the camera to make one of (0: none): the compressed video it
@@ -903,14 +908,16 @@ function frameMoments(list, first, t) {
 // first moment (hasVideo: a stream that has just started; such a look could only fail).
 const videoFrom = (cam, w) => heldStream(cam.id) ? heldFrom(cam.id) : w?.recent?.[0]?.t || 0;
 const hasVideo = (cam, w, t) => { const from = videoFrom(cam, w); return !!from && from <= t - CLIP.beforeMs; };
-async function lookClip(cam, rules, jpeg, t) {
+async function lookClip(cam, rules, jpeg, t, began = 0) {
   const stream = heldStream(cam.id), w = workers.get(cam.id), stats = clipOf(cam.id);
   const none = (why, again = false) => { stats.failed++; const text = `No video for this look, so it was not made: ${why}`; return again ? new Error(text) : noVideo(text); };
   if (!stream && !w?.recent) throw none('the server holds no video of this camera (it keeps some only of a camera an active rule watches)');
   // Around the people for a rule about what hands do: the detector's people in the frame (one run per frame: objectsIn).
-  const people = rules.some(r => conceals(r) || pockets(r)) && detectorReady() ? (await objectsIn(jpeg).catch(() => [])).filter(o => o.label === 'person').map(o => o.box) : [];
+  const hands = rules.some(r => conceals(r) || pockets(r));
+  const people = hands && detectorReady() ? (await objectsIn(jpeg).catch(() => [])).filter(o => o.label === 'person').map(o => o.box) : [];
   // The moments after the frame: waited for while the server does not have them yet.
-  const step = stepOf(CLIP), first = t - CLIP.beforeMs, last = first + (CLIP.frames - 1) * step, until = Date.now() + CLIP_WAIT_MS;
+  const spec = videoSpec(CLIP, t, { prev: w?.clipEnd, began, from: videoFrom(cam, w) });
+  const step = stepOf(spec), first = t - spec.beforeMs, last = first + (spec.frames - 1) * step, until = Date.now() + CLIP_WAIT_MS;
   const reach = () => stream ? heldUntil(cam.id) : w.recent?.at(-1)?.t || 0;
   while (reach() < last + step / 2 && Date.now() < until) await sleep(100);
   // From the AI's own frames, a first picture from after the frame is waited for as long again: on a camera read
@@ -921,11 +928,11 @@ async function lookClip(cam, rules, jpeg, t) {
   // picture, with its boxes, and the prompt says which moments repeat). With fewer than CLIP_MIN_PICTURES good
   // moments there is no video.
   const good = [], bad = [];
-  for (let k = 0; stream && k < CLIP.frames; k++) (damagedBetween(cam.id, first + (k - 0.5) * step, first + (k + 0.5) * step) ? bad : good).push(k);
+  for (let k = 0; stream && k < spec.frames; k++) (damagedBetween(cam.id, first + (k - 0.5) * step, first + (k + 0.5) * step) ? bad : good).push(k);
   if (bad.length && good.length < CLIP_MIN_PICTURES) { stats.damaged++; throw none('the camera\'s video was damaged at that moment'); }
   const fill = bad.map(k => [k, good.reduce((a, g) => Math.abs(g - k) < Math.abs(a - k) ? g : a)]);
-  const list = (!stream && w.recent) || [], moments = stream ? null : frameMoments(list, first, t);
-  const src = stream ? heldVideo(cam.id, first, stream, first + CLIP.seconds * 1000) : moments && { type: 'jpegs', jpegs: moments };
+  const list = (!stream && w.recent) || [], moments = stream ? null : frameMoments(list, first, t, spec);
+  const src = stream ? heldVideo(cam.id, first, stream, first + spec.seconds * 1000) : moments && { type: 'jpegs', jpegs: moments };
   // Too seldom: the frames the server has are more than twice CLIP_NEAR_MS apart on average; else one came late, and
   // the look is tried again (by then the pictures after its frame are there).
   const seldom = list.length < 2 || (list.at(-1).t - list[0].t) / (list.length - 1) > 2 * CLIP_NEAR_MS;
@@ -934,13 +941,16 @@ async function lookClip(cam, rules, jpeg, t) {
     : none('no picture came from the camera for a moment', true);
   // With room for where they walk in those seconds (CLIP_MOVE_PAD of each one's size on each side): cut tight around
   // where they stood at the frame, a customer walking toward the camera left it by the last moment.
-  const region = people.length ? cashArea([], people.map(b => padded(b, CLIP_MOVE_PAD, 0.05))) : null;
+  // A video that reaches further back also holds where the person tracker had the people at each of its moments:
+  // they walked on since (the shopper who stood at the cooler is at the front of the aisle in the frame).
+  const walked = hands && spec !== CLIP ? Array.from({ length: spec.frames }, (_, k) => peopleAt(cam.id, first + k * step, STRIP_NEAR_MS)).flat().filter(p => !p.lost).map(p => p.box) : [];
+  const region = people.length || walked.length ? cashArea([], [...people, ...walked].map(b => padded(b, CLIP_MOVE_PAD, 0.05))) : null;
   try {
-    const { jpeg: tiles } = await grabOnce(src, { width: even(camDetect(cam).frameWidth * CLIP.width), region, strip: CLIP, timeoutMs: CLIP_TIMEOUT });
-    const strip = await markStrip(cam, rules, { jpeg: tiles, region }, t);
-    const video = await stripVideo(strip.jpeg, { ...CLIP, fill }, CLIP_TIMEOUT);
-    stats.made++; stats[stream ? 'held' : 'frames']++; if (bad.length) stats.filled++;
-    return { ...strip, video, repeats: bad };
+    const { jpeg: tiles } = await grabOnce(src, { width: even(camDetect(cam).frameWidth * CLIP.width), region, strip: spec, timeoutMs: CLIP_TIMEOUT });
+    const strip = await markStrip(cam, rules, { jpeg: tiles, region }, t, spec);
+    const video = await stripVideo(strip.jpeg, { ...spec, fill }, CLIP_TIMEOUT);
+    stats.made++; stats[stream ? 'held' : 'frames']++; if (bad.length) stats.filled++; if (spec.joined) stats.joined++;
+    return { ...strip, video, repeats: bad, spec, end: last };
   } catch (e) { console.warn('[ai] look video', cam.name, e.message); throw none(e.message, true); }
 }
 
@@ -1268,7 +1278,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   // found: the detector's objects in the frame (one run per frame: objectsIn), waited for MARKS_WAIT_MS at most.
   const found = detectorReady() ? await Promise.race([objectsIn(jpeg).catch(() => null), sleep(MARKS_WAIT_MS).then(() => null)]) : null;
   const drawn = lookDrawn(cam, rules, t, found), boxesOf = p => marksOn(cam) || p.rules.some(r => trackOf(r)) ? drawn.marks : [];
-  const making = video || Promise.all([lookClip(cam, rules, jpeg, t), trackSheet(cam, rules, t, hint, cue).catch(e => { console.warn('[ai] person track', cam.name, e.message); return null; })]).then(([clip, sheet]) => ({ clip, sheet }));
+  const making = video || Promise.all([lookClip(cam, rules, jpeg, t, incidentStart(cam.id, t, eventAt)), trackSheet(cam, rules, t, hint, cue).catch(e => { console.warn('[ai] person track', cam.name, e.message); return null; })]).then(([clip, sheet]) => ({ clip, sheet }));
   const [close, made, ...images] = await Promise.all([cashCloseUp(cam, rules, jpeg, t, manual || present), making, ...parts.map(p => drawZones(jpeg, zoneGroups(p.rules, cam.id), boxesOf(p)))]);
   const { clip, sheet } = made;
   sawPeople(cam, t);
@@ -1281,6 +1291,10 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
       return [];
     });
   if (!answers.length) throw Object.assign(failed[0].error, { failed, video: made });
+  // The AI has seen the video: the camera's next look's begins where it ended (w.clipEnd: closeup.js videoSpec). A
+  // look whose call failed leaves it, so the next video reaches back over what no call showed.
+  const worker = workers.get(cam.id);
+  if (worker && clip.end > (worker.clipEnd || 0)) worker.clipEnd = clip.end;
   const frame = keepFrame(cam, t, jpeg);
   // The look's scene (description, tags and the objects in view) is the answer of a call with a rule that matched,
   // else the first one's (a look is one call while the agents share a model). From the others come only what their

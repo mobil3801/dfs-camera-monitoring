@@ -957,6 +957,9 @@ test('every look goes to the AI as one picture and a video of the moments around
     assert.equal(refused.r.status, 502, JSON.stringify(refused.r.data).slice(0, 300));
     assert.match(refused.r.data.error, /does not support video input/);
     assert.ok(refused.sent.length && refused.sent.every(c => c.video), 'no call without the video');
+    // No call of the camera was answered for over five seconds: this look's video begins where the last answered
+    // look's ended (15 s back at most), not 3.3 s before its frame, and the prompt says how far apart its moments are.
+    assert.ok(refused.sent.some(c => /15 moments, (0\.[4-9]|1(\.\d)?) s apart/.test(c.text) && /It begins where the video of the last look at this camera ended|Its first 13 seconds are the 15 s before/.test(c.text)), `the video reaches back to the last look's: ${refused.sent.map(c => c.text.match(/15 moments, [\d.]+ s apart/)?.[0]).join('; ')}`);
     REFUSE.video = false;
     // The site's model no longer listed as one that takes video: no look and no call, and the site's AI says why.
     await relist(all.map(m => listed(m.id, m.id !== 'test/vision')));

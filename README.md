@@ -198,7 +198,9 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   Left squeezed, the face detector found none of the people coming in at AMOCO Rosedale's FRONT DOOR (2026-12-21),
   and people, plates and the AI's pictures were half as wide as they are. A picture is taken for one by its shape
   (8 wide to 9 high, or 2 to 3), so a camera turned on its side (9 to 16, 3 to 4) is left alone. The live tiles that
-  play the camera's own video (the relay) show it as the recorder sends it.
+  play the camera's own video (the relay) get it as the recorder sends it and show it twice as wide, in its true
+  shape too (`trueShape` in `public/js/video.js`; until 1.0.111 an HD tile of AMOCO ROSEDALE's 1280 × 1440 main
+  streams was a narrow, tall picture).
 - **Smooth live video** (`server/relay.js`): when go2rtc is installed (`npm run get-go2rtc` puts it in `bin/`;
   the Docker image includes it), the server starts it on a random 127.0.0.1 port with only its API
   enabled and one stream per RTSP camera profile (`sub`, `main`; UDP-transport cameras excluded). Within 5 s of a
@@ -1209,8 +1211,25 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   movement, which is the most blurred: the hand going to the pocket is almost never in it. Seen on MOBIL
   (2026-12-18): 12,281 looks at the 12 shoplifting cameras in 72 h, 9,342 of them with people, made 2 matches, both
   guesses from an item no longer seen in a hand, one of them on the night clerk.
-  **What it is**: fifteen moments a third of a second apart, from 3.3 s before the frame to 1.3 s after it, each 0.6
-  of the frame width, with the server's boxes on them (`markStrip`, see *Detections on the AI's pictures*). One
+  **What it is**: fifteen moments, each 0.6 of the frame width, **beginning where the camera's last look's video
+  ended**, 15 s before the frame at most, and ending about 1.3 s after it, so no second between two looks goes
+  unshown (`videoSpec` in `server/closeup.js`; owner, 2026-12-22: "apply this for all camera and rules", "all existing
+  and future sites and VPS": it is in the code, with no switch and no site setting). Why: on AMOCO ROSEDALE's COOLER
+  camera (2026-12-22, 5:59 AM) one look's video ended as a shopper opened the cooler door and the next began 7 s
+  later, as they walked off; the drink went into their bag in between, no look showed it, and Spacture alerted
+  ("Bagging detected"). A camera makes one look at a time and a look takes 8 to 13 s, so the looks of a busy camera
+  are 12 s apart or more, and five seconds of video each left more than half the time out. With no look in the last
+  15 s the video begins 15 s back while something has been going on (the movement, or a person in view: `began`),
+  never more than a second before that began, and 3.3 s before the frame otherwise, as before 1.0.111. The fifteen
+  moments are spread evenly, so they are a third of a second apart over 5 s and about 1.1 s apart over 16 s (the
+  price of no extra tokens: a hand that hides an item within a second is then in one or two moments, not three), and
+  the frame's moment is always one of them. On a look with a rule about what hands do, such a longer video is cut
+  around where the person tracker had the people at each of its moments too (they walked on since). The prompt says
+  how far apart the moments are, where the frame's moment is, and that the video begins where the last one ended.
+  The last one is the last the AI answered (`w.clipEnd`): after a look whose call failed, the next video reaches back
+  over what no call showed.
+  Still not shown: more than 15 s between two looks of a camera where something went on all the while (its
+  earliest seconds). `/api/status` counts these videos (`joined`). The moments carry the server's boxes (`markStrip`, see *Detections on the AI's pictures*). One
   ffmpeg run tiles the moments into one picture, the boxes are drawn on it, and a second run makes an H.264 MP4 of
   them (`untile`). **Each moment lasts one second of the video**: a model reads a video at about one picture a second
   (Google's Gemini: 1 a second by default, and a call through OpenRouter cannot ask for more), so at real speed it
@@ -1261,7 +1280,7 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   - *The moment.* A camera whose stream has just started gets its first look once the server has the 3.3 s before a
     frame (`hasVideo`: no look is begun sooner), and a look takes the frame of the strongest movement only while
     the server has that moment's video, else the newest frame (held video reaches back two minutes; the AI
-    stream's own frames 12 s). **Damaged video** (*Streams*; owner, 2026-12-22: "Send good moments"; on AMOCO ROSEDALE's H.265 5% of the
+    stream's own frames 17 s). **Damaged video** (*Streams*; owner, 2026-12-22: "Send good moments"; on AMOCO ROSEDALE's H.265 5% of the
     looks had some): each damaged moment shows the nearest good moment in its place (`fill` in `stripVideo`), the
     prompt says which seconds of the video repeat and that what happened in them is not known, and the look is
     made. Video with fewer than 3 good moments, or video that the server
@@ -1277,7 +1296,7 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   really pays shows in **AI usage**. **Not measured**: whether a model sees more in the video than it did in
   pictures; compare a site's alerts and checks in **Reports** with the days before.
   `/api/status` has each camera's `video` (made and failed since the server started; of those made, `held` from held
-  video and `frames` from the AI's own frames; `filled`, made with good moments in place of damaged ones; `damaged`, not made because nearly all of it was
+  video and `frames` from the AI's own frames; `joined`, beginning where the last look's video ended; `filled`, made with good moments in place of damaged ones; `damaged`, not made because nearly all of it was
   damaged). The shoplifting
   guide counts only an item seen going into clothing or a bag, in the frame or the video, with the hand coming away
   without it: an item that is simply no longer seen in a hand (put down, put back, brought to the counter to pay, out
@@ -2792,7 +2811,7 @@ test/
   cv.test.js        OpenCV's pictures: scaled and padded for a model (the pixels normalized, a part past the edge), a turned cut, a mark's template found again (also a big one, a flat one, a window too small), color to gray, a camera health reading (npm test)
   camera-health.test.js  The camera health service on made-up frames: offline after 2 minutes and well again (told once each), frozen, no picture, slow against its own usual rate (not a camera that always sent keyframes only), blurred and turned against its learned look, a lasting new view learned, the night look learned apart, a reading about once a minute while the detector runs (a camera not read yet: well by its frames while it does not), a restart that keeps a camera's last picture time and tells a lasting problem once (npm test)
   person-track.test.js  The person track review: the moments of a track, their cuts, its prompt words, and the moments cut by ffmpeg from made-up pictures of a walking person (npm test)
-  closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words and the look's video's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
+  closeup.test.js   The bank note close-up's cash area and its way back to the frame, its prompt words, where a look's video begins (after the last look's) and the look's video's, which labels are cash marks, and a model's boxes read as [x, y, w, h] or as corners (npm test)
   storage.test.js   Saving off the server's thread: an atomic write that waits for the disk, an overtaken save dropped, 30,000 records saved in slices and read back the same while the thread stays free, no temporary file left; the thread's measurement names the function that held it (npm test)
   faces.test.js     Face recognition's bookkeeping on given signatures: a signature of another face model matches nothing, one person across frames when the face stops matching (without learning that face), nothing merged automatically, no new person from a blurred face, look-alikes listed, sightings deleted after 30 days, who works here, the people seen around an alert (npm test)
   engine.test.js    The central AI engine end to end, with a stand-in AI provider that counts calls: AI calls with no browser and with six, identical results in every browser, shared Analyze now, settings reaching every browser, event-driven monitoring on a camera whose picture the test controls (idle while still, analyzed while it moves, one look at the still picture after, then idle; every browser told when the event and each look begin and end), and the looks in hand on a camera with a 20 s interval (the start and the end of a movement looked at at once, a movement that goes on once per interval), and failed looks made again (with their own frame when the call failed fast or nothing moved since, on the newer movement when it failed slowly), and license plates read only on the camera ticked in an alert rule about vehicles (none with no camera ticked or the rule off; a plate the model gives unasked on another camera is not kept), and the person check with a stand-in detector (it learns on every look and decides nothing meanwhile; once trusted, a moving empty view makes no AI call until it finds someone), and a POS exception getting its register's idle camera one look within seconds with the transaction and the register's history in the prompt (a sale and a repeated transaction none), and a rule's match below its minimum confidence raising no alert and no check (a match from it alerts, both in the Reports funnel), and a sure match of a rule about people a quiet check when the detector finds no person (the detector veto), and a theft match an alert, a quiet check or nothing by whether the AI and the item tracker saw an item being taken (the taken veto); and the looks on cues: a movement with no AI call, a count of people alerted on by the server alone with its record and funnel count, one look for a person who came in, one at the picture at rest; no call to a model that is not running (a model with a call left unanswered gets one call at a time until it answers); with the site's AI not set up, the cameras of an active rule still read for the camera health service (no AI worker, no AI call, no stream for a camera in no rule); every look sent with its video, a look whose video the provider refuses, and a model that takes no video not asked, the site saying why (npm test)
