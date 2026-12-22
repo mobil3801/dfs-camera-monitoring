@@ -5,7 +5,7 @@
 // the detection models' output (face-worker.js, detector-worker.js): overlapping detections reduced to the surest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MotionGate, GW, GH, decode, encode, gridOf, gridChange, fitFrame, fitFrameAsync, iou, nms } from '../server/motion.js';
+import { MotionGate, DamageCheck, GW, GH, decode, encode, gridOf, gridChange, fitFrame, fitFrameAsync, iou, nms } from '../server/motion.js';
 import { drawZones, outlineZones, zoneText } from '../server/zones.js';
 
 const N = GW * GH, T0 = 1e9;
@@ -48,6 +48,33 @@ test('single cells that change are noise; a covered lens is no picture', () => {
   assert.deepEqual([covered.score, covered.blank], [0, true]);
   // …and it was not learned: the scene is still the background.
   assert.equal(gate.update(frame(base, rand), 1, t + 2 * step).score, 0);
+});
+
+// A damaged picture: the decoder's gray (or a little off it) with some grain, and what moves (box) drawn on it.
+const damaged = (rand, { gray = 130, box = BOX } = {}) => frame(new Uint8Array(N).fill(gray), rand, { noise: 4, box, by: -90 });
+test('a picture decoded without its keyframe (gray but for what moves) is damaged; a person close by, a lamp or a gray scene is not', () => {
+  const rand = random(5), base = scene(rand), check = new DamageCheck(), at = s => T0 + s * 1000;
+  // A stream joined between two keyframes: damaged before any good picture came.
+  assert.equal(check.damaged(damaged(rand), at(0)), true);
+  assert.equal(check.damaged(frame(base, rand), at(1)), false);
+  // Good pictures: someone who fills a third of it, the lights up and down.
+  assert.equal(check.damaged(frame(base, rand, { box: [10, 0, 22, GH], by: 40 }), at(2)), false, 'someone close to the camera');
+  for (const shift of [40, -40]) assert.equal(check.damaged(frame(base, rand, { shift }), at(3)), false, 'the light');
+  assert.equal(check.damaged(frame(base, rand), at(4)), false);
+  // Damaged: on the decoder's gray, on one a little lighter (it drifts), with a big thing moving, and one without a grid.
+  for (const [i, p] of [damaged(rand), damaged(rand, { gray: 139 }), damaged(rand, { box: [5, 4, 22, 28] }), null].entries()) assert.equal(check.damaged(p, at(4.25 + i / 4)), true, `damaged picture ${i}`);
+  assert.equal(check.during(at(4.1), at(4.2)), true, 'the video is damaged from the last good picture on');
+  assert.equal(check.during(at(1), at(3)), false);
+  assert.equal(check.damaged(frame(base, rand), at(6)), false, 'the next keyframe');
+  assert.deepEqual([check.during(at(5), at(8)), check.during(at(6.1), at(8))], [true, false], 'until the next good one');
+  // A picture that stays gray is what the camera shows ("No video"): told on after 20 s, until the scene is back.
+  const told = []; for (let s = 7; s < 40; s++) told.push(check.damaged(damaged(rand, { box: null }), at(s)));
+  assert.deepEqual([told.indexOf(false), told.lastIndexOf(true)], [20, 19]);
+  assert.equal(check.damaged(frame(base, rand), at(41)), false);
+  // A camera that looks at a gray wall.
+  const wall = new DamageCheck(), plain = new Uint8Array(N).fill(128);
+  for (let s = 0; s <= 20; s++) wall.damaged(frame(plain, rand), at(s));
+  assert.deepEqual([21, 22, 23].map(s => wall.damaged(frame(plain, rand, { box: s === 22 ? BOX : null }), at(s))), [false, false, false]);
 });
 
 test('the whole picture changing is one event, then the new picture is the background', () => {

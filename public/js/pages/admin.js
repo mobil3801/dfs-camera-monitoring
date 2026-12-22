@@ -129,7 +129,7 @@ async function system(el, of = '') {
         ${kpi('Memory', n.mem + '%', `of ${gb(h.memTotal)} · app ${Math.round(n.rss / 1e6)} MB`, { icon: 'analytics', bad: n.mem >= 92 })}
         ${kpi('Storage disk', d.size ? gb(d.free) : '—', d.size ? `free of ${gb(d.size)}` : 'not readable', { icon: 'settings', bad: d.size && d.free / d.size < 0.08 })}
         ${kpi('Thread delay', n.loopMax + ' ms', 'worst of the last 10 s; under 50 is smooth', { icon: 'log', bad: n.loopMax >= 250 })}
-        ${kpi('Video streams', `${n.live}/${n.pipelines}`, `delivering · ${n.restarts} reconnects since start`, { icon: 'live', bad: n.failing > 0 })}
+        ${kpi('Video streams', `${n.live}/${n.pipelines}`, `delivering · since start: ${n.restarts} reconnects${n.damaged ? `, ${n.damaged.toLocaleString()} damaged pictures left out` : ''}`, { icon: 'live', bad: n.failing > 0 })}
         ${kpi('Network', n.rx == null ? '—' : n.rx + ' Mbit/s', n.rx == null ? 'measured on a Linux server only' : `in from the cameras · ${n.tx} out`, { icon: 'site' })}
         ${kpi('Browsers', n.browsers, `${n.video.jpegSockets || 0} with JPEG video · ${n.video.relayTiles || 0} smooth tiles`, { icon: 'watchlist' })}
         ${kpi('Running', upTime(Date.now() - h.startedAt), `v${esc(h.version)} · Node ${esc(h.node)}`, { icon: 'check' })}

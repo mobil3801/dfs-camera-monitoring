@@ -106,7 +106,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, saveDb, observations, saveObs, vehicleLog, saveVehicles, uid, siteSettings, siteShadow, camDetect, camRules, camOn } from './db.js';
 import { siteDir, SEVERITIES, PLATE_DAYS } from './config.js';
-import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia, STRIP_PAD } from './stream.js';
+import { follow, latestFrame, grabOnce, grabFirst, liveSources, sourceFor, restartProfile, aiVia, damagedBetween, STRIP_PAD } from './stream.js';
 import { chat, parseJson, hasKey, aiMissing, keyedProviders, camUsageToday, countLook } from './openrouter.js';
 import { grid, gridChange, MotionGate, SENSITIVITY } from './motion.js';
 import { broadcast, notifyAlert, clientCount, motionState } from './events.js';
@@ -718,7 +718,7 @@ const incidentStart = (camId, t, eventAt) => inViewSince(camId, t) || (eventAt >
 const STRIP = { frames: 6, seconds: 3, cols: 3 }, STRIP_STEP_MS = STRIP.seconds * 1000 / STRIP.frames, STRIP_BEFORE_MS = 1250;
 const STRIP_TIMEOUT = 4000, STRIP_WIDTH = 0.4, STRIP_WAIT_MS = 2000, STRIP_MIN_PICTURES = 3, STRIP_MOVE_PAD = 0.25, RECENT_MS = 12e3;
 const stripStats = new Map(); // camId -> { made, failed, held, frames } since the server started (aiStatus); held, frames: made from held video, from the AI's own frames
-const stripOf = camId => stripStats.get(camId) || stripStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0 }).get(camId);
+const stripOf = camId => stripStats.get(camId) || stripStats.set(camId, { made: 0, failed: 0, held: 0, frames: 0, damaged: 0 }).get(camId);
 // A rule about theft (the conceal cue: Shoplifting detection, or a rule of the operator's own that says conceal,
 // shoplift, steal...): the motion strip and its inHandAfter answer are for it. A rule about cash (the pocket cue:
 // Suspicious cash movement): the strip is for its looks that the pocket cue asked for (it shows where the hand took
@@ -875,6 +875,8 @@ async function motionStrip(cam, rules, jpeg, t, present, cue = '') {
   const reach = () => stream ? heldUntil(cam.id) : w.recent?.at(-1)?.t || 0;
   while (reach() < last + STRIP_STEP_MS / 2 && Date.now() < until) await sleep(100);
   const moments = stream ? null : frameMoments(w.recent || [], first, t);
+  // Damaged video (stream.js damagedBetween: gray but for what moves) makes no strip: the look goes without one.
+  if (stream && damagedBetween(cam.id, first, last)) { stripOf(cam.id).damaged++; return null; }
   const src = stream ? heldVideo(cam.id, first, stream, first + STRIP.seconds * 1000) : moments && { type: 'jpegs', jpegs: moments };
   if (!src) return null;
   // Around the people with room for where they walk in those 2.5 s (STRIP_MOVE_PAD of each one's size on each side):
@@ -1944,7 +1946,8 @@ export function applyReport(siteId) {
 // closeUp: the bank note close-up on the camera (cashCloseUp), null until it was first tried: since the server started
 // the close-ups made and failed, and noGain: its main video is not sharper than its AI frames (none for a while).
 // strip: the motion strip on the camera (motionStrip), null until one was first made: the strips made and failed since
-// the server started, and of those made how many came from held video (held) and from the AI's own frames (frames).
+// the server started, of those made how many came from held video (held) and from the AI's own frames (frames), and
+// those not made because the video was damaged at that moment (damaged).
 // sharp: the sharper poses (sharpPoses), null until one was first tried: the cuts made and failed, the people in
 // them and how many got a pose there, and noGain (the camera's held video is no sharper than its frames).
 // engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now

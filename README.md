@@ -123,6 +123,20 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   later) the server starts the program itself and what it had asked is run again there, so no picture is lost. The
   cameras' own ffmpegs (started once and kept) and an alert clip's encoder (one per alert) are still started by the
   server.
+  **Damaged pictures go to nobody** (`DamageCheck` in `server/motion.js`, asked in `Pipeline.frame`; owner,
+  2026-12-22): when a keyframe is lost on the way, or a stream is joined between two, H.265 is decoded onto plain
+  gray until the next keyframe, and only what moves is drawn. To the motion gate that is the strongest movement there
+  is, so such a picture was the one the AI got: 61 of 4,050 looks on AMOCO ROSEDALE (1.5%), one of them a wrong
+  shoplifting match. A picture counts as damaged when 60% of what is not gray in the camera's last good picture has
+  turned the decoder's gray. On 5,450 stored pictures of both stores, indoors and out, damaged ones had 91% or more
+  of it and good ones 34% at most. It goes to neither the AI, the person, item and cash trackers, face recognition nor
+  the camera health service, and is not the camera's latest picture; the stream stays live, and the look is made at the next good
+  one (the damage lasted 0.6 s in the clip looked at). A picture that stays gray for 20 s is what the camera shows
+  and is passed on again (*Camera health*, *No picture*). A motion strip is not made from held video that was damaged
+  at that moment (`damagedBetween`; known when the AI's stream carries the clips' video): the look goes without one. Each JPEG is
+  paired with its motion grid by number, so one left out on either pipe no longer shifts every later pair. The alert
+  clips and the live tiles show the video as the camera sent it. **Admin Panel → System** counts the pictures left
+  out (`streamCounts.damaged`; `damaged` per stream in `GET /api/admin/system`).
   **A camera whose address does not answer gets no ffmpeg** (`answers` in `server/stream.js`): before a stream's
   ffmpeg is started for an RTSP or HTTP source, the address is asked whether it takes a connection at all, once for
   every stream of that address that asks within 3 s. Nothing within the 10 s ffmpeg itself would have waited
@@ -367,8 +381,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   and the observation and any alert carry that frame's time; a heartbeat look, and one the cash tracker asked for,
   use the newest frame. While the last look saw a person or something a rule cares about, the
   smallest real movement (0.12% of the picture: a hand, an arm) is enough, whatever the threshold. A frame with no
-  usable picture (`blankFrame`: one even surface, or a broken frame the decoder filled with one flat color, and a
-  frame that cannot be decoded at all) is never sent before the heartbeat (in continuous mode with no heartbeat
+  usable picture (`blankFrame`: one even surface or one flat color over a third of it, and a
+  frame that cannot be decoded at all; one damaged on the way never gets this far, see *Streams*) is never sent before the heartbeat (in continuous mode with no heartbeat
   set: every 5 minutes) and is not learned as background. A
   reply of the model that cannot be read (cut off, not JSON) is a failed analysis, shown as the camera's AI error:
   it stores no observation and does not count as a look that saw nobody. A look whose AI call failed (API error,
@@ -1211,7 +1225,7 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   most (`heldUntil`: the held video runs a second ahead of the AI's frames, so it rarely waits). It is the second
   picture, or the third after a bank note close-up, and boxes stay in the first picture. No extra AI call, but those
   looks carry one more picture (more input tokens); none when the AI's pictures come too seldom (a recorder's
-  snapshots every 5 s with no held video), and a strip that fails or takes over 4 s leaves the look without it. **From held
+  snapshots every 5 s with no held video), and a strip that fails, takes over 4 s or would be cut from damaged video (*Streams*) leaves the look without it. **From held
   video the cut starts at a keyframe, up to a few seconds before the first moment, and those seconds are dropped
   before the moments are picked** (`trim` and `setpts` ahead of `fps` in `ffmpegOnce`). Until 1.0.92 ffmpeg skipped
   them after the tiling, by whole pictures of three seconds: a strip then showed moments up to 3 s late, some of its
@@ -1219,7 +1233,8 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   1,606 strips since that night's restart failed with "Conversion failed!"). ffmpeg also stops at the sixth moment now instead of
   decoding to the video's end. The
   observation says it had one (`strip: true`); `/api/status` has each camera's `strip` (made and failed since the
-  server started, and of those made, `held` from held video and `frames` from the AI's own frames). The shoplifting
+  server started, of those made, `held` from held video and `frames` from the AI's own frames, and `damaged`, not made
+  because the video was damaged). The shoplifting
   guide counts only an item seen going into clothing or a bag, in the frame or the strip, with the hand coming away
   without it: an item that is simply no longer seen in a hand (put down, put back, brought to the counter to pay, out
   of view), an item still held next to, over or in front of an open bag or the body (carried, often to the counter),
@@ -1711,7 +1726,7 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   functions of the app, or the packages, that took most of its time, with the built-in each spent it in and the
   function of another file that called it ("storage.js commitTemp 35% (in fsync, called from alerts.js saveFrame)"):
   `busiestOf`),
-  network in and out (Linux), every video stream (delivering or not, pictures a second, reconnects and stalls since
+  network in and out (Linux), every video stream (delivering or not, pictures a second, reconnects, stalls and damaged pictures left out since
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
   the user may see), says in plain words what needs attention (`warnings`: CPU, memory, disk, a slow thread, streams
@@ -2634,7 +2649,7 @@ server/
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking; a model that gave no answer gets one call at a time until it answers, silent, and the others are not sent, notRunning), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
   shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for; masked(), isMasked(): a saved key as the pages see it; mapLimit(): work over a list, a few at a time
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
-  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' overlap reduction (nms); a picture of one color (blankFrame); two still pictures compared with the people left out (gridChange)
+  motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' overlap reduction (nms); a picture of one color (blankFrame); a stream's damaged pictures (DamageCheck); two still pictures compared with the people left out (gridChange)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows, the items in their hands and the vehicles and bags the detector found (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications (one sender for an alert's and the camera health's: sendNotice)
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status, what the server's thread is busy with when it is held up (measureThread, busiestOf) (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
@@ -2666,10 +2681,10 @@ test/
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)
   clips.test.js     Alert clips from the camera's own compressed video end to end, on a local RTSP server (go2rtc; skipped without it): one connection for the AI and its clips, a clip that starts before its alert, has its length and plays; the cut at keyframes; the motion strip from video (each of its six tiles the moment asked for) and from JPEGs; the clip's marks on the picture they were made on, with the items in people's hands in one timeline (npm test)
-  stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change; an address that does not answer: "timed out" with no ffmpeg started (npm test)
+  stream.test.js    A stream that cannot be read: `error` with its reason through its retries and when it is connected anew, a fresh start after a settings change; an address that does not answer: "timed out" with no ffmpeg started; an H.265 video whose keyframe is lost: its gray pictures go to nobody, the stream stays live (npm test)
   runner.test.js    The helper that starts the one-off ffmpegs: the same answer started by it or here, megabytes both ways, a timeout, a program that cannot be started, the helper ending mid-run, a motion strip through it (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
-  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
+  motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; a damaged picture told from someone close by, a lamp and a gray scene; the image worker's two jobs; overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
   detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), a plate's cut, the pose model's square cut and its points back on the picture, the hands pass (whose hands, the square around them), the goods detector's answer read into goods, bags and baskets, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words), the scene pictures' parts and score, and that every scene the catalog names has its lines of words (npm test)
   local-rules.test.js  The rules the server decides by itself, on given tracks: a count of people, a person in a marked zone, an unattended counter, a zone with nobody in it for the rule's time, a bag left alone, a fall, and the vehicle that arrives and stays (npm test)
   look-marks.test.js  The marks on the AI's pictures, on given detections: every detection a named box (people with their letter, staff as employees, items, hands and what they hold, vehicles with plates), the same boxes on a motion strip's moments, the prompt's words for the kinds drawn, and the AI's boxes fit to the detector's size (npm test)

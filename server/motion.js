@@ -136,6 +136,39 @@ export function blankFrame(g) {
   for (let v = 20; v <= 235; v++) if (hist[v] >= g.length / 3) return true;
   return false;
 }
+// A stream's damaged pictures (stream.js Pipeline.frame, which passes none of them on). When a keyframe is lost on
+// the way, or a stream is joined between two, H.265 is decoded onto plain gray until the next keyframe: only what
+// moves is drawn, the rest is gray. Such a picture is the strongest movement there is for the motion gate, so it was
+// the one the AI's look was given: 61 of 4,050 looks on AMOCO ROSEDALE (2026-12-22), one of them a wrong shoplifting
+// match. blankFrame knows only those with one exact brightness in a third of them; most have a grain over the gray.
+// So: damaged is a picture in which GRAY_SHARE of the cells that are not gray in the camera's last good picture
+// (GRAY_FAR from the decoder's gray, GRAY) are now (GRAY_NEAR). On 5,450 stored pictures of both stores damaged ones
+// had 0.91 or more of them, good ones 0.34 at most, outdoors and with someone close to the camera too. With no good
+// picture yet every cell counts; a camera whose picture is itself gray (under GRAY_MIN of the cells are not) is never
+// called damaged. No longer than DAMAGE_MAX_MS on end: what a camera shows for longer is its picture (a "No video"
+// screen, a covered lens), which the camera health service and the gate then judge.
+const GRAY = 130, GRAY_NEAR = 14, GRAY_FAR = 20, GRAY_SHARE = 0.6, GRAY_MIN = 0.1, DAMAGE_MAX_MS = 20e3, SPELLS_MS = 60e3;
+export class DamageCheck {
+  // good: the last good picture's grid, goodAt when it came; since: when the damage going on now began, 0 for none;
+  // spells: the damage of the last SPELLS_MS that is over, [from, to] from the good picture before to the one after.
+  constructor() { this.good = null; this.goodAt = 0; this.since = 0; this.spells = []; }
+  // Whether the picture with the motion grid g, taken at t, is damaged. Without a grid: as the one before it.
+  damaged(g, t) {
+    if (!g) return this.since > 0;
+    if (this.wentGray(g) && t - (this.since || t) < DAMAGE_MAX_MS) { this.since ||= t; return true; }
+    if (this.since) { this.spells.push([this.goodAt, t]); this.since = 0; }
+    while (this.spells.length && t - this.spells[0][1] > SPELLS_MS) this.spells.shift();
+    this.good = g; this.goodAt = t;
+    return false;
+  }
+  wentGray(g) {
+    let n = 0, gone = 0;
+    for (let i = 0; i < g.length; i++) if (!this.good || Math.abs(this.good[i] - GRAY) > GRAY_FAR) { n++; if (Math.abs(g[i] - GRAY) <= GRAY_NEAR) gone++; }
+    return n >= g.length * GRAY_MIN && gone >= n * GRAY_SHARE;
+  }
+  // Whether the video had damage at any time between from and to.
+  during(from, to) { return (this.since > 0 && this.goodAt < to) || this.spells.some(([a, b]) => a < to && b > from); }
+}
 
 // A JPEG at most `width` pixels wide (box-averaged), or the same buffer when it already fits.
 export const fitWidth = (buf, width) => fit(decode(buf), buf, width);

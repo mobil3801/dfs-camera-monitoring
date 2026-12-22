@@ -12,7 +12,7 @@ import os from 'node:os';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, siteSettings, camDetect, aiWatched, camWidths } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
-import { fitWidth, fitFrameAsync, GW, GH, TRACK_W, TRACK_H } from './motion.js';
+import { fitWidth, fitFrameAsync, DamageCheck, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { once } from './shared.js';
 import { runOnce, endProcess, allEnded, stopRunner, END_GRACE_MS } from './runner.js';
 
@@ -449,6 +449,7 @@ class Pipeline extends EventEmitter {
     Object.assign(this, { key, camId: cam.id, profileName, subs: 0, status: failed.has(key) ? 'error' : 'starting', error: failed.get(key) || '',
       lastFrame: null, lastGray: null, lastFrameAt: 0, startedAt: 0, stalled: false, frames: 0, bytes: 0, proc: null, retry: 0, idleTimer: null, stopped: false,
       plan: '', copyFails: 0, everyFrame: false, meter: null, // meter: watchMotionCost's last reading of this ffmpeg's CPU time
+      damage: new DamageCheck(), damaged: 0, heardAt: 0, // damaged: the pictures not passed on; heardAt: when the last picture came, damaged or not
       // The AI's live sources (liveSources): via, the one it reads now (an index); chainLen, how many it has; srcVia,
       // the name of the one read now; gotFrame, it gave a picture since it started; tried, what each failed with this round (fail);
       // probeTimer, the check for RTSP (probe).
@@ -463,11 +464,15 @@ class Pipeline extends EventEmitter {
     this.status = status; this.error = error;
     this.emit('status', { key: this.key, status, error });
   }
-  // gray: the frame's grayscale picture when ffmpeg made it (PROFILES gray), else null.
+  // gray: the frame's grayscale picture when ffmpeg made it (PROFILES gray), else null. A damaged picture (motion.js
+  // DamageCheck) goes to nobody: not to the AI, the trackers, the cash watch or face recognition, and it is not the
+  // camera's latest one. The stream is alive by it all the same.
   frame(buf, gray = null) {
     if (!this.gotFrame && this.via > 0) console.warn(`[stream] ${this.cam?.name || this.camId}: RTSP cannot be reached; the AI reads its ${this.srcVia} instead`);
     this.gotFrame = true; this.tried = []; roundErrors.delete(this.key);
-    this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
+    this.heardAt = Date.now(); this.frames++; this.bytes += buf.length; this.retry = 0;
+    if (this.damage.damaged(gray, this.heardAt)) { this.damaged++; streamCounts.damaged++; if (this.status !== 'live') this.setStatus('live'); return; }
+    this.lastFrame = buf; this.lastGray = gray; this.lastFrameAt = this.heardAt;
     // The width of the AI's pictures as they come (db.js camDetect: an automatic frame width is this), read from the
     // first picture since ffmpeg started.
     if (this.profileName === 'ai' && !this.sized) { const w = jpegWidth(buf); if (w) { camWidths.set(this.camId, w); this.sized = true; } }
@@ -540,24 +545,30 @@ class Pipeline extends EventEmitter {
       p.stdio[4].on('data', d => { if (this.proc === p) { this.video(d, first); first = false; } });
       p.stdio[4].on('error', () => {});
     }
-    // JPEGs and grayscale pictures come in the same order on two pipes and are paired up; should the pictures stop
-    // coming, frames go on without one (their users then decode the JPEG themselves).
-    const jpegs = [], grays = [];
+    // JPEGs and grayscale pictures come in the same order on two pipes and are paired up by their number (n); should
+    // the pictures stop coming, frames go on without one (their users then decode the JPEG themselves). By number: one
+    // left out on either side (the server's thread held up while the other pipe ran ahead) would else pair every
+    // later frame with its neighbour's picture, and a damaged one with a good one's.
+    const jpegs = [], grays = [], came = { jpegs: 0, grays: 0 };
     const pair = () => {
-      while (jpegs.length && grays.length) this.frame(jpegs.shift(), grays.shift());
-      while (jpegs.length > 3) this.frame(jpegs.shift());
-      if (grays.length > 8) grays.splice(0, grays.length - 8);
+      while (jpegs.length && grays.length) {
+        if (grays[0].n < jpegs[0].n) { grays.shift(); continue; } // its frame went on without it
+        const j = jpegs.shift();
+        this.frame(j.buf, grays[0].n === j.n ? grays.shift().buf : null);
+      }
+      while (jpegs.length > 3) this.frame(jpegs.shift().buf);
+      if (grays.length > GRAYS_KEPT) grays.splice(0, grays.length - GRAYS_KEPT);
     };
     // What ffmpeg says before its first picture is about the start (a stream joined between two keyframes: the
     // frames that cannot be decoded yet); once pictures come it is dropped, so that a stream that ends later is
     // explained by what was said then.
     let err = '', started = false;
-    const split = new JpegSplitter(b => { if (!started) { started = true; err = ''; } if (!gray) return this.frame(b); jpegs.push(b); pair(); });
+    const split = new JpegSplitter(b => { if (!started) { started = true; err = ''; } if (!gray) return this.frame(b); jpegs.push({ n: came.jpegs++, buf: b }); pair(); });
     if (gray) {
       let gbuf = Buffer.alloc(0);
       p.stdio[3].on('data', d => {
         gbuf = gbuf.length ? Buffer.concat([gbuf, d]) : d;
-        while (gbuf.length >= size) { grays.push(new Uint8Array(gbuf.subarray(0, size))); gbuf = gbuf.subarray(size); }
+        while (gbuf.length >= size) { grays.push({ n: came.grays++, buf: new Uint8Array(gbuf.subarray(0, size)) }); gbuf = gbuf.subarray(size); }
         pair();
       });
       p.stdio[3].on('error', () => {});
@@ -626,7 +637,7 @@ class Pipeline extends EventEmitter {
   // does not always fire, so a pipeline without a frame for STALL_MS is killed and restarts with backoff.
   // Not while a window source reports why it has no picture (minimized, closed): ffmpeg is only waiting for it.
   checkStall() {
-    if (!this.proc || Date.now() - Math.max(this.lastFrameAt, this.startedAt) < STALL_MS) return;
+    if (!this.proc || Date.now() - Math.max(this.lastFrameAt, this.heardAt, this.startedAt) < STALL_MS) return;
     this.stalled = true; streamCounts.stalls++; this.proc.kill('SIGTERM'); // its 'close' restarts it; still there after END_GRACE_MS: killed
     const p = this.proc; setTimeout(() => { if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL'); }, END_GRACE_MS);
   }
@@ -696,8 +707,10 @@ const failed = new Map();
 const roundErrors = new Map();
 const STALL_MS = 30000;
 const PROBE_MS = 60000; // how often an AI stream on HTTP checks whether its RTSP stream answers again (probe)
-// Since the server started: how often a stream had to be connected again, and how many of those were stalls (metrics.js).
-export const streamCounts = { restarts: 0, stalls: 0 };
+const GRAYS_KEPT = 40; // grayscale pictures that wait for their JPEG at most (Pipeline.run pair): 10 s of them
+// Since the server started: how often a stream had to be connected again, how many of those were stalls, and the
+// damaged pictures not passed on (Pipeline.frame), for metrics.js.
+export const streamCounts = { restarts: 0, stalls: 0, damaged: 0 };
 const UNREACHABLE = /^(Login failed|Stream path not found|Connection refused|Timed out|Network unreachable|The device answered)/; // explainError's words for a camera that cannot be read at all
 setInterval(() => { for (const p of [...pipelines.values()]) { p.checkStall(); p.checkPlan(); } }, 5000).unref();
 
@@ -781,7 +794,13 @@ export function cameraStatus(camId) {
 
 // via: the live source an AI stream reads now, when it has several (liveSources VIA: 'RTSP', 'RTSP over HTTP', 'HTTP stream', 'HTTP snapshots').
 export function pipelineStats() {
-  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? p.srcVia : '' }));
+  return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, damaged: p.damaged, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? p.srcVia : '' }));
+}
+// Whether the compressed video the camera's clips and motion strips are cut from (videoProfile) had damaged pictures
+// between from and to (times of the AI's frames). Known only when the AI's stream carries it: 'rec' has no pictures.
+export function damagedBetween(camId, from, to) {
+  const cam = db.cameras.find(c => c.id === camId), p = cam && pipelines.get(pipelineKey(camId, videoProfile(cam)));
+  return !!p?.damage.during(from, to);
 }
 // The HTTP source a camera's AI reads because its RTSP stream cannot be reached ('RTSP over HTTP', 'HTTP stream',
 // 'HTTP snapshots'), or '' (it reads RTSP, or nothing yet).

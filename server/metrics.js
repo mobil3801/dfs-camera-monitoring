@@ -113,7 +113,7 @@ function sample() {
     // Mbit/s; null where it cannot be measured (netBytes)
     rx: !net ? null : sec && last.net ? Math.round((net.rx - last.net.rx) * 8 / sec / 1e4) / 100 : 0, tx: !net ? null : sec && last.net ? Math.round((net.tx - last.net.tx) * 8 / sec / 1e4) / 100 : 0,
     pipelines: pl.length, live: pl.filter(p => p.status === 'live').length, failing: pl.filter(p => p.status === 'error').length,
-    fps: sec ? Math.max(0, Math.round((frames - last.frames) / sec * 10) / 10) : 0, restarts: streamCounts.restarts,
+    fps: sec ? Math.max(0, Math.round((frames - last.frames) / sec * 10) / 10) : 0, restarts: streamCounts.restarts, damaged: streamCounts.damaged,
     browsers: clientCount(), video: Object.fromEntries(Object.entries(gauges).map(([k, fn]) => [k, fn()]))
   };
   loop.reset();
@@ -199,6 +199,6 @@ export function startMetrics() {
   }, SAMPLE_MS).unref();
   setInterval(() => {
     const s = samples.at(-1), since = samples.slice(-LOG_MS / SAMPLE_MS), avg = k => Math.round(since.reduce((n, x) => n + x[k], 0) / since.length);
-    console.log(`[health] cpu ${avg('cpu')}% load ${s.load} mem ${s.mem}% app ${Math.round(s.rss / 1e6)} MB thread delay max ${Math.max(...since.map(x => x.loopMax))} ms, net in ${s.rx ?? '?'} Mbit/s, streams ${s.live}/${s.pipelines} live (${s.restarts} restarts since start), ${s.browsers} browsers`);
+    console.log(`[health] cpu ${avg('cpu')}% load ${s.load} mem ${s.mem}% app ${Math.round(s.rss / 1e6)} MB thread delay max ${Math.max(...since.map(x => x.loopMax))} ms, net in ${s.rx ?? '?'} Mbit/s, streams ${s.live}/${s.pipelines} live (${s.restarts} restarts and ${s.damaged} damaged pictures left out since start), ${s.browsers} browsers`);
   }, LOG_MS).unref();
 }
