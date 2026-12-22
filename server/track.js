@@ -73,6 +73,7 @@ const WATCH_MS = 1500;         // the cash watch's marks count this long after t
 const ALERT_SHOW_MS = 4000;    // an alert's caption is drawn this long from its moment
 const STILL_MS = 30e3;         // a still thing's mark is held this long at most after the look that marked it
 const INCIDENT_MS = 1500;      // the person tracker's picture nearest a look's frame counts as that frame within this long
+const TAKEN_MS = 30e3;         // merchandise the item tracker followed this long before a look counts for its theft rules (itemTaken): it is on the alert's video then
 const INCIDENT_OVERLAP = 0.2;  // the AI's box of a person and the tracker's are the same person from this much overlap
 
 const cams = new Map();        // camId -> { tracks, ended, registers, unsub, lastAt, ai: { t, objects } (the last look's untracked marks), watch: { t, objects } (the cash watch's marks), counts }
@@ -134,6 +135,22 @@ function nearest(h, t, within) {
   for (const e of h || []) if (Math.abs(e.t - t) <= within && (!snap || Math.abs(e.t - t) < Math.abs(snap.t - t))) snap = e;
   return snap;
 }
+// The person of a tracker's snapshot whom a box (the AI's, of a person) is about: the most overlapping one, or null.
+function personAt(snap, box) {
+  const [best] = snap.people.map(p => ({ p, v: overlap(p.box, box) })).sort((a, b) => b.v - a.v);
+  return best && best.v >= INCIDENT_OVERLAP ? best.p : null;
+}
+// Whether the item tracker saw merchandise being taken from its place on a camera (people.js followItems: it follows
+// nothing else), in the TAKEN_MS before a look's frame at t or since, by the people the look ties to its rule (boxes:
+// the AI's, [x, y, w, h]; whom the tracker has standing elsewhere in the picture then does not count; no box: anyone).
+// true: that item is in the alert's clips (noteItems). null: it cannot say: it had no picture of the camera with
+// people in it then, or one of these people is staff, whose items it does not follow.
+export function itemTaken(camId, t, boxes) {
+  const snap = nearest(peopleHistory.get(camId), t, INCIDENT_MS), who = snap ? boxes.map(b => personAt(snap, b)).filter(Boolean) : [];
+  if (!snap || who.some(p => p.staff)) return null;
+  const others = new Set(who.length ? snap.people.filter(p => !who.includes(p)).map(p => p.id) : []);
+  return (itemHistory.get(camId) || []).some(e => e.t >= t - TAKEN_MS && e.objects.some(o => !others.has(o.who)));
+}
 // The people the person tracker had on a camera at the moment t ([{ key, id, box, staff? }]), for the marks on the
 // pictures a look gives the AI (look-marks.js): between two of its pictures (about a second apart) each person is
 // where they were on the way from the one to the other, so a box on a moment of the motion strip is on the person,
@@ -162,9 +179,9 @@ export function noteIncident(camId, t, name, boxes) {
   if (!snap) return;
   const who = suspects.get(camId) || suspects.set(camId, new Map()).get(camId);
   for (const box of boxes) {
-    const [best] = snap.people.map(p => ({ p, v: overlap(p.box, box) })).sort((a, b) => b.v - a.v);
-    if (!best || best.v < INCIDENT_OVERLAP) continue;
-    (who.get(best.p.key) || who.set(best.p.key, new Set()).get(best.p.key)).add(name);
+    const best = personAt(snap, box);
+    if (!best) continue;
+    (who.get(best.key) || who.set(best.key, new Set()).get(best.key)).add(name);
     const same = o => !o.id && !!o.box && o.box.every((v, i) => Math.abs(v - box[i]) < 0.002);
     for (const e of history.get(camId) || []) if (e.t >= t - 1 && e.objects.some(same)) e.objects = e.objects.filter(o => !same(o));
     const c = cams.get(camId);

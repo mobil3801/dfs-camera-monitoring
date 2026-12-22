@@ -1,12 +1,12 @@
 // The person tracker (server/people.js): the people the detector finds frame after frame, followed as the same
 // person; how long they are in view and stand still; the cues it gives the analyzer (a long stay, a fall, a scuffle,
 // a hand to the body, cash to a pocket, grab and run); the measured times in the look's prompt; doubt after a look
-// that saw nobody; staff (by face or the camera's staff area); and the items in people's hands (held once they move
-// with the hand or a palm is seen at them, put down, put back, laid into a store basket, or out of sight at a bag or
+// that saw nobody; staff (by face or the camera's staff area); and the merchandise people take (held once it was seen
+// being taken from its place and moves with the hand or a palm is seen at it, never a phone or what they came in with; put down, put back, laid into a store basket, or out of sight at a bag or
 // the body), and whose hands are looked at next. No model: the boxes are given.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, arms, peopleText, peopleMarks, peopleFacts, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince, hands, handsTurn } from '../server/people.js';
+import { follow, arms, peopleText, peopleMarks, peopleFacts, itemMarks, hasShoppers, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince, hands, handsTurn } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
 import { STILL_W, STILL_H, StillPictures, likeness } from '../server/still.js';
 
@@ -203,7 +203,7 @@ function carry(cam, last, after = () => undefined) {
 test('an item taken from a shelf that moves with the hand is held: drawn red until put down or put back', () => {
   assert.deepEqual(carry('i1', 8), []);
   assert.deepEqual(itemMarks('i1', T0 + 8e3), [{ id: 1, name: 'Merchandise', who: 'A', label: 'Merchandise: bottle · A', box: [0.544, 0.51, 0.012, 0.04] }], 'where it is now, with whose hand');
-  assert.equal(holdsItems('i1', T0 + 8e3), true, 'the analyzer follows the camera twice as often');
+  assert.deepEqual([hasShoppers('i1', T0 + 8e3), hasShoppers('i1', T0 + 12e3), hasShoppers('nobody', T0)], [true, false, false], 'a shopper in view: the analyzer follows the camera twice as often');
   assert.equal(peopleStatus('i1', T0 + 8e3).items, 1);
   assert.deepEqual(itemCounts('i1'), { goods: 6, inHand: 6, shelf: 0, followed: 1, held: 1, hidden: 0, basket: 0 }, 'what it found, to measure it on real pictures');
   const text = peopleText('i1', [], T0 + 8e3);
@@ -218,7 +218,6 @@ test('an item taken from a shelf that moves with the hand is held: drawn red unt
   assert.deepEqual(itemMarks('i3', T0 + 8e3), [], 'put back on a shelf');
   carry('i4', 9, s => [[walking(0.06 - (s - 6) * 0.04)], [bottle(0.06)]]);
   assert.deepEqual(itemMarks('i4', T0 + 9e3), [], 'put down where it was, the person walking on');
-  assert.equal(holdsItems('i4', T0 + 9e3), false);
 });
 
 test('goods on a shelf beside a hand are never held: they stay where they are; an armful that moves with it is', () => {
@@ -234,9 +233,9 @@ test('goods on a shelf beside a hand are never held: they stay where they are; a
   for (let s = 0; s <= 8; s++) follow('i7', [walking(s * 0.02)], T0 + s * 1000, A, [], [...three(0), ...three(0.06)]);
   assert.deepEqual(itemMarks('i7', T0 + 8e3), []);
   assert.deepEqual([itemCounts('i7').held, itemCounts('i7').shelf > 0], [0, true]);
-  // The same three moving along with the hand: carried, each followed.
+  // The same three moving along with a hand that reached out for them: carried, each followed.
   forgetPeople('i17');
-  for (let s = 0; s <= 8; s++) follow('i17', [walking(s * 0.02)], T0 + s * 1000, A, [], three(s * 0.02));
+  for (let s = 0; s <= 8; s++) { const dx = Math.max(0, s - 3) * 0.02; follow('i17', [s === 2 ? walking(0, HANG, REACH) : walking(dx)], T0 + s * 1000, A, [], s >= 3 ? three(dx) : []); }
   assert.deepEqual(itemMarks('i17', T0 + 8e3).map(m => m.label), ['Merchandise: bottle · A', 'Merchandise: bottle · A', 'Merchandise: cup · A']);
   assert.equal(itemCounts('nobody'), null, 'no tracker on the camera');
 });
@@ -253,10 +252,10 @@ const gray = at => {
 };
 
 test('things that lie where a hand passes are in no hand: they look the same there as before (still.js)', () => {
-  // Someone walks along a counter, and in every picture the detector finds another of the things on it beside their hand.
+  // Someone reaches out at a counter and walks along it, and in every picture the detector finds another of the things on it beside their hand.
   const along = (cam, picture) => {
     forgetPeople(cam);
-    for (let s = 0; s <= 14; s++) { const dx = Math.max(0, s - 8) * 0.03; follow(cam, [walking(dx)], T0 + s * 1000, A, [], s >= 8 ? [bottle(dx)] : [], { gray: picture(dx, s) }); }
+    for (let s = 0; s <= 14; s++) { const dx = Math.max(0, s - 8) * 0.03; follow(cam, [walking(dx, HANG, s === 7 ? REACH : HANG_R)], T0 + s * 1000, A, [], s >= 8 ? [bottle(dx)] : [], { gray: picture(dx, s) }); }
     return itemMarks(cam, T0 + 14e3).map(m => m.label);
   };
   assert.deepEqual(along('g1', () => null), ['Merchandise: bottle · A'], 'without the pictures it looks carried');
@@ -304,11 +303,14 @@ test('an item gone out of sight at the waist or a bag: the conceal cue at once, 
   assert.equal(itemMarks('i10', T0 + 9e3)[0].label, 'Merchandise: bottle · A');
 });
 
-test('a shopper who stands with a thing in a hand the palm model sees holds it; a thing that lay there before does not count', () => {
+test('a shopper who took a thing and stands with it in a hand the palm model sees holds it; one in their hand from the start, or that lay there before, does not count', () => {
   const palm = (dx = 0) => [{ score: 0.8, box: [0.442 + dx, 0.53, 0.016, 0.028] }], still = (dx, hands) => ({ ...walking(dx), hands });
   forgetPeople('p1');
-  for (let s = 0; s <= 3; s++) follow('p1', [still(0, palm())], T0 + s * 1000, A, [], s ? [bottle(0)] : []);
+  for (let s = 0; s <= 3; s++) follow('p1', [s ? still(0, palm()) : walking(0, HANG, REACH)], T0 + s * 1000, A, [], s ? [bottle(0)] : []);
   assert.deepEqual(itemMarks('p1', T0 + 3e3).map(m => m.label), ['Merchandise: bottle · A'], 'nothing moves: in a palm in three pictures');
+  forgetPeople('p4');
+  for (let s = 0; s <= 5; s++) follow('p4', [still(0, palm())], T0 + s * 1000, A, [], s ? [bottle(0)] : []);
+  assert.deepEqual(itemMarks('p4', T0 + 5e3), [], 'nobody saw them take it');
   forgetPeople('p2');
   for (let s = 0; s <= 8; s++) follow('p2', [s < 3 ? walking(-0.06) : still(0, palm())], T0 + s * 1000, A, [], [bottle(0)]);
   assert.deepEqual(itemMarks('p2', T0 + 8e3), [], 'it stood on the counter before the hand came to it');
@@ -349,7 +351,7 @@ test('an item laid into a store basket is no concealment, whatever the detector 
 test('whose hands are looked at next: who holds an item, then who waited longest; never staff', () => {
   forgetPeople('t1');
   const mark = (p, hands) => ({ ...p, ...(hands && { hands }) }), other = x => standing(x);
-  for (let s = 0; s <= 6; s++) follow('t1', [mark(walking(s * 0.02), s === 6 && []), mark(other(0.1), s === 5 && []), mark(other(0.75), s === 4 && [])], T0 + s * 1000, A, [], [bottle(s * 0.02)]);
+  for (let s = 0; s <= 6; s++) follow('t1', [mark(walking(s * 0.02, HANG, s === 1 ? REACH : HANG_R), s === 6 && []), mark(other(0.1), s === 5 && []), mark(other(0.75), s === 4 && [])], T0 + s * 1000, A, [], s >= 2 ? [bottle(s * 0.02)] : []);
   assert.deepEqual(handsTurn('t1', T0 + 6e3).first.map(b => Math.round(b[0] * 100) / 100), [0.52, 0.75, 0.1], 'the one with the bottle first, though looked at last');
   knownFace('t1', T0 + 6e3, [0.115, 0.31, 0.03, 0.05], 'Sam (Employee)');
   assert.deepEqual([handsTurn('t1', T0 + 6e3).first.length, handsTurn('t1', T0 + 6e3).skip.map(b => b[0])], [2, [0.1]]);
@@ -364,7 +366,7 @@ test('a hand that reaches out and comes to the waist holding an item it is seen 
   assert.deepEqual(cues, [], 'the bottle in that hand at the waist: no gesture cue');
 });
 
-test("the shopper's own phone is no store item, staff are not followed, and someone without a pose carries what moves with them", () => {
+test("a phone is never merchandise, nor is what they came in with; staff are not followed; someone without a pose carries what they took", () => {
   const phone = dx => thing('cell phone', [0.444 + dx, 0.515, 0.012, 0.03]);
   forgetPeople('i12');
   for (let s = 0; s <= 8; s++) follow('i12', [walking(s * 0.02)], T0 + s * 1000, A, [], [phone(s * 0.02)]);
@@ -372,7 +374,12 @@ test("the shopper's own phone is no store item, staff are not followed, and some
   forgetPeople('i14');
   const cues = [];
   for (let s = 0; s <= 8; s++) cues.push(...follow('i14', [s === 2 ? walking(0, HANG, REACH) : walking(Math.max(0, s - 3) * 0.02)], T0 + s * 1000, A, [], s >= 3 ? [phone(Math.max(0, s - 3) * 0.02)] : []));
-  assert.equal(itemMarks('i14', T0 + 8e3)[0]?.label, 'Item · A', 'one taken from a shelf: an item, not "a phone"');
+  assert.deepEqual([itemMarks('i14', T0 + 8e3), itemCounts('i14').held, cues], [[], 0, []], 'nor one the hand had reached out for: a phone is not followed (owner, 2026-12-21)');
+  // A cup in their hand as they walk in is theirs, also when they set it down and take it up again; the same cup taken
+  // from where it stood before anyone came is merchandise.
+  const cup = dx => thing('cup', [0.444 + dx, 0.51, 0.012, 0.04]), theirs = s => s <= 6 ? [walking(s * 0.02), cup(s * 0.02)] : s <= 9 ? [walking(0.12 + (s - 6) * 0.04), cup(0.12)] : s <= 12 ? [walking(0.24 - (s - 9) * 0.04), cup(0.12)] : [walking(0.12 + (s - 12) * 0.02), cup(0.12 + (s - 12) * 0.02)];
+  forgetPeople('i19');
+  for (let s = 0; s <= 18; s++) { const [p, c] = theirs(s); follow('i19', [p], T0 + s * 1000, A, [], [c]); assert.deepEqual(itemMarks('i19', T0 + s * 1000), [], `their own cup, second ${s}`); }
   // Staff recognized by face handle goods all day: not followed.
   forgetPeople('i15');
   follow('i15', [walking(0)], T0, A);
@@ -382,7 +389,14 @@ test("the shopper's own phone is no store item, staff are not followed, and some
   // Someone no hand of whom is seen (too small for the pose model): what moves with them is carried by them.
   forgetPeople('i16');
   for (let s = 0; s <= 8; s++) follow('i16', [standing(0.4 + s * 0.02)], T0 + s * 1000, A, [], [bottle(s * 0.02)]);
-  assert.deepEqual(itemMarks('i16', T0 + 8e3).map(m => m.label), ['Merchandise: bottle · A']);
+  assert.deepEqual(itemMarks('i16', T0 + 8e3), [], 'with them from the start: their own');
+  forgetPeople('i20');
+  for (let s = 0; s <= 9; s += 0.5) follow('i20', [standing(0.28 + Math.min(3, s) * 0.04 + Math.max(0, s - 3) * 0.02)], T0 + s * 1000, A, [], [bottle(Math.max(0, s - 3) * 0.02)]);
+  assert.deepEqual(itemMarks('i20', T0 + 9e3).map(m => m.label), ['Merchandise: bottle · A'], 'it stood there before they came to it');
+  // First seen beyond the side of their body, then nearer to it: taken, though no arm was seen reaching.
+  forgetPeople('i21');
+  for (let s = 0; s <= 8; s += 0.5) follow('i21', [standing(0.4 - Math.max(0, s - 1) * 0.02)], T0 + s * 1000, A, [], [bottle(0.006 - Math.min(1, s) * 0.015 - Math.max(0, s - 1) * 0.02)]);
+  assert.deepEqual(itemMarks('i21', T0 + 8e3).map(m => m.label), ['Merchandise: bottle · A']);
   forgetPeople('i18');
   for (let s = 0; s <= 8; s++) follow('i18', [standing(0.4 + s * 0.02)], T0 + s * 1000, A, [], [bottle(0.04)]);
   assert.deepEqual(itemMarks('i18', T0 + 8e3), [], 'what they walk past is not');

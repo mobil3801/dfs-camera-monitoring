@@ -31,7 +31,7 @@ const tables = d => [
 // vehicle arriving, a knife or bat the detector found and a part of the picture that looks like what a rule describes.
 const CUE_NAMES = { conceal: 'concealment', pocket: 'cash to pocket', run: 'grab and run', dwell: 'long stay', fall: 'fall', scuffle: 'scuffle', pos: 'POS', arrive: 'someone came in', vehicle: 'vehicle arrived', object: 'knife or bat', scene: 'looks like it' };
 const cueText = c => Object.entries(c).map(([k, n]) => `${n} ${CUE_NAMES[k] || k}`).join(', ') || '—';
-const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Decided on the server', f => f.local], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held], ['Outside the zones', f => f.outside], ['Not seen by the server', f => f.unseen],
+const FUNNEL = [['Looks', f => f.looks], ['Saw someone', f => f.people], ['Asked by a cue', f => cueText(f.cues)], ['Decided on the server', f => f.local], ['Matches', f => f.matched], ['Vetoed (item still in hand)', f => f.held], ['Vetoed (no item taken)', f => f.untaken], ['Outside the zones', f => f.outside], ['Not seen by the server', f => f.unseen],
   ['In cooldown', f => f.cooled], ['Alerts', f => f.alerts], ['Checks', f => f.checks], ['Alerts confirmed', f => f.confirmed], ['Alerts false', f => f.falseAlarms], ['Checks confirmed', f => f.checksConfirmed], ['Checks false', f => f.checksFalse]];
 
 export default {

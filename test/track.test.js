@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
 process.env.DATA_DIR = DATA;
-const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, noteIncident, noteAlert } = await import('../server/track.js');
+const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, itemTaken, noteIncident, noteAlert } = await import('../server/track.js');
 await (await import('../server/cv.js')).loadCv(); // the template matching is OpenCV's: loaded first, so a look's marks are taken at once
 const { follow, forgetPeople } = await import('../server/people.js');
 const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
@@ -172,6 +172,23 @@ test('where the tracker had the people at a moment: between two of its pictures 
   assert.deepEqual(xs(at(20.4)), [0.24]); assert.deepEqual(xs(at(20.5)), [0.25], 'between the pictures it was seen in, not where the tracker guessed it');
   assert.deepEqual(xs(at(21.9)), [], 'only guessed since: no box for the AI');
   assert.deepEqual(marksBetween(cam, at(20), at(22)).at(-1).objects.map(o => [o.id, o.box[0]]), [['i7', 0.8]], 'the clip draws the guess, under the id its trail goes by');
+});
+
+test('whether the item tracker saw merchandise being taken before a look, by the person the look is about', () => {
+  const cam = 'c_taken', at = k => T0 + 1500e3 + k * 1000, a = [0.1, 0.3, 0.1, 0.4], b = [0.7, 0.3, 0.1, 0.4];
+  const people = (k, staff = false) => notePeople(cam, at(k), [{ id: 'A', since: at(0), box: a }, { id: 'B', since: at(0), box: b, ...(staff && { staff: true }) }]);
+  for (let k = 0; k <= 60; k++) people(k, k >= 50);
+  const mark = (who, o = {}) => ({ id: 3, label: `Merchandise: can · ${who}`, name: 'Merchandise', who, box: [0.12, 0.5, 0.02, 0.05], ...o });
+  assert.equal(itemTaken(cam, at(5), [a]), false, 'nothing taken yet');
+  noteItems(cam, at(10), [mark('A')]); noteItems(cam, at(11), [mark('A', { hidden: 'waist' })]); noteItems(cam, at(12), []);
+  assert.deepEqual([itemTaken(cam, at(14), [a]), itemTaken(cam, at(14), []), itemTaken(cam, at(8), [a])], [true, true, true], 'by them; by anyone; seen while the look was being answered');
+  assert.equal(itemTaken(cam, at(14), [b]), false, 'the other person took it, and stands there');
+  assert.equal(itemTaken(cam, at(45), [a]), false, 'too long ago for the clips');
+  assert.equal(itemTaken(cam, at(55), [b]), null, 'staff: their items are not followed');
+  assert.equal(itemTaken(cam, at(90), [a]), null, 'no picture of the tracker then');
+  assert.equal(itemTaken('c_none', at(5), [a]), null);
+  // What it says true to is on the alert's clip.
+  assert.ok(marksBetween(cam, at(4), at(19)).some(m => m.objects.some(o => o.item && o.name === 'Merchandise')));
 });
 
 test('an alert\'s incident in its clips: a caption at its moment, the person it is about followed by the tracker, a still thing held', () => {

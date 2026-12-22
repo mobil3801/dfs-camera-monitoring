@@ -5,7 +5,7 @@
 // the model's boxes are read: [x, y, w, h], or two corners as some models give them (public/js/boxes.js normBox).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
+import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
 import { centerIn, normBox, cornerBoxes } from '../public/js/boxes.js';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
 
@@ -77,6 +77,13 @@ test('with the motion strip a theft rule says, before its verdict, whether the i
   assert.match(HELD_KEY, /"inHandAfter": true\|false/);
   assert.match(HELD_TEXT, /"inHandAfter", before "matched"/);
   assert.match(HELD_TEXT, /still seen in a person's hand, outside any bag, pocket or clothing, in the motion strip's bottom row/);
+});
+
+test('a theft rule says, before its verdict, whether the item was seen being taken from its place', () => {
+  assert.match(TAKEN_KEY, /"taken": true\|false/);
+  assert.match(TAKEN_TEXT, /"taken", before "matched"/);
+  assert.match(TAKEN_TEXT, /from where the store keeps it \(a shelf, a rack, a cooler, a display, a stack in the aisle\)/);
+  assert.match(TAKEN_TEXT, /The person's own things \(a phone, .*\) are never the item/);
 });
 
 test('shoplifting: an item no longer seen in a hand, or staff at work, does not count', () => {

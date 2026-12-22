@@ -4,7 +4,7 @@
 // detector's objects, the tracker's people and the cash watch's hands are given as they would give them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lookMarks, stripMarks, legend, fitBoxes, things, thingMarks, inRegion, personName, itemKind, thingName, MARK_COLORS } from '../server/look-marks.js';
+import { lookMarks, stripMarks, legend, fitBoxes, things, thingMarks, inRegion, personName, ITEM_NAME, thingName, MARK_COLORS } from '../server/look-marks.js';
 import { handBox, between, HAND_BOX } from '../public/js/boxes.js';
 
 const VEHICLES = new Set(['car', 'truck']), BAGS = new Set(['backpack', 'handbag']);
@@ -35,8 +35,8 @@ test('every detection of a frame is a named box: people with their letter, staff
   assert.deepEqual(lookMarks().marks, []);
 });
 
-test('the names: a person or an employee, merchandise or an item of their own, a thing by its plain name', () => {
-  assert.deepEqual([personName(false), personName(true), itemKind(false), itemKind(true)], ['Person', 'Employee', 'Merchandise', 'Item']);
+test('the names: a person or an employee, merchandise, a thing by its plain name', () => {
+  assert.deepEqual([personName(false), personName(true), ITEM_NAME], ['Person', 'Employee', 'Merchandise']);
   assert.deepEqual(['car', 'backpack', 'baseball bat'].map(thingName), ['car', 'bag', 'bat']);
   const opts = { vehicles: VEHICLES, bags: BAGS, wanted: ['knife'], plates: [{ box: CAR, plate: 'ABC1234' }, { box: [0, 0, 0.1, 0.1], plate: 'ZZZ' }] };
   assert.deepEqual(thingMarks([det('car', CAR), det('truck', [0.7, 0.6, 0.2, 0.3]), det('handbag', [0.1, 0.1, 0.05, 0.05]), det('knife', [0.5, 0.5, 0.02, 0.05]), det('person', A)], opts).map(x => x.label), ['Car · ABC1234', 'Truck', 'Bag', 'Knife?']);
@@ -68,7 +68,7 @@ test('the prompt says what the boxes are, for the kinds that were drawn, and tha
   assert.match(text, /not part of the scene: never describe them/); assert.match(text, /no evidence for a rule by itself/); assert.match(text, /without a box was not found by them/);
   assert.doesNotMatch(text, /vehicle|named MERCHANDISE|KNIFE/, 'nothing about kinds that are not on the picture');
   const cars = legend(new Set(['vehicle', 'plate', 'item', 'weapon']));
-  assert.match(cars, /a tan box around each vehicle, named by its kind .* and followed by its license plate/); assert.match(cars, /a red box named MERCHANDISE/); assert.match(cars, /KNIFE\?/);
+  assert.match(cars, /a tan box around each vehicle, named by its kind .* and followed by its license plate/); assert.match(cars, /a red box named MERCHANDISE .* around a store item the item tracker saw that person take from its place/); assert.doesNotMatch(cars, /phone/); assert.match(cars, /KNIFE\?/);
   assert.doesNotMatch(cars, /motion strip|PERSON around/);
   const strip = /On the strip a red box is an item in a hand: follow it from moment to moment .*in a store basket, or back on the shelf/;
   assert.match(legend(new Set(['person']), true, true), strip, 'an item on the strip alone'); assert.match(legend(new Set(['item']), true), strip); assert.doesNotMatch(text, strip);

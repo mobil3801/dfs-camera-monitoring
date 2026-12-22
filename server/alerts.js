@@ -22,20 +22,22 @@ export function saveFrame(cam, t, jpeg) {
 // began: when the incident began, as the analyzer judges it (analyzer.js incidentStart), before t; the alert clip
 // starts there (clips.js clipBefore). 0 or none: the clip starts as the clip settings say.
 // check: a quiet alert to look at, the AI sure of it (from the rule's minimum confidence: below it nothing is raised; analyzer.js checkDue), but
-// (unseen) sure of a person the server's own detector did not find in the frame (analyzer.js unseenBy), or
-// of cash moving where the server's bank note model saw no bank notes (noCashSeen: 'cash').
+// (unseen) sure of a person the server's own detector did not find in the frame (analyzer.js unseenBy), of cash moving
+// where the server's bank note model saw no bank notes (noCashSeen: 'cash'), or of a theft whose item only the AI or
+// only the server's item tracker, or neither where the tracker could not tell, saw being taken (untaken: 'item').
 // local: the server decided the rule by itself, from its own detectors, with no AI call (analyzer.js localAlert); the
 // alert keeps it (alert.local: the pages say so).
+const UNSEEN = { cash: "the server's bank note model saw no bank notes on this camera", item: "the AI or the server's item tracker did not see an item being taken from a shelf" };
 export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp, began = 0, check = false, unseen = false, local = false }) {
   const alert = {
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
     status: 'open', verdict: null, comments: [],
-    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : kind === 'plate' ? "Watchlist plate read by the server's plate reader (no AI call)" : unseen === 'cash' ? "AI flagged it to check (the server's bank note model saw no bank notes on this camera)" : unseen ? "AI flagged it to check (the server's person detector found no person in the picture)" : check ? 'AI flagged it to check' : local ? "Detected on the server by its own detectors (no AI call)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
+    log: [{ t, msg: kind === 'face' ? 'Watchlist face recognized' : kind === 'plate' ? "Watchlist plate read by the server's plate reader (no AI call)" : UNSEEN[unseen] ? `AI flagged it to check (${UNSEEN[unseen]})` : unseen ? "AI flagged it to check (the server's person detector found no person in the picture)" : check ? 'AI flagged it to check' : local ? "Detected on the server by its own detectors (no AI call)" : 'AI detected event' }, { t: Date.now(), msg: 'Snapshot saved and alert sent' }]
   };
   if (check) alert.check = true;
   if (local) alert.local = true;
-  if (unseen) alert.unseen = unseen === 'cash' ? 'cash' : true;
+  if (unseen) alert.unseen = UNSEEN[unseen] ? unseen : true;
   if (faceId) alert.faceId = faceId;
   if (began > 0 && began < t) alert.began = began;
   if (closeUp) alert.closeUp = closeUp;

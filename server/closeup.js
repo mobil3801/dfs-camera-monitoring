@@ -68,4 +68,9 @@ export const stripText = (r, which = 'second') => `The ${which} picture is a mot
 // the frame (HELD_KEY in the reply's form, HELD_TEXT on the rule): a match whose item is, is no alert (analyzer.js).
 export const HELD_KEY = ' "inHandAfter": true|false (only for the rules that ask for it),';
 export const HELD_TEXT = '\n    For this rule also answer "inHandAfter", before "matched": true when the item in question is still seen in a person\'s hand, outside any bag, pocket or clothing, in the motion strip\'s bottom row; false when it is not (it went inside, or no item is involved). An item still in a hand afterwards was not hidden, however close to a bag it was.';
+// A theft rule's entry also says, before its verdict, whether the item was seen being taken from its place (TAKEN_KEY,
+// TAKEN_TEXT; with or without a strip): the operator's shoplifting rules need both acts, taking and hiding (analyzer.js
+// analyze: a match without the first is a check, or nothing when the server's item tracker saw none either).
+export const TAKEN_KEY = ' "taken": true|false (only for the rules that ask for it),';
+export const TAKEN_TEXT = '\n    For this rule also answer "taken", before "matched": true when the pictures, or what the server\'s item tracker says above, show this person taking the item in question from where the store keeps it (a shelf, a rack, a cooler, a display, a stack in the aisle); false when they do not (it was in their hand from the start, nobody is seen taking it, or no store item is involved). The person\'s own things (a phone, a wallet, keys, a cup or a bag they came in with) are never the item.';
 export const BANKNOTES_KEY = ` "banknotes": [{"box": [x, y, w, h] (fractions of the second picture), "in": "hand|drawer|counter|pocket|bag|other", "attributes": "short: whose hand (employee or customer) and what is happening to the cash"}],`;

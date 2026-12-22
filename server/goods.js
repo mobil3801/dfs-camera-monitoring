@@ -33,7 +33,8 @@ const CLASSES = {
   basket: [53], 'shopping cart': [125]
 };
 // A bag an item can go out of sight in; a store basket or cart, where it is simply being shopped; what a hand holds
-// that is most often the person's own (merchandise only when it was seen being taken: people.js); the goods.
+// that is the person's own and never merchandise (owner, 2026-12-21: "Don't track Mobile Phone"; followed only so that it
+// is not taken for something else: people.js); the goods.
 export const BAGS = new Set(['handbag', 'backpack', 'suitcase']);
 export const BASKETS = new Set(['basket', 'shopping cart']);
 export const OWN = new Set(['cell phone', 'remote', 'wallet', 'keys', 'tablet']);

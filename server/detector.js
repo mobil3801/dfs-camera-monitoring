@@ -142,6 +142,8 @@ function modelsReady(kind) {
 }
 // The cash watch's pictures. The same answers for the scene pictures: their picture model is one of the two.
 export const cashReady = () => modelsReady('cash');
+// The goods detector's (the hands pass's, which asks for its models itself: detect).
+export const goodsReady = () => modelsReady('goods');
 // The plate reader's pictures.
 export const platesReady = () => modelsReady('plates');
 // From the analyzer's reconcile (every 5 s): on = a camera reads plates now. Once none has for IDLE_STOP_MS, every

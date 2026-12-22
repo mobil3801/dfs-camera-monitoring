@@ -10,8 +10,8 @@
 //  - PERSON A / EMPLOYEE A: each person the person check's detector found in the frame, with the letter the person
 //    tracker follows them under (people.js) and EMPLOYEE for one it knows as staff (a recognized face, or the camera's
 //    staff area). Not one the AI already said is nobody (a poster, a mannequin: people.js doubtPeople).
-//  - MERCHANDISE A (ITEM A for a phone or a remote, likely the person's own): an item the item tracker follows in
-//    that person's hand (the goods detector's: goods.js, people.js followItems), where the detector saw it: not where the
+//  - MERCHANDISE A: an item that person was seen taking from its place (a shelf, a rack, a cooler, a stack), as the item
+//    tracker follows it in their hand (the goods detector's: goods.js, people.js followItems; never their own phone), where the detector saw it: not where the
 //    tracker only thinks it is, and not one that went out of sight (the prompt says that).
 //  - HAND 3, with what it holds when the server's picture model can name it (HAND 3 LOTTERY TICKET, SCRATCH CARD,
 //    COINS, PHONE, RECEIPT, CARD, CIGARETTES, MERCHANDISE, PAPER: detector-worker.js heldOf) or how much it looks like
@@ -25,13 +25,13 @@
 // (legend) say so, that the detectors make mistakes and miss things, and how to read an item's red box from moment to
 // moment of the strip.
 // Everything here is geometry and words: nothing is read from a picture and nothing is called (test/look-marks.test.js).
-// The names are the tiles' too (personName, itemKind, thingName: people.js peopleMarks and itemMarks, analyzer.js
+// The names are the tiles' too (personName, ITEM_NAME, thingName: people.js peopleMarks and itemMarks, analyzer.js
 // trackPeople), so the live view and the AI's picture call a thing the same.
 import { overlap, handBox } from '../public/js/boxes.js';
 
 // What a person, an item in a hand and a thing the detector found are called.
 export const personName = staff => staff ? 'Employee' : 'Person';
-export const itemKind = own => own ? 'Item' : 'Merchandise';
+export const ITEM_NAME = 'Merchandise';
 const THING_NAMES = { 'baseball bat': 'bat', handbag: 'bag', backpack: 'bag', suitcase: 'bag' };
 export const thingName = label => THING_NAMES[label] || label;
 
@@ -103,7 +103,7 @@ export function lookMarks({ objects = null, people = [], doubted = [], items = [
     kinds.add(x.kind); if (x.plate) kinds.add('plate');
     marks.push({ box: x.box, rgb: MARK_COLORS[x.kind === 'weapon' ? 'weapon' : 'thing'], text: up(`${x.name}${x.kind === 'weapon' ? '?' : ''} ${x.plate}`) });
   }
-  for (const i of held) { kinds.add('item'); marks.push({ box: i.box, rgb: MARK_COLORS.item, text: up(`${i.name || itemKind(false)} ${i.who || ''}`) }); }
+  for (const i of held) { kinds.add('item'); marks.push({ box: i.box, rgb: MARK_COLORS.item, text: up(`${i.name || ITEM_NAME} ${i.who || ''}`) }); }
   for (const o of handsOf(watch)) { kinds.add(o.cash ? 'cash' : 'hand'); if (o.holds) kinds.add('holds'); marks.push(handMark(o)); }
   return { marks, kinds };
 }
@@ -159,7 +159,7 @@ export function legend(kinds, strip = false, items = false) {
   if (!kinds?.size) return '';
   const has = k => kinds.has(k), parts = [];
   if (has('person') || has('staff')) parts.push(`${[has('person') && 'a white box named PERSON around each person', has('staff') && 'a violet box named EMPLOYEE around each person the system knows as staff (by a recognized face, or by standing in the staff area the operator marked on this camera)'].filter(Boolean).join(', ')}${has('letters') ? ', followed by the letter the person tracker follows them under (the same letters as in the measurements above; a person with no letter is not followed yet)' : ''}`);
-  if (has('item')) parts.push('a red box named MERCHANDISE (or ITEM, for a phone or the like, probably their own) with the letter of the person whose hand holds it, around an item the tracker follows in that hand');
+  if (has('item')) parts.push('a red box named MERCHANDISE with the letter of the person whose hand holds it, around a store item the item tracker saw that person take from its place (a shelf, a rack, a cooler, a stack) and follows in that hand');
   if (has('hand')) parts.push(`a blue box named HAND with the hand's number around each hand the hand detector found, followed${has('holds') ? ' by what the server\'s picture model takes the thing in that hand for when it can name it (such as LOTTERY TICKET, SCRATCH CARD, COINS, PHONE, RECEIPT, CARD, CIGARETTES, MERCHANDISE, PAPER: its best guess from a small cut, the picture decides), or' : ', once it has scored what that hand holds,'} by how much that looks like bank notes (a low percentage: no bank notes, whatever else the hand holds: a phone, a receipt, a card, nothing)`);
   if (has('cash')) parts.push('a green box named HAND, the number, CASH and a percentage around a hand that holds bank notes');
   if (has('vehicle') || has('bag')) parts.push(`a tan box around ${[has('vehicle') && `each vehicle, named by its kind (CAR, TRUCK, BUS, MOTORCYCLE, BICYCLE)${has('plate') ? ' and followed by its license plate when the server\'s plate reader read it' : ''}`, has('bag') && 'each bag (BAG)'].filter(Boolean).join(' and ')}`);

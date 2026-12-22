@@ -15,7 +15,8 @@
 // check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
 // clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
 // of its register one look at once, with the transaction in the prompt. And a rule's match below the rule's minimum
-// confidence: no alert and no check; a match from it: an alert, counted in the Reports funnel.
+// confidence: no alert and no check; a match from it: an alert, counted in the Reports funnel; a theft match with no
+// item seen being taken: a check, or nothing.
 // Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,6 +38,9 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9', INTERVAL = 5, W
 // cues: people who walk; the license plates: a car). Its plate reader reads PLATE on every vehicle it is given and
 // counts them (plateRuns). Imported once DATA_DIR is set (config.js reads it).
 const detector = { someone: true, objects: null, plateRuns: 0 };
+const { noteItems, notePeople } = await import('../server/track.js');
+// Someone in view of the person tracker, with an item it saw them take (item: a theft match is an alert only with one: analyzer.js untaken).
+const someone = (camId, item = true) => { const t = Date.now(), box = [0.3, 0.3, 0.2, 0.5]; notePeople(camId, t, [{ id: 'A', since: 1, box }]); if (item) noteItems(camId, t, [{ id: 1, label: 'Merchandise: bottle · A', name: 'Merchandise', who: 'A', box: [0.4, 0.5, 0.02, 0.05] }]); };
 (await import('../server/detector.js')).useDetector((jpeg, o) => o.plates ? (detector.plateRuns++, { plates: [{ box: [0.4, 0.6, 0.12, 0.05], score: 0.9, text: PLATE, chars: [...PLATE].map(() => 0.97), conf: 0.96 }] })
   : detector.objects ? detector.objects() : detector.someone ? [{ label: 'person', score: 0.9, box: [0.3, 0.3, 0.2, 0.5] }] : []);
 const realLog = console.log; console.log = () => {};
@@ -666,7 +670,7 @@ test('a rule\'s match below its minimum confidence raises no alert and no check;
   const shelf = (await admin.post('/api/cameras' + q(), { name: 'Shelf', sourceType: 'snapshot', url: `http://127.0.0.1:${AI_PORT}/shelf.jpg`, ai: { intervalSec: INTERVAL, detect: { mode: 'motion' } } })).data;
   const rule = (await admin.post('/api/rules' + q(), { name: 'Shelf theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [shelf.id] })).data;
   assert.ok(rule.id, JSON.stringify(rule));
-  const look = async confidence => { ANSWERS.Shelf = { matched: true, confidence }; await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.alerts.filter(a => a.ruleId === rule.id); };
+  const look = async confidence => { ANSWERS.Shelf = { matched: true, confidence }; await sleep(5200); someone(shelf.id); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.alerts.filter(a => a.ruleId === rule.id); };
   // Below the rule's 0.65 nothing is raised: no alert, and no quiet check either (owner, 2026-12-20).
   assert.deepEqual(await look(0.45), [], 'below the minimum: nothing');
   assert.deepEqual(await look(0.64), [], 'just below the minimum: nothing');
@@ -723,7 +727,7 @@ test('a rule bound to its marked zones: a match whose evidence is all outside th
   for (let i = 0; i < 50 && (await admin.get('/api/rules' + q())).data.find(r => r.id === rule.id).actions?.pending; i++) await sleep(100);
   assert.equal((await admin.get('/api/rules' + q())).data.find(r => r.id === rule.id).actions?.zones, 'only', 'the reading: only inside its zones');
   ANSWERS.Shelf = { matched: true, confidence: 0.9 };
-  const look = async box => { OBJECTS.Shelf = [{ label: 'person', box, attributes: 'red jacket', rules: ['R1'] }]; await sleep(5200); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+  const look = async box => { OBJECTS.Shelf = [{ label: 'person', box, attributes: 'red jacket', rules: ['R1'] }]; await sleep(5200); someone(shelf.id); const r = await admin.post(`/api/cameras/${shelf.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
   try {
     // The person the AI ties to the rule stands right of the zone: no match, no alert, no mark of the rule's.
     const out = await look([0.6, 0.3, 0.2, 0.5]);
@@ -873,6 +877,28 @@ test('a model compared with the model in use gets the same request, raises nothi
     assert.equal((await admin.put('/api/settings' + q(), { analysis: { shadowModel: '' } })).status, 200);
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
     for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: true })).status, 200);
+  }
+});
+
+test('a theft match needs an item seen being taken: by the AI and the item tracker an alert, by one of them a quiet check, by neither nothing', async () => {
+  const nook = (await admin.get('/api/cameras' + q())).data.find(c => c.name === 'Nook');
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Nook taking', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cooldownSec: 0, cameraIds: [nook.id] })).data;
+  assert.ok(rule.id, JSON.stringify(rule));
+  const look = async (taken, item) => { ANSWERS.Nook = { matched: true, confidence: 0.9, taken }; await sleep(5200); someone(nook.id, item); const r = await admin.post(`/api/cameras/${nook.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return { alerts: r.data.alerts.filter(a => a.ruleId === rule.id), said: r.data.observation.rules.find(x => x.id === rule.id) }; };
+  try {
+    const none = await look(false, false);
+    assert.match(calls.findLast(c => c.cam === 'Nook').text, /For this rule also answer "taken", before "matched"/);
+    assert.deepEqual([none.alerts, none.said], [[], { id: rule.id, matched: false, confidence: 0.9, untaken: true }], 'neither saw one: no match, no alert');
+    const [check] = (await look(true, false)).alerts;
+    assert.deepEqual([check?.check, check?.unseen, check?.severity, check?.notify.browser], [true, 'item', 'info', false], 'the AI alone: a quiet check');
+    assert.match(check.log[0].msg, /to check \(the AI or the server's item tracker did not see an item being taken from a shelf\)/);
+    const [sure] = (await look(true, true)).alerts;
+    assert.ok(sure && !sure.check && !sure.unseen && sure.severity === 'warning', JSON.stringify(sure));
+    const f = (await admin.get('/api/reports' + q() + '&days=4')).data.funnel.find(x => x.ruleId === rule.id && x.camId === nook.id);
+    assert.deepEqual([f?.matched, f?.untaken, f?.unseen, f?.checks, f?.alerts], [3, 1, 1, 1, 1], String(JSON.stringify(f)));
+  } finally {
+    delete ANSWERS.Nook;
+    assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   }
 });
 

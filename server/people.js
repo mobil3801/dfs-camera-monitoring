@@ -31,9 +31,11 @@
 // frame of one camera cannot show. A look
 // that saw nobody casts doubt on the people followed then (doubtPeople): a poster, a mannequin or a coat on a hook
 // the detector takes for a person asks for no more looks and is not named in the prompt.
-// On a camera a theft rule watches it also follows the merchandise in people's hands (followItems): the goods the goods
-// detector finds there (goods.js: bottles, cans, chips, candy, boxes...) are followed from picture to picture by the
-// server's ByteTrack, the ones on the shelves too; one that moves with a hand, or with the person carrying it, is held,
+// On a camera a theft rule watches (analyzer.js asksHeld) it also follows the merchandise people take
+// (followItems): the goods the goods detector finds at their hands (goods.js: bottles, cans, chips, candy, boxes...) are
+// followed from picture to picture by the server's ByteTrack, the ones on the shelves too; one that was seen being taken
+// from its place (a shelf, a rack, a cooler, a stack in the aisle) and moves with the hand, or with the person carrying
+// it, is held (a phone, or a cup they came in with, never is: owner, 2026-12-21, "Only track the merchandise items"),
 // drawn red on the live tiles and in alert clips (itemMarks) until put down, put back or out of sight; one gone out of
 // sight at a bag, the waist, a pocket or the chest is the conceal cue at once (and stays drawn on its person, dashed),
 // one put down, put back or laid into a store basket is no longer drawn, and the prompt says who holds what
@@ -43,7 +45,7 @@ import { where, inZone } from './zones.js';
 import { ByteTrack } from './bytetrack.js';
 import { StillPictures } from './still.js';
 import { CHECK_SCORE, FAINT_SCORE } from './detector.js';
-import { personName, itemKind } from './look-marks.js';
+import { personName, ITEM_NAME } from './look-marks.js';
 import { ITEMS, CARRIERS, BASKETS, OWN, oneEach, sameThing } from './goods.js';
 
 const LOST_MS = 8000;          // a person not found again for this long has gone (left, or hidden for good); one hidden a moment behind a shelf keeps their track
@@ -103,12 +105,15 @@ const FACE_MS = 1500;          // a recognized face belongs to the person whose 
 // beside a hand stay where they are (REST: a move of less is none; REST_SIZE of its own length where nobody is at
 // it). A shopper who stands reading a label moves nothing: a good within reach of a palm the palm model sees in
 // PALM_SEEN pictures (half of them all at least) is held too, when it was not lying there before that hand came.
-// Either way its pictures' scores are HELD_SCORE or more on average. One that stays where it is while its person
-// moves STAYS is in no hand of theirs (a coat on a chair the palm model takes for a hand), held already or not. Nor is
+// Either way its pictures' scores are HELD_SCORE or more on average, and it was seen being taken (picked), or it is the
+// person's own (a cup or a bag they came in with): its hand had reached out within REACH_MS ('reach'); or where it was
+// first seen with them was OUT or more beyond the side of their body and it came CAME nearer to it (the same, for
+// someone whose arm the pose model does not see); or it lay still with nobody at it before ('rest'). One that moved
+// with someone without any of these is theirs from then on, also after they lay it down and take it up again. The
+// shopper's own things (OWN: a phone, a wallet, keys) are never held, however they were taken. One that stays where
+// it is while its person moves STAYS is in no hand of theirs (a coat on a chair the palm model takes for a hand), held already or not. Nor is
 // one that looks the same in its place as in the camera's pictures from before they had it (still.js): on a counter full
-// of things the detector finds now one, now another beside a hand, as if a thing moved with it (AMOCO, 2026-12-21). One
-// that lay still in REST_SEEN pictures before that, or whose hand had reached out within REACH_MS, was taken
-// (picked); an OWN one (a phone, a wallet: most often the shopper's own) counts only then. When a good moves too far
+// of things the detector finds now one, now another beside a hand, as if a thing moved with it (AMOCO, 2026-12-21). When a good moves too far
 // between two pictures for ByteTrack, its track goes on with the new one in the same hand as long as nothing is left
 // where it was (within FOLLOW_D of where the hand would have it, for RELINK_MS). A held item is followed to where its
 // hand takes it and, when the detector does not see it, kept where the hand holds it for UNSEEN_MS (drawn; NO_HAND_MS
@@ -125,7 +130,7 @@ const FACE_MS = 1500;          // a recognized face belongs to the person whose 
 // missed it, or it came out), as long as that hand has not reached out since: then it is a new one (a second item
 // taken is never the first one, hidden). An item goes by the name its pictures gave it most (NAMED of their scores at
 // least; else it has none). Staff are not followed.
-const ITEM_SCORE = 0.2, ITEM_MAX = 1, ITEM_PALMS = 3.5, BODY_ITEM = 0.3, BODY_SCORE = 0.35, GOODS_NEAR = 1, HOLD_D = 0.35, PALM_REACH = 0.12, CARRY = 0.5, CARRY_SEEN = 2, STAYS = 0.7, PALM_SEEN = 3, HELD_SCORE = 0.2, BAG_SCORE = 0.4, BAG_SIZE = 1.3, BASKET_VOTES = 0.25, BY_CHANCE = 0.05, REST = 0.15, REST_SIZE = 0.35, REST_SEEN = 2, STEEP = 1 / 3, FOLLOW_ERR = 0.5, FOLLOW_D = 0.6, DOWN_D = 0.5, BAG_PAD = 0.2, NAMED = 0.5;
+const ITEM_SCORE = 0.2, ITEM_MAX = 1, ITEM_PALMS = 3.5, BODY_ITEM = 0.3, BODY_SCORE = 0.35, GOODS_NEAR = 1, HOLD_D = 0.35, PALM_REACH = 0.12, CARRY = 0.5, CARRY_SEEN = 2, STAYS = 0.7, PALM_SEEN = 3, HELD_SCORE = 0.2, OUT = 0.1, CAME = 0.25, HALF = 0.3, BAG_SCORE = 0.4, BAG_SIZE = 1.3, BASKET_VOTES = 0.25, BY_CHANCE = 0.05, REST = 0.15, REST_SIZE = 0.35, REST_SEEN = 2, STEEP = 1 / 3, FOLLOW_ERR = 0.5, FOLLOW_D = 0.6, DOWN_D = 0.5, BAG_PAD = 0.2, NAMED = 0.5;
 const DOWNS = 2, RELINK_MS = 2500, UNSEEN_MS = 1500, NO_HAND_MS = 1000, ITEM_FORGET_MS = 60e3, GONE_WITHIN_MS = 2500, HIDDEN_BACK_MS = 3000, ITEM_CUE_GAP_MS = 10e3, ITEM_TEXT_MS = 60e3, HIDDEN_MARK_MS = 30e3;
 const GOODS_TRACK = { high: ITEM_SCORE, low: 0.12, match: 0.9, lowMatch: 0.75, buffer: 0.6, minSide: 0.015, step: 1000, lostMs: 6000, coastMs: 0, minHits: 1, maxTracks: 80, pos: 1 / 4, vel: 1 / 40 };
 const STAFF = /\b(employees?|staff|cashiers?|clerks?|managers?|workers?|owners?|attendants?)\b/i;
@@ -332,8 +337,7 @@ function step(cam, tr, p, t, zoneSets, cues, o) {
 // where it and they were when it last moved }), labels, item }. cam.items are the ones held, each { id, tr (whose
 // hand), side (0 left, 1 right, null: not known), label, labels, box, c, w (the hand then, or null), rel (c - w),
 // relP (c - the person's middle), first, seen (last seen with them), state: 'held', 'hidden' (out of sight at a bag
-// or the body: where) or 'basket' (laid into one), picked ('reach': the hand reached out just before; 'rest': it lay
-// still before; ''), track }. Returns the cues of the items gone out of sight in this picture.
+// or the body: where) or 'basket' (laid into one), picked (how it was seen being taken: 'reach' or 'rest'), track }. Returns the cues of the items gone out of sight in this picture.
 const minus = (a, b) => [a[0] - b[0], a[1] - b[1]], plus = (a, b) => [a[0] + b[0], a[1] + b[1]];
 function followItems(cam, things, t, aspect) {
   const live = new Set(cam.tracks), cues = [], f = cam.found, may = tr => live.has(tr) && !tr.doubted && !staff(tr);
@@ -431,6 +435,8 @@ function holderOf(g, d, here, hands, aspect) {
   }
   return null;
 }
+// How far a place (frame widths) is out from a person's body, to its side, in torso lengths (T).
+const outOf = (tr, c, T) => tr.body ? Math.abs(tr.body.local(c)[0]) : Math.abs(c[0] - middleOf(tr)[0]) / T;
 const sameSide = (a, b) => a === b || a === null || b === null;
 // A good that started a track in a hand may be the one that hand had a picture ago, moved too far for ByteTrack: the
 // data of the track that was with that hand and is not found now (nothing is left where it was), or of the item the
@@ -479,24 +485,26 @@ function seeGood(cam, track, g, h, t) {
   else if (dist(p, w.lies.p) > STAYS * T) { d.rest = { c: g.c, n: REST_SEEN }; d.with = null; if (it) it.drop = true; return; }
   w.n++; w.palm += h.palm ? 1 : 0; w.apart = 0; w.now = h.at && { at: h.at, side: h.side };
   const reached = h.side !== null && h.tr.lastReach[h.side] && t - h.tr.lastReach[h.side] <= REACH_MS;
-  if (reached) w.picked = 'reach';
+  const out = outOf(h.tr, g.c, T); w.out ??= out;
+  if (reached || (w.out >= (h.tr.body?.half ?? HALF) + OUT && w.out - out >= CAME)) w.picked ||= 'reach';
   if (still || !w.body) w.body = { c: g.c, p };
   if (h.at && (still || !w.hand)) w.hand = { c: g.c, at: h.at, side: h.side };
+  if (OWN.has(label)) { if (it) it.drop = true; return; } // most of its pictures call it a phone or the like: no merchandise
   if (!it) {
     const along = (c, by) => { const own = minus(g.c, c), far = Math.hypot(...own); return far >= CARRY * T && dist(own, by) <= FOLLOW_ERR * far; };
     const moves = (h.at && w.hand && sameSide(h.side, w.hand.side) && along(w.hand.c, minus(h.at, w.hand.at))) || along(w.body.c, minus(p, w.body.p));
     if (!(moves && w.n >= CARRY_SEEN) && !(w.palm >= PALM_SEEN && w.palm >= w.n / 2 && d.rest.n < REST_SEEN)) return;
     if (Object.values(d.labels).reduce((a, b) => a + b, 0) < HELD_SCORE * d.n) return;
-    if (!w.picked && moves && d.rest.n >= REST_SEEN) w.picked = 'rest';
-    if (OWN.has(label) && !w.picked) return;
+    if (moves && d.rest.n && !d.theirs) w.picked ||= 'rest';
     // Out of sight in this hand before, and the hand has not reached out since: the same item again, no second one.
     const back = d.rest.n < REST_SEEN && cam.items.find(x => x.state === 'hidden' && x.tr === h.tr && sameSide(x.side, h.side) && !(h.side !== null && h.tr.lastReach[h.side] > x.hiddenAt));
     if (back) { if (back.track) cam.goods.drop(back.track); d.item = back; back.track = track; }
+    else if (!w.picked) { if (moves) d.theirs = true; return; }
     else { d.item = { id: ++cam.itemSeq, first: w.since, picked: w.picked, state: 'held', where: null, cued: false, track, hits: w.n - 1, misses: 0, gone: 0 }; cam.items.push(d.item); f.held++; }
   }
   const item = d.item;
   if (item.state !== 'held') { // out of sight a moment ago, and in the hand again: it was only missed (an own thing that comes out is no item)
-    if (OWN.has(g.label) && !OWN.has(item.label)) return;
+    if (OWN.has(g.label)) return;
     item.state = 'held'; item.where = null;
   }
   Object.assign(item, { tr: h.tr, side: h.side ?? (item.tr === h.tr ? item.side ?? null : null), label, labels: d.labels, box: g.box, c: g.c, c0: g.c, w: h.at, rel: h.at ? minus(g.c, h.at) : [0, 0], relP: minus(g.c, p), seen: t, missAt: null, hits: item.hits + 1, misses: item.misses + item.gone, gone: 0 });
@@ -519,10 +527,10 @@ const staff = tr => (!!tr.known && STAFF.test(tr.known)) || tr.staffMs >= STAFF_
 // Whether a person has moved from where the tracker first found them (more than STILL_MOVE of their own length).
 const moved = tr => tr.stillSince > tr.first;
 // The name of an item the tracker follows: what its pictures called it most (their scores added up, NAMED of them all
-// at least), or "item" when they do not agree, or for an OWN one (not the phone it calls it).
+// at least), or "item" when they do not agree.
 function itemName(it) {
   const all = Object.values(it.labels).reduce((a, b) => a + b, 0);
-  return OWN.has(it.label) || it.labels[it.label] < NAMED * all ? 'item' : it.label;
+  return it.labels[it.label] < NAMED * all ? 'item' : it.label;
 }
 const an = w => `${/^[aeiou]/.test(w) ? 'an' : 'a'} ${w}`;
 // A box ([x, y, w, h], fractions) in frame widths (as place): its sides and middle; how far a point is from it (0
@@ -639,24 +647,20 @@ export function peopleFacts(camId, now = Date.now()) {
 // track.js keeps them for alert clips): each held one where it is (where its hand holds it while the detector does
 // not see it, for UNSEEN_MS), each hidden one on its person where it was last seen, for as long as the person is
 // drawn. label: the tile's words ('Merchandise: bottle · B', 'Merchandise · B' for one its pictures do not agree on a
-// name for, 'Merchandise: bottle in bag? · B', 'Item · B' for a phone or a wallet, likely the person's own:
-// look-marks.js itemKind); name and who: its kind and its person's letter, for the AI's picture (look-marks.js);
-// hidden: where it went out of sight; unseen: the detector did not see it in the person's last picture (the box is
+// name for, 'Merchandise: bottle in bag? · B': look-marks.js ITEM_NAME); name and who: that word and its person's
+// letter, for the AI's picture (look-marks.js); hidden: where it went out of sight; unseen: the detector did not see it in the person's last picture (the box is
 // where its hand should have it: for the eye, never for the AI: track.js itemsAt).
 export function itemMarks(camId, now = Date.now()) {
   return itemsNow(camId, now).map(it => {
     const p = it.tr.box, ob = it.onBody, box = it.state === 'hidden' ? [p[0] + ob[0] * p[2], p[1] + ob[1] * p[3], ob[2] * p[2], ob[3] * p[3]] : it.box;
-    const own = OWN.has(it.label), kind = itemKind(own), name = itemName(it);
-    return { id: it.id, name: kind, who: it.tr.id, label: `${name === 'item' ? kind : `${kind}: ${name}`}${it.state === 'hidden' ? ' ' + HIDDEN_MARK[it.where] : ''} · ${it.tr.id}`, box: box.map(v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000), ...(it.state === 'hidden' ? { hidden: it.where } : missed(it) && { unseen: true }) };
+    const name = itemName(it);
+    return { id: it.id, name: ITEM_NAME, who: it.tr.id, label: `${ITEM_NAME}${name === 'item' ? '' : `: ${name}`}${it.state === 'hidden' ? ' ' + HIDDEN_MARK[it.where] : ''} · ${it.tr.id}`, box: box.map(v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000), ...(it.state === 'hidden' ? { hidden: it.where } : missed(it) && { unseen: true }) };
   });
 }
-// Whether someone on the camera holds an item the tracker follows, or may be taking one (a good within reach of a hand
-// that has not been lying there for long): the analyzer then gives it a tracker picture twice as often (analyzer.js
-// HELD_TRACK_MS).
-export function holdsItems(camId, now = Date.now()) {
-  const cam = cams.get(camId);
-  return !!cam && (cam.items.some(it => stillHeld(it) && now - it.tr.last <= UNSEEN_MS) || cam.goods.tracks.some(tr => tr.data?.with && now - tr.last <= UNSEEN_MS && tr.data.rest.n < REST_SEEN));
-}
+// Whether someone whose items are followed (not staff, not doubted) is in view: the analyzer then gives the item
+// tracker a picture twice as often (analyzer.js HELD_TRACK_MS). A hand takes something from a shelf in about a second,
+// and it counts only when the tracker sees it leave its place.
+export const hasShoppers = (camId, now = Date.now()) => !!cams.get(camId)?.tracks.some(tr => !tr.doubted && !staff(tr) && now - tr.last <= MARK_MS);
 // Whose hands the hands pass looks at next (detector-worker.js handsWho), for the camera's next tracker picture: {
 // first: the boxes of the people worth it, in this order: who holds an item, then the one whose hands were looked at
 // longest ago; skip: the boxes of staff and of who the AI said is nobody: their items are not followed }.
