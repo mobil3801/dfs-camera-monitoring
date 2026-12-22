@@ -19,6 +19,8 @@ export function saveFrame(cam, t, jpeg) {
 // notify: channels the rule's text chose ({ browser, telegram, webhook }), else the notification settings decide.
 // kind: 'rule' (an alert rule matched), 'plate' (watchlist plate) or 'face' (watchlist face).
 // closeUp: { frame, box } the bank note close-up of the look (analyzer.js cashCloseUp) and where in the frame it was cut.
+// track: { frame, who, frames, seconds } one person's track sheet the look's theft rule judged (analyzer.js trackSheet):
+// its picture, the person's letter, and how many moments of how many seconds it shows.
 // began: when the incident began, as the analyzer judges it (analyzer.js incidentStart), before t; the alert clip
 // starts there (clips.js clipBefore). 0 or none: the clip starts as the clip settings say.
 // check: a quiet alert to look at, the AI sure of it (from the rule's minimum confidence: below it nothing is raised; analyzer.js checkDue), but
@@ -28,7 +30,7 @@ export function saveFrame(cam, t, jpeg) {
 // local: the server decided the rule by itself, from its own detectors, with no AI call (analyzer.js localAlert); the
 // alert keeps it (alert.local: the pages say so).
 const UNSEEN = { cash: "the server's bank note model saw no bank notes on this camera", item: "the AI or the server's item tracker did not see an item being taken from a shelf" };
-export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp, began = 0, check = false, unseen = false, local = false }) {
+export function makeAlert({ cam, t, frame, severity, title, summary, confidence, ruleId, objects, kind = 'rule', faceId, notify, closeUp, track, began = 0, check = false, unseen = false, local = false }) {
   const alert = {
     id: uid('a_'), time: t, camId: cam.id, siteId: cam.siteId, ruleId, kind, severity, title, summary,
     confidence: Number(confidence?.toFixed?.(2) ?? confidence ?? 0), frame, objects: objects || [],
@@ -41,6 +43,7 @@ export function makeAlert({ cam, t, frame, severity, title, summary, confidence,
   if (faceId) alert.faceId = faceId;
   if (began > 0 && began < t) alert.began = began;
   if (closeUp) alert.closeUp = closeUp;
+  if (track) alert.track = track;
   if (notify) alert.notify = notify; // the rule's own channels (events.js notifyAlert, browser pop-up in app.js)
   db.alerts.unshift(alert);
   // Past MAX_ALERTS the oldest go, never one kept as evidence (heldAlerts).

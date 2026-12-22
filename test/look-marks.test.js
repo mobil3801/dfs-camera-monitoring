@@ -54,6 +54,9 @@ test('the motion strip has the same boxes on each of its moments, cut to the par
   assert.deepEqual(marks[0].box, [0.2, 0.2, 0.2, 0.5], 'the box as a part of the strip\'s cut');
   assert.deepEqual(marks[3].rgb, MARK_COLORS.person);
   assert.equal(inRegion([0.45, 0.2, 0.2, 0.5], region)[2], 0.1, 'cut at the edge');
+  // A person's track sheet: each moment has a cut of its own, which moves with the person.
+  const sheet = stripMarks([{ people: [{ id: 'A', box: A }], region: [0, 0, 0.5, 1] }, { people: [{ id: 'A', box: [0.6, 0.2, 0.1, 0.5] }], region: [0.5, 0, 0.5, 1] }]);
+  assert.deepEqual(sheet.map(m => [m.tile, m.box[0]]), [[0, marks[0].box[0]], [1, 0.2]], 'the same place in both cuts');
   assert.equal(inRegion(B, region), null); assert.deepEqual(inRegion(B, null), B);
   assert.deepEqual(between([0, 0, 0.1, 0.1], [0.2, 0.4, 0.1, 0.3], 0.5).map(v => Math.round(v * 100) / 100), [0.1, 0.2, 0.1, 0.2]);
 });

@@ -627,7 +627,7 @@ export function peopleMarks(camId, now = Date.now()) {
   return peopleFacts(camId, now).map(p => ({
     id: p.id, since: p.since, name: personName(p.staff), ...(p.staff && { staff: true }), box: p.box.map(v => Math.round(v * 1000) / 1000), inSec: Math.round(p.inMs / 1000),
     stillSec: Math.round(p.stillMs / 1000), lying: p.lying, fast: p.fast,
-    ...(p.kp && { kp: p.kp }), ...(p.tuckMs <= TUCK_MARK_MS && { tuck: Math.round(p.tuckMs / 1000) })
+    ...(p.kp && { kp: p.kp }), ...(p.tuckMs <= TUCK_MARK_MS && { tuck: Math.round(p.tuckMs / 1000) }), ...(p.lostMs > 0 && { lost: true })
   }));
 }
 // What the tracker measured about each person found on the camera within MARK_MS of now (the doubted left out), for
@@ -635,11 +635,12 @@ export function peopleMarks(camId, now = Date.now()) {
 // (when it began to follow them), box and feet (the box's bottom middle) as fractions of the picture, score (the
 // detector's, of their last picture), inMs (in view), stillMs (standing still), lying, fast, moved (from where they
 // were first found), staff (by face or the staff area), kp (their pose, when there is one) and tuckMs (since a hand
-// went from reaching out to the body; Infinity when none did).
+// went from reaching out to the body; Infinity when none did) and lostMs (since the picture they were last found in:
+// 0 for one found in this picture; the marks say lost for the others, who are drawn at their last place).
 export function peopleFacts(camId, now = Date.now()) {
   return (cams.get(camId)?.tracks || []).filter(tr => now - tr.last <= MARK_MS && !tr.doubted).map(tr => ({
     id: tr.id, since: tr.first, box: tr.box, feet: tr.feet, score: tr.score, inMs: tr.last - tr.first, stillMs: tr.last - tr.stillSince,
-    lying: !!tr.lyingSince, fast: speedOf(tr) >= FAST, moved: moved(tr), staff: staff(tr), kp: tr.kp, tuckMs: tr.tucked ? now - tr.tucked.t : Infinity
+    lying: !!tr.lyingSince, fast: speedOf(tr) >= FAST, moved: moved(tr), staff: staff(tr), kp: tr.kp, tuckMs: tr.tucked ? now - tr.tucked.t : Infinity, lostMs: now - tr.last
   }));
 }
 

@@ -30,7 +30,8 @@ test('one person followed frame after frame: in view and standing still, measure
   assert.match(text, /person A: in view 1 min 30 s, standing still for 1 min 30 s/);
   assert.match(text, /say nothing about what anyone does/, 'the prompt says the times are no evidence of acts');
   // What the live tiles draw: the person at their last place, for a few seconds after the detector last found them.
-  assert.deepEqual(peopleMarks('c1', T0 + 92e3), [{ id: 'A', since: T0, name: 'Person', box: [0.4, 0.3, 0.06, 0.3], inSec: 90, stillSec: 90, lying: false, fast: false }]);
+  assert.equal(peopleMarks('c1', T0 + 90e3)[0].lost, undefined, 'found in this very picture');
+  assert.deepEqual(peopleMarks('c1', T0 + 92e3), [{ id: 'A', since: T0, name: 'Person', box: [0.4, 0.3, 0.06, 0.3], inSec: 90, stillSec: 90, lying: false, fast: false, lost: true }], 'lost: not found in this picture, drawn where they last were');
   assert.deepEqual(peopleMarks('c1', T0 + 94e3), [], 'not found for 4 s: no longer drawn');
   // Gone for longer than the tracker waits: no one in view, and the next person found is a new one.
   assert.equal(hasPeople('c1', T0 + 100e3), false);

@@ -64,6 +64,8 @@
 //     motion strip (motionStrip): six moments from 1.25 s before the frame to 1.25 s after it, cut sharp around the
 //     people from the camera's full-resolution video, so the hand that hides an item is seen moving and how that
 //     ends, not guessed from one still; a theft match whose item the model still sees in a hand afterwards is no alert.
+//     There a look also carries one shopper's track (trackSheet, person-track.js): up to twelve moments of their last
+//     20 s in view, each cut around them, so taking an item and hiding it is judged as the sequence it is.
 //  3. Alerts, at once: every rule the look matched (at the rule's confidence, out of its cooldown) becomes an alert
 //     and is sent the moment the reply is in (owner, 2026-12-16: "Send alerts immediately and instantly when rules
 //     meet"; the second look that double-checked a match before its alert, and held it back 10-35 s, is gone).
@@ -118,13 +120,14 @@ import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector, cashReady, goodsReady, platesReady, wantPlates, CHECK_SCORE, FAINT_SCORE } from './detector.js';
 import { watchHealth, healthFrame, forgetHealth } from './camera-health.js';
 import { zoomRegion } from './detector-worker.js';
-import { noteLook, onMovement, noteItems, notePeople, noteIncident, incidentPeople, cashText, cashInHand, cashStatus, watchAt, watchNear, peopleAt, itemsAt, itemTaken } from './track.js';
+import { noteLook, onMovement, noteItems, notePeople, noteIncident, incidentPeople, namedIn, personPath, personKey, cashText, cashInHand, cashStatus, watchAt, watchNear, peopleAt, itemsAt, itemTaken } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
-import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, peopleFacts, inViewSince, itemMarks, hasShoppers, handsTurn, itemCounts, doubtedBoxes } from './people.js';
+import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, peopleFacts, inViewSince, itemMarks, hasShoppers, handsTurn, itemCounts, doubtedBoxes, dur } from './people.js';
 import { lookMarks, stripMarks, legend, fitBoxes, thingMarks } from './look-marks.js';
 import { isGoods, notMoney, BAGS } from './goods.js';
 import { localState, decideLocal, standsIn, fallMatch, vehicleCue, vehiclesNow, SURE } from './local-rules.js';
 import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
+import { TRACK, trackMoments, trackWindow, trackTile, trackText } from './person-track.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
 import { centerIn, normBox, cornerBoxes, overlap } from '../public/js/boxes.js';
 import { clock, fmtFull } from '../public/js/time.js';
@@ -480,13 +483,14 @@ export const readsPlates = cam => { const a = siteSettings(cam.siteId).analysis;
 // strip: the motion strip (motionStrip): { region } (a null region: the whole picture), or null when there is none.
 // With it, each theft rule (asksHeld) asks whether the item is still in a hand after the frame (HELD_TEXT, inHandAfter);
 // with or without it, whether the item was seen being taken from its place (TAKEN_TEXT, taken).
-function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', closeUp = null, people = '', strip = null, pos = '') {
+// sheet: one person's track sheet (trackSheet), the last of the pictures, or null: its moments are evidence too.
+function buildPrompt(cam, rules, history, hint = '', groups = [], moved = '', closeUp = null, people = '', strip = null, pos = '', sheet = null) {
   const site = db.sites.find(s => s.id === cam.siteId);
   // Only what the earlier frames showed, never their rule verdicts: a model that reads "possible 40%" about the
   // last frame takes it as evidence for this one, and one guess grows into an alert.
   const hist = history.map(o => `- ${Math.round((Date.now() - o.t) / 1000)} s ago: ${o.description}${o.people ? ` (${o.people} people)` : ''}`).join('\n');
   return `Camera: "${cam.name}" (${cam.area || 'Inside'}) at site "${site?.name || ''}". Local time: ${fmtFull()}.
-${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, each filled with a light see-through tint of its color (a mask over the zone\'s whole area) and with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects, and remember that the tint slightly colors what is inside a zone. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? stripText(strip.region, closeUp ? 'third' : 'second') + '\n' : ''}
+${cam.ai?.context ? 'Operator notes about this camera (trust them for what is normal or restricted here): ' + cam.ai.context + '\n' : ''}${hist ? 'Recent frames of this camera (newest first):\n' + hist + '\n' : ''}${people ? people + '\n' : ''}${pos ? pos + '\n' : ''}${hint ? 'Why you are looking now: ' + hint + '. That is only the reason for this look, not evidence. Judge the rules below by what this frame shows.\n' : moved ? 'Since the last look the picture changed most around the ' + moved + '. Look there closely as well, also for small, distant or partly hidden people and objects. That is only where to look, not evidence of anything.\n' : ''}${groups.length ? 'The colored outlines on the picture, each filled with a light see-through tint of its color (a mask over the zone\'s whole area) and with their numbered boxes, are zone markers the system drew for the alert rules below, not part of the scene: never describe them or list them as objects, and remember that the tint slightly colors what is inside a zone. The description, counts, objects and tags still cover the whole picture.\n' : ''}${closeUp ? closeUpText(closeUp) + '\n' : ''}${strip ? stripText(strip.region, closeUp ? 'third' : 'second') + '\n' : ''}${sheet ? trackText(sheet, ['second', 'third', 'fourth'][(closeUp ? 1 : 0) + (strip ? 1 : 0)]) + '\n' : ''}
 Return JSON with exactly these keys:
 {
  "description": "1-2 sentences: the scene and any activity, mention clothing colors and actions of people",
@@ -497,7 +501,7 @@ Return JSON with exactly these keys:
  "rules": [{"id": "R1", "evidence": "what you see in this frame that is for or against the rule",${rules.some(asksHeld) ? TAKEN_KEY : ''}${strip && rules.some(asksHeld) ? HELD_KEY : ''} "matched": true|false, "confidence": 0.0-1.0, "summary": "only when matched, else \\"\\": one short sentence for the operator, 20 words at most, saying who did what and where. Plain facts, no reasoning, no mention of frames, pictures or the rule"}]
 }
 "box" is the object's bounding box as fractions of ${closeUp ? 'the first picture\'s' : 'image'} width/height (0-1), top-left origin. List at most 15 objects.${rules.length ? '\nAn object\'s "rules" lists the alert rules (R1, R2...) it is the visual evidence for: the person concealing goods, the weapon, the flames, the left bag. Use [] for everything else, including people who are just present.' : ''}
-${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words, its own zones and its own notes below; what one rule describes, marks or is told never counts for another, and a rule is never matched because another one is. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
+${rules.length ? `${rules.length === 1 ? 'You are this camera\'s agent for one alert rule, R1 below: watch only for what its words describe, and judge nothing else. ' : 'Each alert rule below is the task of its own agent: judge each one alone, only by its own words, its own zones and its own notes below; what one rule describes, marks or is told never counts for another, and a rule is never matched because another one is. '}Alert rules: return one entry per rule, with its id (R1, R2...), in this order. For each, first write the evidence, then decide. matched=true only when the frame shows the situation with clear visual evidence, and the evidence names the decisive act or object you see (which item, in whose hand, going where); when in doubt, matched=false with a low confidence. Evidence is only what this frame shows${sheet ? ' (and, of the person it follows, the moments of the track picture)' : ''}: a person or thing you cannot see is not proof that it is absent (the camera may not cover it), and the recent frames are context for what changed, never evidence by themselves. Suspicion is not evidence: a person's look or clothing (hood, dark or bulky clothes), hands near pockets or the waist, walking fast, standing around, or an ordinary work step (staff handling stock, cash or tools) never meets a rule unless the act the rule describes is itself visible. ${CONFIDENCE_SCALE}
 ` + rules.map((r, i) => `- R${i + 1} ${ruleText(r)}${asksHeld(r) ? TAKEN_TEXT : ''}${strip && asksHeld(r) ? HELD_TEXT : ''}${markText(r)}${zoneText(groups.find(g => g.ruleIds.includes(r.id)), zoneReading(r))}${alertMemory(r, cam.id)}`).join('\n') : 'There are no alert rules to evaluate; return "rules": [].'}`;
 }
 
@@ -833,11 +837,16 @@ function lookDrawn(cam, rules, t, found) {
 // The motion strip with the same marks on each of its moments (look-marks.js stripMarks): the people where the person
 // tracker had them then (track.js peopleAt: between two of its pictures, on the way), the items in their hands and the
 // cash watch's hands and cash. The strip as it is when the site's marks are off or there is nothing to draw.
+// What the trackers had at one moment of a strip or of a person's track sheet, for its marks: the people the tracker
+// found then (not one it only still draws at their last place), the items in their hands and, with cash, the cash
+// watch's hands and cash. staff: who is staff is what the tracker knows at the look (staffAt: someone it learned to
+// be staff a moment ago is staff in every moment).
+const staffAt = (cam, t) => new Set(peopleAt(cam.id, t).filter(p => p.staff).map(p => p.key));
+const momentOf = (cam, at, staff, cash = false) => ({ people: peopleAt(cam.id, at, STRIP_NEAR_MS).filter(p => !p.lost).map(p => staff.has(p.key) ? { ...p, staff: true } : p), items: itemsAt(cam.id, at, STRIP_NEAR_MS), watch: cash ? watchNear(cam.id, at, STRIP_STEP_MS / 2) : [] });
 async function markStrip(cam, rules, strip, t) {
   if (!strip || !marksOn(cam)) return strip;
-  // Who is staff is what the tracker knows at the look (someone it learned to be staff a moment ago is staff in every moment).
-  const first = t - STRIP_BEFORE_MS, cash = watchOn(cam, rules), staff = new Set(peopleAt(cam.id, t).filter(p => p.staff).map(p => p.key));
-  const moments = Array.from({ length: STRIP.frames }, (_, k) => { const at = first + k * STRIP_STEP_MS; return { people: peopleAt(cam.id, at, STRIP_NEAR_MS).map(p => staff.has(p.key) ? { ...p, staff: true } : p), items: itemsAt(cam.id, at, STRIP_NEAR_MS), watch: cash ? watchNear(cam.id, at, STRIP_STEP_MS / 2) : [] }; });
+  const first = t - STRIP_BEFORE_MS, cash = watchOn(cam, rules), staff = staffAt(cam, t);
+  const moments = Array.from({ length: STRIP.frames }, (_, k) => momentOf(cam, first + k * STRIP_STEP_MS, staff, cash));
   const marks = stripMarks(moments, strip.region);
   return marks.length ? { ...strip, marked: true, items: moments.some(m => m.items.length), jpeg: await drawZones(strip.jpeg, [], marks, { cols: STRIP.cols, rows: Math.ceil(STRIP.frames / STRIP.cols), pad: STRIP_PAD }) } : strip;
 }
@@ -894,6 +903,78 @@ async function motionStrip(cam, rules, jpeg, t, present, cue = '') {
   } catch (e) { stats.failed++; console.warn('[ai] motion strip', cam.name, e.message); return null; }
 }
 
+// The person track review (settings.analysis.trackReview, on by default; person-track.js says why, and what the sheet
+// is). On a camera a rule about taking merchandise watches (sheetFor), with the person tracker on:
+//  - the tracker's pictures of the sheet's time are kept (trackPeople: w.trackShots);
+//  - a look gets the sheet of one shopper (trackSheet; staff are not reviewed): whom the look's reason names (a cue's
+//    "person B"), else, of those whose last sheet is SHEET_GAP_MS ago, who holds merchandise the item tracker follows,
+//    then whose last sheet is longest ago (sheetPerson: with several shoppers the looks take turns);
+//  - a shopper who was in view LEFT_MIN_MS and leaves it with LEFT_UNSEEN_MS no sheet showed gets a look of their own
+//    (the 'left' cue: leftCues), made at the last picture they were found in while that is LEFT_SHOT_MS old at most.
+//    On AMOCO ROSEDALE, whose looks are 20 s apart, someone who hid an item and walked on was out of the picture
+//    before the next look. Such a look is one of the camera's looks in hand, like every look a cue asks for.
+// The call's theft rules judge the sequence (trackText), and a match of theirs that neither the AI nor the item
+// tracker saw the item being taken for is then a check instead of nothing (analyze: reviewed). A theft alert's page
+// shows the sheet (alert.track).
+// The sheet is cut by one ffmpeg run from pictures the server already has (grabOnce: strip with follow): no new
+// connection, no picture decoded in JavaScript and no extra call; one that fails or takes longer than STRIP_TIMEOUT
+// leaves the look without it, never without the look.
+const SHEET_GAP_MS = 15e3;
+const LEFT_MIN_MS = 6000, LEFT_UNSEEN_MS = 4000, LEFT_SHOT_MS = 15e3, LEFT_FORGET_MS = 60e3;
+const sheetStats = new Map(); // camId -> { made, failed, left } since the server started (aiStatus)
+const sheetCount = camId => sheetStats.get(camId) || sheetStats.set(camId, { made: 0, failed: 0, left: 0 }).get(camId);
+const sheetFor = rule => asksHeld(rule);
+const sheetWanted = (cam, rules = rulesFor(cam)) => siteSettings(cam.siteId).analysis.trackReview !== false && rules.some(sheetFor);
+// Whose sheet a look at the frame taken at t gets (hint: the look's reason), or null: one of the tracker's people
+// there who is not staff. w.reviewed: person key -> { id, first, last (the last picture they were found in), mid
+// (where), staff, at (their last sheet's moment), left (the 'left' cue asked for their look) }.
+function sheetPerson(cam, w, t, hint) {
+  const people = peopleAt(cam.id, t).filter(p => !p.staff), named = namedIn(hint), holds = new Set(itemsAt(cam.id, t).map(o => o.who));
+  const last = p => w.reviewed.get(p.key)?.at || 0, area = p => p.box[2] * p.box[3];
+  return people.find(p => named.has(p.id))
+    || people.filter(p => t - last(p) >= SHEET_GAP_MS).sort((a, b) => holds.has(b.id) - holds.has(a.id) || last(a) - last(b) || area(b) - area(a))[0] || null;
+}
+// The sheet for a look at the frame taken at t: { jpeg, who (the person's letter), frames, seconds (the time its
+// moments cover), left (the look is the 'left' cue's), marked, items (the server's boxes are on its moments; an
+// item's among them) } or null. Its moments are the tracker's own pictures, so each cut is where the person was found
+// in that very picture; the marks (look-marks.js stripMarks, each moment with its own cut) as on the motion strip.
+async function trackSheet(cam, rules, t, hint, cue) {
+  const w = workers.get(cam.id);
+  if (!w?.trackShots.length || !sheetWanted(cam, rules)) return null;
+  const who = sheetPerson(cam, w, t, hint), shots = new Map(w.trackShots.map(s => [s.t, s.jpeg]));
+  const picks = who && trackMoments(personPath(cam.id, who.key, t - TRACK.seconds * 1000, t + TRACK.afterMs).filter(m => shots.has(m.t)));
+  // How wide a moment is on the sheet, by the size of the tracker's pictures in pixels (trackPeople; else as the
+  // camera's frame width has it): 0 for a person too small in them.
+  const win = picks && trackWindow(picks.map(m => m.box)), tile = win ? trackTile(win, w.shotSize || [camDetect(cam).frameWidth, camDetect(cam).frameWidth * 9 / 16]) : 0;
+  if (!tile) return null;
+  const seen = w.reviewed.get(who.key) || w.reviewed.set(who.key, { id: who.id, first: picks[0].t, last: picks.at(-1).t, at: 0, left: false }).get(who.key);
+  seen.at = picks.at(-1).t;
+  const cols = Math.min(TRACK.cols, picks.length), stats = sheetCount(cam.id);
+  try {
+    const { jpeg } = await grabOnce({ type: 'jpegs', jpegs: picks.map(m => shots.get(m.t)) }, { width: tile, region: [0, 0, ...win.size], follow: win.at, strip: { frames: picks.length, seconds: 1, cols }, timeoutMs: STRIP_TIMEOUT });
+    stats.made++;
+    const sheet = { jpeg, who: who.id, frames: picks.length, seconds: (picks.at(-1).t - picks[0].t) / 1000, left: cue === 'left' };
+    if (!marksOn(cam)) return sheet;
+    const staff = staffAt(cam, t), moments = picks.map((m, k) => ({ ...momentOf(cam, m.t, staff), region: [...win.at[k], ...win.size] })), marks = stripMarks(moments);
+    return marks.length ? { ...sheet, marked: true, items: moments.some(m => m.items.length), jpeg: await drawZones(jpeg, [], marks, { cols, rows: Math.ceil(picks.length / cols), pad: STRIP_PAD }) } : sheet;
+  } catch (e) { stats.failed++; console.warn('[ai] track sheet', cam.name, e.message); return null; }
+}
+// The 'left' cues of one picture of the person tracker (marks: people.js peopleMarks of it, at: its time): each
+// shopper the tracker no longer has (their mark is gone: MARK_MS after the last picture they were found in) who was
+// in view LEFT_MIN_MS, with LEFT_UNSEEN_MS of it after their last sheet. The cue's frame is that last picture (t); it
+// is asked for until a look takes it (trackPeople sets left) or the picture is too old for it; someone found again
+// (they were behind a shelf) can leave again. Keeps w.reviewed.
+function leftCues(w, marks, at) {
+  const here = new Set(marks.map(personKey)), out = [];
+  for (const p of marks) if (!p.lost) Object.assign(w.reviewed.get(personKey(p)) || w.reviewed.set(personKey(p), { id: p.id, first: p.since, at: 0, left: false }).get(personKey(p)), { last: at, left: false, staff: !!p.staff, mid: [p.box[0] + p.box[2] / 2, p.box[1] + p.box[3] / 2] });
+  for (const [key, e] of w.reviewed) {
+    if (at - e.last > LEFT_FORGET_MS) { w.reviewed.delete(key); continue; }
+    if (here.has(key) || e.left || e.staff || !e.mid || at - e.last > LEFT_SHOT_MS - URGENT_GAP_MS || e.last - e.first < LEFT_MIN_MS || e.last - e.at < LEFT_UNSEEN_MS) continue;
+    out.push({ kind: 'left', key, t: e.last, at: e.mid, text: `the server's person tracker followed person ${e.id} for ${dur(e.last - e.first)}, and they have now left the view: their track picture shows their last moments in it, which no look has judged yet (most people who leave have done nothing)` });
+  }
+  return out;
+}
+
 // A look's calls: the camera's sub-agents grouped by their agents' model, one call per model (an agent on Default asks
 // the site's default vision model). While the agents keep one model (Default, as every agent starts) a look is one
 // call, however many rules watch the camera: no agent costs a call of its own (owner, 2026-12-20: "without
@@ -916,14 +997,15 @@ function callGroups(cam, rules) {
 // is about when the call carries others too). License plates are never asked for: the server's plate reader reads
 // them (readPlates). The sub-agents' numbers (subOf) and the site's outcomes (noteOutcome) count it, and when a
 // provider refuses it for a rate limit its agents rest (agentOf). Resolves the answer: { rules, r (the reply), usage,
-// model, close, strip, sent (the request as it went, for a compared model: shadowLook), ms }.
+// model, close, strip, sheet (the person's track sheet: trackSheet, for a theft rule), sent (the request as it went,
+// for a compared model: shadowLook), ms }.
 const REPLY_PER_PICTURE = 250;
 // Why a reply could not be read, for its error: cut off at the call's reply limit (finish 'length': openrouter.js
 // send, from every provider), or no JSON in it.
 const unread = ({ finish }, limit) => finish === 'length' ? `cut off at the reply limit of ${limit} tokens` : 'not JSON';
-async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip, boxed }) {
+async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip, sheet, boxed }) {
   const groups = zoneGroups(rules, cam.id);
-  const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
+  const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null, track = rules.some(sheetFor) ? sheet : null;
   const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : '', boxed ? legend(boxed, !!shown?.marked, !!shown?.items) : ''].filter(Boolean).join('\n');
   const about = rules.map((r, i) => hintFor(r, hint, cue) ? `R${i + 1}` : '').filter(Boolean);
   const why = !about.length ? '' : about.length < rules.length ? `${hint} (this reason is about ${about.join(', ')} only: it says nothing for or against the other rules)` : hint;
@@ -932,13 +1014,13 @@ async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, mov
   calling.set(cam.siteId, (calling.get(cam.siteId) || 0) + 1);
   try {
     const sent = {
-      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, why, groups, moved, closeUp?.region, told, shown, posText(cam, rules, t)) }],
-      images: [image, closeUp?.jpeg, shown?.jpeg].filter(Boolean), json: true,
+      siteId: cam.siteId, camId: cam.id, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: buildPrompt(cam, rules, history, why, groups, moved, closeUp?.region, told, shown, posText(cam, rules, t), track) }],
+      images: [image, closeUp?.jpeg, shown?.jpeg, track?.jpeg].filter(Boolean), json: true,
       // No thinking: the alerts of this look are sent the moment its reply is in.
       think: false,
       // Each rule's evidence needs room: never let the reply be cut off before the last rule, nor before what the
-      // close-up and the motion strip show (REPLY_PER_PICTURE each: a three-picture look was cut off at 900 tokens).
-      maxTokens: Math.max(siteSettings(cam.siteId).openrouter.maxTokens || 0, 500 + rules.length * 90 + ((closeUp ? 1 : 0) + (shown ? 1 : 0)) * REPLY_PER_PICTURE)
+      // close-up, the motion strip and the person's track show (REPLY_PER_PICTURE each: a three-picture look was cut off at 900 tokens).
+      maxTokens: Math.max(siteSettings(cam.siteId).openrouter.maxTokens || 0, 500 + rules.length * 90 + ((closeUp ? 1 : 0) + (shown ? 1 : 0) + (track ? 1 : 0)) * REPLY_PER_PICTURE)
     };
     const reply = await chat({ ...sent, model: model || undefined }), { text, usage, model: used } = reply;
     // A reply that cannot be read (cut off, not JSON) is a failed call, never a look that saw nobody.
@@ -947,7 +1029,7 @@ async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, mov
     noteOutcome(cam.siteId, true);
     const ms = Date.now() - began;
     for (const s of mine) Object.assign(s, { runs: s.runs + 1, lastAt: Date.now(), lastError: '', avgMs: s.avgMs ? Math.round(s.avgMs * 0.8 + ms * 0.2) : ms });
-    return { rules, r, usage, model: used, asked: model, close: closeUp, strip: shown, sent, ms };
+    return { rules, r, usage, model: used, asked: model, close: closeUp, strip: shown, sheet: track, sent, ms };
   } catch (e) {
     noteOutcome(cam.siteId, false, e.message);
     for (const s of mine) Object.assign(s, { errors: s.errors + 1, lastAt: Date.now(), lastError: e.message });
@@ -975,18 +1057,19 @@ const hintFor = (rule, hint, cue) => !!hint && (cue === 'pos' ? aboutRegister(ru
 // taken: whether the model saw a theft rule's item being taken from its place (true, false; none: it did not say).
 // outside: a match of a rule bound to its zones on the camera (boundZones) whose evidence the model marked is all
 // outside them: no match and no alert; kept to count them. An object outside them is not tied to the rule.
-function verdictsOf({ rules, r, strip }) {
+// reviewed: a theft rule's match from a call that had a person's track sheet (trackSheet): the sequence was judged.
+function verdictsOf({ rules, r, strip, sheet }) {
   const verdicts = [];
   for (const m of Array.isArray(r.rules) ? r.rules : []) {
     const rule = findRule(rules, m?.id);
     if (!rule || verdicts.some(v => v.rule === rule)) continue;
     const matched = truthy(m.matched), held = matched && !!strip && asksHeld(rule) && truthy(m.inHandAfter);
-    verdicts.push({ rule, matched: matched && !held, ...(held && { held }), ...(asksHeld(rule) && m.taken != null && { taken: truthy(m.taken) }), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || ''), summary: String(m.summary || '') });
+    verdicts.push({ rule, matched: matched && !held, ...(held && { held }), ...(matched && !held && sheet && sheetFor(rule) && { reviewed: true }), ...(asksHeld(rule) && m.taken != null && { taken: truthy(m.taken) }), confidence: conf(m.confidence), evidence: String(m.evidence || m.reason || ''), summary: String(m.summary || '') });
   }
   return verdicts;
 }
-function readAnswer({ rules, r, close, strip }, camId) {
-  const verdicts = verdictsOf({ rules, r, strip });
+function readAnswer({ rules, r, close, strip, sheet }, camId) {
+  const verdicts = verdictsOf({ rules, r, strip, sheet });
   const likely = new Set(verdicts.filter(v => v.matched).map(v => v.rule.id));
   const trackRules = rules.filter(tracks), followed = new Set();
   // The tracked label (cash) and its rule, for the bank notes of the close-up.
@@ -1113,14 +1196,14 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   const det = camDetect(cam), started = Date.now(), parts = callGroups(cam, rules);
   // Each call's frame has its rules' zones outlined and tinted and what the server's own detectors found in it boxed
   // and named (lookDrawn: for every rule; with the site's marks off, the cash watch's alone on a cash rule's call); the
-  // stored frame stays clean. The bank note close-up (cashCloseUp) and the motion strip (motionStrip, with the same
-  // marks on its moments: markStrip) are cut meanwhile, once for the look.
+  // stored frame stays clean. The bank note close-up (cashCloseUp), the motion strip (motionStrip, with the same
+  // marks on its moments: markStrip) and one shopper's track sheet (trackSheet) are cut meanwhile, once for the look.
   // found: the detector's objects in the frame (one run per frame: objectsIn), waited for MARKS_WAIT_MS at most.
   const found = detectorReady() ? await Promise.race([objectsIn(jpeg).catch(() => null), sleep(MARKS_WAIT_MS).then(() => null)]) : null;
   const drawn = lookDrawn(cam, rules, t, found), boxesOf = p => marksOn(cam) || p.rules.some(r => trackOf(r)) ? drawn.marks : [];
-  const [close, strip, ...images] = await Promise.all([cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue).then(s => markStrip(cam, rules, s, t)), ...parts.map(p => drawZones(jpeg, zoneGroups(p.rules, cam.id), boxesOf(p)))]);
+  const [close, strip, sheet, ...images] = await Promise.all([cashCloseUp(cam, rules, jpeg, t, manual || present), motionStrip(cam, rules, jpeg, t, manual || present, cue).then(s => markStrip(cam, rules, s, t)), trackSheet(cam, rules, t, hint, cue).catch(e => { console.warn('[ai] track sheet', cam.name, e.message); return null; }), ...parts.map(p => drawZones(jpeg, zoneGroups(p.rules, cam.id), boxesOf(p)))]);
   const history = recentObs(cam.id), failed = [];
-  const answers = (await Promise.allSettled(parts.map((p, i) => askAgents(cam, p, { image: images[i], jpeg, t, hint, cue, moved, history, close, strip, boxed: boxesOf(p).length ? drawn.kinds : null }))))
+  const answers = (await Promise.allSettled(parts.map((p, i) => askAgents(cam, p, { image: images[i], jpeg, t, hint, cue, moved, history, close, strip, sheet, boxed: boxesOf(p).length ? drawn.kinds : null }))))
     .flatMap((x, i) => {
       if (x.status === 'fulfilled') return [x.value];
       const error = x.reason instanceof Error ? x.reason : new Error(String(x.reason));
@@ -1166,9 +1249,11 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     if (people.length && !people.some(b => standsIn(b, zones))) { v.matched = false; v.outside = true; }
   }
   // A match of a rule about taking merchandise (asksHeld) that neither the AI (taken) nor the item tracker saw an item
-  // being taken for is no match and no alert (untaken; one of the two: a check, below).
+  // being taken for is no match and no alert (untaken; one of the two: a check, below). Not one that judged a person's
+  // track (reviewed): hiding an item seen over the sequence is a check without the taking too (owner, 2026-12-22:
+  // "Implement person track video analysis like Spacture", which flags the gesture; as a check, never an alert).
   const noItem = new Map(verdicts.filter(v => v.matched && asksHeld(v.rule)).map(v => [v.rule, untaken(cam, t, v, objects, det)]));
-  for (const v of verdicts) if (noItem.get(v.rule) > 1) { v.matched = false; v.untaken = true; }
+  for (const v of verdicts) if (noItem.get(v.rule) > 1 && !v.reviewed) { v.matched = false; v.untaken = true; }
   // The person of a match the AI tied nobody to (track.js incidentPeople says who), in the rule's zones when it is
   // bound to some: tied to the rule here, so the alert's picture boxes them and its clips follow them as the incident's
   // (noteIncident below), as when the model ties them itself. Not for a rule whose marks the operator worded.
@@ -1194,7 +1279,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     if (like.some(v => v >= CASH_SURE)) noteSeen(cam.id, t); // bank notes to the model: they count for a minute (noCashSeen)
   }
   const obs = {
-    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: [...new Set(answers.map(a => a.model).filter(Boolean))].join(', '), ms: Date.now() - started, manual, ...(still && { still: true }), ...(cue && { cue }), ...(close && { closeUp: close.region }), ...(strip && { strip: true }),
+    id: uid('o_'), t, camId: cam.id, siteId: cam.siteId, frame, model: [...new Set(answers.map(a => a.model).filter(Boolean))].join(', '), ms: Date.now() - started, manual, ...(still && { still: true }), ...(cue && { cue }), ...(close && { closeUp: close.region }), ...(strip && { strip: true }), ...(sheet && { track: sheet.who }),
     description: scene.description, people: Math.max(...read.map(x => x.people)), vehicles: Math.max(...read.map(x => x.vehicles)),
     objects, tags: [...new Set([scene, ...read].flatMap(x => x.tags))].slice(0, 20),
     tokens: answers.reduce((n, a) => n + (a.usage?.total_tokens || 0), 0),
@@ -1216,6 +1301,7 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   const noCash = await noCashSeen(cam, jpeg, t, verdicts, objects, !!like && marked.some((o, i) => like[i] >= CASH_SURE));
   const site = db.sites.find(s => s.id === cam.siteId), began = incidentStart(cam.id, t, eventAt);
   let closeFrame = null; // the close-up, kept with an alert of the cash rule (the alert page shows it)
+  let trackFrame = null; // the person's track sheet, kept with an alert of a theft rule (the same)
   for (const v of verdicts) {
     const { rule } = v, act = ruleActions(rule);
     const quiet = !(v.confidence >= minOf(rule, det)), unseen = v.matched && !quiet && (nobody.has(rule) ? true : noCash && trackOf(rule) ? 'cash' : noItem.get(rule) ? 'item' : false);
@@ -1231,8 +1317,9 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
     if (outcome) noteIncident(cam.id, t, rule.name, objects.filter(o => o.box && o.rules.includes(rule.id) && PERSON.test(o.label)).map(o => o.box));
     if (outcome !== 'alerts' && outcome !== 'checks') continue;
     if (close && trackOf(rule)) closeFrame ||= { frame: keepFrame(cam, t, close.jpeg), box: close.region };
+    if (sheet && sheetFor(rule)) trackFrame ||= { frame: keepFrame(cam, t, sheet.jpeg), who: sheet.who, frames: sheet.frames, seconds: Math.round(sheet.seconds) };
     const check = outcome === 'checks', notify = check ? quietNotify(act?.notify) : act?.notify;
-    const a = makeAlert({ cam, t, frame, severity: check ? 'info' : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify, began, check, unseen, ...(close && trackOf(rule) && { closeUp: closeFrame }) });
+    const a = makeAlert({ cam, t, frame, severity: check ? 'info' : rule.severity, title: rule.name, summary: brief(v.summary || v.evidence || obs.description), confidence: v.confidence, ruleId: rule.id, objects, notify, began, check, unseen, ...(close && trackOf(rule) && { closeUp: closeFrame }), ...(sheet && sheetFor(rule) && { track: trackFrame }) });
     alerts.push(a);
     notifyAlert(a, cam, site, jpeg, notify).catch(e => console.warn('[notify]', e.message));
   }
@@ -1321,6 +1408,7 @@ function lookKinds(r) {
 // Whether a rule asks for a look at a cue ({ kind, scene? }): one of the kinds above, or a tracker's cue it is about.
 function asksFor(r, cue) {
   const k = cue.kind;
+  if (k === 'left') return sheetFor(r); // the person track review's: a shopper left the view (leftCues)
   if (k !== 'arrive' && k !== 'vehicle' && k !== 'object' && k !== 'scene') return ruleCues(r).includes(k);
   const l = lookKinds(r);
   return k === 'arrive' ? l.arrive : k === 'vehicle' ? l.vehicle : k === 'object' ? l.objects.length > 0 : !!l.scene && (!cue.scene || l.scene === cue.scene);
@@ -1391,7 +1479,11 @@ function trackPeople(cam, w, jpeg, at, d) {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     const objects = Object.assign(all.filter(o => !o.faint && !o.goods), { aspect: all.aspect, width: all.width, height: all.height });
     if (readsPlates(cam)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
-    w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
+    // The tracker's pictures: the last TRACK_SHOTS, and where a person's track may be reviewed (sheetWanted) those of
+    // the sheet's time and of the wait for the look that gets it.
+    const keepMs = sheetWanted(cam, rules) ? TRACK.seconds * 1000 + LEFT_SHOT_MS : 0;
+    if (all.width && all.height) w.shotSize = [all.width, all.height];
+    w.trackShots.push({ t: at, jpeg }); while (w.trackShots.length > TRACK_SHOTS && w.trackShots[0].t < at - keepMs) w.trackShots.shift();
     // What a hand holds that the cash watch knows as something else (bank notes, a receipt, a card, a phone) is no merchandise.
     const things = plan.items ? notMoney(all.filter(o => isGoods(o.label)), watchNear(cam.id, at, TRACK_MS)) : [];
     const cues = followPeople(cam.id, all.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rules, cam.id), things, { ...opts, gray: all.gray });
@@ -1407,10 +1499,11 @@ function trackPeople(cam, w, jpeg, at, d) {
     const shotOf = c => (c.t && w.trackShots.find(s => s.t === c.t)) || { t: at, jpeg };
     if (cueing) cues.push(...localWork(cam, w, rules, ai, objects, cues, shotOf, at));
     else decideEmpty(cam, w, rules, objects, { t: at, jpeg });
+    if (keepMs) cues.push(...leftCues(w, marks, at)); // after the tracker's own: what someone does counts before that someone left
     for (const c of cues) {
       // A fall is not asked of the AI for a rule whose falls the server alerts on by itself.
       if (!cueWatched(c.kind === 'fall' ? ai.filter(r => localOf(r, cam, cueing)?.by !== 'fall') : ai, cam.id, c)) continue;
-      askLook(w, c, shotOf(c), cueing);
+      if (askLook(w, c, shotOf(c), cueing) && c.kind === 'left') { w.reviewed.get(c.key).left = true; sheetCount(cam.id).left++; }
       if (!cueing) break;
     }
   }, () => {}) // the detector refused or failed the picture: the next frame tries again
@@ -1420,11 +1513,13 @@ function trackPeople(cam, w, jpeg, at, d) {
 // A cue asks for a look at once (w.urgent: its reason, as the prompt says it; w.urgentShot: its frame and kind). While
 // one waits already, the new one is dropped, or with more its reason is added to the one waiting (on cues: a person
 // who came in is told once, so the cue must not be lost behind another).
+// Whether the cue was taken (its reason is the waiting look's, or part of it).
 function askLook(w, cue, shot, more = false) {
   if (!w.urgent) { w.urgent = cue.text; w.urgentShot = { t: shot.t, jpeg: shot.jpeg, cue: cue.kind }; }
   else if (more && !w.urgent.includes(cue.text)) w.urgent = `${w.urgent}; also ${cue.text}`.slice(0, ASK_MAX);
-  else return;
+  else return false;
   w.cues++;
+  return true;
 }
 
 // On cues, what one picture of the person tracker gives besides the tracker's own cues (objects: the detector's, of
@@ -1774,7 +1869,7 @@ function onFrame(cam, w, jpeg, g) {
   // again with the frame of the look that failed (again) leaves what moved since then (and what the tracker asked
   // for) owed for the look after it: that frame was the best of its stretch of the movement, and the few seconds
   // since are not.
-  const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot?.jpeg && now - w.urgentShot.t <= CUE_SHOT_MS ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
+  const shot = checkedShot || (again ? w.retry : urgent ? (w.urgentShot?.jpeg && now - w.urgentShot.t <= (w.urgentShot.cue === 'left' ? LEFT_SHOT_MS : CUE_SHOT_MS) ? w.urgentShot : { t: now, jpeg }) : peak || { t: now, jpeg });
   // The cue whose reason this look is told (hint): the person tracker's, or 'pos' (the POS feed's onException); the
   // observation keeps it. Also when the camera's own interval made the look before the cue's turn came (URGENT_GAP_MS):
   // the reason goes to the rules that cue is about (hintFor), as it does at a look the cue asked for.
@@ -1889,14 +1984,14 @@ export function reconcile() {
     // inView, check, checks: the person check (stage 1b): its last look saw someone the check looks for, the
     // check of the frame a look would be given, and its checks, looks skipped and audits since the start.
     // trackAt, cues: the person tracker (stage 1c): when it last took a frame, and the looks its cues asked for;
-    // drawn, itemsDrawn: the live tiles and the clips' marks have people or items of it; trackShots: its last pictures.
+    // drawn, itemsDrawn: the live tiles and the clips' marks have people or items of it; trackShots: its last pictures (shotSize: their size in pixels); reviewed: whose track was reviewed when (sheetPerson).
     // recent: the AI stream's last frames, for the motion strip of a camera whose video the server does not hold (keepRecent).
     // local, record, objectAt, sceneAt, sceneBusy, sceneMute, restRef, restAt, unlooked: the looks on cues (stage 1d): the
     // state of the rules the server decides and of the things standing in view (local-rules.js), the camera's last
     // record (localRecord), when a knife or bat last asked for a look, the scene pictures (watchScene), the last still
     // picture the AI saw and when (restChanged), and the movements that got no look since the start.
     // plateAt, plateBusy, plateMovedAt: the plate watch (watchPlates): its last picture, one in hand, the last frame that moved.
-    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsWanted: false, itemsDrawn: false, trackShots: [], urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0, outside: 0 }, zoneCheckAt: 0, plateAt: 0, plateBusy: false, plateMovedAt: 0 };
+    const w = { local: localState(), record: null, objectAt: 0, sceneAt: 0, sceneBusy: false, sceneMute: {}, restRef: null, restAt: 0, unlooked: 0, trackAt: 0, cues: 0, drawn: false, itemsWanted: false, itemsDrawn: false, trackShots: [], shotSize: null, reviewed: new Map(), urgentShot: null, urgentCash: null, since: Date.now(), lookAt: 0, release: null, stuck: 0, restarts: 0, lastRun: 0, credit: LOOKS_IN_HAND, creditAt: Date.now(), busy: false, motion: 0, box: null, gate: new MotionGate(), quiet: 0, occupied: false, owesStill: false, runs: 0, skipped: 0, errors: 0, fails: 0, retry: null, motionEvents: 0, eventAt: 0, endedAt: 0, lastMotionAt: 0, movedAt: 0, hits: 0, error: '', streamError: '', status: 'starting', lastFrameAt: 0, sampledAt: 0, peak: null, recent: null, inView: false, check: null, checks: { runs: 0, empty: 0, skipped: 0, audits: 0, outside: 0 }, zoneCheckAt: 0, plateAt: 0, plateBusy: false, plateMovedAt: 0 };
     w.unsub = follow(id, 'ai', (jpeg, g) => { const cam = db.cameras.find(c => c.id === id); if (cam) onFrame(cam, w, jpeg, g); }, s => { w.status = s.status; w.streamError = s.status === 'live' ? '' : s.error || w.streamError; });
     workers.set(id, w);
     watchHealth(id); // the camera health service (camera-health.js): offline from here if no frame comes
@@ -1965,6 +2060,8 @@ export function applyReport(siteId) {
 // strip: the motion strip on the camera (motionStrip), null until one was first made: the strips made and failed since
 // the server started, of those made how many came from held video (held) and from the AI's own frames (frames), and
 // those not made because the video was damaged at that moment (damaged).
+// track: the person track review on the camera (trackSheet), null until a sheet was first tried: the sheets made and
+// failed and the looks asked for because a shopper left the view (left), since the server started.
 // sharp: the sharper poses (sharpPoses), null until one was first tried: the cuts made and failed, the people in
 // them and how many got a pose there, and noGain (the camera's held video is no sharper than its frames).
 // engine: the one AI engine of this server: its running camera workers (all sites), the browsers listening now
@@ -2008,7 +2105,7 @@ export function aiStatus(siteId) {
     agents: agentsOf(siteId, now),
     cameras: Object.fromEntries([...workers].filter(([id]) => mine(id)).map(([id, w]) => {
       const cam = db.cameras.find(c => c.id === id), d = camDetect(cam), tp = trackPlan(cam, d);
-      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, onCues: cueMode(cam, d), unlooked: w.unlooked, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), watch: watchStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
+      return [id, { status: w.status, runs: w.runs, skipped: w.skipped, error: w.error, streamError: w.streamError, via: aiVia(id), lastFrameAt: w.lastFrameAt, lastRun: w.lastRun, busy: w.busy, errors: w.errors, retry: !!w.retry, inHand: Math.floor(inHand(w, lookGapMs(cam, w, d, false), now)), restarts: w.restarts, stuck: w.stuck, motionEvents: w.motionEvents, eventAt: w.eventAt, lastMotionAt: w.lastMotionAt, onMotion: d.motionGate, onCues: cueMode(cam, d), unlooked: w.unlooked, usage: camUsageToday(siteId, id), intervalSec: camIntervalSec(cam), check: checkOf(cam, w), people: tp ? { ...(peopleStatus(id) || { now: 0, longestSec: 0, items: 0 }), cues: w.cues, ...(tp.pose && { found: itemCounts(id) }) } : null, cash: cashStatus(id), watch: watchStatus(id), closeUp: closeStats.has(id) ? { made: closeOf(id).made, failed: closeOf(id).failed, noGain: closeOf(id).noGainUntil > now } : null, strip: stripStats.has(id) ? { ...stripOf(id) } : null, track: sheetStats.has(id) ? { ...sheetCount(id) } : null, sharp: sharpStats.has(id) ? { made: sharpOf(id).made, failed: sharpOf(id).failed, people: sharpOf(id).people, posed: sharpOf(id).posed, noGain: sharpOf(id).noGainUntil > now } : null }];
     }))
   };
 }

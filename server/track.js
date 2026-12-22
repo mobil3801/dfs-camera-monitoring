@@ -79,7 +79,7 @@ const INCIDENT_OVERLAP = 0.2;  // the AI's box of a person and the tracker's are
 const cams = new Map();        // camId -> { tracks, ended, registers, unsub, lastAt, ai: { t, objects } (the last look's untracked marks), watch: { t, objects } (the cash watch's marks), counts }
 const history = new Map();     // camId -> [{ t, objects }] (newest last; a look's comes in late, with its frame's time)
 const itemHistory = new Map(); // camId -> [{ t, objects }]: the items in people's hands (noteItems), newest last
-const peopleHistory = new Map(); // camId -> [{ t, people: [{ key, id, box }] }]: the people the person tracker follows (notePeople), newest last
+const peopleHistory = new Map(); // camId -> [{ t, people: [{ key, id, box, staff?, lost? }] }]: the people the person tracker follows (notePeople), newest last; lost: not found in that picture
 const suspects = new Map();    // camId -> Map(person key -> Set of the rule names their incidents are of) (noteIncident)
 const alertHistory = new Map(); // camId -> [{ t, title }]: the camera's alerts (noteAlert), newest last
 let seq = 0, movementHandler = null;
@@ -118,9 +118,10 @@ export function noteItems(camId, t, items) {
 }
 // The people the person tracker follows on a camera (people.js peopleMarks, after each of its pictures: analyzer.js
 // trackPeople), for the incidents in alert clips: each with a key of their own (the tracker's letters are used again).
+export const personKey = p => `${p.id}${p.since}`; // of one of people.js peopleMarks' people
 export function notePeople(camId, t, people) {
   const h = peopleHistory.get(camId) || peopleHistory.set(camId, []).get(camId);
-  h.push({ t, people: people.map(p => ({ key: `${p.id}${p.since}`, id: p.id, box: round(p.box), ...(p.staff && { staff: true }) })) });
+  h.push({ t, people: people.map(p => ({ key: personKey(p), id: p.id, box: round(p.box), ...(p.staff && { staff: true }), ...(p.lost && { lost: true }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
   const who = suspects.get(camId);
   if (who) for (const k of [...who.keys()]) if (!h.some(e => e.people.some(p => p.key === k))) who.delete(k);
@@ -161,10 +162,12 @@ export function itemTaken(camId, t, boxes) {
 // Each as the AI's own box of that person where it gave one (the same array: the caller ties that object), else the
 // tracker's box. [] when none of these says who.
 const NAMED = /\b(?:[Pp]erson|[Ee]mployee)\s+([A-Z]|P\d+)\b/g;
+// The tracker's letters of the people some words name ("person B", as the marks, the cues and the AI's answers do).
+export const namedIn = text => new Set([...String(text || '').matchAll(NAMED)].map(m => m[1]));
 export function incidentPeople(camId, t, text, boxes, { staff = true } = {}) {
   const people = peopleAt(camId, t).filter(p => staff || !p.staff), by = ids => people.filter(p => ids.has(p.id));
   const own = p => boxes.map(b => ({ b, v: overlap(b, p.box) })).sort((x, y) => y.v - x.v).find(x => x.v >= INCIDENT_OVERLAP)?.b || p.box;
-  const said = by(new Set([...String(text || '').matchAll(NAMED)].map(m => m[1])));
+  const said = by(namedIn(text));
   if (!said.length && boxes.length === 1) return [boxes[0]];
   const who = said.length ? said : people.length === 1 ? people : by(new Set((nearest(itemHistory.get(camId), t, INCIDENT_MS)?.objects || []).map(o => o.who)));
   return [...new Set(who.map(own))];
@@ -180,6 +183,11 @@ export function peopleAt(camId, t, within = INCIDENT_MS) {
   const k = (t - a.t) / (b.t - a.t), [near, far] = k < 0.5 ? [a, b] : [b, a];
   return near.people.map(p => { const q = far.people.find(x => x.key === p.key); if (!q) return p; const [from, to] = near === a ? [p, q] : [q, p]; return { ...p, box: round(between(from.box, to.box, k)) }; });
 }
+// Where the person tracker found one person (key: peopleAt's) on a camera in its pictures from `from` to `to`:
+// [{ t, box }], oldest first; a picture it did not find them in (lost: drawn at their last place for a moment) is not
+// one. For the person's track sheet (analyzer.js trackSheet), whose moments are those very pictures.
+export const personPath = (camId, key, from, to) => (peopleHistory.get(camId) || []).filter(e => e.t >= from && e.t <= to)
+  .map(e => ({ t: e.t, box: e.people.find(p => p.key === key && !p.lost)?.box })).filter(x => x.box);
 // The items in people's hands at the moment t, for the same marks: the held ones of the tracker's picture nearest t
 // (not those out of sight), each where it was seen: on its way between the pictures before and after t it was seen in
 // (as peopleAt), else as that nearest picture has it, unless it is the tracker's guess there (unseen: no box then).

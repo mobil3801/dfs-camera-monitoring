@@ -138,7 +138,8 @@ export function inRegion(b, r) {
 // The marks of a motion strip: for each of its moments (moments: [{ people, items, watch }] as lookMarks takes them,
 // where the trackers had them then), the same boxes in the same colors on that moment's part of the strip (tile: its
 // number), cut to the part the strip shows (region). A strip's pictures are small: a person has only their letter on
-// the plate, and what is in a hand has no words (the first picture names them).
+// the plate, and what is in a hand has no words (the first picture names them). A moment with a region of its own (a
+// person's track sheet, whose cut moves with the person: analyzer.js trackSheet) is cut to that one.
 export function stripMarks(moments, region = null) {
   const marks = [];
   moments.forEach((m, tile) => {
@@ -147,7 +148,7 @@ export function stripMarks(moments, region = null) {
       ...(m.items || []).slice(0, ITEMS_MAX).map(i => ({ box: i.box, rgb: MARK_COLORS.item, text: '' })),
       ...handsOf(m.watch || []).map(o => handMark(o, false))
     ];
-    for (const x of list.slice(0, TILE_MAX)) { const box = inRegion(x.box, region); if (box) marks.push({ ...x, box, tile }); }
+    for (const x of list.slice(0, TILE_MAX)) { const box = inRegion(x.box, m.region || region); if (box) marks.push({ ...x, box, tile }); }
   });
   return marks;
 }

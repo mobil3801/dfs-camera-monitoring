@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
 process.env.DATA_DIR = DATA;
-const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, itemTaken, noteIncident, incidentPeople, noteAlert } = await import('../server/track.js');
+const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, itemTaken, noteIncident, incidentPeople, namedIn, personPath, personKey, noteAlert } = await import('../server/track.js');
 await (await import('../server/cv.js')).loadCv(); // the template matching is OpenCV's: loaded first, so a look's marks are taken at once
 const { follow, forgetPeople } = await import('../server/people.js');
 const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
@@ -151,6 +151,19 @@ test('on a camera without register zones, a mark that moves far is reported, and
   assert.deepEqual(r.map(x => x.end), ['moving', 'gone']);
   assert.deepEqual(r[0].from.map(v => Math.round(v * 100)), [20, 50]);
   assert.equal(r[1].text, 'marked 3 s ago at the middle left (20%, 50%); then went out of sight just now at the middle center (40%, 50%)', 'no zones: nothing said about them');
+});
+
+test('one person\'s path for their track sheet: the pictures the tracker found them in, oldest first', () => {
+  const cam = 'c_path', at = k => T0 + 880e3 + k * 1000, a = { id: 'A', since: at(0) }, b = { id: 'B', since: at(1) };
+  notePeople(cam, at(0), [{ ...a, box: [0.1, 0.3, 0.1, 0.4] }]);
+  notePeople(cam, at(1), [{ ...a, box: [0.2, 0.3, 0.1, 0.4] }, { ...b, box: [0.7, 0.3, 0.1, 0.4] }]);
+  notePeople(cam, at(2), [{ ...a, box: [0.2, 0.3, 0.1, 0.4], lost: true }, { ...b, box: [0.6, 0.3, 0.1, 0.4] }]);
+  notePeople(cam, at(3), [{ ...a, box: [0.4, 0.3, 0.1, 0.4] }]);
+  assert.deepEqual(personPath(cam, personKey(a), at(0), at(3)).map(m => [m.t - at(0), m.box[0]]), [[0, 0.1], [1000, 0.2], [3000, 0.4]], 'not the picture they were only drawn in at their last place');
+  assert.deepEqual(personPath(cam, personKey(b), at(0), at(3)).map(m => m.box[0]), [0.7, 0.6]);
+  assert.deepEqual(personPath(cam, personKey(a), at(1), at(2)).map(m => m.t), [at(1)], 'only the time asked for');
+  assert.equal(peopleAt(cam, at(2)).find(p => p.id === 'A').lost, true);
+  assert.deepEqual([...namedIn('the pose model saw person B\'s hand go to the waist; Employee C stood by, person 2 too')], ['B', 'C']);
 });
 
 test('where the tracker had the people at a moment: between two of its pictures they are on the way; the held items and the hands nearest it', () => {

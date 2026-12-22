@@ -323,10 +323,13 @@ class JpegSplitter {
 // its start), each the region `width` wide, laid out left to right and top to bottom, `cols` to a row, in one JPEG
 // (the motion strip, analyzer.js motionStrip), STRIP_PAD white pixels between them. Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
 // the server already has, one per moment) is tiled the same way, each picture one moment.
+// follow: for such a strip of pictures, where the region is cut in each of them ([[x, y]]: its top left corner in
+// the first picture, the second..., fractions; the region gives the size): a cut that moves with what it shows from
+// picture to picture (a person's track, analyzer.js trackSheet).
 export const STRIP_PAD = 4; // white pixels between a strip's pictures
-export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null, strip = null } = {}) {
+export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null, strip = null, follow = null } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
-  if (src.type === 'jpegs') return ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, Buffer.concat(src.jpegs), region, strip);
+  if (src.type === 'jpegs') return ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, Buffer.concat(src.jpegs), region, strip, follow);
   return ffmpegOnce(src, width, timeoutMs, src.type === 'ts' ? Buffer.concat(src.chunks) : null, region, strip);
 }
 // One picture from the first of these sources (liveSources) that gives one. When several were tried, the error
@@ -340,8 +343,10 @@ export async function grabFirst(sources, opts) {
 }
 // input: what to feed on stdin (a fetched snapshot to cut a region from, or held video). strip: grabOnce's.
 // ffmpeg is started by the server's helper process (runner.js runOnce), not on the server's thread.
-async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null) {
-  const crop = region ? `${TRUE_WIDTH}crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:iw*${region[0].toFixed(4)}:ih*${region[1].toFixed(4)},` : '';
+async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null, follow = null) {
+  // Where the region's top left corner is: its own, or with follow each picture's (n: the picture's number, from 0).
+  const corner = (k, side) => follow ? `'${side}*(${follow.map((p, n) => `${p[k].toFixed(4)}*eq(n,${n})`).join('+')})'` : `${side}*${region[k].toFixed(4)}`;
+  const crop = region ? `${TRUE_WIDTH}crop=iw*${region[2].toFixed(4)}:ih*${region[3].toFixed(4)}:${corner(0, 'iw')}:${corner(1, 'ih')},` : '';
   // A strip's pictures: one every seconds/frames from the start (of JPEGs on stdin: each one), each exactly `width`
   // wide, tiled (the last row is padded when the video ends sooner). Of held video the start is `ss` seconds in, and
   // those seconds are skipped inside the filter, before the moments are picked (cut): ffmpeg applies an output's -ss
