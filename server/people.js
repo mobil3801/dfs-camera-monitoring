@@ -39,7 +39,7 @@
 // drawn red on the live tiles and in alert clips (itemMarks) until put down, put back or out of sight; one gone out of
 // sight at a bag, the waist, a pocket or the chest is the conceal cue at once (and stays drawn on its person, dashed),
 // one put down, put back or laid into a store basket is no longer drawn, and the prompt says who holds what
-// (peopleText). The AI decides, with the motion strip: an item still in the hand afterwards was not hidden.
+// (peopleText). The AI decides, with the look's video: an item still in the hand afterwards was not hidden.
 // Runs on the main thread: a few boxes a second per camera, no pictures.
 import { where, inZone } from './zones.js';
 import { ByteTrack } from './bytetrack.js';
@@ -603,7 +603,7 @@ export function peopleText(camId, zoneSets = [], now = Date.now()) {
     const hand = tr.tucked && now - tr.tucked.t <= TUCK_TEXT_MS ? `; ${dur(now - tr.tucked.t)} ago a hand went from reaching out to ${TUCKED[tr.tucked.at]}` : '';
     return `person ${tr.id}${tr.known ? ` (recognized by face recognition as ${tr.known})` : staff(tr) ? ` (staff: stood in the staff area the operator marked, where only staff go, for ${dur(tr.staffMs)})` : ''}: in view ${dur(tr.last - tr.first)}, ${doing}, at the ${where(last.mid)}${zones.length ? '; ' + zones.join(', ') : ''}${hand}${items.map(x => '; ' + x).join('')}${now - tr.last > 3000 ? ` (not found in the last ${dur(now - tr.last)}: hidden or gone)` : ''}`;
   });
-  const held = shown.some(x => x.items.length) ? "The items in a hand are its goods detector's (it follows the thing that moves with the hand, misses small ones and often names one wrongly, and one it no longer sees may still be in the hand or behind the body): look at the picture and the motion strip for what became of one. Apart from them they" : 'They';
+  const held = shown.some(x => x.items.length) ? "The items in a hand are its goods detector's (it follows the thing that moves with the hand, misses small ones and often names one wrongly, and one it no longer sees may still be in the hand or behind the body): look at the picture and the video for what became of one. Apart from them they" : 'They';
   return `People the server's own person detector follows on this camera (it finds people about once a second and keeps track of each; the times are measured, the letters are its own labels): ${lines.join('; ')}. Use these times for rules about how long someone stays, waits or stands somewhere. ${held} say nothing about what anyone does or holds, and a person the detector missed (small, hidden, at the edge) is still there if you see them.${shown.some(x => x.tr.known || staff(x.tr)) ? ' A person recognized by face is the one the operator named. One in a staff group (Employee, Staff, Cashier...), or named staff for the staff area, works here: handling store goods, the counter or the register is their work, but cash from the register going into their own pocket, clothing or bag is not.' : ''}`;
 }
 // What the prompt says about a person's items in hand (followItems): those held now, and those gone out of sight at

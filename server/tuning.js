@@ -3,7 +3,7 @@
 // person check's model (YOLOX-S, on the detection engine: inference.js) runs for a few seconds in every candidate
 // layout, all threads at once as when every camera is busy, and the layout that checks the most pictures a second
 // wins; within CLOSE of the most, the one that takes the least time a picture, then the one with the fewest threads in
-// all. At most cores - SPARE threads in all: the video streams, the face threads and the motion strips need the rest;
+// all. At most cores - SPARE threads in all: the video streams, the face threads and the looks' videos need the rest;
 // and at most as many detector threads as half the server's memory holds (memoryWorkers).
 // A site server is tuned while it is installed (servers.js, the "CPU tuning" step); any server from Admin Panel →
 // System (Tune). The result is kept in DATA_DIR/tuning.json, for the processor it was measured on: on another one (a

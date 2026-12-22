@@ -57,7 +57,7 @@ const LOW_QUEUE = 2;        // a low-priority picture (the tracker's) is refused
 const CASH_QUEUE = 3;       // the cash watch's: one more may wait (a hand is followed only from picture to picture, and its picture is a quarter of the tracker's work)
 const LATE_LIMIT = 3;        // this many pictures in a row a thread did not answer in time: the threads are ended and started anew
 // The threads a server not tuned runs: one for every four cores (the rest stay with the streams, the face workers and
-// the motion strips), at least one and at most MAX_POOL, and no more than its memory holds (memMb: tuning.js
+// the looks' videos), at least one and at most MAX_POOL, and no more than its memory holds (memMb: tuning.js
 // memoryWorkers). 8 cores: 2 threads, up to 4 cores while every camera is busy.
 export const poolSize = (cores = os.availableParallelism(), memMb = os.totalmem() / 2 ** 20) => Math.max(1, Math.min(MAX_POOL, Math.floor(cores / 4), memoryWorkers(memMb)));
 // The threads this server runs and each run's processor threads: its tuning's (tuning.js; no more than its memory

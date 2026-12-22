@@ -10,8 +10,8 @@
 // Bank notes are found by the vision model, not by a model on the server: none of the open detectors knows them (the
 // person check's YOLOX-S has COCO's 80 classes, with no bank note among them), and on a store counter receipts,
 // lottery and scratch tickets, cigarette packs and cards look much like them. The vision model tells them apart.
-// The prompt words of the motion strip (analyzer.js motionStrip) are here too (stripText, HELD_KEY, heldText): it is
-// cut the same way. And those of the look's video, the same moments as a video (videoText; analyzer.js lookStrips).
+// The prompt words of the look's video (analyzer.js lookClip) are here too (videoText, HELD_KEY, HELD_TEXT): it is
+// cut the same way.
 
 // A box ([x, y, w, h], fractions of the picture) as the corners [x0, y0, x1, y1].
 const corners = b => [b[0], b[1], b[0] + b[2], b[1] + b[3]];
@@ -58,26 +58,20 @@ export const toFrame = (b, r) => [r[0] + b[0] * r[2], r[1] + b[1] * r[3], b[2] *
 const partOf = r => `the part of the first picture from x ${r[0]}, y ${r[1]} to x ${round(r[0] + r[2])}, y ${round(r[1] + r[3])} (fractions of the first picture)`;
 // What the look's prompt says about the close-up (region: where it was cut from) and the key its reply gets.
 export const closeUpText = r => `The second picture is a close-up of this camera's cash area, cut from its full-resolution video at the same moment as the first: ${partOf(r)}, with no zone outlines on it. Hands and what they hold are sharper there: use it to find bank notes and to judge the alert rules. List every US dollar bill you can see in it (green-grey paper bank notes: one bill, or a stack, fold, roll or fan of them) in "banknotes", with its box in the second picture, and leave those out of "objects". Never list receipts, lottery or scratch tickets, coupons, cigarette packs, cards, phones or other paper and objects as bank notes; when nothing in it is clearly a bank note, "banknotes" is [].`;
-// What the look's prompt says about the motion strip (region: where it was cut from, null for the whole picture;
-// which: 'second' or 'third', its place among the pictures). Its six moments are half a second apart around the first
-// picture's moment: the top row the 1.25 s before it, the bottom row the 1.25 s after it (analyzer.js STRIP). A strip
-// that ended at the frame showed a hand lowering a bottle toward an open handbag, and the model called that putting
-// it in; the next second, which showed the bottle still in her hand, was not in it (MOBIL, GROCERY-03, 2026-12-18).
-// What both say alike: where it was cut from, what to use it for, and what hides nothing.
-const cutFrom = r => `It is cut from the camera's full-resolution video, ${r ? partOf(r) : 'the whole picture'}, with no zone outlines on it. Use it to see what hands did and how it ended: an item going into a pocket, a waistband, a sleeve, a jacket or a bag, or being put back, put down, handed over or simply carried.`;
-const NOT_HIDDEN = 'a hand that moves toward a bag, a pocket or the body while it still holds the item hid nothing. Its timing is approximate. Every box you give is in the first picture.';
-export const stripText = (r, which = 'second') => `The ${which} picture is a motion strip: six moments half a second apart around the first picture's moment, in reading order: the top row (left to right) is the second and a quarter before it, the bottom row (left to right) the second and a quarter after it. ${cutFrom(r)} An item went into one only when the bottom row shows it inside or gone and the hand coming away without it; ${NOT_HIDDEN}`;
-// What the look's prompt says about the look's video (region: where it was cut from, null for the whole picture;
-// spec: analyzer.js STRIP_VIDEO, { frames: its moments, seconds: the time they cover, at: which of them, from 0, is
-// the first picture's moment }). Every moment is one second of the video (stream.js stripVideo), so the model is told
-// the real time: a hand that takes three seconds of the video took one.
+// What the look's prompt says about the look's video (r: where it was cut from, null for the whole picture; spec:
+// analyzer.js CLIP, { frames: its moments, seconds: the time they cover, at: which of them, from 0, is the first
+// picture's moment }; hands: a rule about what hands do is among the call's, so the words about hiding an item are
+// for it). Every moment is one second of the video (stream.js stripVideo), so the model is told the real time: a
+// hand that takes three seconds of the video took one. The moments after the frame decide: a strip that ended at the
+// frame showed a hand lowering a bottle toward an open handbag, and the model called that putting it in; the next
+// second, which showed the bottle still in her hand, was not in it (MOBIL, GROCERY-03, 2026-12-18).
 const secs = v => `${Math.round(v * 10) / 10} s`;
-export const videoText = (r, { frames, seconds, at }) => `With the pictures comes a short video of this camera in slow motion: ${frames} moments, ${secs(seconds / frames)} apart, each held for one second of the video, so one second of the video is ${secs(seconds / frames)} of real time. Its first ${at} seconds are the ${secs(at * seconds / frames)} before the first picture's moment, the second after those is that moment, and its last ${frames - 1 - at} seconds are the ${secs((frames - 1 - at) * seconds / frames)} after it. ${cutFrom(r)} An item went into one only when the video's last seconds show it inside or gone and the hand coming away without it; ${NOT_HIDDEN}`;
-// With the motion strip, a theft rule's entry also says, before its verdict, whether the item is still in a hand after
-// the frame (HELD_KEY in the reply's form, heldText on the rule; video: the strip went as the look's video): a match
-// whose item is, is no alert (analyzer.js).
+export const videoText = (r, { frames, seconds, at }, hands = false) => `With the first picture comes a short video of this camera in slow motion: ${frames} moments, ${secs(seconds / frames)} apart, each held for one second of the video, so one second of the video is ${secs(seconds / frames)} of real time. Its first ${at} seconds are the ${secs(at * seconds / frames)} before the first picture's moment, the second after those is that moment, and its last ${frames - 1 - at} seconds are the ${secs((frames - 1 - at) * seconds / frames)} after it. It is cut from the camera's full-resolution video, ${r ? partOf(r) : 'the whole picture'}, with no zone outlines on it. Use it to see what happened around the first picture's moment and how it ended, which no single picture shows: what its moments show is evidence like the first picture's.${hands ? ' Follow what hands did: an item going into a pocket, a waistband, a sleeve, a jacket or a bag, or being put back, put down, handed over or simply carried. An item went into one only when the video\'s last seconds show it inside or gone and the hand coming away without it; a hand that moves toward a bag, a pocket or the body while it still holds the item hid nothing.' : ''} Its timing is approximate. Every box you give is in the first picture.`;
+// With the look's video, a theft rule's entry also says, before its verdict, whether the item is still in a hand
+// after the frame (HELD_KEY in the reply's form, HELD_TEXT on the rule): a match whose item is, is no alert
+// (analyzer.js).
 export const HELD_KEY = ' "inHandAfter": true|false (only for the rules that ask for it),';
-export const heldText = (video = false) => `\n    For this rule also answer "inHandAfter", before "matched": true when the item in question is still seen in a person's hand, outside any bag, pocket or clothing, in ${video ? 'the video\'s last seconds, after the first picture\'s moment' : 'the motion strip\'s bottom row'}; false when it is not (it went inside, or no item is involved). An item still in a hand afterwards was not hidden, however close to a bag it was.`;
+export const HELD_TEXT = '\n    For this rule also answer "inHandAfter", before "matched": true when the item in question is still seen in a person\'s hand, outside any bag, pocket or clothing, in the video\'s last seconds, after the first picture\'s moment; false when it is not (it went inside, or no item is involved). An item still in a hand afterwards was not hidden, however close to a bag it was.';
 // A theft rule's entry also says, before its verdict, whether the item was seen being taken from its place (TAKEN_KEY,
 // TAKEN_TEXT; with or without a strip): the operator's shoplifting rules need both acts, taking and hiding (analyzer.js
 // analyze: a match without the first is a check, or nothing when the server's item tracker saw none either).

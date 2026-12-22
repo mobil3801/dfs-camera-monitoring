@@ -1,9 +1,9 @@
-// Programs the server runs once and waits for (ffmpeg making one picture or one motion strip: stream.js ffmpegOnce)
+// Programs the server runs once and waits for (ffmpeg making one picture or the moments of one look's video: stream.js ffmpegOnce)
 // are started by a small helper process of the server's, not by the server's own process.
 //
 // Why: starting a program first copies the starting process's memory map (Linux fork), and the server's is large
 // with every model loaded (12.8 GB on the VPS, 2026-12-21). Each start then held the server's one thread for a few
-// hundred milliseconds, about one start a second for the motion strips: 19% of the thread's time was spent in spawn
+// hundred milliseconds, about one start a second for the looks' videos: 19% of the thread's time was spent in spawn
 // (metrics.js measureThread) and the thread was held up to 2.5 s at a time, so pages reacted slowly and camera
 // frames reached face recognition in bursts (frames thrown away unread: faces.js WAIT_MAX).
 //

@@ -194,8 +194,11 @@ export function heldVideo(camId, t, stream = 'main', to = t + 1500) {
 // off, a source that is no RTSP stream, or JPEG frames only): the stream to give heldVideo.
 export const heldStream = camId => { const b = buffers.get(camId); return b?.ts ? b.stream : null; };
 // The moment, as an AI frame's time, up to which that video is held (0 when none is): a cut that takes in the moments
-// after a frame just taken waits for it (the motion strip). It runs HELD_LAG_MS ahead of the AI's frames.
+// after a frame just taken waits for it (the look's video). It runs HELD_LAG_MS ahead of the AI's frames.
 export const heldUntil = camId => { const b = buffers.get(camId); return b?.ts && b.frames.length ? b.frames.at(-1).t + HELD_LAG_MS : 0; };
+// The moment, as an AI frame's time, from which that video can be cut (its first keyframe; 0 when none is held): a
+// cut asked for from before it would begin later than asked.
+export const heldFrom = camId => { const b = buffers.get(camId), f = b?.ts ? b.frames.find(it => it.key >= 0) || b.frames[0] : null; return f ? f.t + HELD_LAG_MS : 0; };
 // The camera's newest picture from that video (a source for stream.js grabOnce, as heldVideo), or null when none is
 // held or it is older than maxAgeMs: a picture without a new connection to the camera (the zone editors, api.js).
 const HELD_NOW_MS = 3000; // how much of the video's end is given: it starts at the keyframe before that

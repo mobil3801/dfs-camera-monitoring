@@ -92,7 +92,7 @@ function plate(img, text, x, y, s, rgb) {
 // A mark: a box ([x, y, w, h], fractions of the picture) outlined in its color on a black edge, with its words on a
 // plate over its top left corner (under the box where there is no room over it). Small: the things marked are (a hand
 // is 20 to 80 px of the frame), and the plate must not hide what is beside them.
-// r: the part of the picture the box is a fraction of ([x, y, w, h] in pixels: one moment of a motion strip, tileRects);
+// r: the part of the picture the box is a fraction of ([x, y, w, h] in pixels: one moment of a look's video, tileRects);
 // the whole picture without. The line and the letters go by that part's width (letters at least 2 px a dot there).
 function mark(img, { box, rgb, text }, r = null) {
   const [rx, ry, rw, rh] = r || [0, 0, img.width, img.height];
@@ -123,11 +123,11 @@ function tint(img, z, rgb) {
     }
   }
 }
-// The parts of a tiled picture (a motion strip: cols x rows pictures with pad pixels between them, stream.js
-// STRIP_PAD), each as [x, y, w, h] in pixels, left to right and top to bottom.
-function tileRects(img, { cols, rows, pad = 0 }) {
-  const w = (img.width - (cols - 1) * pad) / cols, h = (img.height - (rows - 1) * pad) / rows;
-  return Array.from({ length: cols * rows }, (_, i) => [(i % cols) * (w + pad), Math.floor(i / cols) * (h + pad), w, h]);
+// The parts of a tiled picture (the moments of a look's video before they are made into it: cols x rows pictures,
+// stream.js grabOnce's strip), each as [x, y, w, h] in pixels, left to right and top to bottom.
+function tileRects(img, { cols, rows }) {
+  const w = img.width / cols, h = img.height / rows;
+  return Array.from({ length: cols * rows }, (_, i) => [(i % cols) * w, Math.floor(i / cols) * h, w, h]);
 }
 
 function line(img, [x0, y0], [x1, y1], t, rgb) {
@@ -141,7 +141,7 @@ function line(img, [x0, y0], [x1, y1], t, rgb) {
 // edge, so it shows on any background), each with its number when the group's zones are numbered; and with the marks
 // drawn on it ([{ box, rgb, text, tile? }]: what the server's own detectors found in the frame, each with its name:
 // look-marks.js), in the same pass over the picture.
-// tiles: the picture is a tiled one ({ cols, rows, pad }: a motion strip), and a mark with a tile (its number, from 0)
+// tiles: the picture is a tiled one ({ cols, rows }: a video's moments), and a mark with a tile (its number, from 0)
 // has its box as fractions of that part.
 // Without zones and marks, or when the frame cannot be decoded, the frame itself. Runs in image-worker.js (drawZones).
 export function outlineZones(jpeg, groups, marks = [], tiles = null) {

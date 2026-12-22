@@ -83,7 +83,7 @@ export async function sendOpenAI(url, headers, body) {
   }
 }
 // OpenAI-format messages: images as data URLs in the last user message, and after them the call's video (an MP4, as
-// OpenRouter's video_url part: only for a model that takes video, openrouter.js takesVideo).
+// OpenRouter's video_url part: only for a model that takes video, openrouter.js videoGap).
 export function openAIMessages(messages, images, video = null) {
   const msgs = structuredClone(messages);
   if (images.length || video) {

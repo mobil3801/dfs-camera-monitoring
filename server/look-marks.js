@@ -1,6 +1,6 @@
 // The marks on the pictures a look gives the vision AI (settings.analysis.lookMarks, on by default; analyzer.js
 // analyze): everything the server's own detectors found in the look's frame, drawn on the copy of the frame the model
-// gets, each as a box with its name written at its top left corner (zones.js outlineZones), and on each moment of the motion strip
+// gets, each as a box with its name written at its top left corner (zones.js outlineZones), and on each moment of the look's video
 // (owner, 2026-12-21: "Draw all detections on the camera screen, so it will helps AI model to analyze", "the camera
 // frame and video", "Use a name for the marked box like Human or Person, Employee, Merchandise, Cash, Coin, Scratch
 // Cards, Lottery Tickets"). The model then sees who the measurements in its prompt are about (the person tracker's
@@ -135,7 +135,7 @@ export function inRegion(b, r) {
   const x0 = Math.max(0, (b[0] - r[0]) / r[2]), y0 = Math.max(0, (b[1] - r[1]) / r[3]), x1 = Math.min(1, (b[0] + b[2] - r[0]) / r[2]), y1 = Math.min(1, (b[1] + b[3] - r[1]) / r[3]);
   return x1 - x0 >= MIN_SIDE && y1 - y0 >= MIN_SIDE ? [x0, y0, x1 - x0, y1 - y0].map(v => Math.round(v * 1000) / 1000) : null;
 }
-// The marks of a motion strip: for each of its moments (moments: [{ people, items, watch }] as lookMarks takes them,
+// The marks of a look's video: for each of its moments (moments: [{ people, items, watch }] as lookMarks takes them,
 // where the trackers had them then), the same boxes in the same colors on that moment's part of the strip (tile: its
 // number), cut to the part the strip shows (region). A strip's pictures are small: a person has only their letter on
 // the plate, and what is in a hand has no words (the first picture names them). A moment with a region of its own (a
@@ -153,13 +153,11 @@ export function stripMarks(moments, region = null) {
   return marks;
 }
 
-// What the look's prompt says about the marks (kinds: lookMarks'; strip: the motion strip has them too): only the
+// What the look's prompt says about the marks (kinds: lookMarks'; strip: the look's video has them too): only the
 // kinds that were drawn, then what a box is and is not. '' when nothing was drawn.
-// items: the strip has an item's box on one of its moments (the first picture may have none).
-// video: the strip went as the look's video (analyzer.js lookStrips), and is called that.
-export function legend(kinds, strip = false, items = false, video = false) {
+// items: the video has an item's box on one of its moments (the first picture may have none).
+export function legend(kinds, strip = false, items = false) {
   if (!kinds?.size) return '';
-  const name = video ? 'video' : 'motion strip';
   const has = k => kinds.has(k), parts = [];
   if (has('person') || has('staff')) parts.push(`${[has('person') && 'a white box named PERSON around each person', has('staff') && 'a violet box named EMPLOYEE around each person the system knows as staff (by a recognized face, or by standing in the staff area the operator marked on this camera)'].filter(Boolean).join(', ')}${has('letters') ? ', followed by the letter the person tracker follows them under (the same letters as in the measurements above; a person with no letter is not followed yet)' : ''}`);
   if (has('item')) parts.push('a red box named MERCHANDISE with the letter of the person whose hand holds it, around a store item the item tracker saw that person take from its place (a shelf, a rack, a cooler, a stack) and follows in that hand');
@@ -167,5 +165,5 @@ export function legend(kinds, strip = false, items = false, video = false) {
   if (has('cash')) parts.push('a green box named HAND, the number, CASH and a percentage around a hand that holds bank notes');
   if (has('vehicle') || has('bag')) parts.push(`a tan box around ${[has('vehicle') && `each vehicle, named by its kind (CAR, TRUCK, BUS, MOTORCYCLE, BICYCLE)${has('plate') ? ' and followed by its license plate when the server\'s plate reader read it' : ''}`, has('bag') && 'each bag (BAG)'].filter(Boolean).join(' and ')}`);
   if (has('weapon')) parts.push('a red box whose name ends in a question mark (KNIFE?, BAT?) around what the object detector takes for one: a guess, it also takes tools, utensils and other long things for them');
-  return `On the first picture the server has drawn what its own detectors found in it at that moment, each as a box with its name written at the box's top left corner: ${parts.join('; ')}.${strip ? ` The ${name} has the same boxes in the same colors on each of its moments, where the server\'s trackers had them then (a person with only their letter, a hand or an item with no words; they can be a fraction of a second off).` : ''}${strip && (items || has('item')) ? ` On the ${video ? name : 'strip'} a red box is an item in a hand: follow it from moment to moment to see where that item went. A moment without it means only that the detector did not see the item there: the picture itself shows whether it is still in the hand, in a bag, a pocket or clothing, in a store basket, or back on the shelf.` : ''} The boxes and names are measurements drawn on the picture, not part of the scene: never describe them or list them as objects, and give your own boxes as if they were not there. A box says where something is and what a detector takes it for, never what it does: it is no evidence for a rule by itself, and neither is a name. The detectors make mistakes: a box can sit on a poster, a mannequin or a reflection, a name can be wrong (what the picture shows decides), and a person, hand or thing without a box was not found by them: nothing is known about it from here, and it counts just the same when you see it.`;
+  return `On the first picture the server has drawn what its own detectors found in it at that moment, each as a box with its name written at the box's top left corner: ${parts.join('; ')}.${strip ? ` The video has the same boxes in the same colors on each of its moments, where the server\'s trackers had them then (a person with only their letter, a hand or an item with no words; they can be a fraction of a second off).` : ''}${strip && (items || has('item')) ? ` On the video a red box is an item in a hand: follow it from moment to moment to see where that item went. A moment without it means only that the detector did not see the item there: the picture itself shows whether it is still in the hand, in a bag, a pocket or clothing, in a store basket, or back on the shelf.` : ''} The boxes and names are measurements drawn on the picture, not part of the scene: never describe them or list them as objects, and give your own boxes as if they were not there. A box says where something is and what a detector takes it for, never what it does: it is no evidence for a rule by itself, and neither is a name. The detectors make mistakes: a box can sit on a poster, a mannequin or a reflection, a name can be wrong (what the picture shows decides), and a person, hand or thing without a box was not found by them: nothing is known about it from here, and it counts just the same when you see it.`;
 }

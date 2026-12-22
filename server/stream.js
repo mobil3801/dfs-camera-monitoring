@@ -322,13 +322,12 @@ class JpegSplitter {
 // from memory: no connection to the camera.
 // strip: { frames, seconds, cols }: instead of one picture, `frames` pictures evenly over `seconds` of the video (from
 // its start), each the region `width` wide, laid out left to right and top to bottom, `cols` to a row, in one JPEG
-// (the motion strip, analyzer.js motionStrip), STRIP_PAD white pixels between them (strip.pad: another number of
-// them; 0 for a strip that becomes a video, stripVideo). Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
+// with nothing between them (the moments of a look's video, analyzer.js lookClip: stripVideo makes the video of
+// them). Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
 // the server already has, one per moment) is tiled the same way, each picture one moment.
 // follow: for such a strip of pictures, where the region is cut in each of them ([[x, y]]: its top left corner in
 // the first picture, the second..., fractions; the region gives the size): a cut that moves with what it shows from
 // picture to picture (a person's track, analyzer.js trackSheet).
-export const STRIP_PAD = 4; // white pixels between a strip's pictures
 export function grabOnce(src, { width = 1280, timeoutMs = 15000, region = null, strip = null, follow = null } = {}) {
   if (src.type === 'snapshot') return fetchSnapshot(src.url, timeoutMs).then(jpeg => region ? ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, jpeg, region) : { jpeg: fitWidth(jpeg, width), info: null });
   if (src.type === 'jpegs') return ffmpegOnce({ type: 'jpeg' }, width, timeoutMs, Buffer.concat(src.jpegs), region, strip, follow);
@@ -357,7 +356,7 @@ async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, st
   // late, white where the video ended; and no picture at all, ffmpeg's "Conversion failed!", when the video ended
   // before a second strip began (MOBIL, 2026-12-21: 60 of 1,606 strips since that night's restart).
   const cut = strip && src.type === 'ts';
-  const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${strip.pad ?? STRIP_PAD}:color=white`
+  const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=0`
     : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : fitScale(width);
   const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
     '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
@@ -368,8 +367,8 @@ async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, st
   throw new Error(explainError(r.err));
 }
 
-// A strip's picture as a video (the look's video, analyzer.js lookStrips): its moments one after the other, an H.264
-// MP4 as a vision model takes one. jpeg: a strip made with pad 0 (grabOnce), with whatever was drawn on it since;
+// A strip's picture as a video (the look's video, analyzer.js lookClip): its moments one after the other, an H.264
+// MP4 as a vision model takes one. jpeg: a strip (grabOnce), with whatever was drawn on it since;
 // strip: its { frames, cols }. Each moment is shown for one whole second, whatever time lies between two of them: a
 // model reads a video at about one picture a second (Google's Gemini: 1 a second unless its own API is told
 // otherwise, which a call through OpenRouter cannot do), so at the strip's own speed it would see every third moment
@@ -402,7 +401,7 @@ export async function stripVideo(jpeg, { frames, cols }, timeoutMs = 15000) {
 // same moments. Each start holds the server's thread (runner.js says why). Measured that afternoon: the thread held
 // up 1.5 s at a time at the median and up to 4.6 s, and 70 of AMOCO ROSEDALE's 481 moving frames in 3 minutes
 // thrown away unread by face recognition, each time right after a long hold-up. That these starts were the cause
-// of the longest ones is concluded from their number and timing, not measured apart from the motion strips' starts.
+// of the longest ones is concluded from their number and timing, not measured apart from the looks' videos' starts.
 // It also spares the store's router, which blocks an address that opens many connections (README: after a restart
 // on MOBIL).
 const ANSWER_KEEP_MS = 3000;
@@ -827,7 +826,7 @@ export function cameraStatus(camId) {
 export function pipelineStats() {
   return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, damaged: p.damaged, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? p.srcVia : '' }));
 }
-// Whether the compressed video the camera's clips and motion strips are cut from (videoProfile) had damaged pictures
+// Whether the compressed video the camera's clips and looks' videos are cut from (videoProfile) had damaged pictures
 // between from and to (times of the AI's frames). Known only when the AI's stream carries it: 'rec' has no pictures.
 export function damagedBetween(camId, from, to) {
   const cam = db.cameras.find(c => c.id === camId), p = cam && pipelines.get(pipelineKey(camId, videoProfile(cam)));

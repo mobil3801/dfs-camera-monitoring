@@ -34,7 +34,10 @@ export function aiMissing(siteId) {
   if (!keyedProviders(siteId).length) return 'no AI provider has an API key';
   const model = siteSettings(siteId).openrouter.model, { provider } = splitModel(model);
   if (!model) return 'no default vision model is picked';
-  return providerReady(siteId, provider) ? '' : `the default vision model's provider (${providerLabel(provider)}) has no API key`;
+  if (!providerReady(siteId, provider)) return `the default vision model's provider (${providerLabel(provider)}) has no API key`;
+  // Every look carries a video: a default model that takes none can look at nothing (videoGap).
+  const gap = videoGap(siteId, model);
+  return gap && `the default vision ${gap}`;
 }
 export const hasKey = siteId => !aiMissing(siteId); // the site's AI can be called
 
@@ -91,27 +94,27 @@ function takes(a = {}, kind) {
   return ins.includes(kind) && (!outs || outs.includes('text'));
 }
 // ---------- video ----------
-// Whether a call to a model may carry a video (the look's video, analyzer.js lookStrips): only an OpenRouter model
-// whose entry in the list of the site's key names video among what it takes (openRouterModels; the direct providers'
-// lists do not say, so their models get pictures). Answered at once from the list the site last fetched (videoModels,
-// kept apart from modelCache, which is dropped when another provider's list fails): a look never waits for a list.
-// While there is none, or it is VIDEO_LIST_MS old, it is fetched meanwhile, at most every VIDEO_ASK_MS, and the
-// answer is no until it is in. A model whose provider refused a video (noVideo: the list said yes, the host that
-// answered said no) gets none for VIDEO_REFUSED_MS.
-const VIDEO_LIST_MS = 3600e3, VIDEO_ASK_MS = 60e3, VIDEO_REFUSED_MS = 3600e3;
-const videoModels = new Map(); // siteId -> { at, askedAt, ids: Set of model ids, refused: Map of model id -> until }
-const videoOf = siteId => videoModels.get(siteId) || videoModels.set(siteId, { at: 0, askedAt: 0, ids: new Set(), refused: new Map() }).get(siteId);
-export function takesVideo(siteId, model) {
+// Every camera look carries a video (analyzer.js lookClip), so its model must take one: an OpenRouter model whose
+// entry in the list of the site's key names video among what it takes (openRouterModels). The direct providers' lists
+// do not say which of their models do, and their calls carry none (send), so no look goes to them.
+// videoGap: why a look cannot go to a model (model: as an agent names it; none: the site's default vision model), in
+// words for the pages ("model x takes no video: ..."); '' when it can, or when that is not known yet. Answered at
+// once from the list the site last read (videoModels, kept apart from modelCache, which is dropped when another
+// provider's list fails): nothing waits for a list. While there is none, or it is VIDEO_LIST_MS old, it is read
+// meanwhile, at most every VIDEO_ASK_MS; until the first one is in nothing is held back (a model that takes no video
+// then fails its call, with the provider's own words).
+const VIDEO_LIST_MS = 3600e3, VIDEO_ASK_MS = 60e3;
+const VIDEO_PICK = 'every look sends the AI a video clip, so pick a model marked "video" under Settings → AI models → Browse models';
+const videoModels = new Map(); // siteId -> { at, askedAt, ids: Set of the model ids that take video }
+const videoOf = siteId => videoModels.get(siteId) || videoModels.set(siteId, { at: 0, askedAt: 0, ids: new Set() }).get(siteId);
+export function videoGap(siteId, model) {
   const { provider, id } = splitModel(model || siteSettings(siteId).openrouter.model);
-  if (provider !== 'openrouter' || !id || !openRouterKey(siteId)) return false;
+  if (!id || !providerReady(siteId, provider)) return ''; // aiMissing says what is missing
+  if (provider !== 'openrouter') return `model ${id} of ${providerLabel(provider)} gets no video (only OpenRouter models do): ${VIDEO_PICK}`;
   const known = videoOf(siteId), now = Date.now();
   if (now - known.at > VIDEO_LIST_MS && now - known.askedAt > VIDEO_ASK_MS) { known.askedAt = now; listModels(siteId, true).catch(() => { /* asked again in a minute */ }); }
-  return !(known.refused.get(id) > now) && (known.ids.has(id) || known.ids.has(id.replace(/:(nitro|floor|online)$/, '')));
+  return !known.at || known.ids.has(id) || known.ids.has(id.replace(/:(nitro|floor|online)$/, '')) ? '' : `model ${id} takes no video: ${VIDEO_PICK}`;
 }
-// A provider's error that refuses a call's video for the model, not the call itself: the request was not accepted
-// (HTTP 400, 413, 415, 422) and its words are about video or the kind of content.
-export const refusedVideo = e => [400, 413, 415, 422].includes(e?.status) && /video|modalit|mime|media|content.?type|unsupported|not support/i.test(e?.message || '');
-export const noVideo = (siteId, model) => { const { id } = splitModel(model || siteSettings(siteId).openrouter.model); videoOf(siteId).refused.set(id, Date.now() + VIDEO_REFUSED_MS); };
 // A model's name as both lists can be compared: "claude-sonnet-4-5-20250929" (the provider's id) and
 // "claude-sonnet-4.5" (OpenRouter's, after the vendor) give the same.
 const plainId = id => id.toLowerCase().replace(/\./g, '-');
@@ -252,7 +255,7 @@ export function usageRows(siteId) {
 }
 
 // messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. video: an optional MP4
-// after them, sent only to an OpenRouter model (takesVideo says which take one). model: an OpenRouter id
+// after them, sent only to an OpenRouter model (videoGap says which take one). model: an OpenRouter id
 // or "<provider>:<model>" (providers.js); empty = the site's default vision model. key: an unsaved OpenRouter key
 // (tests). siteId: the site whose keys, models and usage counters the call uses. think: false = this call does not
 // think, whatever the site's Thinking switch says (the analyzer's fast first look). camId: the camera the call is

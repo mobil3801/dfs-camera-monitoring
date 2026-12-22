@@ -26,7 +26,8 @@ let FFMPEG, tsItems, tsCut, grabOnce, stripVideo, clipPlan, clipBefore, clipMark
 // ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
 let matching = false;
 const ai = http.createServer((req, res) => {
-  if (req.url === '/models') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}');
+  // Its model list: the one model of these tests, which takes video (a look goes only to a model that does).
+  if (req.url.startsWith('/models')) return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'test/vision', name: 'test/vision', architecture: { input_modalities: ['text', 'image', 'video'], output_modalities: ['text'] }, pricing: {} }] }));
   req.resume();
   req.on('end', () => {
     const content = JSON.stringify({ description: 'a test picture', people: 0, vehicles: 0, objects: [], tags: ['test'], rules: matching ? [{ id: 'R1', evidence: 'the test picture is on', matched: true, confidence: 0.95, summary: 'The test picture is on.' }] : [] });
@@ -164,24 +165,24 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   const shot = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 320, region: [0.25, 0.25, 0.5, 0.5] });
   assert.ok(shot.jpeg.length > 500 && shot.jpeg[0] === 0xff && shot.jpeg[1] === 0xd8, 'a JPEG of the moment asked for');
   assert.equal(shot.info?.width, 320, "read from the video's own 320 px");
-  // The motion strip: six moments of three seconds of it, the same part, each 160 px wide (120 px high), tiled three
-  // by two in one JPEG.
+  // A strip (the moments of a look's video): six moments of three seconds of it, the same part, each 160 px wide
+  // (120 px high), tiled three by two in one JPEG with nothing between them.
   const STRIP = { frames: 6, seconds: 3, cols: 3 };
   const strip = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: STRIP });
   assert.ok(strip.jpeg[0] === 0xff && strip.jpeg[1] === 0xd8, 'the strip is a JPEG');
-  // Its size, from the JPEG's frame header (SOF0/SOF2: height, then width): three 160 px pictures and the gaps between.
+  // Its size, from the JPEG's frame header (SOF0/SOF2: height, then width): three 160 px pictures, two rows.
   const sizeOf = jpeg => {
     for (let i = 2; i < jpeg.length - 9; i += 2 + jpeg.readUInt16BE(i + 2)) { const m = jpeg[i + 1]; if (m === 0xc0 || m === 0xc2) return [jpeg.readUInt16BE(i + 7), jpeg.readUInt16BE(i + 5)]; }
     return [0, 0];
   };
   let [w, h] = sizeOf(strip.jpeg);
-  assert.ok(w >= 480 && w <= 500 && h >= 240 && h <= 256, `three pictures side by side, two rows (${w}x${h})`);
+  assert.deepEqual([w, h], [480, 240], 'three pictures side by side, two rows');
   // Its six pictures are the six moments asked for: the video's time at the cut's start (3.3 s in, as the pieces
   // came), then half a second apart, each read from the gray of its picture's middle. (ffmpeg's own -ss cuts after
   // the tiling: it sent the strip that began 3 s after the keyframe, two late moments and four white pictures.)
-  const img = decode(strip.jpeg), tw = (img.width - 2 * 4) / 3, th = (img.height - 4) / 2;
+  const img = decode(strip.jpeg), tw = img.width / 3, th = img.height / 2;
   const moments = Array.from({ length: 6 }, (_, k) => {
-    const x = Math.round((k % 3) * (tw + 4) + tw / 2), y = Math.round(Math.floor(k / 3) * (th + 4) + th / 2);
+    const x = Math.round((k % 3) * tw + tw / 2), y = Math.round(Math.floor(k / 3) * th + th / 2);
     return (img.data[(y * img.width + x) * 4 + 1] * 219 / 255 + 16 - 20) / 25; // full-range JPEG gray -> the video's luma -> its seconds
   });
   const said = moments.map(m => m.toFixed(2)).join(', ');
@@ -190,12 +191,10 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   // The same strip of pictures the server already has (the AI's own frames, when it holds no video): each one moment.
   const frames = await grabOnce({ type: 'jpegs', jpegs: Array(6).fill(shot.jpeg) }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: STRIP });
   [w, h] = sizeOf(frames.jpeg);
-  assert.ok(w >= 480 && w <= 500 && h >= 240, `six pictures, three by two (${w}x${h})`);
-  // The look's video: the strip with no white between its pictures, then its six moments as an MP4 in which each
-  // lasts one second, so a reader that takes one picture a second gets each moment once, in order.
-  const tight = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: { ...STRIP, pad: 0 } });
-  assert.deepEqual(sizeOf(tight.jpeg), [480, 240], 'three pictures of 160 px side by side, two rows, nothing between them');
-  const mp4 = await stripVideo(tight.jpeg, STRIP);
+  assert.deepEqual([w, h], [480, 240], 'six pictures, three by two');
+  // The look's video: the strip's six moments as an MP4 in which each lasts one second, so a reader that takes one
+  // picture a second gets each moment once, in order.
+  const mp4 = await stripVideo(strip.jpeg, STRIP);
   assert.equal(mp4.subarray(4, 8).toString(), 'ftyp', 'an MP4');
   const whole = await probe(['-i', 'pipe:0'], [mp4]);
   assert.ok(whole.frames === 30 && Math.abs(whole.seconds - 6) < 0.3 && !whole.err, `six moments of one second each, five pictures a second (${whole.frames} pictures, ${whole.seconds} s) ${whole.err}`);

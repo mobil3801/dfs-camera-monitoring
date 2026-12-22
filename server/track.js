@@ -32,7 +32,7 @@
 // marks here too (noteWatch): they go out with the tracked ones, in the same 'track' event and the same timeline,
 // and its reports reach the analyzer the same way (signal).
 // The same histories say where things were at a moment (peopleAt, itemsAt, watchNear): the marks on the pictures a
-// look gives the AI, its frame and each moment of its motion strip (look-marks.js, analyzer.js lookDrawn, markStrip).
+// look gives the AI, its frame and each moment of its video (look-marks.js, analyzer.js lookDrawn, markStrip).
 import { follow } from './stream.js';
 import { decode, TRACK_W, TRACK_H } from './motion.js';
 import { loadCv, cvReady, GrayPicture } from './cv.js';
@@ -174,7 +174,7 @@ export function incidentPeople(camId, t, text, boxes, { staff = true } = {}) {
 }
 // The people the person tracker had on a camera at the moment t ([{ key, id, box, staff? }]), for the marks on the
 // pictures a look gives the AI (look-marks.js): between two of its pictures (about a second apart) each person is
-// where they were on the way from the one to the other, so a box on a moment of the motion strip is on the person,
+// where they were on the way from the one to the other, so a box on a moment of the look's video is on the person,
 // not where they stood half a second before; with a picture on one side only (within ms of t at most), as that one has them.
 export function peopleAt(camId, t, within = INCIDENT_MS) {
   let a = null, b = null;
@@ -198,7 +198,7 @@ export function itemsAt(camId, t, within = INCIDENT_MS) {
     return a && b ? { ...o, box: round(between(of(a, o.id).box, of(b, o.id).box, (t - a.t) / (b.t - a.t))) } : o.unseen ? null : o;
   }).filter(Boolean);
 }
-// The cash watch's hands and cash nearest the moment t (within ms of it at most), for a moment of the motion strip.
+// The cash watch's hands and cash nearest the moment t (within ms of it at most), for a moment of the look's video.
 export const watchNear = (camId, t, within) => (nearest((history.get(camId) || []).filter(e => e.objects.some(isWatch)), t, within)?.objects || []).filter(o => o.box && (o.hand || o.cash));
 export function noteIncident(camId, t, name, boxes) {
   const snap = nearest(peopleHistory.get(camId), t, INCIDENT_MS);

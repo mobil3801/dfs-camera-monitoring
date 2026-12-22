@@ -11,7 +11,7 @@ import path from 'node:path';
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-person-track-test-'));
 process.env.DATA_DIR = DATA;
 const { TRACK, trackMoments, trackWindow, trackTile, trackText } = await import('../server/person-track.js');
-const { grabOnce, STRIP_PAD } = await import('../server/stream.js');
+const { grabOnce } = await import('../server/stream.js');
 const { encode, decode } = await import('../server/motion.js');
 
 // The server modules keep timers of their own: the test ends the process itself.
@@ -50,13 +50,13 @@ test('the cut of each moment: one window for all, the person in its middle, kept
   assert.equal(trackTile({ size: [0.03, 0.12] }, [640, 360]), 0, 'under 24 px wide: no sheet');
 });
 
-test('what the prompt says about the sheet', () => {
-  const text = trackText({ who: 'B', frames: 12, seconds: 19.6, left: false }, 'third');
-  assert.match(text, /^The third picture is the track of one person, person B,/);
-  assert.match(text, /12 moments of the last 20 seconds up to the first picture's moment, about 2 s apart/);
-  assert.doesNotMatch(text, /left the view|the server has drawn/);
+test('what the prompt says about the track: a video of one person, the oldest moment first', () => {
+  const text = trackText({ who: 'B', frames: 12, seconds: 19.6, left: false });
+  assert.match(text, /^With the first picture comes a short video: the track of one person, person B,/);
+  assert.match(text, /It is 12 moments of their last 20 seconds up to the first picture's moment, about 2 s apart, the oldest first, each held for one second of the video\./);
+  assert.doesNotMatch(text, /left the view|the server has drawn|picture is the track|reading order/);
   const left = trackText({ who: 'B', frames: 6, seconds: 8, left: true, marked: true, items: true });
-  assert.match(left, /^The second picture .* and who has left the view since:/);
+  assert.match(left, /^With the first picture comes a short video: .* and who has left the view since\./);
   assert.match(left, /person B is the one in the middle\), and a red box around merchandise/);
 });
 
@@ -71,13 +71,13 @@ test('a sheet cut from the tracker\'s pictures: each moment where the person was
   });
   const win = trackWindow(xs.map(x => [x, 0.25, PW / W, PH / H]));
   const { jpeg } = await grabOnce({ type: 'jpegs', jpegs }, { width: 80, region: [0, 0, ...win.size], follow: win.at, strip: { frames: 6, seconds: 1, cols: 3 }, timeoutMs: 20000 });
-  const img = decode(jpeg), tileW = 80, tileH = (img.height - STRIP_PAD) / 2;
-  assert.equal(img.width, 3 * tileW + 2 * STRIP_PAD, 'three to a row');
+  const img = decode(jpeg), tileW = 80, tileH = img.height / 2;
+  assert.equal(img.width, 3 * tileW, 'three to a row, nothing between them');
   // The person is in the middle of every tile, wherever they stood in the picture.
   for (let k = 0; k < 6; k++) {
-    const x = (k % 3) * (tileW + STRIP_PAD) + tileW / 2, y = Math.floor(k / 3) * (tileH + STRIP_PAD) + tileH / 2, o = (Math.round(y) * img.width + Math.round(x)) * 4;
+    const x = (k % 3) * tileW + tileW / 2, y = Math.floor(k / 3) * tileH + tileH / 2, o = (Math.round(y) * img.width + Math.round(x)) * 4;
     assert.ok(img.data[o] > 170 && img.data[o + 1] < 90, `moment ${k + 1}: red in the middle (${img.data[o]}, ${img.data[o + 1]}, ${img.data[o + 2]})`);
-    const edge = (Math.round(y) * img.width + (k % 3) * (tileW + STRIP_PAD) + 3) * 4;
+    const edge = (Math.round(y) * img.width + (k % 3) * tileW + 3) * 4;
     assert.ok(Math.abs(img.data[edge] - 128) < 30 && Math.abs(img.data[edge + 1] - 128) < 30, `moment ${k + 1}: the background at its edge`);
   }
 });

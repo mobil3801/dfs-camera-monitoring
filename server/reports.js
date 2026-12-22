@@ -15,7 +15,7 @@
 //   sent, and a check marked Not suspicious is no false alarm of the rule.
 // - funnel: per rule and camera, what its looks found (openrouter.js countLook): looks, looks that saw someone, the
 //   cues that asked for them (the person tracker's and, on a site whose AI looks on cues, the others: analyzer.js
-//   stage 1d), the matches of a rule the server decided by itself with no AI call (local: analyzer.js localAlert), matches, theft matches the motion strip vetoed (the item was still in
+//   stage 1d), the matches of a rule the server decided by itself with no AI call (local: analyzer.js localAlert), matches, theft matches the look's video vetoed (the item was still in
 //   a hand afterwards: held), theft matches with no item seen being taken by the AI or the item tracker (untaken), matches of a rule about people the person detector found no person for, or that the server's other detectors do not bear out (unseen), matches whose evidence was all outside the rule's marked zones (outside), matches in the rule's cooldown, alerts and checks; with how the alerts and checks were marked.
 import { db, siteSettings, siteUsage, DEFAULTS } from './db.js';
 import { heldAlerts } from './alerts.js';

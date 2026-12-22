@@ -14,9 +14,9 @@
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
 // check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
 // clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
-// of its register one look at once, with the transaction in the prompt. And the look's video: a model whose list entry
-// says it takes video gets the motion strip as a short MP4 in the strip's place, and a provider that refuses it is
-// asked again without it. And a rule's match below the rule's minimum
+// of its register one look at once, with the transaction in the prompt. And the look's video: every look goes to the
+// AI as one picture and a short MP4 of the moments around it, a look whose video the provider refuses fails, and a
+// model whose list entry does not say it takes video is not asked. And a rule's match below the rule's minimum
 // confidence: no alert and no check; a match from it: an alert, counted in the Reports funnel; a theft match with no
 // item seen being taken: a check, or nothing.
 // Run with: npm test
@@ -77,12 +77,14 @@ const scenes = Object.fromEntries(['door', 'gate', 'yard', 'aisle', 'till', 'she
 // A call that asks the model COMPARE.model (compare: true; Settings → AI models → Compare a model) is answered after
 // COMPARE.ms with COMPARE.answer for R1.
 // failing[cam].status: the HTTP status of the failed calls (500 when none is given).
-// LISTED: the models the stand-in lists (a model list is empty but for these). REFUSE.video: it refuses a call that
-// carries a video. A call's entry also has how many pictures it carried (images) and its video (an MP4, or null).
+// LISTED: the models the stand-in lists, each as one that takes video (listed: a look goes only to such a model).
+// REFUSE.video: it refuses a call that carries a video. A call's entry also has how many pictures it carried (images)
+// and its video (an MP4, or null).
+const listed = (id, video = true) => ({ id, name: id, context_length: 1000, architecture: { input_modalities: video ? ['text', 'image', 'video'] : ['text', 'image'], output_modalities: ['text'] }, pricing: {} });
 // PLATE_TOLD: the one place a look's prompt may speak of plates: where it says that a vehicle's box drawn on the
 // picture carries the plate the server's own reader read (look-marks.js legend). That tells the AI a plate; it asks for none.
 const PLATE_TOLD = /and followed by its license plate when the server's plate reader read it/;
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, COMPARE = { model: 'test/compare', ms: 400, answer: null }, LISTED = [], REFUSE = { video: false };
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, COMPARE = { model: 'test/compare', ms: 400, answer: null }, LISTED = ['test/vision', 'test/plates', 'test/quiet', 'test/compare'].map(id => listed(id)), REFUSE = { video: false };
 const ai = http.createServer((req, res) => {
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
   if (shown) return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(shown.moving ? walk[shown.n++ % walk.length] : still);
@@ -105,14 +107,20 @@ const ai = http.createServer((req, res) => {
     setTimeout(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ model: 'mock', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } })), compare ? COMPARE.ms : 400);
   });
 });
+// A look's call is sent once its video is made: the video waits for the moments after the look's frame, 2 s at most
+// (analyzer.js CLIP_WAIT_MS), and two ffmpeg runs make it. A look at the newest frame is sent that much later than
+// one at an older frame: two calls can be this much closer together than their looks, and a look's call comes this
+// much after it began.
+const VIDEO_MS = 3000;
 const callsOf = (name, from = 0, to = Infinity) => calls.filter(c => c.cam === name && !c.compare && c.t >= from && c.t < to).length;
 // A camera's calls in a time window follow its interval and nothing else: never more than the interval allows, and
-// no two closer together than the interval (frames come once a second, so a window holds a call or two less at times).
+// no two closer together than the interval (frames come once a second, so a window holds a call or two less at times;
+// VIDEO_MS: what a look's video can take).
 function followsInterval(name, from, to, what) {
   const ts = calls.filter(c => c.cam === name && c.t >= from && c.t < to).map(c => c.t);
   const most = Math.ceil((to - from) / 1000 / INTERVAL) + 1, gaps = ts.slice(1).map((t, i) => t - ts[i]);
   assert.ok(ts.length >= 2 && ts.length <= most, `${name}, ${what}: ${ts.length} calls, the interval allows ${most}`);
-  assert.ok(Math.min(...gaps) >= INTERVAL * 1000 - 400, `${name}, ${what}: two calls only ${Math.min(...gaps)} ms apart`);
+  assert.ok(Math.min(...gaps) >= INTERVAL * 1000 - 400 - VIDEO_MS, `${name}, ${what}: two calls only ${Math.min(...gaps)} ms apart`);
 }
 
 // ---------- browsers ----------
@@ -239,7 +247,7 @@ test('a browser that connects later gets each camera\'s latest result at once, w
   // connecting caused would come sooner after the camera's last one than its interval allows.
   for (const c of calls.slice(before)) {
     const last = calls.slice(0, before).findLast(x => x.cam === c.cam);
-    assert.ok(!last || c.t - last.t >= INTERVAL * 1000 - 400, `connecting asked the AI nothing (${c.cam}: a call ${c.t - (last?.t || 0)} ms after its last)`);
+    assert.ok(!last || c.t - last.t >= INTERVAL * 1000 - 400 - VIDEO_MS, `connecting asked the AI nothing (${c.cam}: a call ${c.t - (last?.t || 0)} ms after its last)`);
   }
 });
 
@@ -267,14 +275,25 @@ test('a settings change reaches every browser; with the alert rule off, the engi
 });
 
 test('Analyze now by five users at once is one AI call with one result for all', async () => {
-  const n = calls.length;
+  // A look needs its video, and the server holds video only of a camera an active rule watches: the rule is on
+  // again, and the camera's own looks go on meanwhile (one every 5 s: one more call at most in these seconds).
+  const off = await browsers[0].post(`/api/cameras/${cams[0].id}/analyze` + q());
+  assert.equal(off.status, 502, JSON.stringify(off.data));
+  assert.match(off.data.error, /No video for this look, so it was not made: the server holds no video of this camera/);
+  const on = Date.now();
+  assert.equal((await admin.put(`/api/rules/${watchRule.id}` + q(), { enabled: true })).status, 200);
+  for (let i = 0; i < 150 && !callsOf('Front', on); i++) await sleep(200);
+  assert.ok(callsOf('Front', on), 'the camera is looked at again: ' + JSON.stringify((await status()).ai).slice(0, 1500));
+  const from = Date.now(), mine = () => callsOf('Front', from);
   const got = await Promise.all(browsers.slice(0, 5).map(b => b.post(`/api/cameras/${cams[0].id}/analyze` + q())));
   assert.ok(got.every(r => r.status === 200), JSON.stringify(got[0].data));
-  assert.equal(calls.length - n, 1, 'one call');
+  assert.ok(!('video' in got[0].data), 'the result goes to the browser without the look\'s video');
+  assert.ok(mine() >= 1 && mine() <= 2, `one call for the five (${mine()} calls of the camera, its own look included)`);
   assert.equal(new Set(got.map(r => r.data.observation.id)).size, 1, 'one observation');
   // A moment later the fresh result still answers; every browser also got it as an event.
+  const n = mine();
   assert.equal((await browsers[5].post(`/api/cameras/${cams[0].id}/analyze` + q())).data.observation.id, got[0].data.observation.id);
-  assert.equal(calls.length - n, 1);
+  assert.ok(mine() - n <= 1, 'no call for it');
   await sleep(200);
   for (const b of browsers) assert.ok(b.obs().some(e => e.data.id === got[0].data.observation.id));
   const e = (await status()).ai.engine;
@@ -316,9 +335,9 @@ test('event-driven monitoring: idle while the picture is still, analyzed while i
   assert.equal(told('motion').length, 0, 'no browser was told of an event');
   // Someone walks in: the event begins and the first look is made at once, then one per interval while they walk.
   let from = Date.now(); scenes.door.moving = true;
-  for (let i = 0; i < 50 && !callsOf('Door', from); i++) await sleep(100);
+  for (let i = 0; i < 90 && !callsOf('Door', from); i++) await sleep(100);
   const first = calls.find(c => c.cam === 'Door' && c.t >= from);
-  assert.ok(first && first.t - from < 3500, `the first look comes with the movement (${first ? first.t - from : 'none in 5 000'} ms after it began)`);
+  assert.ok(first && first.t - from < 3500 + VIDEO_MS, `the first look comes with the movement (${first ? first.t - from : 'none in 5 000'} ms after it began)`);
   await sleep(INTERVAL * 2000 + 2000);
   st = await state();
   assert.ok(st.eventAt >= from && st.motionEvents === 1, `it is in a motion event (${JSON.stringify([st.eventAt - from, st.motionEvents])})`);
@@ -377,14 +396,14 @@ test('looks in hand: the start and the end of a movement are looked at at once, 
   assert.deepEqual([looks().length, (await state()).inHand], [0, 2], 'a still camera makes no AI call, and has its two looks in hand');
   // Someone walks through for 4 s: the first look comes with the movement, as on any camera...
   let from = Date.now(); scenes.gate.moving = true;
-  let ts = await until(1, 5000);
-  assert.ok(ts.length === 1 && ts[0] - from < 3500, `the first look comes with the movement (${ts.length ? ts[0] - from : 'none in 5 000'} ms after it began)`);
+  let ts = await until(1, 5000 + VIDEO_MS);
+  assert.ok(ts.length === 1 && ts[0] - from < 3500 + VIDEO_MS, `the first look comes with the movement (${ts.length ? ts[0] - from : 'none in 5 000'} ms after it began)`);
   await sleep(Math.max(0, from + 4000 - Date.now()));
   scenes.gate.moving = false; const stopped = Date.now();
   // ...and the look at the end of it comes once the picture is still, not at the next interval, 20 s after the first.
   ts = await until(2, 12000);
   assert.equal(ts.length, 2, 'the end of the movement is looked at');
-  assert.ok(ts[1] - ts[0] >= 4600 && ts[1] - stopped < 8000 && ts[1] - ts[0] < SLOW * 1000 - 5000, `...with a look in hand, soon after it ended (${ts[1] - ts[0]} ms after the first look, ${ts[1] - stopped} ms after the movement stopped)`);
+  assert.ok(ts[1] - ts[0] >= 4600 - VIDEO_MS && ts[1] - stopped < 8000 && ts[1] - ts[0] < SLOW * 1000 - 5000, `...with a look in hand, soon after it ended (${ts[1] - ts[0]} ms after the first look, ${ts[1] - stopped} ms after the movement stopped)`);
   // Both looks in hand are used. The event ends, and no further look is made: the look at the still picture waits
   // until the camera has both in hand again, so it never takes the first look of a new movement.
   assert.equal((await state()).inHand, 0, 'both looks in hand are used');
@@ -394,8 +413,8 @@ test('looks in hand: the start and the end of a movement are looked at at once, 
   // though its last look is not an interval old.
   await sleep(Math.max(0, ts[0] + SLOW * 1000 + 1500 - Date.now()));
   from = Date.now(); scenes.gate.moving = true;
-  ts = await until(3, 5000);
-  assert.ok(ts.length === 3 && ts[2] - from < 3500 && ts[2] - ts[1] < SLOW * 1000 - 400, `a new movement is looked at at once (${ts.length} looks, the third ${ts[2] - from} ms after it began, ${ts[2] - ts[1]} ms after the second)`);
+  ts = await until(3, 5000 + VIDEO_MS);
+  assert.ok(ts.length === 3 && ts[2] - from < 3500 + VIDEO_MS && ts[2] - ts[1] < SLOW * 1000 - 400 + VIDEO_MS, `a new movement is looked at at once (${ts.length} looks, the third ${ts[2] - from} ms after it began, ${ts[2] - ts[1]} ms after the second)`);
   // It goes on, and no look is in hand: the next one waits for the interval, as it always did.
   await sleep(8000);
   scenes.gate.moving = false;
@@ -430,23 +449,23 @@ test('a failed look is made again within seconds: with its own frame when it fai
   failing.Yard = { left: 1, afterMs: 0 }; scenes.yard.moving = true;
   let ls = await until(2, 12000);
   assert.equal(ls.length, 2, 'the failed look is made again');
-  assert.ok(ls[1].t - ls[0].t >= 2600 && ls[1].t - ls[0].t < INTERVAL * 1000, `...within seconds, not an interval later (${ls[1].t - ls[0].t} ms after the failed look)`);
+  assert.ok(ls[1].t - ls[0].t >= 2600 - VIDEO_MS && ls[1].t - ls[0].t < INTERVAL * 1000, `...within seconds, not an interval later (${ls[1].t - ls[0].t} ms after the failed look)`);
   assert.equal(ls[1].image, ls[0].image, '...with the picture of the failed look');
   assert.ok(await frameOf('the look made again') < ls[0].t, '...whose frame it is');
   // The provider takes 11 s to fail the next look, and the picture moves all that time: the look that follows is
   // made at once, on the movement of the moment, not on the frame from before the failed call.
   failing.Yard = { left: 1, afterMs: 11000 };
-  ls = await until(4, 11000 + INTERVAL * 1000 + 5000);
+  ls = await until(4, 11000 + INTERVAL * 1000 + 5000 + 2 * VIDEO_MS);
   assert.equal(ls.length, 4, 'a look follows the one that failed slowly');
-  assert.ok(ls[3].t - ls[2].t >= 11000 && ls[3].t - ls[2].t < 13500, `...as soon as it failed (${ls[3].t - ls[2].t} ms after it began)`);
+  assert.ok(ls[3].t - ls[2].t >= 11000 && ls[3].t - ls[2].t < 13500 + VIDEO_MS, `...as soon as it failed (${ls[3].t - ls[2].t} ms after it began)`);
   assert.ok(await frameOf('the look after the slow failure') > ls[2].t, '...on a frame newer than the failed look');
   // The movement goes on for a moment and ends, and the look at the end of it fails slowly too: nothing has moved
   // since, so its own frame is looked at again, old as it is. That frame is the only picture of the movement there is.
   await sleep(2500);
   failing.Yard = { left: 1, afterMs: 11000 }; scenes.yard.moving = false;
-  ls = await until(6, 11000 + INTERVAL * 2000 + 6000);
+  ls = await until(6, 11000 + INTERVAL * 2000 + 6000 + 2 * VIDEO_MS);
   assert.equal(ls.length, 6, 'the look at the end of the movement is made again');
-  assert.ok(ls[5].t - ls[4].t >= 11000 && ls[5].t - ls[4].t < 13500, `...as soon as it failed (${ls[5].t - ls[4].t} ms after it began)`);
+  assert.ok(ls[5].t - ls[4].t >= 11000 && ls[5].t - ls[4].t < 13500 + VIDEO_MS, `...as soon as it failed (${ls[5].t - ls[4].t} ms after it began)`);
   assert.ok(await frameOf('the closing look made again') < ls[4].t, '...with its own frame, as nothing moved since');
   const st = await state();
   assert.deepEqual([st.runs, st.errors], [3, 3], 'three looks failed, and each was made good by the look after it');
@@ -577,7 +596,7 @@ test('the person check: it learns on every look, then a movement in an empty vie
   const callsSince = async (from, n, ms) => { for (const end = Date.now() + ms; callsOf('Aisle', from) < n && Date.now() < end;) await sleep(100); return callsOf('Aisle', from); };
   // Learning: someone walks about, the AI sees them and the check finds them in every look's frame.
   scenes.aisle.moving = true;
-  assert.ok(await callsSince(0, 3, 20000) >= 3, 'the moving camera is looked at');
+  assert.ok(await callsSince(0, 3, 30000) >= 3, 'the moving camera is looked at');
   await sleep(1000);
   let c = await check();
   assert.deepEqual([c.state, c.samples >= 2, c.found], ['learning', true, 100], `it learns from every look (${JSON.stringify(c)})`);
@@ -658,9 +677,9 @@ test('a POS exception gets the camera of its register one look at once, with the
   // A no sale: one look at once, the transaction its reason, the register's transactions in the prompt.
   const from = Date.now();
   assert.equal((await send({ id: 'S-2', register: '2', type: 'no sale', cashier: 'Sam' })).taken, 1);
-  for (let i = 0; i < 50 && !callsOf('Till', from); i++) await sleep(100);
+  for (let i = 0; i < 90 && !callsOf('Till', from); i++) await sleep(100);
   const look = calls.find(c => c.cam === 'Till' && c.t >= from);
-  assert.ok(look && look.t - from < 3000, `looked at within seconds (${look ? look.t - from : 'none in 5 000'} ms after the transaction)`);
+  assert.ok(look && look.t - from < 3000 + VIDEO_MS, `looked at within seconds (${look ? look.t - from : 'none in 5 000'} ms after the transaction)`);
   assert.match(look.text, /Why you are looking now: the store's POS system just recorded: No sale \(drawer opened without a sale\) at register 2, cashier Sam, at /);
   assert.match(look.text, /POS system \(cash register records; facts, not guesses\) for register 2 .*Sale \$4\.25 cash; .*No sale .*never evidence by itself/);
   // Then nothing more while the picture is still, and the same transaction sent again is no new reason.
@@ -854,12 +873,12 @@ test('a model compared with the model in use gets the same request, raises nothi
   // the one compared, the site's other rules are off meanwhile (and the looks they had in flight are over).
   const others = (await admin.get('/api/rules' + q())).data.filter(r => r.enabled && r.id !== rule.id);
   for (const r of others) assert.equal((await admin.put(`/api/rules/${r.id}` + q(), { enabled: false })).status, 200);
-  await sleep(1500);
+  await sleep(1500 + 2 * VIDEO_MS); // a look in flight makes its video first
   try {
     const set = await admin.put('/api/settings' + q(), { analysis: { shadowModel: ` ${COMPARE.model} ` } });
     assert.equal(set.data.settings?.analysis?.shadowModel ?? set.data.analysis?.shadowModel, COMPARE.model, JSON.stringify(set.data).slice(0, 300));
     // The model in use sees nothing; the compared one is sure of a match, and takes 14 s to say so: longer than the
-    // second look takes to come (5 s after the first, and the time its motion strip takes).
+    // second look takes to come (5 s after the first, and the time its video takes).
     Object.assign(COMPARE, { ms: 14000, answer: { matched: true, confidence: 0.95 } });
     const from = Date.now(), look = async () => { await sleep(5200); const r = await admin.post(`/api/cameras/${nook.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
     assert.deepEqual((await look()).alerts, [], 'the model in use matched nothing');
@@ -911,42 +930,52 @@ test('a theft match needs an item seen being taken: by the AI and the item track
   }
 });
 
-test('the look\'s video: a model that takes video gets the motion strip as a short video in its place; a refused video is asked again without it', async () => {
-  // A test-pattern camera: its AI stream gives four pictures a second, enough for the video's fifteen moments (a
-  // camera of one picture a second keeps the strip). The site's model is listed as one that takes video.
+test('every look goes to the AI as one picture and a video of the moments around it; a model that takes no video is not asked, and the site says why', async () => {
+  // A test-pattern camera, in a rule about theft (its video is cut around the people, and it asks inHandAfter).
   const [front] = cams;
   const rule = (await admin.post('/api/rules' + q(), { name: 'Front theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [front.id] })).data;
   assert.ok(rule.id, JSON.stringify(rule));
-  LISTED.push({ id: 'test/vision', name: 'Vision', context_length: 1000, architecture: { input_modalities: ['text', 'image', 'video'], output_modalities: ['text'] }, pricing: {} });
-  const look = async () => { await sleep(5200); const from = Date.now(), r = await admin.post(`/api/cameras/${front.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return { obs: r.data.observation, sent: calls.filter(c => c.cam === 'Front' && c.t >= from) }; };
+  const analyze = async () => { await sleep(5200); const from = Date.now(), r = await admin.post(`/api/cameras/${front.id}/analyze` + q()); return { r, sent: calls.filter(c => c.cam === 'Front' && c.t >= from) }; };
+  const relist = async models => { LISTED.splice(0, LISTED.length, ...models); assert.equal((await admin.get('/api/openrouter/models' + q() + '&refresh=1')).status, 200); };
+  const all = [...LISTED];
   try {
-    assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookVideo: true } })).status, 200);
-    // The first look asks for the model list, which is not waited for: it goes with the strip's picture. The looks
-    // after it carry the video (the camera's own looks do too, so the call is found by its video).
-    let seen = await look();
-    for (let i = 0; i < 4 && !seen.obs.video; i++) seen = await look();
-    assert.ok(seen.obs.video && seen.obs.strip, JSON.stringify(seen.obs).slice(0, 300));
-    const call = seen.sent.find(c => c.video);
-    assert.ok(call, 'the look\'s call carried a video');
+    const seen = await analyze();
+    assert.equal(seen.r.status, 200, JSON.stringify(seen.r.data));
+    assert.ok(seen.sent.length && seen.sent.every(c => c.video), 'every call of the camera carried a video');
+    const call = seen.sent.at(-1);
     assert.equal(call.video.subarray(4, 8).toString(), 'ftyp', 'an MP4');
-    assert.ok(call.images >= 1 && call.images <= 2, `the frame (and a person's track), no strip picture: ${call.images}`);
-    assert.match(call.text, /With the pictures comes a short video of this camera in slow motion: 15 moments/);
+    assert.equal(call.images, 1, 'one picture: the look\'s frame');
+    assert.match(call.text, /With the first picture comes a short video of this camera in slow motion: 15 moments/);
     assert.match(call.text, /"inHandAfter", before "matched": .* in the video's last seconds, after the first picture's moment/);
-    assert.doesNotMatch(call.text, /picture is a motion strip/);
-    // A provider that refuses the video: that call is made again at once without it, the look is made all the same,
-    // and the model gets the strip's picture from then on.
+    assert.match(call.text, /Evidence is only what this frame and the video show/);
+    assert.doesNotMatch(call.text, /motion strip|picture is the track/);
+    const made = (await status()).ai.cameras[front.id].video;
+    assert.ok(made?.made >= 1 && made.held + made.frames === made.made, JSON.stringify(made));
+    // A provider that refuses the video: the look fails with the provider's words; nothing is asked without it.
     REFUSE.video = true;
-    const since = Date.now(), refused = await look(), next = await look();
-    assert.ok(!refused.obs.video && !next.obs.video, 'no look was answered with a video');
-    const tried = calls.filter(c => c.cam === 'Front' && c.t >= since && c.video).length;
-    assert.ok(tried >= 1 && tried <= 2 && !next.sent.some(c => c.video), `the video was refused once (twice when the camera's own look was out at the same moment), and no call after that carried one: ${tried}`);
-    const last = next.sent.at(-1);
-    assert.ok(last && !last.video, JSON.stringify(next.sent.map(c => [c.images, !!c.video])));
-    assert.match(last.text, /picture is a motion strip: six moments/);
-    assert.doesNotMatch(last.text, /short video/);
+    const refused = await analyze();
+    assert.equal(refused.r.status, 502, JSON.stringify(refused.r.data).slice(0, 300));
+    assert.match(refused.r.data.error, /does not support video input/);
+    assert.ok(refused.sent.length && refused.sent.every(c => c.video), 'no call without the video');
+    REFUSE.video = false;
+    // The site's model no longer listed as one that takes video: no look and no call, and the site's AI says why.
+    await relist(all.map(m => listed(m.id, m.id !== 'test/vision')));
+    const none = await analyze();
+    assert.notEqual(none.r.status, 200, JSON.stringify(none.r.data).slice(0, 300));
+    assert.equal(none.sent.length, 0, 'no call to a model that takes no video');
+    const off = (await status()).ai;
+    assert.equal(off.hasKey, false);
+    assert.match(off.missing, /the default vision model test\/vision takes no video: every look sends the AI a video clip, so pick a model marked "video"/);
+    // Listed with video again: the camera is looked at again.
+    await relist(all);
+    assert.equal((await status()).ai.missing, '');
+    await sleep(6000); // the camera's worker is back (reconcile runs every 5 s) and has pictures again
+    const back = await analyze();
+    assert.equal(back.r.status, 200, JSON.stringify(back.r.data).slice(0, 300));
+    assert.ok(back.sent.at(-1)?.video, 'with its video');
   } finally {
-    REFUSE.video = false; LISTED.length = 0;
-    assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookVideo: false } })).status, 200);
+    REFUSE.video = false;
+    await relist(all);
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   }
 });

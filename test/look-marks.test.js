@@ -1,5 +1,5 @@
 // The marks on the pictures a look gives the vision AI (server/look-marks.js): what the server's own detectors found,
-// each as a box with its name, on the look's frame and on the moments of the motion strip; the words that say what
+// each as a box with its name, on the look's frame and on the moments of the look's video; the words that say what
 // the boxes are; and the AI's own boxes made as large as what the detector found. No model and no picture: the
 // detector's objects, the tracker's people and the cash watch's hands are given as they would give them.
 import test from 'node:test';
@@ -43,7 +43,7 @@ test('the names: a person or an employee, merchandise, a thing by its plain name
   assert.equal(things([det('car', CAR)], opts)[0].kind, 'vehicle');
 });
 
-test('the motion strip has the same boxes on each of its moments, cut to the part it shows', () => {
+test('the look\'s video has the same boxes on each of its moments, cut to the part it shows', () => {
   const region = [0, 0, 0.5, 1];
   const marks = stripMarks([
     { people: [{ id: 'A', box: A }, { id: 'B', box: B, staff: true }], items: [{ box: [0.16, 0.4, 0.02, 0.04] }], watch: [{ id: 'h3', hand: true, box: [0.2, 0.4, 0.04, 0.04], pct: 4 }] },
@@ -67,17 +67,14 @@ test('the prompt says what the boxes are, for the kinds that were drawn, and tha
   assert.match(text, /a white box named PERSON around each person, a violet box named EMPLOYEE around each person the system knows as staff/);
   assert.match(text, /the letter the person tracker follows them under/);
   assert.match(text, /LOTTERY TICKET, SCRATCH CARD, COINS/); assert.match(text, /a green box named HAND, the number, CASH/);
-  assert.match(text, /The motion strip has the same boxes/);
+  assert.match(text, /The video has the same boxes in the same colors on each of its moments/);
   assert.match(text, /not part of the scene: never describe them/); assert.match(text, /no evidence for a rule by itself/); assert.match(text, /without a box was not found by them/);
   assert.doesNotMatch(text, /vehicle|named MERCHANDISE|KNIFE/, 'nothing about kinds that are not on the picture');
   const cars = legend(new Set(['vehicle', 'plate', 'item', 'weapon']));
   assert.match(cars, /a tan box around each vehicle, named by its kind .* and followed by its license plate/); assert.match(cars, /a red box named MERCHANDISE .* around a store item the item tracker saw that person take from its place/); assert.doesNotMatch(cars, /phone/); assert.match(cars, /KNIFE\?/);
-  assert.doesNotMatch(cars, /motion strip|PERSON around/);
-  const strip = /On the strip a red box is an item in a hand: follow it from moment to moment .*in a store basket, or back on the shelf/;
+  assert.doesNotMatch(cars, /The video has|PERSON around/);
+  const strip = /On the video a red box is an item in a hand: follow it from moment to moment .*in a store basket, or back on the shelf/;
   assert.match(legend(new Set(['person']), true, true), strip, 'an item on the strip alone'); assert.match(legend(new Set(['item']), true), strip); assert.doesNotMatch(text, strip);
-  // The strip as the look's video is called that.
-  const video = legend(new Set(['person', 'item']), true, true, true);
-  assert.match(video, /The video has the same boxes in the same colors on each of its moments/); assert.match(video, /On the video a red box is an item in a hand/); assert.doesNotMatch(video, /strip/);
 });
 
 test("the AI's boxes of people, vehicles and bags take the size the detector found; what it did not find keeps the AI's box", () => {
