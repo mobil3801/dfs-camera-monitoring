@@ -21,6 +21,14 @@ function using(fn) {
 // two colors (0-255) may be and still be flattened as compression noise.
 const SHARP_AMOUNT = 1, SHARP_SMOOTH = 18;
 
+// An RGBA Mat in grayscale, scaled to w x h (area averaging): a Mat of its own.
+const grayMat = (rgba, w, h) => using(keep => {
+  const c = need(), g = keep(new c.Mat()), out = new c.Mat();
+  c.cvtColor(rgba, g, c.COLOR_RGBA2GRAY);
+  if (g.cols === w && g.rows === h) g.copyTo(out); else c.resize(g, out, new c.Size(w, h), 0, 0, c.INTER_AREA);
+  return out;
+});
+
 export class Picture {
   // img: a decoded picture, or an OpenCV RGBA Mat this Picture takes over.
   constructor(img) {
@@ -30,6 +38,8 @@ export class Picture {
     this.width = this.mat.cols; this.height = this.mat.rows;
   }
   free() { this.mat?.delete(); this.mat = null; }
+  // The picture in grayscale, w x h, a byte a pixel (area averaging).
+  gray(w, h) { const m = grayMat(this.mat, w, h), out = Uint8Array.from(m.data); m.delete(); return out; }
   // The picture's bytes as a decoded picture ({ width, height, data: RGBA }), such as for motion.js encode.
   rgba() { return { width: this.width, height: this.height, data: Uint8Array.from(this.mat.data) }; }
   // rect ([x, y, w, h], whole pixels; null: the whole picture) as an RGBA Mat of its own (keep() it), black where it
@@ -121,13 +131,7 @@ export class GrayPicture {
     const c = need();
     this.w = w; this.h = h; this.scaled = new Map();
     if (src instanceof Uint8Array && src.length === w * h) { this.mat = new c.Mat(h, w, c.CV_8UC1); this.mat.data.set(src); return; }
-    this.mat = using(keep => {
-      const rgba = keep(new c.Mat(src.height, src.width, c.CV_8UC4)); rgba.data.set(src.data);
-      const g = keep(new c.Mat()); c.cvtColor(rgba, g, c.COLOR_RGBA2GRAY);
-      const out = new c.Mat();
-      if (g.cols === w && g.rows === h) g.copyTo(out); else c.resize(g, out, new c.Size(w, h), 0, 0, c.INTER_AREA);
-      return out;
-    });
+    this.mat = using(keep => { const rgba = keep(new c.Mat(src.height, src.width, c.CV_8UC4)); rgba.data.set(src.data); return grayMat(rgba, w, h); });
   }
   free() { this.mat?.delete(); for (const m of this.scaled.values()) m.delete(); this.mat = null; this.scaled.clear(); }
   // The picture at 1/k of its size.

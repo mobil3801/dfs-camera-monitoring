@@ -24,6 +24,7 @@
 //               its file is there the person check's model looks in its place, at the posed people's hands alone.
 //               people: the people's boxes, already found (a sharper cut of them: analyzer.js sharpPoses): the model
 //               does not look for objects; those people are the objects, and the poses and the hands pass are made.
+//               still: the picture also comes back small and in grayscale (gray), for what lay where before (still.js).
 //               cash: { score, cells, all, people }: the cash watch's picture (cash-watch.js; nothing above is done for
 //               it): the hands in it, found by the palm model on square tiles of the picture (palmTiles) and on a
 //               square around each of `people` ([[x, y, w, h]], 0-1: personTiles), and for those at
@@ -45,14 +46,13 @@
 //               around the vehicle. FastALPR's plate finder (open-image-models' YOLOv9-t, MIT, 7.8 MB, about 16 ms a
 //               cut) finds the plates in it (platesOf) and its plate reader (fast-plate-ocr's cct_s_v2_global, MIT,
 //               5.3 MB, about 6 ms a plate) reads each of the PLATES_MAX surest (plateText).
-//               {type:'cashModels', files: [palm, clip]}  the cash watch's two models' files (detector.js, once they
-//               are downloaded); they are loaded at the first cash picture
-//               {type:'plateModels', files: [finder, reader]}  the same for the plate reader, at its first plate
-//               picture; files null: its models are freed (no camera reads plates any more)
-//               {type:'goodsModels', files: [goods, palm]}  the hands pass's two models, at its first picture
+//               {id, load, files}     loads the models of one kind (LOADERS: 'cash', the cash watch's, 'goods', the
+//               hands pass's, 'plates', the plate reader's) from their downloaded files (detector.js EXTRA) after the
+//               pictures before it; files null: frees them. Loading takes a second and more, so detector.js gives the
+//               thread no picture until it has answered: {id, loaded: true} | {id, error}
 //               {type:'close'}        finish the current picture, free the models and end the thread
 // Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h],
-// zoomed?, pose?, hands?, goods?, faint?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
+// zoomed?, pose?, hands?, goods?, faint?}], ms, width, height, poses, poseMs, hands, handsMs, gray?} | {id, error}
 //               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash?, like? }], cells: [0-1, ...] }, ms, width, height}
 //               (cash: how much like bank notes, 0-1, on the hands that were looked at; like: what such a hand holds, by
 //               name, when the picture model can tell: heldOf; cells: the bank note score per cell)
@@ -87,6 +87,7 @@ import { decode, nms, iou } from './motion.js';
 import { overlap } from '../public/js/boxes.js';
 import { goodsOf, isGoods } from './goods.js';
 import { loadCv, Picture, healthOf } from './cv.js';
+import { STILL_W, STILL_H } from './still.js';
 import { load } from './inference.js';
 
 const SIZE = 640, PAD = 114, STRIDES = [8, 16, 32], NMS_IOU = 0.45;
@@ -385,14 +386,14 @@ if (!isMainThread) {
   // The palm model, for the cash watch and the hands pass: loaded once, by the first of them.
   let palmModel = null;
   const loadPalm = file => palmModel ||= load(file, opts).catch(e => { palmModel = null; throw e; });
-  // The cash watch's two models, loaded at its first picture (their files come once detector.js has them).
-  let cashFiles = null, cashModels = null;
-  const loadCash = () => cashModels ||= (async () => {
-    if (!cashFiles) throw new Error('The cash watch has no models yet');
-    const words = JSON.parse(fs.readFileSync(new URL('./cash-words.json', import.meta.url), 'utf8')).words;
-    const scenes = JSON.parse(fs.readFileSync(new URL('./scene-words.json', import.meta.url), 'utf8')).scenes;
-    return { palm: await loadPalm(cashFiles.palm), clip: await load(cashFiles.clip, exact), words, scenes };
-  })().catch(e => { cashModels = null; throw e; });
+  // The models of each kind a picture may ask for, once loaded (the message `load`), and how each kind is.
+  const extra = { cash: null, goods: null, plates: null };
+  const wordsOf = file => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
+  const LOADERS = {
+    cash: async ([palm, clip]) => ({ palm: await loadPalm(palm), clip: await load(clip, exact), words: wordsOf('./cash-words.json').words, scenes: wordsOf('./scene-words.json').scenes }),
+    goods: async ([goods, palm]) => ({ goods: await load(goods, { ...opts, shape: [1, 3, SIZE, SIZE] }), palm: await loadPalm(palm) }),
+    plates: async ([finder, reader]) => ({ finder: await load(finder, opts), reader: await load(reader, opts) })
+  };
   // A part of a picture (rect: whole pixels) as the picture model's vector.
   const vectorOf = async (clip, pic, rect) => (await clip.run(pic.input({ rect, size: CLIP_SIZE, scale: 1 / 255, mean: CLIP_MEAN, std: CLIP_STD }).data, [1, 3, CLIP_SIZE, CLIP_SIZE])).image_embeds.data;
   // The palm model's hands in the square tiles of a picture, of at least minScore: { score, x, y, w, h } (pixels), one
@@ -406,16 +407,11 @@ if (!isMainThread) {
     }
     return nms(found, PALM_NMS);
   }
-  // The hands pass's two models, loaded at its first picture (their files come once detector.js has them); null when one
-  // does not load (the pass goes on with the person check's model: the tracker's picture must not fail for it).
-  let goodsFiles = null, goodsModels = null;
-  const loadGoods = () => goodsModels ||= (async () => ({ goods: await load(goodsFiles.goods, { ...opts, shape: [1, 3, SIZE, SIZE] }), palm: await loadPalm(goodsFiles.palm) }))()
-    .catch(e => { console.warn('[detector] goods detector not loaded:', e.message); return null; });
   // The hands pass (turn: people.js handsTurn; the picture's objects with their poses): the objects with the goods, bags and
   // baskets at the hands it looked at, and how many regions those were. Without its models, YOLOX-S's own at the posed hands.
   async function handsPass(pic, objects, turn, minScore) {
     const who = handsWho(objects, turn), W = pic.width, H = pic.height, r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
-    const m = goodsFiles && who.length ? await loadGoods() : null; let regions = 0;
+    const m = extra.goods; let regions = 0;
     for (const o of who) {
       if (m) {
         const [x, y, w, h] = o.box, mine = f => { const cx = (f.x + f.w / 2) / W, cy = (f.y + f.h / 2) / H; return Math.max(f.w, f.h) <= PALM_BIG * Math.max(w * W, h * H) && cx >= x - PALM_OFF * w && cx <= x + w + PALM_OFF * w && cy >= y - PALM_OFF * h && cy <= y + h + PALM_OFF * h; };
@@ -433,15 +429,8 @@ if (!isMainThread) {
     }
     return { objects, regions };
   }
-  // The plate reader's two models, loaded at its first picture (their files come once detector.js has them), and freed
-  // when no camera reads plates any more (after the pictures before that).
-  let plateFiles = null, plateModels = null;
-  const loadPlates = () => plateModels ||= (async () => {
-    if (!plateFiles) throw new Error('The plate reader has no models yet');
-    return { finder: await load(plateFiles.finder, opts), reader: await load(plateFiles.reader, opts) };
-  })().catch(e => { plateModels = null; throw e; });
   async function platePass(pic, q) {
-    const { finder, reader } = await loadPlates(), part = q.region ? crop(pic.width, pic.height, q.region) : { rect: null, width: pic.width, height: pic.height, region: [0, 0, 1, 1] }, r = part.region;
+    const { finder, reader } = extra.plates, part = q.region ? crop(pic.width, pic.height, q.region) : { rect: null, width: pic.width, height: pic.height, region: [0, 0, 1, 1] }, r = part.region;
     const { data, scale } = pic.input({ rect: part.rect, size: PLATE_SIZE, pad: PAD, scale: 1 / 255 });
     const out = (await finder.run(data, [1, 3, PLATE_SIZE, PLATE_SIZE]))[finder.outputs[0]];
     const k = v => Math.round(v * 1000) / 1000, plates = [], [ox, oy] = part.rect || [0, 0];
@@ -453,7 +442,7 @@ if (!isMainThread) {
     return plates;
   }
   async function scenePass(pic, q) {
-    const { clip, scenes } = await loadCash(), vectors = {}, out = {};
+    const { clip, scenes } = extra.cash, vectors = {}, out = {};
     for (const name of q.names || []) {
       const s = scenes[name]; if (!s) continue;
       const cuts = sceneCuts(s.cuts, q.people || []);
@@ -463,7 +452,7 @@ if (!isMainThread) {
     return out;
   }
   async function cashPass(pic, q) {
-    const { palm, clip, words } = await loadCash(), W = pic.width, H = pic.height;
+    const { palm, clip, words } = extra.cash, W = pic.width, H = pic.height;
     const found = await palmsIn(palm, pic, [...palmTiles(W, H), ...personTiles(q.people, W, H)], PALM_SCORE);
     const looksLike = async rect => cashOf(await vectorOf(clip, pic, rect), words);
     // A hand's cut: how much it looks like bank notes, and what it holds by name (heldOf), from the one vector.
@@ -502,7 +491,7 @@ if (!isMainThread) {
       }
       const posed = performance.now(), n = m.pose && poseModel ? await poses(pic, objects) : 0;
       const handed = performance.now(), pass = m.hands ? await handsPass(pic, objects, m.hands, m.minScore) : { objects, regions: 0 };
-      return { ...done({ objects: pass.objects }), poses: n, poseMs: Math.round(handed - posed), hands: pass.regions, handsMs: Math.round(performance.now() - handed) };
+      return { ...done({ objects: pass.objects, ...(m.still && { gray: pic.gray(STILL_W, STILL_H) }) }), poses: n, poseMs: Math.round(handed - posed), hands: pass.regions, handsMs: Math.round(performance.now() - handed) };
     } finally { pic.free(); }
   }
   // The CPU tuning's measurement (detector.js benchmark): from `at`, the person check's model again and again for
@@ -520,14 +509,8 @@ if (!isMainThread) {
   parentPort.on('message', m => {
     if (m.type === 'close') { current.finally(() => parentPort.close()); return; }
     if (m.bench) { current = current.then(() => bench(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message })); return; }
-    if (m.type === 'cashModels') { cashFiles = { palm: m.files[0], clip: m.files[1] }; return; }
-    if (m.type === 'goodsModels') { goodsFiles = { goods: m.files[0], palm: m.files[1] }; return; }
-    if (m.type === 'plateModels') {
-      plateFiles = m.files ? { finder: m.files[0], reader: m.files[1] } : null;
-      if (!m.files) current = current.then(() => { plateModels = null; });
-      return;
-    }
-    current = current.then(() => handle(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message }));
+    const work = m.load ? async () => { extra[m.load] = m.files && await LOADERS[m.load](m.files); return { id: m.id, loaded: true }; } : () => handle(m);
+    current = current.then(work).then(r => parentPort.postMessage(r, r.gray ? [r.gray.buffer] : []), e => parentPort.postMessage({ id: m.id, error: e.message }));
   });
   parentPort.postMessage({ type: 'ready', pose: !!poseModel });
 }

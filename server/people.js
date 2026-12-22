@@ -41,6 +41,7 @@
 // Runs on the main thread: a few boxes a second per camera, no pictures.
 import { where, inZone } from './zones.js';
 import { ByteTrack } from './bytetrack.js';
+import { StillPictures } from './still.js';
 import { CHECK_SCORE, FAINT_SCORE } from './detector.js';
 import { personName, itemKind } from './look-marks.js';
 import { ITEMS, CARRIERS, BASKETS, OWN, oneEach, sameThing } from './goods.js';
@@ -103,7 +104,9 @@ const FACE_MS = 1500;          // a recognized face belongs to the person whose 
 // it). A shopper who stands reading a label moves nothing: a good within reach of a palm the palm model sees in
 // PALM_SEEN pictures (half of them all at least) is held too, when it was not lying there before that hand came.
 // Either way its pictures' scores are HELD_SCORE or more on average. One that stays where it is while its person
-// moves STAYS is in no hand of theirs (a coat on a chair the palm model takes for a hand), held already or not. One
+// moves STAYS is in no hand of theirs (a coat on a chair the palm model takes for a hand), held already or not. Nor is
+// one that looks the same in its place as in the camera's pictures from before they had it (still.js): on a counter full
+// of things the detector finds now one, now another beside a hand, as if a thing moved with it (AMOCO, 2026-12-21). One
 // that lay still in REST_SEEN pictures before that, or whose hand had reached out within REACH_MS, was taken
 // (picked); an OWN one (a phone, a wallet: most often the shopper's own) counts only then. When a good moves too far
 // between two pictures for ByteTrack, its track goes on with the new one in the same hand as long as nothing is left
@@ -134,7 +137,7 @@ const handName = side => side === null ? 'hand' : `${SIDES[side]} hand`;
 const HIDDEN_AT = { bag: 'at a bag', waist: 'at the waist or a pocket', chest: 'at the chest or the inside of a jacket' };
 const HIDDEN_MARK = { bag: 'in bag?', waist: 'in pocket?', chest: 'in jacket?' };
 
-const cams = new Map(); // camId -> { tracker (bytetrack.js), tracks, faces, fallAt, scuffleAt, concealAt, goods and carriers (each a ByteTrack: followItems), items, itemSeq, itemCueAt, found }
+const cams = new Map(); // camId -> { tracker (bytetrack.js), tracks, faces, fallAt, scuffleAt, concealAt, goods and carriers (each a ByteTrack: followItems), still (what lay where before: still.js), items, itemSeq, itemCueAt, found }
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // "45 s", "4 min 10 s", "1 h 5 min".
@@ -195,12 +198,13 @@ function speedOf(tr) {
 // hands: the palm model's hands on them ([{ score, box }]), when the hands pass looked at them (detector-worker.js).
 // opts: { staffZones: the camera's staff area (polygons), tillZones: the cash rule's zones on the camera, pocket:
 // the pocket cue is wanted (a cash rule watches the camera), arrive: the arrive cue is wanted, as the zones a
-// person must stand in for it ([] = anywhere in the picture; null = not wanted) }.
+// person must stand in for it ([] = anywhere in the picture; null = not wanted), gray: the frame small and in
+// grayscale, for what lay where before (still.js; null: not known) }.
 // Returns the cues [{ kind: 'dwell' | 'fall' | 'scuffle' | 'conceal' | 'pocket' | 'run' | 'arrive', text, at: [x, y],
 // t? }], an item's first (t: the frame the cue is about, when not this one).
 export function follow(camId, people, t, aspect = 16 / 9, zoneSets = [], things = [], opts = {}) {
-  const o = { staffZones: [], tillZones: [], pocket: false, arrive: null, ...opts };
-  const cam = cams.get(camId) || cams.set(camId, { tracker: new ByteTrack(PEOPLE_TRACK), tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0, runAt: 0, arriveAt: 0, goods: new ByteTrack(GOODS_TRACK), carriers: new ByteTrack(GOODS_TRACK), items: [], itemSeq: 0, itemCueAt: 0, found: { goods: 0, inHand: 0, shelf: 0, followed: 0, held: 0, basket: 0, hidden: 0 } }).get(camId);
+  const o = { staffZones: [], tillZones: [], pocket: false, arrive: null, gray: null, ...opts };
+  const cam = cams.get(camId) || cams.set(camId, { tracker: new ByteTrack(PEOPLE_TRACK), tracks: [], faces: [], fallAt: 0, scuffleAt: 0, concealAt: 0, runAt: 0, arriveAt: 0, goods: new ByteTrack(GOODS_TRACK), carriers: new ByteTrack(GOODS_TRACK), still: new StillPictures(), items: [], itemSeq: 0, itemCueAt: 0, found: { goods: 0, inHand: 0, shelf: 0, followed: 0, held: 0, basket: 0, hidden: 0 } }).get(camId);
   const spot = d => ({ ...place(d.box, aspect), kp: d.pose?.kp || null, palms: d.hands || null, aspect, score: d.score });
   const r = cam.tracker.update(people.map(o => ({ box: o.box, score: o.score ?? 1, pose: o.pose, hands: o.hands })), t, aspect), gone = new Set(r.ended.map(x => x.data));
   cam.tracks = cam.tracks.filter(tr => !gone.has(tr) && t - tr.last <= LOST_MS);
@@ -225,6 +229,7 @@ export function follow(camId, people, t, aspect = 16 / 9, zoneSets = [], things 
     const at = [(pa.mid[0] + pb.mid[0]) / 2, (pa.mid[1] + pb.mid[1]) / 2];
     cues.push({ kind: 'scuffle', at, text: `the server's person detector saw two people close together, both moving fast, at the ${where(at)} of the picture (a scuffle or a fight is possible, or people hurrying past each other)` });
   }
+  cam.still.add(o.gray, t);
   const itemCues = followItems(cam, things, t, aspect);
   // The gesture of this picture (step). The conceal cue for a hand that reached out, unless the person is staff or the
   // hand that came to the body holds an item the tracker sees in it now (carried in front of the body; should it go out of sight there, that is
@@ -354,7 +359,8 @@ function followItems(cam, things, t, aspect) {
   const r = cam.goods.update(goods, t, aspect), now = new Map(r.matched.map(m => [m.track, m.det]));
   for (const { track, det } of r.started) track.data = relinked(cam, track, det, hands, now, t, aspect) || newGood(det);
   f.goods += goods.length;
-  for (const [track, g] of now) seeGood(cam, track, g, holderOf(g, track.data, here, hands, aspect), t);
+  // One that looks the same in its place as before they had it lies there: it is with nobody.
+  for (const [track, g] of now) { const d = track.data; seeGood(cam, track, g, cam.still.lay(g.box, d.item?.first ?? d.with?.since) ? null : holderOf(g, d, here, hands, aspect), t); }
   // The held items not seen, of the people found now (one whose person the detector missed stays as it was).
   for (const it of cam.items) {
     if (it.state !== 'held' || it.seen === t || it.aside === t || it.tr.last !== t || it.drop) continue;

@@ -198,6 +198,8 @@ test('the detector runs a thread for every four cores, three at most; a picture 
   assert.equal(pickThread([2, 0, 1], 2), 1);
   assert.equal(pickThread([1, 1], 2), 0);
   assert.equal(pickThread([], 2), -1);
+  assert.equal(pickThread([Infinity, 1], 2), 1);   // a thread that loads its models gets no picture
+  assert.equal(pickThread([Infinity], 6), -1);
   const [check, low, cash] = [queueLimit(false, false), queueLimit(true, false), queueLimit(true, true)];
   assert.ok(low < cash && cash < check);
   assert.equal(pickThread([low, low], low), -1);   // the tracker's picture: every thread has enough waiting

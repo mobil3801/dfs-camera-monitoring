@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { follow, arms, peopleText, peopleMarks, peopleFacts, itemMarks, holdsItems, itemCounts, hasPeople, peopleStatus, forgetPeople, doubtPeople, dur, knownFace, inViewSince, hands, handsTurn } from '../server/people.js';
 import { inZone, where } from '../server/zones.js';
+import { STILL_W, STILL_H, StillPictures, likeness } from '../server/still.js';
 
 const T0 = 1_800_000_000_000, A = 16 / 9;
 const person = box => ({ label: 'person', score: 0.8, box });
@@ -238,6 +239,47 @@ test('goods on a shelf beside a hand are never held: they stay where they are; a
   for (let s = 0; s <= 8; s++) follow('i17', [walking(s * 0.02)], T0 + s * 1000, A, [], three(s * 0.02));
   assert.deepEqual(itemMarks('i17', T0 + 8e3).map(m => m.label), ['Merchandise: bottle · A', 'Merchandise: bottle · A', 'Merchandise: cup · A']);
   assert.equal(itemCounts('nobody'), null, 'no tracker on the camera');
+});
+
+// A made-up small gray picture (still.js): a counter full of things (each patch its own brightness), and one more thing
+// (its own pattern) in the box `at`, when given.
+const gray = at => {
+  const g = new Uint8Array(STILL_W * STILL_H), mix = (x, y, k) => ((x * 73856093) ^ (y * 19349663) ^ k) >>> 0;
+  for (let y = 0; y < STILL_H; y++) for (let x = 0; x < STILL_W; x++) {
+    const [u, v] = [x / STILL_W, y / STILL_H], on = at && u >= at[0] && u < at[0] + at[2] && v >= at[1] && v < at[1] + at[3];
+    g[y * STILL_W + x] = on ? 60 + mix(Math.round((u - at[0]) * STILL_W) >> 1, Math.round((v - at[1]) * STILL_H) >> 1, 7) % 180 : 40 + mix(x >> 2, y >> 2, 3) % 160;
+  }
+  return g;
+};
+
+test('things that lie where a hand passes are in no hand: they look the same there as before (still.js)', () => {
+  // Someone walks along a counter, and in every picture the detector finds another of the things on it beside their hand.
+  const along = (cam, picture) => {
+    forgetPeople(cam);
+    for (let s = 0; s <= 14; s++) { const dx = Math.max(0, s - 8) * 0.03; follow(cam, [walking(dx)], T0 + s * 1000, A, [], s >= 8 ? [bottle(dx)] : [], { gray: picture(dx, s) }); }
+    return itemMarks(cam, T0 + 14e3).map(m => m.label);
+  };
+  assert.deepEqual(along('g1', () => null), ['Merchandise: bottle · A'], 'without the pictures it looks carried');
+  assert.deepEqual(along('g2', () => gray()), [], 'the counter has not changed: nothing is held');
+  assert.deepEqual(along('g3', (dx, s) => gray(s >= 8 && bottle(dx).box)), ['Merchandise: bottle · A'], 'a bottle that really moves along is held');
+});
+
+test('what lay where before: the pictures kept, how old they must be, and a change of light', () => {
+  const box = [0.5, 0.5, 0.05, 0.08], still = new StillPictures(), empty = gray(), there = gray(box);
+  assert.ok(likeness(there, there, box) > 0.99 && likeness(there, empty, box) < 0.5);
+  assert.ok(likeness(there.map(v => v * 0.8 + 20), there, box) > 0.95, 'only the light changed');
+  assert.ok(Math.abs(likeness(new Uint8Array(STILL_W * STILL_H).fill(90), new Uint8Array(STILL_W * STILL_H).fill(92), box)) < 0.1, 'a flat part is like nothing');
+  assert.equal(still.lay(box), false, 'no picture yet');
+  for (let s = 0; s <= 20; s++) still.add(s < 10 ? empty : there, T0 + s * 1000);
+  assert.equal(still.lay(box), true, 'there for ten seconds');
+  assert.equal(still.lay(box, T0 + 9000), false, 'but not before the tenth');
+  still.add(gray([0.2, 0.2, 0.05, 0.08]), T0 + 21e3);
+  assert.equal(still.lay([0.2, 0.2, 0.05, 0.08]), false, 'new there');
+  still.add(null, T0 + 22e3);
+  assert.equal(still.lay(box), false, 'no picture this time');
+  // Hours of pictures: only the last minute and ten older ones a minute apart are kept.
+  for (let s = 23; s < 4000; s++) still.add(empty, T0 + s * 1000);
+  assert.ok(still.recent.length <= 8 && still.slow.length <= 10 && still.now.t - still.slow[0].t < 12 * 60e3);
 });
 
 test('an item gone out of sight at the waist or a bag: the conceal cue at once, about the first picture without it', () => {

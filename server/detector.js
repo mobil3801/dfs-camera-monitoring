@@ -51,6 +51,7 @@ const MAX_QUEUE = 6;        // pictures given to a thread and not answered yet; 
 const MAX_POOL = 3;         // the threads at most: each uses up to THREADS cores, and the streams and the face workers need theirs
 const IDLE_STOP_MS = 60e3;  // no camera has needed it for this long: the thread ends and frees the model's memory
 const RETRY_MS = 60e3;      // after an error (a failed download, a crash) it starts again this long after
+const LOAD_MS = 60e3;       // a thread that has not loaded its models by then does not start
 
 const LOW_QUEUE = 2;        // a low-priority picture (the tracker's) is refused while this many are waiting already (at every thread)
 const CASH_QUEUE = 3;       // the cash watch's: one more may wait (a hand is followed only from picture to picture, and its picture is a quarter of the tracker's work)
@@ -65,8 +66,8 @@ export function layout() {
   const t = savedTuning();
   return t ? { threads: t.threads, workers: Math.min(t.workers, memoryWorkers()), tuned: true } : { threads: THREADS, workers: poolSize(), tuned: false };
 }
-// The thread a picture goes to: the one with the fewest waiting (queues: the pictures waiting at each), or -1 when
-// that one has `limit` waiting already (queueLimit).
+// The thread a picture goes to: the one with the fewest waiting (queues: the pictures waiting at each, Infinity while it
+// loads models), or -1 when that one has `limit` waiting already (queueLimit).
 export function pickThread(queues, limit) {
   let i = 0;
   for (let k = 1; k < queues.length; k++) if (queues[k] < queues[i]) i = k;
@@ -84,38 +85,53 @@ export const queueLimit = (low, cash) => !low ? MAX_QUEUE : cash ? CASH_QUEUE : 
 // its pictures, cashMs: the time one takes (on average); sceneRuns, sceneMs: the same for the scene pictures; plates,
 // plateRuns, plateMs: the same for the plate reader's models and pictures.
 const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0, hands: 0, handsMs: 0, goods: 'off', goodsAt: 0, cash: 'off', cashAt: 0, cashRuns: 0, cashMs: 0, sceneRuns: 0, sceneMs: 0, plates: 'off', platesAt: 0, plateRuns: 0, plateMs: 0, healthRuns: 0, healthMs: 0 };
-// pool: the running threads, [{ w, queued, late }] (queued: its pictures not answered yet, late: those in a row not
-// answered in time); empty while the detector is off. One list object per start: ensureModels and the threads'
+// pool: the running threads, [{ w, queued, late, loading }] (queued: its pictures not answered yet, late: those in a
+// row not answered in time, loading: it loads models, giveModels); empty while the detector is off. One list object per start: ensureModels and the threads'
 // handlers tell by it whether the pool they belong to is still the running one. platesWantedAt: when a camera last read
 // plates (wantPlates).
 let pool = [], starting = null, seq = 0, wantedAt = 0, platesWantedAt = 0, standIn = null, tuning = null;
-const waiting = new Map(); // id -> { resolve, reject, timer, low, slot }
+const waiting = new Map(); // id -> { resolve, reject, timer, low, slot, load }
 // A time a picture takes, on average: the last one weighs a tenth.
 const ease = (avg, ms) => avg ? Math.round(avg * 0.9 + ms * 0.1) : ms;
 
-// Tests: a stand-in for the model, fn(jpeg, { region, want, pose, hands, people, cash, scene, plates }) -> objects (or a
+// Tests: a stand-in for the model, fn(jpeg, { region, want, pose, hands, people, still, cash, scene, plates }) -> objects (or a
 // promise of them; for a cash picture a list with its `cash`: { hands, cells }, for a scene picture one with its
 // `scene`, for a plate picture one with its `plates`); null puts the model back.
 export function useDetector(fn) { standIn = fn; }
 // The models downloaded once a camera needs them, by what needs them (state[kind] says how they are): the cash
 // watch's (cash-watch.js asks: cashReady), the hands pass's (detect asks) and the plate reader's (analyzer.js asks:
-// platesReady). Once downloaded they are given to every thread (the message `type`), which loads them at its first
-// such picture. A failed download is tried again RETRY_MS later.
+// platesReady). Once downloaded every thread loads them (detector-worker.js LOADERS), one thread after another and one
+// kind after another: the first makes the engine's cache for the rest, and the others go on with the pictures meanwhile
+// (all at once, at a model's first start on the store's server, no thread answered for over 4 s and the check stopped:
+// 2026-12-21). What fails is tried again RETRY_MS later.
 const EXTRA = {
-  cash: { models: ['palm', 'clip'], type: 'cashModels', ready: 'Cash watch ready (palm detector and bank note model on the server).' },
-  goods: { models: ['goods', 'palm'], type: 'goodsModels', ready: 'Goods detector ready (D-FINE-S, with the palm detector, for the merchandise in people\'s hands).' },
-  plates: { models: ['plateDet', 'plateOcr'], type: 'plateModels', ready: 'Plate reader ready (FastALPR plate finder and plate reader on the server).' }
+  cash: { models: ['palm', 'clip'], ready: 'Cash watch ready (palm detector and bank note model on the server).' },
+  goods: { models: ['goods', 'palm'], ready: 'Goods detector ready (D-FINE-S, with the palm detector, for the merchandise in people\'s hands).' },
+  plates: { models: ['plateDet', 'plateOcr'], ready: 'Plate reader ready (FastALPR plate finder and plate reader on the server).' }
 };
+let loads = Promise.resolve(); // the kinds being loaded, one after another
+// Has a thread load a kind's models (files; null: free them): it gets no pictures until it has.
+const giveModels = (slot, kind, files) => new Promise((resolve, reject) => {
+  const id = ++seq, timer = setTimeout(() => fail(`A detector thread did not load its models within ${LOAD_MS / 1000} s`), LOAD_MS);
+  waiting.set(id, { resolve, reject, timer, slot, load: true }); slot.queued++; slot.loading = true;
+  slot.w.postMessage({ id, load: kind, files });
+});
 function ensureModels(kind) {
   const x = EXTRA[kind], at = kind + 'At';
   if (state[kind] === 'ready' || state[kind] === 'downloading' || (state[kind] !== 'off' && Date.now() - state[at] < RETRY_MS)) return;
   const p = pool; state[kind] = 'downloading';
   Promise.all(x.models.map(m => ensureModel(MODELS[m]))).then(files => {
+    const load = loads.then(async () => { for (const slot of p) if (pool === p) await giveModels(slot, kind, files); });
+    loads = load.catch(() => {});
+    return load;
+  }).then(() => {
     if (pool !== p) { state[kind] = 'off'; return; } // the threads were ended meanwhile: the next picture asks again
-    for (const slot of p) slot.w.postMessage({ type: x.type, files });
     state[kind] = 'ready';
     console.log('[check]', x.ready);
-  }, e => { state[kind] = e.message; state[at] = Date.now(); console.warn('[check]', e.message); });
+  }).catch(e => {
+    if (pool !== p) { state[kind] = 'off'; return; }
+    state[kind] = e.message; state[at] = Date.now(); console.warn('[check]', e.message);
+  });
 }
 // Whether pictures that need those models can be given now (asks for the models when they are not there yet).
 function modelsReady(kind) {
@@ -135,7 +151,7 @@ export function wantPlates(on) {
   if (on) { platesWantedAt = Date.now(); return; }
   if (state.plates !== 'ready' || Date.now() - platesWantedAt <= IDLE_STOP_MS) return;
   state.plates = 'off';
-  for (const slot of pool) slot.w.postMessage({ type: 'plateModels', files: null });
+  for (const slot of pool) giveModels(slot, 'plates', null).catch(() => {});
   console.log('[check] Plate reader stopped: no camera reads plates.');
 }
 export const detectorReady = () => !!standIn || state.status === 'ready';
@@ -148,25 +164,25 @@ export const detectorReady = () => !!standIn || state.status === 'ready';
 // skip }: people.js handsTurn; detector-worker.js), dropped while a picture is waiting at its thread. people: the
 // people's boxes in this picture, already found (a sharper cut of them: analyzer.js sharpPoses): the model does not
 // look for objects, only the poses and the hands pass are made. The list also carries the picture's width and height
-// in pixels. cash: the cash watch's picture instead ({ score, cells, all, people }: detector-worker.js; after
+// in pixels. still: the list carries the picture small and in grayscale too (gray: still.js). cash: the cash watch's picture instead ({ score, cells, all, people }: detector-worker.js; after
 // cashReady()): the list is empty and carries `cash`: { hands, cells }, and `ms`, the time it took. scene: a scene
 // picture instead ({ names, people }: detector-worker.js; after cashReady()): the list is empty and carries `scene`:
 // { <name>: [{ box, score, like }] }. plates: a plate picture instead ({ region? }: detector-worker.js; after
 // platesReady()): the list is empty and carries `plates`: [{ box, score, text, chars, conf }]. faint: the people from
 // this score up too (FAINT_SCORE, under minScore: `faint: true`, with no pose). health: a camera health picture
 // instead (camera-health.js): the list is empty and carries `health` (detector-worker.js).
-export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null, cash = null, scene = null, plates = null, faint = 0, health = false } = {}) {
-  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people, cash, scene, plates, faint, health })).then(objects => {
+export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null, still = false, cash = null, scene = null, plates = null, faint = 0, health = false } = {}) {
+  if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people, still, cash, scene, plates, faint, health })).then(objects => {
     if (plates) return Object.assign([], { plates: objects.plates || [], ms: 0 });
     if (health) return Object.assign([], { health: objects.health || null, ms: 0 });
     if (objects.cash || objects.scene || scene) return Object.assign([], { cash: objects.cash, scene: objects.scene, ms: 0 });
     state.checks++; if (low) state.tracked++;
-    return Object.assign(objects.filter(o => o.score >= minScore || (faint && o.label === 'person' && o.score >= faint)).map(o => (o.score < minScore ? { ...o, faint: true } : o)), { aspect: objects.aspect, width: objects.width, height: objects.height });
+    return Object.assign(objects.filter(o => o.score >= minScore || (faint && o.label === 'person' && o.score >= faint)).map(o => (o.score < minScore ? { ...o, faint: true } : o)), { aspect: objects.aspect, width: objects.width, height: objects.height, gray: objects.gray });
   });
   if (state.status !== 'ready' || !pool.length) return Promise.reject(new Error('The person check is not running'));
   if ((cash || scene) && state.cash !== 'ready') return Promise.reject(new Error(cash ? 'The cash watch is not ready' : 'The picture model is not ready'));
   if (plates && state.plates !== 'ready') return Promise.reject(new Error('The plate reader is not ready'));
-  const slot = pool[pickThread(pool.map(x => x.queued), queueLimit(low, !!cash))];
+  const slot = pool[pickThread(pool.map(x => x.loading ? Infinity : x.queued), queueLimit(low, !!cash))];
   if (!slot) { if (low) state.busy++; else state.failed++; return Promise.reject(new Error('The person check is busy')); }
   return new Promise((resolve, reject) => {
     const id = ++seq, ab = jpeg.buffer.slice(jpeg.byteOffset, jpeg.byteOffset + jpeg.length);
@@ -177,7 +193,7 @@ export function detect(jpeg, minScore, { region = null, want = null, low = false
     if (hands) ensureModels('goods'); // asked for once; meanwhile the pass is made without them
     const zoomHands = !slot.queued ? hands : null;
     waiting.set(id, { resolve, reject, timer, low, slot }); slot.queued++;
-    slot.w.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands, people, cash, scene, plates, faint, health }, [ab]);
+    slot.w.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands, people, still, cash, scene, plates, faint, health }, [ab]);
   });
 }
 function onMessage(slot, m) {
@@ -185,6 +201,7 @@ function onMessage(slot, m) {
   slot.queued = Math.max(0, slot.queued - 1); slot.late = 0;
   const job = waiting.get(m.id); if (!job) return; // answered after its time ran out
   waiting.delete(m.id); clearTimeout(job.timer);
+  if (job.load) { slot.loading = false; if (m.error) job.reject(new Error(m.error)); else job.resolve(); return; }
   if (m.error) { state.failed++; job.reject(new Error(m.error)); return; }
   // A cash picture is counted on its own (cashRuns, cashMs): it is no check of the person check's. So are a scene
   // picture (sceneRuns, sceneMs) and a plate picture (plateRuns, plateMs).
@@ -195,7 +212,7 @@ function onMessage(slot, m) {
   state.checks++; if (job.low) state.tracked++; state.avgMs = ease(state.avgMs, m.ms);
   if (m.poses) { state.poses += m.poses; state.poseMs = ease(state.poseMs, m.poseMs); }
   if (m.hands) { state.hands += m.hands; state.handsMs = ease(state.handsMs, m.handsMs); }
-  job.resolve(Object.assign(m.objects, { aspect: m.width / m.height, width: m.width, height: m.height }));
+  job.resolve(Object.assign(m.objects, { aspect: m.width / m.height, width: m.width, height: m.height, gray: m.gray }));
 }
 
 // Ends a thread: it finishes its picture, frees the model and ends (detector-worker.js); terminate() is only the
@@ -219,7 +236,7 @@ async function spawn(workerData) {
   const w = new Worker(new URL('./detector-worker.js', import.meta.url), { workerData: { cache: engineCache(), ...workerData } });
   try {
     return await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('The person check did not start within 60 s')), 60000);
+      const t = setTimeout(() => reject(new Error(`The person check did not start within ${LOAD_MS / 1000} s`)), LOAD_MS);
       w.once('message', m => { clearTimeout(t); if (m.type !== 'ready') return reject(new Error(m.error || 'The person check did not start')); resolve({ w, pose: !!m.pose }); });
       w.once('error', e => { clearTimeout(t); reject(e); });
     });

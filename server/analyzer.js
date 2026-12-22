@@ -1342,14 +1342,14 @@ function trackPeople(cam, w, jpeg, at, d) {
   const opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket'), arrive: !arrivers.length ? null : arrivers.every(r => boundZones(r, cam.id)) ? arrivers.flatMap(r => boundZones(r, cam.id)) : [] };
   // The faint people (detector.js FAINT_SCORE) only keep the tracker's tracks (people.js), and the goods detector's things
   // (detector-worker.js, the hands pass) are the item tracker's: nothing else counts either (objects).
-  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? handsTurn(cam.id, at) : null, faint: FAINT_SCORE }).then(all => sharpPoses(cam, w, all, at, plan)).then(all => {
+  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? handsTurn(cam.id, at) : null, still: plan.items, faint: FAINT_SCORE }).then(all => sharpPoses(cam, w, all, at, plan)).then(all => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
     const objects = Object.assign(all.filter(o => !o.faint && !o.goods), { aspect: all.aspect, width: all.width, height: all.height });
     if (readsPlates(cam)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
     // What a hand holds that the cash watch knows as something else (bank notes, a receipt, a card, a phone) is no merchandise.
     const things = plan.items ? notMoney(all.filter(o => isGoods(o.label)), watchNear(cam.id, at, TRACK_MS)) : [];
-    const cues = followPeople(cam.id, all.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
+    const cues = followPeople(cam.id, all.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rules, cam.id), things, { ...opts, gray: all.gray });
     // The people and their items, to the live tiles; once more with none when the last of them is gone, so the tiles
     // clear at once; the items to the clips' marks the same way.
     // things: the vehicles (with the plates read on them), bags and rule's objects the detector found, by name (look-marks.js).
@@ -1529,7 +1529,7 @@ async function sharpPoses(cam, w, objects, at, plan) {
       if (small[i] && o.hands) small[i].hands = o.hands.map(h => ({ ...h, box: toFrame(h.box, region) }));
     });
     st.made++; st.people += small.length;
-    return Object.assign([...objects, ...found.filter(o => o.label !== 'person').map(o => ({ ...o, box: toFrame(o.box, region), zoomed: true }))], { aspect: objects.aspect, width: W, height: H });
+    return Object.assign([...objects, ...found.filter(o => o.label !== 'person').map(o => ({ ...o, box: toFrame(o.box, region), zoomed: true }))], { aspect: objects.aspect, width: W, height: H, gray: objects.gray });
   } catch { st.failed++; return objects; } finally { sharpBusy--; }
 }
 
