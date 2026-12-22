@@ -1196,7 +1196,10 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   that is in the next snapshot too is drawn on its way there, by the video's own time. The tiles also name what
   the detector found beside the people: each vehicle (*Car · ABC1234* with the plate read on it) and bag
   (`thingMarks`, sent with the people in the `people` event), which take the place of the last look's mark of the
-  same thing.
+  same thing. A vehicle is named only where one can be (`seesVehicles` in `server/analyzer.js`: a camera whose area
+  is Outside, one that reads plates, or one a rule about vehicles watches), on the tiles and on the AI's pictures:
+  inside a store the detector takes a display of products for a car now and then, and the model then wrote about a
+  "detector box labeled CAR" on a shelf (AMOCO, COUNTER FRONT, 2026-12-22).
 - **Motion strip** (*Motion strip* in **Settings → AI models → Monitoring**, `settings.analysis.motionStrip`, on by
   default; `motionStrip` in `server/analyzer.js`, `grabOnce`'s `strip` in `server/stream.js`). Hiding an item takes
   about a second, and a look is one picture at least 5 s from the last, given the frame of the strongest movement,
@@ -1686,8 +1689,17 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   **The incident is marked in both videos, for every alert rule** (owner, 2026-12-20), in that same timeline:
   the alert itself is a red caption with its title ("Alert: Shoplifting detection") at the top of the picture for 4 s
   from its moment (`noteAlert`, called by `makeAlert` for every alert: a rule's, a check, a watchlist plate or face),
-  so an alert whose AI gave no box is marked too. The person the alert is about (the one the AI tied to the rule in
-  that look) is followed through the whole video by the person tracker: the tracker's person who overlaps the AI's
+  so an alert whose AI gave no box is marked too. The person the alert is about is the one the AI tied to the rule in
+  that look. A model often lists the person and ties them to nothing (every shoplifting alert of AMOCO looked at on
+  2026-12-21: their clips showed the caption and nobody), so for a match of a rule about a person with no person
+  tied the server says who (`incidentPeople` in `server/track.js`), in this order: whom the model's summary or
+  evidence names by the tracker's letter ("Person B", as the marks on its picture name them); the only person the
+  model boxed; the only person the tracker has in view then (staff left out for a rule about taking merchandise);
+  who holds merchandise the item tracker follows, or had it go out of sight on them. That person is tied to the
+  rule (the model's own box of them where it gave one, else the tracker's, inside the rule's zones when it is bound
+  to some), so the alert's picture boxes them alone and the clips follow them; when none of these says who, the
+  caption alone stays. Not for a rule whose marks the operator worded. The incident's person is followed through
+  the whole video by the person tracker: the tracker's person who overlaps the AI's
   box at the look's moment (`noteIncident`; `overlap` in `public/js/boxes.js`, 0.2 at least, in the tracker's
   picture within 1.5 s of the frame) is drawn red with a thicker line and the rule's name ("person A · Shoplifting
   detection") wherever the tracker had them, before the look as well as after it, in place of the AI's own box; the
@@ -2689,7 +2701,7 @@ test/
   local-rules.test.js  The rules the server decides by itself, on given tracks: a count of people, a person in a marked zone, an unattended counter, a zone with nobody in it for the rule's time, a bag left alone, a fall, and the vehicle that arrives and stays (npm test)
   look-marks.test.js  The marks on the AI's pictures, on given detections: every detection a named box (people with their letter, staff as employees, items, hands and what they hold, vehicles with plates), the same boxes on a motion strip's moments, the prompt's words for the kinds drawn, and the AI's boxes fit to the detector's size (npm test)
   people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the merchandise people take (held once it was seen being taken and moves with the hand or a palm is seen at it, never goods on a shelf beside it, an armful, put down, put back, laid into a store basket, out of sight at the waist or a bag with the cue, missed for a picture or two, never a phone or the cup they came in with, staff, no pose), whose hands are looked at next, the staff area, the pocket cue (staff, from the register zone, both cues without zones), grab and run, the hands the cash tracker goes by, the arrive cue (once a person, one per camera in half a minute, in the zones given) and the measured facts the local deciders use; things that lie where a hand passes are in no hand (still.js) (npm test)
-  track.test.js     The cash path on made-up pictures: a bank note followed into the hand that holds it, carried to the register (no look), taken out of the register and out of sight with the hand at the waist (a look as it left, another as it went, with its path in words), back into the register after a look was asked for (told, so it can be called off), marked a little elsewhere on each look while it lies still (no movement), on a camera without register zones; what the prompt says and the marks the tiles and clips draw; an alert's incident in its clips; whether an item was seen being taken before a look, by the person it is about (npm test)
+  track.test.js     The cash path on made-up pictures: a bank note followed into the hand that holds it, carried to the register (no look), taken out of the register and out of sight with the hand at the waist (a look as it left, another as it went, with its path in words), back into the register after a look was asked for (told, so it can be called off), marked a little elsewhere on each look while it lies still (no movement), on a camera without register zones; what the prompt says and the marks the tiles and clips draw; an alert's incident in its clips; whether an item was seen being taken before a look, by the person it is about; whom an alert is about when the AI tied no person to its rule (npm test)
   cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test); and the detector's threads: how many a server runs (by its cores and its memory), which one a picture goes to, and when one more is refused
   bytetrack.test.js  ByteTrack on made-up boxes: a walker followed through a missed picture, one counted only once found twice, a faint box that keeps a track and starts none, a fall (standing to lying) as the same track, two people who cross, tracks gone after a time or a number of pictures (also with no picture in between), the assignment and the overlap (npm test)
   tuning.test.js    The CPU tuning: the layouts measured (by the cores and the memory), the choice, a tuning saved for its processor and read back, a layout that fails (npm test)

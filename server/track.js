@@ -151,6 +151,24 @@ export function itemTaken(camId, t, boxes) {
   const others = new Set(who.length ? snap.people.filter(p => !who.includes(p)).map(p => p.id) : []);
   return (itemHistory.get(camId) || []).some(e => e.t >= t - TAKEN_MS && e.objects.some(o => !others.has(o.who)));
 }
+// The people an alert of a rule about a person is about when the AI tied none of its boxes to the rule, so that the
+// alert's picture and its clips draw them all the same (of the shoplifting alerts on AMOCO of 2026-12-21 looked at,
+// every one had its person listed and tied to nothing: the clips showed the caption and nobody). boxes: the AI's boxes
+// of the people in the frame taken at t; text: its words about the match (summary and evidence). In this order: whom
+// those words name by the tracker's letter ("Person B", as the marks on its picture name them); the only person the
+// AI boxed; the only one the tracker has there then; who holds merchandise the item tracker follows, or had it go out
+// of sight on them. staff: false leaves staff out of the tracker's people (a rule about customers taking goods).
+// Each as the AI's own box of that person where it gave one (the same array: the caller ties that object), else the
+// tracker's box. [] when none of these says who.
+const NAMED = /\b(?:[Pp]erson|[Ee]mployee)\s+([A-Z]|P\d+)\b/g;
+export function incidentPeople(camId, t, text, boxes, { staff = true } = {}) {
+  const people = peopleAt(camId, t).filter(p => staff || !p.staff), by = ids => people.filter(p => ids.has(p.id));
+  const own = p => boxes.map(b => ({ b, v: overlap(b, p.box) })).sort((x, y) => y.v - x.v).find(x => x.v >= INCIDENT_OVERLAP)?.b || p.box;
+  const said = by(new Set([...String(text || '').matchAll(NAMED)].map(m => m[1])));
+  if (!said.length && boxes.length === 1) return [boxes[0]];
+  const who = said.length ? said : people.length === 1 ? people : by(new Set((nearest(itemHistory.get(camId), t, INCIDENT_MS)?.objects || []).map(o => o.who)));
+  return [...new Set(who.map(own))];
+}
 // The people the person tracker had on a camera at the moment t ([{ key, id, box, staff? }]), for the marks on the
 // pictures a look gives the AI (look-marks.js): between two of its pictures (about a second apart) each person is
 // where they were on the way from the one to the other, so a box on a moment of the motion strip is on the person,

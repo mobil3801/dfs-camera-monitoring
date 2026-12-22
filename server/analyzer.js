@@ -118,7 +118,7 @@ import { ruleGuide, trackOf } from './rules-catalog.js';
 import { detect, detectorReady, detectorStatus, wantDetector, cashReady, goodsReady, platesReady, wantPlates, CHECK_SCORE, FAINT_SCORE } from './detector.js';
 import { watchHealth, healthFrame, forgetHealth } from './camera-health.js';
 import { zoomRegion } from './detector-worker.js';
-import { noteLook, onMovement, noteItems, notePeople, noteIncident, cashText, cashInHand, cashStatus, watchAt, watchNear, peopleAt, itemsAt, itemTaken } from './track.js';
+import { noteLook, onMovement, noteItems, notePeople, noteIncident, incidentPeople, cashText, cashInHand, cashStatus, watchAt, watchNear, peopleAt, itemsAt, itemTaken } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
 import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, peopleFacts, inViewSince, itemMarks, hasShoppers, handsTurn, itemCounts, doubtedBoxes } from './people.js';
 import { lookMarks, stripMarks, legend, fitBoxes, thingMarks } from './look-marks.js';
@@ -817,7 +817,12 @@ async function noCashSeen(cam, jpeg, t, verdicts, objects, sure) {
 // about, and that a thing was looked at (the legend says what the boxes are). With the site's marks off
 // (settings.analysis.lookMarks), only the cash watch's, as before; none of those while the cash watch is off.
 const MARKS_WAIT_MS = 1500, STRIP_NEAR_MS = 1200; // a look waits this long for the detector's objects of its frame; a strip's moment takes the tracker's pictures this near
-const thingOpts = (cam, rules) => ({ vehicles: VEHICLES, bags: BAGS, wanted: rules.flatMap(r => lookKinds(r).objects), plates: lately.get(cam.id) || [] });
+// Vehicles are named only where one can be: an outside camera, one that reads plates, or one a rule about vehicles
+// watches. Inside a store the detector takes a display of products for a car now and then, and the box went onto the
+// tile and the AI's picture as "Car" (AMOCO, COUNTER FRONT, 2026-12-22: in four of fourteen looks' descriptions).
+const NO_VEHICLES = new Set();
+const seesVehicles = (cam, rules) => cam.area === 'Outside' || readsPlates(cam) || rules.some(r => lookKinds(r).vehicle);
+const thingOpts = (cam, rules) => ({ vehicles: seesVehicles(cam, rules) ? VEHICLES : NO_VEHICLES, bags: BAGS, wanted: rules.flatMap(r => lookKinds(r).objects), plates: lately.get(cam.id) || [] });
 const watchOn = (cam, rules) => rules.some(r => trackOf(r)) && siteSettings(cam.siteId).analysis.cashWatch !== false;
 const marksOn = cam => siteSettings(cam.siteId).analysis.lookMarks !== false;
 function lookDrawn(cam, rules, t, found) {
@@ -1164,6 +1169,18 @@ export async function analyze(cam, jpeg, { manual = false, rules = rulesFor(cam)
   // being taken for is no match and no alert (untaken; one of the two: a check, below).
   const noItem = new Map(verdicts.filter(v => v.matched && asksHeld(v.rule)).map(v => [v.rule, untaken(cam, t, v, objects, det)]));
   for (const v of verdicts) if (noItem.get(v.rule) > 1) { v.matched = false; v.untaken = true; }
+  // The person of a match the AI tied nobody to (track.js incidentPeople says who), in the rule's zones when it is
+  // bound to some: tied to the rule here, so the alert's picture boxes them and its clips follow them as the incident's
+  // (noteIncident below), as when the model ties them itself. Not for a rule whose marks the operator worded.
+  for (const v of verdicts) {
+    const { rule } = v, mark = ruleActions(rule)?.mark, people = objects.filter(o => o.box && PERSON.test(o.label)), zones = boundZones(rule, cam.id);
+    if (!v.matched || !needsPerson(rule) || (mark && mark !== 'auto') || people.some(o => o.rules.includes(rule.id))) continue;
+    for (const box of incidentPeople(cam.id, t, `${v.summary} ${v.evidence}`, people.map(o => o.box), { staff: !asksHeld(rule) })) {
+      if (zones && !standsIn(box, zones)) continue;
+      const o = people.find(x => x.box === box);
+      if (o) o.rules.push(rule.id); else objects.push({ label: 'person', attributes: '', box, rules: [rule.id] });
+    }
+  }
   // The cash the AI marked, checked by the server's own bank note model on the same frame (cash-watch.js cashScores,
   // while the cash watch is on): a mark that does not look like bank notes to it (under CASH_MARK_MIN) is dropped, so
   // it is neither drawn nor followed (a touchscreen and a black thing on the counter were marked as cash for a whole

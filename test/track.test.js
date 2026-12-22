@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-track-test-'));
 process.env.DATA_DIR = DATA;
-const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, itemTaken, noteIncident, noteAlert } = await import('../server/track.js');
+const { noteLook, trackFrame, onMovement, cashText, cashInHand, cashStatus, marksBetween, notePeople, noteItems, peopleAt, itemsAt, itemTaken, noteIncident, incidentPeople, noteAlert } = await import('../server/track.js');
 await (await import('../server/cv.js')).loadCv(); // the template matching is OpenCV's: loaded first, so a look's marks are taken at once
 const { follow, forgetPeople } = await import('../server/people.js');
 const { encode, TRACK_W: W, TRACK_H: H } = await import('../server/motion.js');
@@ -189,6 +189,25 @@ test('whether the item tracker saw merchandise being taken before a look, by the
   assert.equal(itemTaken('c_none', at(5), [a]), null);
   // What it says true to is on the alert's clip.
   assert.ok(marksBetween(cam, at(4), at(19)).some(m => m.objects.some(o => o.item && o.name === 'Merchandise')));
+});
+
+test('whom an alert is about when the AI tied no person to its rule: named by letter, the only one boxed, the only one in view, who holds an item', () => {
+  const cam = 'c_who', at = k => T0 + 2500e3 + k * 1000, a = [0.1, 0.3, 0.1, 0.4], b = [0.7, 0.3, 0.1, 0.4], c = [0.4, 0.3, 0.1, 0.4];
+  notePeople(cam, at(0), [{ id: 'A', since: at(0), box: a }, { id: 'B', since: at(0), box: b }, { id: 'C', since: at(0), box: c, staff: true }]);
+  const aiB = [0.69, 0.28, 0.12, 0.44], aiC = [0.41, 0.3, 0.1, 0.4]; // the AI's own, rougher boxes of B and of C
+  assert.deepEqual(incidentPeople(cam, at(0), 'Person B lowered a can into a jacket pocket.', [aiC, aiB]), [aiB], 'named: the AI\'s own box of them (the very array)');
+  assert.equal(incidentPeople(cam, at(0), 'Person B lowered a can into a jacket pocket.', [aiC, aiB])[0], aiB);
+  assert.deepEqual(incidentPeople(cam, at(0), 'person A and Employee C stand at the cooler', []), [a, c], 'named and not boxed by the AI: the tracker\'s boxes');
+  assert.deepEqual(incidentPeople(cam, at(0), 'A person takes a bottle', [aiC, aiB]), [], 'two boxed, three in view, nobody named, no item: nobody');
+  assert.deepEqual(incidentPeople(cam, at(0), 'A person takes a bottle', [aiC]), [aiC], 'the only person the AI boxed');
+  // The item tracker follows merchandise in A's hand, then out of sight on A: A is who the alert is about.
+  noteItems(cam, at(0), [{ id: 4, label: 'Merchandise: can in pocket? · A', name: 'Merchandise', who: 'A', box: [0.12, 0.5, 0.02, 0.05], hidden: 'waist' }]);
+  assert.deepEqual(incidentPeople(cam, at(0), 'A person takes a bottle', [aiC, aiB]), [a]);
+  // One customer and a clerk in view: the customer for a rule about customers, nobody for one that may be about staff.
+  notePeople(cam, at(60), [{ id: 'B', since: at(0), box: b }, { id: 'C', since: at(0), box: c, staff: true }]);
+  assert.deepEqual(incidentPeople(cam, at(60), 'Someone hides a bottle', [], { staff: false }), [b]);
+  assert.deepEqual(incidentPeople(cam, at(60), 'Someone pockets cash', []), []);
+  assert.deepEqual(incidentPeople('c_none', at(0), 'Person A', []), [], 'no tracker there');
 });
 
 test('an alert\'s incident in its clips: a caption at its moment, the person it is about followed by the tracker, a still thing held', () => {
