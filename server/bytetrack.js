@@ -1,29 +1,34 @@
 // ByteTrack (Zhang et al., "ByteTrack: Multi-Object Tracking by Associating Every Detection Box", ECCV 2022: the
 // algorithm of its MIT code, written anew here): the one way the server follows what its own detectors find from
-// picture to picture (README "Detection engine"): the people (people.js), the bags and vehicles the server's own rules
-// watch (local-rules.js) and the hands of the cash watch (cash-watch.js). Each tracker has its own settings (below).
-// Every track has a Kalman filter of its box (the box's middle, height and width / height, and how fast each changes),
-// so a thing that moves is looked for where it was heading. A picture's boxes are matched in two rounds, each the
-// cheapest one-to-one assignment (the Hungarian method) by how much a box overlaps where a track should be now: first
-// the sure ones (from `high`) with every track; then the faint ones (from `low`: a person half behind a shelf, a hand
-// in motion blur) with the tracks still unmatched that were found in the picture before, so a track is not lost when
-// the detector grows unsure of it for a moment. A faint box never starts a track. A sure box no track takes starts
-// one, which counts once it has been found minHits times; a track not found for lostMs (or lostFrames pictures in a
-// row) has gone.
-// The pictures come about a second apart, slower than the video ByteTrack was made for, so the overlap is measured on
-// boxes grown by `buffer` of their size (more for a longer gap: the buffered IoU of C-BIoU), and the Kalman filter's
-// speeds are per `step` ms. square: a box is matched as the square of its longer side (its body's length), so a
-// person who goes from standing to lying is still the same track. minSide: small boxes (hands) are matched as at least
-// that wide (of the picture's width). Boxes are fractions of the picture ([x, y, w, h]); aspect: its width / height.
-// pos, vel: how much a thing's place and speed may change from step to step, of its box's height (the Kalman filter's
-// process noise: ByteTrack's own 1/20 and 1/160, made for video at 30 frames a second, by default; a thing that
-// changes its speed at once between pictures, as a hand does, needs more, or the filter follows it only half way and
-// loses it). A tracker keeps what it knows of each thing in track.data (null until it sets it).
+// picture to picture (README "Detection engine"): the people (people.js), the bags and vehicles the server's own
+// rules watch (local-rules.js), the goods around people's hands (people.js followItems) and the hands of the cash
+// watch (cash-watch.js). Each tracker has its own settings (below). Every track has a Kalman filter of its box (the
+// box's middle, height and width / height, and how fast each changes), so a thing that moves is looked for where it
+// was heading. A picture's boxes are matched in two rounds, each the cheapest one-to-one assignment (the Hungarian
+// method) by how much a box overlaps where a track should be now: first the sure ones (from `high`) with every track;
+// then the faint ones (from `low`: a person half behind a shelf, a hand in motion blur) with the tracks still
+// unmatched that were found in the picture before, so a track is not lost when the detector grows unsure of it for a
+// moment. A faint box never starts a track. A sure box no track takes starts one, which counts once it has been found
+// minHits times; a track not found for lostMs (or lostFrames pictures in a row) has gone. The pictures come about a
+// second apart, slower than the video ByteTrack was made for, so the overlap is measured on boxes grown by `buffer`
+// of their size (more for a longer gap: the buffered IoU of C-BIoU), and the Kalman filter's speeds are per `step`
+// ms. square: a box is matched as the square of its longer side (its body's length), so a person who goes from
+// standing to lying is still the same track. minSide: small boxes (hands) are matched as at least that wide (of the
+// picture's width). Boxes are fractions of the picture ([x, y, w, h]); aspect: its width / height. pos, vel: how much
+// a thing's place and speed may change from step to step, of its box's height (the Kalman filter's process noise:
+// ByteTrack's own 1/20 and 1/160, made for video at 30 frames a second, by default; a thing that changes its speed at
+// once between pictures, as a hand does, needs more, or the filter follows it only half way and loses it). A tracker
+// keeps what it knows of each thing in track.data (null until it sets it). One that knows better than the filter
+// where a thing is by now (an item in a hand: where the hand is) says so before the picture (carry).
 const POS = 1 / 20, VEL = 1 / 160; // ByteTrack's: the measurement noise (how exact a detector's box is) is POS too
 const DEFAULTS = { high: 0.5, low: 0.1, match: 0.8, lowMatch: 0.5, newMatch: 0.7, buffer: 0, square: false, minSide: 0, step: 1000, lostMs: Infinity, lostFrames: Infinity, coastMs: 2000, minHits: 2, maxTracks: 50, same: 0.85, pos: POS, vel: VEL };
 
 export class ByteTrack {
   constructor(opts = {}) { this.o = { ...DEFAULTS, ...opts }; this.tracks = []; this.seq = 0; }
+  // The track's thing is at box ([x, y, w, h]) now, whatever its filter thinks: the next picture looks for it there.
+  carry(track, box) { const [cx, cy] = toXyah(shape(box, track.aspect, this.o)); track.mean[0] = cx; track.mean[1] = cy; track.mean[4] = track.mean[5] = 0; }
+  // The track is over: what it followed is known to be gone.
+  drop(track) { const i = this.tracks.indexOf(track); if (i >= 0) this.tracks.splice(i, 1); }
   // One picture's boxes ([{ box, score, ... }]) taken at t. Returns { matched: [{ track, det }], started: [{ track,
   // det }], ended: [track] }: matched, every counted track found in this picture (one just counted too, its data
   // still null) with its box; started, the tracks this picture's boxes began (in matched too where one finding

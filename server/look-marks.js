@@ -11,7 +11,8 @@
 //    tracker follows them under (people.js) and EMPLOYEE for one it knows as staff (a recognized face, or the camera's
 //    staff area). Not one the AI already said is nobody (a poster, a mannequin: people.js doubtPeople).
 //  - MERCHANDISE A (ITEM A for a phone or a remote, likely the person's own): an item the item tracker follows in
-//    that person's hand. One that went out of sight is not drawn: there is nothing to box, and the prompt says it.
+//    that person's hand (the goods detector's: goods.js, people.js followItems), where the detector saw it: not where the
+//    tracker only thinks it is, and not one that went out of sight (the prompt says that).
 //  - HAND 3, with what it holds when the server's picture model can name it (HAND 3 LOTTERY TICKET, SCRATCH CARD,
 //    COINS, PHONE, RECEIPT, CARD, CIGARETTES, MERCHANDISE, PAPER: detector-worker.js heldOf) or how much it looks like
 //    bank notes (HAND 3 4%), and HAND 3 CASH 90% around bank notes in a hand: the cash watch's (cash-watch.js), on a
@@ -21,7 +22,8 @@
 // Not drawn: goods on shelves and furniture (hundreds of boxes that say nothing), the AI's own earlier marks (its
 // guesses would come back to it as facts), poses, and words about what someone does (lying, fast, hand to body): a
 // box says where something is and what the detector takes it for, never what happens. The words in the prompt
-// (legend) say so, and that the detectors make mistakes and miss things.
+// (legend) say so, that the detectors make mistakes and miss things, and how to read an item's red box from moment to
+// moment of the strip.
 // Everything here is geometry and words: nothing is read from a picture and nothing is called (test/look-marks.test.js).
 // The names are the tiles' too (personName, itemKind, thingName: people.js peopleMarks and itemMarks, analyzer.js
 // trackPeople), so the live view and the AI's picture call a thing the same.
@@ -115,7 +117,7 @@ export function lookMarks({ objects = null, people = [], doubted = [], items = [
 // A loose box overlaps the detector's little by that measure though it is around the same thing: so one that covers
 // COVERS of the detector's box fits from LOOSE of overlap.
 const FIT = 0.3, LOOSE = 0.12, COVERS = 0.7;
-const covers = (a, b, v) => v * (area(a) + area(b)) / (1 + v) / area(b); // how much of box b is inside box a (v: their overlap)
+export const covers = (a, b, v) => v * (area(a) + area(b)) / (1 + v) / area(b); // how much of box b is inside box a (v: their overlap)
 export function fitBoxes(objects, found, kindOf, kinds) {
   const free = (found || []).filter(o => o.box && o.score >= SURE).map(o => ({ box: o.box, kind: kinds(o.label) })).filter(o => o.kind);
   const pairs = objects.flatMap(o => { const k = o.box && kindOf(o.label); return k ? free.filter(f => f.kind === k).map(f => ({ o, f, v: overlap(o.box, f.box) })) : []; })
@@ -152,7 +154,8 @@ export function stripMarks(moments, region = null) {
 
 // What the look's prompt says about the marks (kinds: lookMarks'; strip: the motion strip has them too): only the
 // kinds that were drawn, then what a box is and is not. '' when nothing was drawn.
-export function legend(kinds, strip = false) {
+// items: the strip has an item's box on one of its moments (the first picture may have none).
+export function legend(kinds, strip = false, items = false) {
   if (!kinds?.size) return '';
   const has = k => kinds.has(k), parts = [];
   if (has('person') || has('staff')) parts.push(`${[has('person') && 'a white box named PERSON around each person', has('staff') && 'a violet box named EMPLOYEE around each person the system knows as staff (by a recognized face, or by standing in the staff area the operator marked on this camera)'].filter(Boolean).join(', ')}${has('letters') ? ', followed by the letter the person tracker follows them under (the same letters as in the measurements above; a person with no letter is not followed yet)' : ''}`);
@@ -161,5 +164,5 @@ export function legend(kinds, strip = false) {
   if (has('cash')) parts.push('a green box named HAND, the number, CASH and a percentage around a hand that holds bank notes');
   if (has('vehicle') || has('bag')) parts.push(`a tan box around ${[has('vehicle') && `each vehicle, named by its kind (CAR, TRUCK, BUS, MOTORCYCLE, BICYCLE)${has('plate') ? ' and followed by its license plate when the server\'s plate reader read it' : ''}`, has('bag') && 'each bag (BAG)'].filter(Boolean).join(' and ')}`);
   if (has('weapon')) parts.push('a red box whose name ends in a question mark (KNIFE?, BAT?) around what the object detector takes for one: a guess, it also takes tools, utensils and other long things for them');
-  return `On the first picture the server has drawn what its own detectors found in it at that moment, each as a box with its name written at the box's top left corner: ${parts.join('; ')}.${strip ? ' The motion strip has the same boxes in the same colors on each of its moments, where the server\'s trackers had them then (a person with only their letter, a hand or an item with no words; they can be a fraction of a second off).' : ''} The boxes and names are measurements drawn on the picture, not part of the scene: never describe them or list them as objects, and give your own boxes as if they were not there. A box says where something is and what a detector takes it for, never what it does: it is no evidence for a rule by itself, and neither is a name. The detectors make mistakes: a box can sit on a poster, a mannequin or a reflection, a name can be wrong (what the picture shows decides), and a person, hand or thing without a box was not found by them: nothing is known about it from here, and it counts just the same when you see it.`;
+  return `On the first picture the server has drawn what its own detectors found in it at that moment, each as a box with its name written at the box's top left corner: ${parts.join('; ')}.${strip ? ' The motion strip has the same boxes in the same colors on each of its moments, where the server\'s trackers had them then (a person with only their letter, a hand or an item with no words; they can be a fraction of a second off).' : ''}${strip && (items || has('item')) ? ' On the strip a red box is an item in a hand: follow it from moment to moment to see where that item went. A moment without it means only that the detector did not see the item there: the picture itself shows whether it is still in the hand, in a bag, a pocket or clothing, in a store basket, or back on the shelf.' : ''} The boxes and names are measurements drawn on the picture, not part of the scene: never describe them or list them as objects, and give your own boxes as if they were not there. A box says where something is and what a detector takes it for, never what it does: it is no evidence for a rule by itself, and neither is a name. The detectors make mistakes: a box can sit on a poster, a mannequin or a reflection, a name can be wrong (what the picture shows decides), and a person, hand or thing without a box was not found by them: nothing is known about it from here, and it counts just the same when you see it.`;
 }

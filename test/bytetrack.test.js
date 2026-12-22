@@ -1,6 +1,6 @@
 // The server's one tracker (server/bytetrack.js, ByteTrack): a thing followed from picture to picture keeps its track
 // through a faint finding and a missed picture, a person who falls is still the same person, two people who cross
-// keep their own tracks, a thing found once is nothing, a lost track ends after its time, and the cheapest one-to-one
+// keep their own tracks, a thing found once is nothing, a lost track ends after its time, a track carried along with a hand is looked for there, and the cheapest one-to-one
 // assignment (the Hungarian method) under a cost limit. Run with: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,6 +61,16 @@ test('a lost track ends once it has not been found for lostMs (or lostFrames pic
   gap.update([person(0.5)], T0, A);
   const r = gap.update([person(0.5)], T0 + 6000, A);
   assert.deepEqual([r.ended.map(x => x.id), r.started.map(x => x.track.id), r.matched.map(x => x.track.id)], [[1], [2], [2]]);
+});
+
+test('a track told where its thing is by now is looked for there; one told it is over is gone', () => {
+  const tracker = new ByteTrack({ ...PEOPLE, buffer: 0, minHits: 1 }), can = x => ({ label: 'can', score: 0.6, box: [x, 0.5, 0.02, 0.04] });
+  const [{ track }] = tracker.update([can(0.2)], T0, A).started;
+  tracker.carry(track, [0.6, 0.5, 0.02, 0.04]);
+  assert.deepEqual(tracker.update([can(0.6)], T0 + 1000, A).matched.map(m => m.track.id), [track.id], 'the hand took it across the picture');
+  assert.notDeepEqual(tracker.update([can(0.2)], T0 + 2000, A).matched.map(m => m.track.id), [track.id], 'not told: too far for the same thing');
+  tracker.drop(track);
+  assert.equal(tracker.tracks.includes(track), false);
 });
 
 test('the assignment: the cheapest pairs over all of them, none over the limit', () => {

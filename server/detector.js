@@ -10,9 +10,11 @@
 // The same thread holds the pose model (MediaPipe BlazePose, OpenCV Zoo, Apache-2.0, 5.6 MB, about 6 ms a person):
 // the tracker's pictures on a camera a theft rule watches ask for the people's poses too (detect's pose), for the
 // concealment gesture (people.js arms). When its download fails the person check runs without it, and tries again
-// at its next start. Those pictures also ask for the hands pass (detect's hands: the items in people's hands,
+// at its next start. Those pictures also ask for the hands pass (detect's hands: the merchandise in people's hands,
 // people.js followItems), made only while the picture's thread has nothing else waiting: it never delays the check, and on
-// a busy detector the tracker follows the items the whole picture shows.
+// a busy detector the tracker follows the items the whole picture shows. It has two models of its own, downloaded when a
+// camera first asks for it (EXTRA goods): the goods detector (D-FINE-S trained on Objects365, Apache-2.0, 42 MB, about
+// as long a run as the person check's) and the palm detector below; until they are there it uses the person check's.
 // One thread is not enough for a store's cameras: measured on 16 cameras (2026-12-20), it was busy 59 % of the time
 // and still refused 43 % of the tracker's pictures, so a camera's tracker got a picture every 1-5 s instead of every
 // second and the cash watch one every 8-10 s. So a server with the cores for it runs more than one such thread, each
@@ -74,14 +76,14 @@ export function pickThread(queues, limit) {
 // LOW_QUEUE (the tracker's, a scene picture, the plate watch's and the plate reader's), the cash watch's CASH_QUEUE.
 export const queueLimit = (low, cash) => !low ? MAX_QUEUE : cash ? CASH_QUEUE : LOW_QUEUE;
 // checks: pictures answered (the check's, the tracker's and the plate watch's), tracked: the tracker's and the plate
-// watch's among them (analyzer.js watchPlates), busy: the low-priority pictures refused because the detector had enough
-// to do; pose: the pose model ('off' until the thread starts, 'ready', or
-// why it is missing), poses: the people it looked at, poseMs: the time that took a picture (on average); hands: the
-// hands pass's regions looked at, handsMs: their time a picture that had any (on average); cash: the cash watch's
-// models ('off' until a camera needs them, 'downloading', 'ready', or why they are missing), cashRuns: its pictures,
-// cashMs: the time one takes (on average); sceneRuns, sceneMs: the same for the scene pictures; plates, plateRuns,
-// plateMs: the same for the plate reader's models and pictures.
-const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0, hands: 0, handsMs: 0, cash: 'off', cashAt: 0, cashRuns: 0, cashMs: 0, sceneRuns: 0, sceneMs: 0, plates: 'off', platesAt: 0, plateRuns: 0, plateMs: 0, healthRuns: 0, healthMs: 0 };
+// watch's among them (analyzer.js watchPlates), busy: the low-priority pictures refused because the detector had
+// enough to do; pose: the pose model ('off' until the thread starts, 'ready', or why it is missing), poses: the
+// people it looked at, poseMs: the time that took a picture (on average); hands: the hands pass's regions looked at,
+// handsMs: their time a picture that had any (on average); goods: the hands pass's own models (as cash); cash: the
+// cash watch's models ('off' until a camera needs them, 'downloading', 'ready', or why they are missing), cashRuns:
+// its pictures, cashMs: the time one takes (on average); sceneRuns, sceneMs: the same for the scene pictures; plates,
+// plateRuns, plateMs: the same for the plate reader's models and pictures.
+const state = { status: 'off', error: '', errorAt: 0, checks: 0, failed: 0, avgMs: 0, tracked: 0, busy: 0, pose: 'off', poses: 0, poseMs: 0, hands: 0, handsMs: 0, goods: 'off', goodsAt: 0, cash: 'off', cashAt: 0, cashRuns: 0, cashMs: 0, sceneRuns: 0, sceneMs: 0, plates: 'off', platesAt: 0, plateRuns: 0, plateMs: 0, healthRuns: 0, healthMs: 0 };
 // pool: the running threads, [{ w, queued, late }] (queued: its pictures not answered yet, late: those in a row not
 // answered in time); empty while the detector is off. One list object per start: ensureModels and the threads'
 // handlers tell by it whether the pool they belong to is still the running one. platesWantedAt: when a camera last read
@@ -95,12 +97,13 @@ const ease = (avg, ms) => avg ? Math.round(avg * 0.9 + ms * 0.1) : ms;
 // promise of them; for a cash picture a list with its `cash`: { hands, cells }, for a scene picture one with its
 // `scene`, for a plate picture one with its `plates`); null puts the model back.
 export function useDetector(fn) { standIn = fn; }
-// The models downloaded once a camera needs them, by what needs them (state[kind] says how they are): the cash watch's
-// (cash-watch.js asks: cashReady) and the plate reader's (analyzer.js asks: platesReady). Once downloaded they are
-// given to every thread (the message `type`), which loads them at its first such picture. A failed download is tried
-// again RETRY_MS later.
+// The models downloaded once a camera needs them, by what needs them (state[kind] says how they are): the cash
+// watch's (cash-watch.js asks: cashReady), the hands pass's (detect asks) and the plate reader's (analyzer.js asks:
+// platesReady). Once downloaded they are given to every thread (the message `type`), which loads them at its first
+// such picture. A failed download is tried again RETRY_MS later.
 const EXTRA = {
   cash: { models: ['palm', 'clip'], type: 'cashModels', ready: 'Cash watch ready (palm detector and bank note model on the server).' },
+  goods: { models: ['goods', 'palm'], type: 'goodsModels', ready: 'Goods detector ready (D-FINE-S, with the palm detector, for the merchandise in people\'s hands).' },
   plates: { models: ['plateDet', 'plateOcr'], type: 'plateModels', ready: 'Plate reader ready (FastALPR plate finder and plate reader on the server).' }
 };
 function ensureModels(kind) {
@@ -140,16 +143,17 @@ export const detectorReady = () => !!standIn || state.status === 'ready';
 // The objects in a JPEG of at least minScore: [{ label, score, box: [x, y, w, h] as fractions, zoomed? }]
 // (detector-worker.js), with the picture's width / height as the list's `aspect` (the model's answers; a stand-in's
 // have none). region, want: the zoomed pass (detector-worker.js). low: the tracker's picture, refused at once while
-// LOW_QUEUE pictures are waiting at every thread (the cash watch's: CASH_QUEUE). pose: the people's poses too (detector-worker.js), when the pose model is there;
-// hands: with them, the labels the hands pass keeps (detector-worker.js), dropped while a picture is waiting at its thread.
-// people: the people's boxes in this picture, already found (a sharper cut of them: analyzer.js sharpPoses): the
-// model does not look for objects, only the poses and the hands pass are made. The list also carries the picture's
-// width and height in pixels. cash: the cash watch's picture instead ({ score, cells, all, people }: detector-worker.js;
-// after cashReady()): the list is empty and carries `cash`: { hands, cells }, and `ms`, the time it took. scene: a
-// scene picture instead ({ names, people }: detector-worker.js; after cashReady()): the list is empty and carries
-// `scene`: { <name>: [{ box, score, like }] }. plates: a plate picture instead ({ region? }: detector-worker.js; after
-// platesReady()): the list is empty and carries `plates`: [{ box, score, text, chars, conf }]. faint: the people
-// from this score up too (FAINT_SCORE, under minScore: `faint: true`, with no pose). health: a camera health picture
+// LOW_QUEUE pictures are waiting at every thread (the cash watch's: CASH_QUEUE). pose: the people's poses too
+// (detector-worker.js), when the pose model is there; hands: the hands pass too, for these people first ({ first,
+// skip }: people.js handsTurn; detector-worker.js), dropped while a picture is waiting at its thread. people: the
+// people's boxes in this picture, already found (a sharper cut of them: analyzer.js sharpPoses): the model does not
+// look for objects, only the poses and the hands pass are made. The list also carries the picture's width and height
+// in pixels. cash: the cash watch's picture instead ({ score, cells, all, people }: detector-worker.js; after
+// cashReady()): the list is empty and carries `cash`: { hands, cells }, and `ms`, the time it took. scene: a scene
+// picture instead ({ names, people }: detector-worker.js; after cashReady()): the list is empty and carries `scene`:
+// { <name>: [{ box, score, like }] }. plates: a plate picture instead ({ region? }: detector-worker.js; after
+// platesReady()): the list is empty and carries `plates`: [{ box, score, text, chars, conf }]. faint: the people from
+// this score up too (FAINT_SCORE, under minScore: `faint: true`, with no pose). health: a camera health picture
 // instead (camera-health.js): the list is empty and carries `health` (detector-worker.js).
 export function detect(jpeg, minScore, { region = null, want = null, low = false, pose = false, hands = null, people = null, cash = null, scene = null, plates = null, faint = 0, health = false } = {}) {
   if (standIn) return Promise.resolve().then(() => standIn(jpeg, { region, want, pose, hands, people, cash, scene, plates, faint, health })).then(objects => {
@@ -170,7 +174,8 @@ export function detect(jpeg, minScore, { region = null, want = null, low = false
       waiting.delete(id); state.failed++; reject(new Error(`The person check did not answer within ${TIMEOUT_MS / 1000} s`));
       if (++slot.late >= LATE_LIMIT && pool.includes(slot)) fail(`The person check stopped answering (${LATE_LIMIT} pictures in a row)`);
     }, TIMEOUT_MS);
-    const zoomHands = pose && hands?.length && !slot.queued ? hands : null;
+    if (hands) ensureModels('goods'); // asked for once; meanwhile the pass is made without them
+    const zoomHands = !slot.queued ? hands : null;
     waiting.set(id, { resolve, reject, timer, low, slot }); slot.queued++;
     slot.w.postMessage({ id, jpeg: ab, minScore, region, want, pose, hands: zoomHands, people, cash, scene, plates, faint, health }, [ab]);
   });
@@ -261,15 +266,15 @@ export function wantDetector(on) {
 }
 
 // The detector for /api/status: status (off, downloading, starting, ready, error), its last error, and since the
-// server started the pictures checked, the checks that failed (busy, late, an error) and the time one takes (ms),
-// and the tracker's and the plate watch's pictures among them (tracked) and the low-priority ones refused while the
-// detector was busy (busy); the pose
-// model (pose: 'off', 'ready' or why it is missing), the people it looked at (poses) and its time a picture (poseMs);
-// the hands pass's regions (hands) and their time a picture (handsMs); the cash watch's models (cash: 'off',
-// 'downloading', 'ready' or why they are missing), its pictures (cashRuns) and the time one takes (cashMs); the scene
-// pictures (sceneRuns) and the time one takes (sceneMs); the plate reader's models (plates: as cash), its pictures
-// (plateRuns) and the time one takes (plateMs); and the threads running (threads).
-export const detectorStatus = () => ({ threads: pool.length, status: standIn ? 'ready' : tuning ? 'tuning' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs, hands: state.hands, handsMs: state.handsMs, cash: standIn ? 'ready' : state.cash, cashRuns: state.cashRuns, cashMs: state.cashMs, sceneRuns: state.sceneRuns, sceneMs: state.sceneMs, plates: standIn ? 'ready' : state.plates, plateRuns: state.plateRuns, plateMs: state.plateMs });
+// server started the pictures checked, the checks that failed (busy, late, an error) and the time one takes (ms), and
+// the tracker's and the plate watch's pictures among them (tracked) and the low-priority ones refused while the
+// detector was busy (busy); the pose model (pose: 'off', 'ready' or why it is missing), the people it looked at
+// (poses) and its time a picture (poseMs); the hands pass's regions (hands), their time a picture (handsMs) and its
+// models (goods: as cash); the cash watch's models (cash: 'off', 'downloading', 'ready' or why they are missing), its
+// pictures (cashRuns) and the time one takes (cashMs); the scene pictures (sceneRuns) and the time one takes
+// (sceneMs); the plate reader's models (plates: as cash), its pictures (plateRuns) and the time one takes (plateMs);
+// and the threads running (threads).
+export const detectorStatus = () => ({ threads: pool.length, status: standIn ? 'ready' : tuning ? 'tuning' : state.status, error: state.error, checks: state.checks, failed: state.failed, avgMs: state.avgMs, tracked: state.tracked, busy: state.busy, pose: standIn ? 'ready' : state.pose, poses: state.poses, poseMs: state.poseMs, hands: state.hands, handsMs: state.handsMs, goods: standIn ? 'ready' : state.goods, cash: standIn ? 'ready' : state.cash, cashRuns: state.cashRuns, cashMs: state.cashMs, sceneRuns: state.sceneRuns, sceneMs: state.sceneMs, plates: standIn ? 'ready' : state.plates, plateRuns: state.plateRuns, plateMs: state.plateMs });
 
 // ---------- the CPU tuning and the detection status (README "Detection engine") ----------
 const BENCH_MS = 3000;

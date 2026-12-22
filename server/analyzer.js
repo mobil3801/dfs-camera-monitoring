@@ -31,9 +31,9 @@
 //     check) and the tracker follows them: how long each has been in view and stood still, how fast they move,
 //     whether an outline went from upright to lying, how long each stood in the rules' zones; on a camera a theft
 //     rule watches, also each person's pose (the pose model, in the same thread), for a hand that reaches out and
-//     then comes to the waist, a pocket or the chest, and the items in their hands (the detector's goods that move
-//     with a hand; the hands pass enlarges the hands while the detector is free), drawn red on the live tiles and in
-//     alert clips until put down, put back or out of sight. A cue one of the camera's rules is about (trackPlan: a
+//     then comes to the waist, a pocket or the chest, and the merchandise in their hands (the goods detector's boxes
+//     that move with a hand: goods.js; the hands pass enlarges the hands while the detector is free), drawn red on the
+//     live tiles, in alert clips and on the AI's pictures until put down, put back or out of sight. A cue one of the camera's rules is about (trackPlan: a
 //     long stay, a fall, a scuffle, that gesture, an item gone out of sight at a bag or the body) gets the camera a
 //     look at once, at the cue's own frame, also when its picture is still (a person standing in one place makes no
 //     movement), and every look carries the measured times of the people who have been in view a while and what
@@ -120,8 +120,9 @@ import { watchHealth, healthFrame, forgetHealth } from './camera-health.js';
 import { zoomRegion } from './detector-worker.js';
 import { noteLook, onMovement, noteItems, notePeople, noteIncident, cashText, cashInHand, cashStatus, watchAt, watchNear, peopleAt, itemsAt } from './track.js';
 import { cashWatch, cashActive, cashScores, cashEvidence, noteSeen, noteDropped, watchText, watchStatus } from './cash-watch.js';
-import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, peopleFacts, inViewSince, itemMarks, holdsItems, itemCounts, doubtedBoxes, ITEMS, BAGS } from './people.js';
+import { follow as followPeople, peopleText, hasPeople, peopleStatus, forgetPeople, doubtPeople, peopleMarks, peopleFacts, inViewSince, itemMarks, holdsItems, handsTurn, itemCounts, doubtedBoxes } from './people.js';
 import { lookMarks, stripMarks, legend, fitBoxes, thingMarks } from './look-marks.js';
+import { isGoods, notMoney, BAGS } from './goods.js';
 import { localState, decideLocal, standsIn, fallMatch, vehicleCue, vehiclesNow, SURE } from './local-rules.js';
 import { zoneGroups, drawZones, zoneText, where, touches } from './zones.js';
 import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, BANKNOTES_KEY, padded } from './closeup.js';
@@ -236,10 +237,9 @@ const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'bus', 'truck']);
 const PERSON = /\b(person|people|man|men|woman|women|boy|girl|child|children|kid|customer|employee|staff|cashier|clerk|worker|shopper|pedestrian|individual|figure)\b/;
 // The person tracker (stage 1c): a frame of a camera that may have someone in view goes to the detector this often at
 // most (HELD_TRACK_MS while someone there holds an item it follows: the hand's moves are quick); a camera whose last
-// look saw someone keeps being tracked this long after that look, while nothing moves. HANDS: the labels the hands
-// pass keeps (people.js ITEMS and BAGS); TRACK_SHOTS: the tracker's last pictures kept, for a cue about an earlier one.
+// look saw someone keeps being tracked this long after that look, while nothing moves. TRACK_SHOTS: the tracker's
+// last pictures kept, for a cue about an earlier one.
 const TRACK_MS = 1000, HELD_TRACK_MS = 500, INVIEW_TRACK_MS = 120e3, TRACK_SHOTS = 4;
-const HANDS = [...ITEMS, ...BAGS];
 const CUE_SHOT_MS = 5000; // a look the person tracker asked for is made at the cue's frame while it is this recent, else at the newest
 // Looks on cues (stage 1d). The look at a picture at rest: made when REST_CHANGE percent of it differs from the last
 // still picture the AI saw (the people in view then and now left out, with REST_PAD of their size around them), and
@@ -827,7 +827,7 @@ async function markStrip(cam, rules, strip, t) {
   const first = t - STRIP_BEFORE_MS, cash = watchOn(cam, rules), staff = new Set(peopleAt(cam.id, t).filter(p => p.staff).map(p => p.key));
   const moments = Array.from({ length: STRIP.frames }, (_, k) => { const at = first + k * STRIP_STEP_MS; return { people: peopleAt(cam.id, at, STRIP_NEAR_MS).map(p => staff.has(p.key) ? { ...p, staff: true } : p), items: itemsAt(cam.id, at, STRIP_NEAR_MS), watch: cash ? watchNear(cam.id, at, STRIP_STEP_MS / 2) : [] }; });
   const marks = stripMarks(moments, strip.region);
-  return marks.length ? { ...strip, marked: true, jpeg: await drawZones(strip.jpeg, [], marks, { cols: STRIP.cols, rows: Math.ceil(STRIP.frames / STRIP.cols), pad: STRIP_PAD }) } : strip;
+  return marks.length ? { ...strip, marked: true, items: moments.some(m => m.items.length), jpeg: await drawZones(strip.jpeg, [], marks, { cols: STRIP.cols, rows: Math.ceil(STRIP.frames / STRIP.cols), pad: STRIP_PAD }) } : strip;
 }
 const quietNotify = notify => ({ browser: false, webhook: false, telegram: notify ? !!notify.telegram : true });
 // Whether a camera's looks may get the motion strip now: the site has it on and an active rule about theft watches
@@ -910,7 +910,7 @@ const unread = ({ finish }, limit) => finish === 'length' ? `cut off at the repl
 async function askAgents(cam, { model, rules }, { image, jpeg, t, hint, cue, moved, history, close, strip, boxed }) {
   const groups = zoneGroups(rules, cam.id);
   const cash = rules.some(r => trackOf(r)), closeUp = cash ? close : null, shown = rules.some(r => stripFor(r, cue)) ? strip : null;
-  const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : '', boxed ? legend(boxed, !!shown?.marked) : ''].filter(Boolean).join('\n');
+  const told = [!rules.length || rules.some(r => ruleGuide(r)?.people !== false) ? peopleText(cam.id, groups) : '', cash ? cashText(cam.id) : '', cash ? watchText(cam.id) : '', boxed ? legend(boxed, !!shown?.marked, !!shown?.items) : ''].filter(Boolean).join('\n');
   const about = rules.map((r, i) => hintFor(r, hint, cue) ? `R${i + 1}` : '').filter(Boolean);
   const why = !about.length ? '' : about.length < rules.length ? `${hint} (this reason is about ${about.join(', ')} only: it says nothing for or against the other rules)` : hint;
   const mine = rules.map(r => subOf(r.id, cam.id)), began = Date.now();
@@ -1340,16 +1340,16 @@ function trackPeople(cam, w, jpeg, at, d) {
   w.trackAt = at; w.tracking = true;
   const cueing = cueMode(cam, d, rules), ai = aiRules(cam, rules, cueing), arrivers = cueing ? ai.filter(r => lookKinds(r).arrive) : [];
   const opts = { staffZones: cam.ai?.staffZones || [], tillZones: tillZonesOf(cam, rules), pocket: plan.cues.has('pocket'), arrive: !arrivers.length ? null : arrivers.every(r => boundZones(r, cam.id)) ? arrivers.flatMap(r => boundZones(r, cam.id)) : [] };
-  // The faint people (detector.js FAINT_SCORE) only keep the tracker's tracks (people.js): nothing else counts them.
-  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? HANDS : null, faint: FAINT_SCORE }).then(all => {
-    const sure = Object.assign(all.filter(o => !o.faint), { aspect: all.aspect, width: all.width, height: all.height });
-    return sharpPoses(cam, w, sure, at, plan).then(objects => ({ objects, faint: all.filter(o => o.faint) }));
-  }).then(({ objects, faint }) => {
+  // The faint people (detector.js FAINT_SCORE) only keep the tracker's tracks (people.js), and the goods detector's things
+  // (detector-worker.js, the hands pass) are the item tracker's: nothing else counts either (objects).
+  detect(jpeg, CHECK_SCORE, { low: true, pose: plan.pose, hands: plan.items ? handsTurn(cam.id, at) : null, faint: FAINT_SCORE }).then(all => sharpPoses(cam, w, all, at, plan)).then(all => {
     if (workers.get(cam.id) !== w) return; // the worker was taken down meanwhile
+    const objects = Object.assign(all.filter(o => !o.faint && !o.goods), { aspect: all.aspect, width: all.width, height: all.height });
     if (readsPlates(cam)) readPlates(cam, objects, jpeg, at).catch(e => console.warn('[plates]', cam.name, e.message));
     w.trackShots.push({ t: at, jpeg }); if (w.trackShots.length > TRACK_SHOTS) w.trackShots.shift();
-    const things = plan.items ? objects.filter(o => ITEMS.has(o.label) || BAGS.has(o.label)) : [];
-    const cues = followPeople(cam.id, [...objects.filter(o => o.label === 'person'), ...faint], at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
+    // What a hand holds that the cash watch knows as something else (bank notes, a receipt, a card, a phone) is no merchandise.
+    const things = plan.items ? notMoney(all.filter(o => isGoods(o.label)), watchNear(cam.id, at, TRACK_MS)) : [];
+    const cues = followPeople(cam.id, all.filter(o => o.label === 'person'), at, objects.aspect, zoneGroups(rules, cam.id), things, opts);
     // The people and their items, to the live tiles; once more with none when the last of them is gone, so the tiles
     // clear at once; the items to the clips' marks the same way.
     // things: the vehicles (with the plates read on them), bags and rule's objects the detector found, by name (look-marks.js).
@@ -1511,7 +1511,7 @@ const sharpOf = camId => sharpStats.get(camId) || sharpStats.set(camId, { made: 
 async function sharpPoses(cam, w, objects, at, plan) {
   const H = objects.height, W = objects.width;
   if (!plan.pose || !H || siteSettings(cam.siteId).analysis.sharpPose === false || sharpBusy >= SHARP_MAX || at - (w.sharpAt || 0) < SHARP_MS) return objects;
-  const small = objects.filter(o => o.label === 'person' && !o.pose && o.box[3] * H >= SHARP_MIN_PX && o.box[3] * H < SHARP_POSE_PX);
+  const small = objects.filter(o => o.label === 'person' && !o.faint && !o.pose && o.box[3] * H >= SHARP_MIN_PX && o.box[3] * H < SHARP_POSE_PX);
   const st = sharpOf(cam.id), held = small.length && Date.now() > st.noGainUntil && heldVideo(cam.id, at);
   const region = held && cashArea([], small.map(o => padded(o.box, SHARP_PAD, 0.02))); // around them all (none when that is most of the picture)
   if (!region) return objects;
@@ -1519,11 +1519,15 @@ async function sharpPoses(cam, w, objects, at, plan) {
   try {
     const { jpeg, info } = await grabOnce(held, { width: Math.round(W * SHARP_WIDTH), region, timeoutMs: SHARP_TIMEOUT });
     if (info?.width && info.width < W * SHARP_GAIN) { st.noGainUntil = Date.now() + SHARP_NO_GAIN_MS; return objects; }
-    const inCut = b => [(b[0] - region[0]) / region[2], (b[1] - region[1]) / region[3], b[2] / region[2], b[3] / region[3]];
-    const found = await detect(jpeg, CHECK_SCORE, { low: true, pose: true, people: small.map(o => inCut(o.box)), hands: plan.items ? HANDS : null });
+    const turn = plan.items && handsTurn(cam.id, at), inCut = b => [(b[0] - region[0]) / region[2], (b[1] - region[1]) / region[3], b[2] / region[2], b[3] / region[3]];
+    const found = await detect(jpeg, CHECK_SCORE, { low: true, pose: true, people: small.map(o => inCut(o.box)), hands: turn ? { first: turn.first.map(inCut), skip: turn.skip.map(inCut) } : null });
     const back = ([x, y, v]) => [Math.round((region[0] + x * region[2]) * 1000) / 1000, Math.round((region[1] + y * region[3]) * 1000) / 1000, v];
-    // The people come back in the order they were given; the items of the hands pass after them.
-    found.filter(o => o.label === 'person').forEach((o, i) => { if (small[i] && o.pose) { small[i].pose = { score: o.pose.score, kp: o.pose.kp.map(back) }; st.posed++; } });
+    // The people come back in the order they were given (with their hands, when the hands pass looked at them); the items
+    // of the hands pass after them.
+    found.filter(o => o.label === 'person').forEach((o, i) => {
+      if (small[i] && o.pose) { small[i].pose = { score: o.pose.score, kp: o.pose.kp.map(back) }; st.posed++; }
+      if (small[i] && o.hands) small[i].hands = o.hands.map(h => ({ ...h, box: toFrame(h.box, region) }));
+    });
     st.made++; st.people += small.length;
     return Object.assign([...objects, ...found.filter(o => o.label !== 'person').map(o => ({ ...o, box: toFrame(o.box, region), zoomed: true }))], { aspect: objects.aspect, width: W, height: H });
   } catch { st.failed++; return objects; } finally { sharpBusy--; }

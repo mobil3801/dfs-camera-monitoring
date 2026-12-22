@@ -12,11 +12,16 @@
 //               around them (poseSquare). MediaPipe BlazePose (OpenCV Zoo pose_estimation_mediapipe_2023mar,
 //               Apache-2.0, 5.6 MB, about 6 ms a person at full precision): 256x256 input, red-green-blue values of 0-1, the person
 //               upright in the middle; 33 body points, of which the tracker uses 13 (POSE_POINTS).
-//               hands: the labels of the items and bags the person tracker follows in people's hands (with pose; sent
-//               only while the detector has nothing else waiting: detector.js): after the poses, the model looks once
-//               more at the hands of the posed people (handsRegions), enlarged to its input (the hands pass): an item
-//               in a hand is a dozen pixels in the whole picture, too small for the model, and three to four times
-//               larger there. Only those labels are kept from it (a part of a body is no new person).
+//               hands: { first, skip } (people.js handsTurn; sent only while the detector has nothing else waiting:
+//               detector.js): the hands pass, for the merchandise in people's hands (people.js followItems): of the
+//               people in the picture, the HANDS_MAX whose turn it is (handsWho) have their hands found, by the palm
+//               model on a square around them (personTiles) and by their pose, and a square around those hands (or
+//               around the person, when neither sees one: handsRegion) goes to the goods detector, enlarged to its
+//               input: an item in a hand is a dozen pixels in the whole picture, and two to four times larger there.
+//               The goods, bags and baskets it finds (goods.js goodsOf) join the picture's objects, and each such
+//               person gets their palms (hands). The goods detector is D-FINE-S trained on Objects365 (Apache-2.0,
+//               42 MB, about as long a run as YOLOX-S): 640x640 input, stretched, red-green-blue planes of 0-1. Until
+//               its file is there the person check's model looks in its place, at the posed people's hands alone.
 //               people: the people's boxes, already found (a sharper cut of them: analyzer.js sharpPoses): the model
 //               does not look for objects; those people are the objects, and the poses and the hands pass are made.
 //               cash: { score, cells, all, people }: the cash watch's picture (cash-watch.js; nothing above is done for
@@ -44,8 +49,10 @@
 //               are downloaded); they are loaded at the first cash picture
 //               {type:'plateModels', files: [finder, reader]}  the same for the plate reader, at its first plate
 //               picture; files null: its models are freed (no camera reads plates any more)
+//               {type:'goodsModels', files: [goods, palm]}  the hands pass's two models, at its first picture
 //               {type:'close'}        finish the current picture, free the models and end the thread
-// Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h], zoomed?, pose?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
+// Messages out: {type:'ready', pose} (pose: the pose model loaded) | {id, objects:[{label, score, box:[x, y, w, h],
+// zoomed?, pose?, hands?, goods?, faint?}], ms, width, height, poses, poseMs, hands, handsMs} | {id, error}
 //               for a cash picture: {id, objects: [], cash: { hands: [{ score, box, cash?, like? }], cells: [0-1, ...] }, ms, width, height}
 //               (cash: how much like bank notes, 0-1, on the hands that were looked at; like: what such a hand holds, by
 //               name, when the picture model can tell: heldOf; cells: the bank note score per cell)
@@ -58,22 +65,27 @@
 //               box: fractions of the picture's width and height, top-left origin (like the AI's own boxes);
 //               zoomed: found by the zoomed pass or the hands pass; width, height: the picture's, in pixels; pose:
 //               { score, kp } (poseOf), on a person whose pose the model found; poses: the people it looked at,
-//               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time.
+//               poseMs: their time; hands: the hands pass's regions it looked at, handsMs: their time (an object's hands: the
+//               palms [{ score, box }] of a person it looked at, [] when it saw none; goods: true: the goods detector's, for the
+//               item tracker alone: its bags and knives are guesses at what is in a hand).
 //               health: true: a camera health picture instead (camera-health.js; nothing above is done for it): what
 //               the health check reads from it (cv.js healthOf).
 // Messages out (health): {id, objects: [], health: { sharp, light, color, edges, near }, ms, width, height}
 //               {id: 'bench', bench: ms, at}  the CPU tuning's measurement instead (detector.js benchmark): the person
 //               check's model run again and again from `at` for that long; out: {id, bench: [each run's ms]}
-//               faint (with a picture): the people from this score up too (under minScore: faint: true, no pose).
+//               faint (with a picture): the people from this score up too (under minScore: faint: true, no pose), and
+//               the goods of the hands pass from GOODS_FAINT.
 // Every model runs on the detection engine (inference.js: OpenVINO), and every model's input is cut, scaled and
 // converted by OpenCV (cv.js Picture.input). The models whose numbers must stay as they were run at full precision
-// (f32): the pose model, the picture model (CLIP); the others at the engine's own choice for the processor.
-// Imported on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed,
-// poseSquare, poseOf, handsRegions, palmTiles, palmsOf, cashOf, heldOf, sceneOf, sceneCuts, cutAround, platesOf, plateText,
-// plateRect and LABELS: the models (and OpenCV) are loaded in a worker alone.
+// (f32): the pose model, the picture model (CLIP); the others at the engine's own choice for the processor. Imported
+// on the main thread (analyzer.js, the tests), it only offers objectsOf, zoomRegion, crop, addZoomed, poseSquare,
+// poseOf, handsWho, handsRegion, palmTiles, palmsOf, cashOf, heldOf, sceneOf, sceneCuts, cutAround, platesOf,
+// plateText, plateRect and LABELS: the models (and OpenCV) are loaded in a worker alone.
 import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
 import { decode, nms, iou } from './motion.js';
+import { overlap } from '../public/js/boxes.js';
+import { goodsOf, isGoods } from './goods.js';
 import { loadCv, Picture, healthOf } from './cv.js';
 import { load } from './inference.js';
 
@@ -163,28 +175,33 @@ export function poseOf(landmarks, conf, sq, width, height) {
   const kp = POSE_IDX.map(i => [r((sq.x + landmarks[i * 5] * k) / width), r((sq.y + landmarks[i * 5 + 1] * k) / height), Math.round(sig(landmarks[i * 5 + 3]) * 100) / 100]);
   return { score: Math.round(conf * 100) / 100, kp };
 }
-// The hands pass's regions (as fractions of the picture) in a picture of width x height pixels: one around the hands
-// of each posed person (objects' people with a pose: the wrists the pose model sees, POSE_POINTS lWrist and rWrist,
-// from HAND_VIS), a square around both wrists with HAND_PAD of the person's height on each side (an item held reaches
-// past the wrist), at least SIZE / HANDS_ZOOM pixels a side (no more enlarged than that), kept inside the picture.
-// The tallest HANDS_MAX people's, each only when the model's input enlarges it HANDS_GAIN times or more (the hands
-// of someone near the camera are large enough in the whole picture already).
-const HAND_VIS = 0.3, HAND_PAD = 0.15, HANDS_MAX = 2, HANDS_GAIN = 1.6, HANDS_ZOOM = 4;
+// The people whose hands the hands pass looks at in a picture (its objects): HANDS_MAX of them, those in turn.first
+// (boxes of the picture before, in order: people.js handsTurn) before the others, the tallest of those first; none in
+// turn.skip (staff). A person is the one of a box they overlap by HANDS_SAME.
+const HANDS_MAX = 2, HANDS_SAME = 0.3;
+export function handsWho(objects, turn) {
+  const at = (boxes, o) => (boxes || []).findIndex(b => overlap(b, o.box) >= HANDS_SAME), rank = o => { const i = at(turn?.first, o); return i < 0 ? Infinity : i; };
+  return objects.filter(o => o.label === 'person' && !o.faint && at(turn?.skip, o) < 0).map(o => ({ o, r: rank(o) }))
+    .sort((a, b) => (a.r === b.r ? b.o.box[3] - a.o.box[3] : a.r - b.r)).slice(0, HANDS_MAX).map(x => x.o);
+}
+// The region (as fractions of a picture of width x height pixels) the hands pass enlarges for one person: a square
+// around their hands (the wrists their pose sees, from HAND_VIS, and the palms of the palm model, o.hands) with HAND_PAD
+// of the person's height on each side; without any hand, around the person and BODY_PAD of their height (anyone: false:
+// none then). At least SIZE / HANDS_ZOOM pixels a side (no more enlarged than that), kept inside the picture. gain: null
+// when the model's input enlarges it less than that. The goods detector needs some of the person and the place around
+// a hand to see what is in it: of 95 labeled frames with an item in a hand (MERL Shopping), it found something at the
+// hand in 59 with these numbers, in 43 with the hands cut out close (0.15 and 4 times).
+const HAND_VIS = 0.3, HAND_PAD = 0.5, BODY_PAD = 0.25, HANDS_GAIN = 1.6, HANDS_ZOOM = 2.5;
 const WRISTS = [Object.keys(POSE_POINTS).indexOf('lWrist'), Object.keys(POSE_POINTS).indexOf('rWrist')];
-export function handsRegions(objects, width, height) {
-  const out = [], r = v => Math.round(v * 1000) / 1000;
-  for (const o of objects.filter(x => x.label === 'person' && x.pose?.kp).sort((a, b) => b.box[3] - a.box[3])) {
-    const wr = WRISTS.map(i => o.pose.kp[i]).filter(p => p && p[2] >= HAND_VIS);
-    if (!wr.length) continue;
-    const pad = HAND_PAD * o.box[3] * height, xs = wr.map(p => p[0] * width), ys = wr.map(p => p[1] * height);
-    const side = Math.min(width, height, Math.max(SIZE / HANDS_ZOOM, Math.max(...xs) - Math.min(...xs) + 2 * pad, Math.max(...ys) - Math.min(...ys) + 2 * pad));
-    if (SIZE / side < HANDS_GAIN) continue;
-    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-    const x = Math.min(width - side, Math.max(0, cx - side / 2)), y = Math.min(height - side, Math.max(0, cy - side / 2));
-    out.push([r(x / width), r(y / height), r(side / width), r(side / height)]);
-    if (out.length >= HANDS_MAX) break;
-  }
-  return out;
+export function handsRegion(o, width, height, { anyone = true, gain = 0 } = {}) {
+  const [x, y, w, h] = o.box, r = v => Math.round(v * 1000) / 1000, wrists = WRISTS.map(i => o.pose?.kp[i]).filter(p => p && p[2] >= HAND_VIS);
+  let rects = [...wrists.map(p => [p[0], p[1], 0, 0]), ...(o.hands || []).map(p => p.box)], pad = HAND_PAD * h * height;
+  if (!rects.length) { if (!anyone) return null; rects = [o.box]; pad = BODY_PAD * h * height; }
+  const x0 = Math.min(...rects.map(b => b[0])) * width - pad, x1 = Math.max(...rects.map(b => b[0] + b[2])) * width + pad, y0 = Math.min(...rects.map(b => b[1])) * height - pad, y1 = Math.max(...rects.map(b => b[1] + b[3])) * height + pad;
+  const side = Math.min(width, height, Math.max(SIZE / HANDS_ZOOM, x1 - x0, y1 - y0));
+  if (SIZE / side < gain) return null;
+  const at = (mid, full) => Math.min(full - side, Math.max(0, mid - side / 2));
+  return [r(at((x0 + x1) / 2, width) / width), r(at((y0 + y1) / 2, height) / height), r(side / width), r(side / height)];
 }
 
 // A square cut ({ x, y, side }, whole pixels) as the pose and palm models take it: pixel by pixel, red-green-blue,
@@ -209,12 +226,13 @@ export function palmTiles(width, height) {
 // square around the person (their box and PT_PAD, PT_MIN px at least) they are twice as large there, and found
 // (0.79 against nothing: MOBIL, COUNTER-GAS&REG, 2026-12-20). A person so large that their square is no smaller than
 // PT_GAIN of the picture's own tiles gets none: nothing would be larger in it.
+// (large: a square of them all the same, for the hands pass, which looks at no other tile.)
 const PT_PEOPLE = 2, PT_PAD = 1.15, PT_MIN = 96, PT_GAIN = 0.7;
-export function personTiles(people, width, height) {
+export function personTiles(people, width, height, large = false) {
   const base = Math.min(width, height), out = [];
   for (const [x, y, w, h] of [...(people || [])].sort((a, b) => b[2] * b[3] - a[2] * a[3]).slice(0, PT_PEOPLE)) {
     const side = Math.round(Math.min(base, Math.max(PT_MIN, Math.max(w * width, h * height) * PT_PAD)));
-    if (side > base * PT_GAIN) continue;
+    if (side > base * PT_GAIN && !large) continue;
     const at = (mid, full) => Math.max(0, Math.min(full - side, Math.round(mid * full - side / 2)));
     out.push({ x: at(x + w / 2, width), y: at(y + h / 2, height), side });
   }
@@ -291,6 +309,13 @@ const CLIP_SIZE = 224, CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073], CLIP_STD
 const CASH_CUT_W = 0.11;
 const CASH_CUT = 2.5, CASH_CUT_MIN = 48, CELL_CUT = 1.4, PALM_SCORE = 0.5, PALMS_MAX = 6, SCORE_REACH = 0.12, SCORE_SIZES = 3;
 
+// ---------- the hands pass (people.js followItems) ----------
+// The goods detector's scores are low on a small picture (0.25 to 0.45 on a box that is right): a good counts from
+// GOODS_SCORE and keeps a track from GOODS_FAINT; what is held is decided by how it moves with a hand, not by its
+// score. A palm counts from GOODS_PALM, lower than the cash watch's, on the person it was looked for: inside their
+// outline or PALM_OFF of its size outside (an arm that reaches out), and no larger than PALM_BIG of it (a plain shirt).
+const GOODS_SCORE = 0.2, GOODS_FAINT = 0.12, GOODS_PALM = 0.4, PALM_OFF = 0.15, PALM_BIG = 0.25;
+
 // ---------- the plate reader's picture (analyzer.js readPlates) ----------
 // The plate finder takes a 640x640 input (letterbox, grey padding, red-green-blue planes of 0-1, as open-image-models
 // prepares it) and answers rows of [batch, x1, y1, x2, y2, class, score] in input pixels, one per plate (it does its
@@ -357,16 +382,57 @@ if (!isMainThread) {
     }
     return people.length;
   }
+  // The palm model, for the cash watch and the hands pass: loaded once, by the first of them.
+  let palmModel = null;
+  const loadPalm = file => palmModel ||= load(file, opts).catch(e => { palmModel = null; throw e; });
   // The cash watch's two models, loaded at its first picture (their files come once detector.js has them).
   let cashFiles = null, cashModels = null;
   const loadCash = () => cashModels ||= (async () => {
     if (!cashFiles) throw new Error('The cash watch has no models yet');
     const words = JSON.parse(fs.readFileSync(new URL('./cash-words.json', import.meta.url), 'utf8')).words;
     const scenes = JSON.parse(fs.readFileSync(new URL('./scene-words.json', import.meta.url), 'utf8')).scenes;
-    return { palm: await load(cashFiles.palm, opts), clip: await load(cashFiles.clip, exact), words, scenes };
+    return { palm: await loadPalm(cashFiles.palm), clip: await load(cashFiles.clip, exact), words, scenes };
   })().catch(e => { cashModels = null; throw e; });
   // A part of a picture (rect: whole pixels) as the picture model's vector.
   const vectorOf = async (clip, pic, rect) => (await clip.run(pic.input({ rect, size: CLIP_SIZE, scale: 1 / 255, mean: CLIP_MEAN, std: CLIP_STD }).data, [1, 3, CLIP_SIZE, CLIP_SIZE])).image_embeds.data;
+  // The palm model's hands in the square tiles of a picture, of at least minScore: { score, x, y, w, h } (pixels), one
+  // per hand, the surest first.
+  async function palmsIn(palm, pic, tiles, minScore) {
+    const found = [];
+    for (const tile of tiles) {
+      const out = await palm.run(squareInput(pic, tile, PALM_SIZE), [1, PALM_SIZE, PALM_SIZE, 3]);
+      const a = out[palm.outputs[0]], b = out[palm.outputs[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
+      found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, minScore));
+    }
+    return nms(found, PALM_NMS);
+  }
+  // The hands pass's two models, loaded at its first picture (their files come once detector.js has them); null when one
+  // does not load (the pass goes on with the person check's model: the tracker's picture must not fail for it).
+  let goodsFiles = null, goodsModels = null;
+  const loadGoods = () => goodsModels ||= (async () => ({ goods: await load(goodsFiles.goods, { ...opts, shape: [1, 3, SIZE, SIZE] }), palm: await loadPalm(goodsFiles.palm) }))()
+    .catch(e => { console.warn('[detector] goods detector not loaded:', e.message); return null; });
+  // The hands pass (turn: people.js handsTurn; the picture's objects with their poses): the objects with the goods, bags and
+  // baskets at the hands it looked at, and how many regions those were. Without its models, YOLOX-S's own at the posed hands.
+  async function handsPass(pic, objects, turn, minScore) {
+    const who = handsWho(objects, turn), W = pic.width, H = pic.height, r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
+    const m = goodsFiles && who.length ? await loadGoods() : null; let regions = 0;
+    for (const o of who) {
+      if (m) {
+        const [x, y, w, h] = o.box, mine = f => { const cx = (f.x + f.w / 2) / W, cy = (f.y + f.h / 2) / H; return Math.max(f.w, f.h) <= PALM_BIG * Math.max(w * W, h * H) && cx >= x - PALM_OFF * w && cx <= x + w + PALM_OFF * w && cy >= y - PALM_OFF * h && cy <= y + h + PALM_OFF * h; };
+        o.hands = (await palmsIn(m.palm, pic, personTiles([o.box], W, H, true), GOODS_PALM)).filter(mine).slice(0, 2).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r(f.w / W), r(f.h / H)] }));
+      }
+      const region = handsRegion(o, W, H, m ? {} : { anyone: false, gain: HANDS_GAIN });
+      if (!region) continue;
+      const part = crop(W, H, region); regions++;
+      let found;
+      if (m) {
+        const out = await m.goods.run(pic.input({ rect: part.rect, size: [SIZE, SIZE], scale: 1 / 255 }).data, [1, 3, SIZE, SIZE]), z = out.logits || out[m.goods.outputs[0]], b = out.pred_boxes || out[m.goods.outputs[1]];
+        found = goodsOf(z.data, b.data, z.dims[2], GOODS_SCORE, GOODS_FAINT).map(o => ({ ...o, goods: true }));
+      } else found = (await run(pic, part, minScore)).filter(o => isGoods(o.label));
+      objects = addZoomed(objects, found, part.region);
+    }
+    return { objects, regions };
+  }
   // The plate reader's two models, loaded at its first picture (their files come once detector.js has them), and freed
   // when no camera reads plates any more (after the pictures before that).
   let plateFiles = null, plateModels = null;
@@ -397,17 +463,13 @@ if (!isMainThread) {
     return out;
   }
   async function cashPass(pic, q) {
-    const { palm, clip, words } = await loadCash(), W = pic.width, H = pic.height, found = [];
-    for (const tile of [...palmTiles(W, H), ...personTiles(q.people, W, H)]) {
-      const out = await palm.run(squareInput(pic, tile, PALM_SIZE), [1, PALM_SIZE, PALM_SIZE, 3]);
-      const a = out[palm.outputs[0]], b = out[palm.outputs[1]], boxesFirst = a.dims.at(-1) === PALM_ROW;
-      found.push(...palmsOf((boxesFirst ? a : b).data, (boxesFirst ? b : a).data, tile, PALM_SCORE));
-    }
+    const { palm, clip, words } = await loadCash(), W = pic.width, H = pic.height;
+    const found = await palmsIn(palm, pic, [...palmTiles(W, H), ...personTiles(q.people, W, H)], PALM_SCORE);
     const looksLike = async rect => cashOf(await vectorOf(clip, pic, rect), words);
     // A hand's cut: how much it looks like bank notes, and what it holds by name (heldOf), from the one vector.
     const holds = async h => { const v = await vectorOf(clip, pic, around(h)); h.cash = cashOf(v, words); const like = heldOf(v, words); if (like) h.like = like; };
     const r = v => Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
-    const hands = nms(found, PALM_NMS).slice(0, PALMS_MAX).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r((f.x + f.w) / W) - r(f.x / W), r((f.y + f.h) / H) - r(f.y / H)].map(v => Math.round(v * 1000) / 1000), px: f }));
+    const hands = found.slice(0, PALMS_MAX).map(f => ({ score: Math.round(f.score * 100) / 100, box: [r(f.x / W), r(f.y / H), r((f.x + f.w) / W) - r(f.x / W), r((f.y + f.h) / H) - r(f.y / H)].map(v => Math.round(v * 1000) / 1000), px: f }));
     // The hands to look at: the nearest one to each place asked for (where the hand was a picture ago: it may have
     // moved SCORE_REACH of the picture's width since, or SCORE_SIZES times its own size).
     // The nearest pairs first, as cash-watch.js matches them.
@@ -439,12 +501,8 @@ if (!isMainThread) {
         objects = addZoomed(objects, await run(pic, part, m.minScore), part.region);
       }
       const posed = performance.now(), n = m.pose && poseModel ? await poses(pic, objects) : 0;
-      const handed = performance.now(), regions = n && m.hands?.length ? handsRegions(objects, pic.width, pic.height) : [];
-      if (regions.length) {
-        const keep = new Set(m.hands);
-        for (const region of regions) { const part = crop(pic.width, pic.height, region); objects = addZoomed(objects, (await run(pic, part, m.minScore)).filter(o => keep.has(o.label)), part.region); }
-      }
-      return { ...done({ objects }), poses: n, poseMs: Math.round(handed - posed), hands: regions.length, handsMs: Math.round(performance.now() - handed) };
+      const handed = performance.now(), pass = m.hands ? await handsPass(pic, objects, m.hands, m.minScore) : { objects, regions: 0 };
+      return { ...done({ objects: pass.objects }), poses: n, poseMs: Math.round(handed - posed), hands: pass.regions, handsMs: Math.round(performance.now() - handed) };
     } finally { pic.free(); }
   }
   // The CPU tuning's measurement (detector.js benchmark): from `at`, the person check's model again and again for
@@ -463,6 +521,7 @@ if (!isMainThread) {
     if (m.type === 'close') { current.finally(() => parentPort.close()); return; }
     if (m.bench) { current = current.then(() => bench(m)).then(r => parentPort.postMessage(r), e => parentPort.postMessage({ id: m.id, error: e.message })); return; }
     if (m.type === 'cashModels') { cashFiles = { palm: m.files[0], clip: m.files[1] }; return; }
+    if (m.type === 'goodsModels') { goodsFiles = { goods: m.files[0], palm: m.files[1] }; return; }
     if (m.type === 'plateModels') {
       plateFiles = m.files ? { finder: m.files[0], reader: m.files[1] } : null;
       if (!m.files) current = current.then(() => { plateModels = null; });

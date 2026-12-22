@@ -70,6 +70,8 @@ test('the prompt says what the boxes are, for the kinds that were drawn, and tha
   const cars = legend(new Set(['vehicle', 'plate', 'item', 'weapon']));
   assert.match(cars, /a tan box around each vehicle, named by its kind .* and followed by its license plate/); assert.match(cars, /a red box named MERCHANDISE/); assert.match(cars, /KNIFE\?/);
   assert.doesNotMatch(cars, /motion strip|PERSON around/);
+  const strip = /On the strip a red box is an item in a hand: follow it from moment to moment .*in a store basket, or back on the shelf/;
+  assert.match(legend(new Set(['person']), true, true), strip, 'an item on the strip alone'); assert.match(legend(new Set(['item']), true), strip); assert.doesNotMatch(text, strip);
 });
 
 test("the AI's boxes of people, vehicles and bags take the size the detector found; what it did not find keeps the AI's box", () => {

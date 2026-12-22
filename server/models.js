@@ -1,12 +1,14 @@
-// The local AI models: face recognition (faces.js: InsightFace's SCRFD face detector and ArcFace recognizer), the person check (detector.js: YOLOX-S, with the
-// pose model MediaPipe BlazePose for the tracker's concealment gesture), the cash watch (detector.js: MediaPipe
-// palm detection, and the picture half of CLIP ViT-B/16) and the plate reader (detector.js: FastALPR's plate finder,
-// a YOLOv9-t of open-image-models, and its plate reader, fast-plate-ocr's cct_s_v2_global). They come from the
-// OpenCV Zoo (Apache-2.0), CLIP from Hugging Face at a pinned revision (MIT), the plate models from their authors'
-// GitHub releases (MIT), the face models from InsightFace's model packs on its GitHub releases (a .zip each, of which
-// one file is kept: `zip`; InsightFace's code is MIT, its trained models are published for non-commercial research
-// use, and a business needs InsightFace's license for them: README "Face recognition"). All are downloaded once into the storage folder's models/ and are checked by SHA-256 before every start,
-// so a damaged or swapped file is downloaded again, never loaded.
+// The local AI models: face recognition (faces.js: InsightFace's SCRFD face detector and ArcFace recognizer), the
+// person check (detector.js: YOLOX-S, with the pose model MediaPipe BlazePose for the tracker's concealment gesture),
+// the cash watch (detector.js: MediaPipe palm detection, and the picture half of CLIP ViT-B/16) and the plate reader
+// (detector.js: FastALPR's plate finder, a YOLOv9-t of open-image-models, and its plate reader, fast-plate-ocr's
+// cct_s_v2_global) and the goods detector (detector.js, goods.js: D-FINE-S trained on Objects365). They come from the
+// OpenCV Zoo (Apache-2.0), CLIP (MIT) and D-FINE (Apache-2.0) from Hugging Face at a pinned revision, the plate
+// models from their authors' GitHub releases (MIT), the face models from InsightFace's model packs on its GitHub
+// releases (a .zip each, of which one file is kept: `zip`; InsightFace's code is MIT, its trained models are
+// published for non-commercial research use, and a business needs InsightFace's license for them: README "Face
+// recognition"). All are downloaded once into the storage folder's models/ and are checked by SHA-256 before every
+// start, so a damaged or swapped file is downloaded again, never loaded.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -26,6 +28,7 @@ export const MODELS = {
   pose: { file: 'pose_estimation_mediapipe_2023mar.onnx', url: `${ZOO}/pose_estimation_mediapipe/pose_estimation_mediapipe_2023mar.onnx`, sha256: '9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f' },
   palm: { file: 'palm_detection_mediapipe_2023feb.onnx', url: `${ZOO}/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx`, sha256: '78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c' },
   clip: { file: 'clip_vit_base_patch16_vision_q8.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model_quantized.onnx', sha256: '44eece4fe5fe4e0359a88268a327adf758633a1aade3917690b952bef1501f96' },
+  goods: { file: 'dfine_s_obj365.onnx', url: 'https://huggingface.co/onnx-community/dfine_s_obj365-ONNX/resolve/a61e4cdfe4f9d3188a305d91e37dbf38688ffbb8/onnx/model.onnx', sha256: '372feaa33ac6ba67d7df8589628f6abc395b3c6981c4edc70dfcfe2949751120' },
   plateDet: { file: 'yolo-v9-t-640-license-plates-end2end.onnx', url: 'https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-640-license-plates-end2end.onnx', sha256: 'c3c1026ca7d0585dd88084d68182dd897113712fa734ae1557ca70174440c076' },
   plateOcr: { file: 'cct_s_v2_global.onnx', url: 'https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_s_v2_global.onnx', sha256: '384bbbd2cea3ef54761d3df70822ef3a349ee1a112aeafddbe0e3ba06bc6e47b' }
 };

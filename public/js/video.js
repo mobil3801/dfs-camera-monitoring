@@ -221,16 +221,17 @@ const lastTrack = new Map();
 const TRACK_FRESH_MS = 2500;
 // The people the server's person tracker follows (server/people.js peopleMarks: about once a second while a camera
 // may have someone in view), the items in their hands (itemMarks, on a camera a theft rule watches) and the vehicles
-// and bags its detector found in that picture (things: server/look-marks.js thingMarks): camId ->
-// { at (received), people, items, things }. While fresh each person is drawn where the tracker last found them,
-// dashed, with what they are ('Person', or 'Employee' for staff, in the employees' color), their letter and how long
-// they have been in view (and stood still, or lie, or run, or put a hand to the body after reaching out), and their
-// pose on a camera a theft rule watches (the pose model's); each item red, from the moment it is seen moving with a
-// hand until it is put down or back, dashed on its person once out of sight at a bag or the body ('Merchandise:
-// bottle in bag? · B'); each vehicle and bag by its name ('Car · ABC1234'). A person mark of the last look whose
-// middle is inside one of them is drawn as that one (what the AI called them follows the label, and it moves with
-// the person), a look's mark of a vehicle or bag that is one of the things as that one; the look's others stay
-// (someone too small or hidden for the detector). Every box is the detector's own: as large as what it found.
+// and bags its detector found in that picture (things: server/look-marks.js thingMarks): camId -> { at (received),
+// people, items, things, history (the items of the last TRAIL_S seconds, as [{ s, objects }]) }. While fresh each
+// person is drawn where the tracker last found them, dashed, with what they are ('Person', or 'Employee' for staff,
+// in the employees' color), their letter and how long they have been in view (and stood still, or lie, or run, or put
+// a hand to the body after reaching out), and their pose on a camera a theft rule watches (the pose model's); each
+// item red with the way it went (core.js withTrails), from the moment it is seen moving with a hand until it is put
+// down or back, dashed on its person once out of sight at a bag or the body ('Merchandise: bottle in bag? · B'); each
+// vehicle and bag by its name ('Car · ABC1234'). A person mark of the last look whose middle is inside one of them is
+// drawn as that one (what the AI called them follows the label, and it moves with the person), a look's mark of a
+// vehicle or bag that is one of the things as that one; the look's others stay (someone too small or hidden for the
+// detector). Every box is the detector's own: as large as what it found.
 const lastPeople = new Map();
 const PEOPLE_FRESH_MS = 4000;
 const mmss = s => s < 60 ? `${s}s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -245,7 +246,7 @@ function withPeople(marks, camId) {
     const said = ai && !/^(a |the )?(person|employee|staff|customer)$/i.test(ai.label.trim()) ? ` · ${ai.label}` : ''; // what the AI called them, when that says more
     return { key: `p${p.id}${p.since}`, box: p.box, dash: true, person: true, staff: !!p.staff, kp: p.kp, label: `${p.name || 'Person'} ${p.id} ${mmss(p.inSec)}${peopleNote(p)}${said}` };
   });
-  const items = pp.items.map(i => ({ key: `i${i.id}`, box: i.box, item: true, dash: !!i.hidden, label: i.label }));
+  const items = withTrails(pp.items.map(i => ({ id: `i${i.id}`, box: i.box, item: true, dash: !!i.hidden, label: i.label })), pp.history, pp.at / 1000);
   const things = pp.things.map((x, n, all) => {
     const ai = marks.find(m => m.box && !m.id && !taken.has(m) && !PERSON_LABEL.test(m.label) && overlap(m.box, x.box) >= SAME_THING);
     if (ai) taken.add(ai);
@@ -367,15 +368,18 @@ export function noteMotion(m) {
   for (const el of $$(`${OV_TILES}[data-cam="${CSS.escape(m.camId)}"]`)) paintTag(el);
 }
 
+// The marks of the last TRAIL_S seconds (was: what was kept before) with those of now (s, seconds), for their trails.
+const withLatest = (was, s, objects) => [...(was?.history || []).filter(h => h.s >= s - TRAIL_S), { s, objects }];
+
 export function notePeople(m) {
-  lastPeople.set(m.camId, { at: Date.now(), people: m.people || [], items: m.items || [], things: m.things || [] });
+  const at = Date.now(), items = m.items || [];
+  lastPeople.set(m.camId, { at, people: m.people || [], items, things: m.things || [], history: withLatest(lastPeople.get(m.camId), at / 1000, items.map(i => ({ id: `i${i.id}`, box: i.box }))) });
   paintOverlays(m.camId);
 }
 
 export function noteTrack(m) {
   const at = Date.now(), objects = m.objects || [], s = at / 1000;
-  const history = [...(lastTrack.get(m.camId)?.history || []).filter(h => h.s >= s - TRAIL_S), { s, objects }];
-  lastTrack.set(m.camId, { at, objects, history });
+  lastTrack.set(m.camId, { at, objects, history: withLatest(lastTrack.get(m.camId), s, objects) });
   paintOverlays(m.camId);
 }
 

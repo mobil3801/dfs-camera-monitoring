@@ -556,7 +556,8 @@ const BONES = [[1, 2], [1, 3], [3, 5], [2, 4], [4, 6], [1, 7], [2, 8], [7, 8], [
 // The trail of each mark the server follows between AI looks (server/track.js: cash, each with its id): the middles
 // of its box in the marks of history ([{ s, objects }] in time order, s in seconds) of the last TRAIL_S seconds up to
 // s, oldest first, for drawBoxes. The live tiles (public/js/video.js, history: the server's recent track events) and
-// the alert clips (clipMarks, history: the clip's marks) draw it the same way. Other marks are as they are.
+// the alert clips (clipMarks, history: the clip's marks) draw it the same way. An item in a hand that stayed where its
+// box is has none: a scribble inside the box says nothing. Other marks are as they are.
 export const TRAIL_S = 3;
 export function withTrails(objects, history, s) {
   const ids = new Set((objects || []).filter(o => o.id).map(o => o.id));
@@ -567,7 +568,8 @@ export function withTrails(objects, history, s) {
     if (m.s < s - TRAIL_S) continue;
     for (const o of m.objects) if (o.id && ids.has(o.id) && o.box) { const p = pts.get(o.id) || pts.set(o.id, []).get(o.id); p.push([o.box[0] + o.box[2] / 2, o.box[1] + o.box[3] / 2]); }
   }
-  return objects.map(o => pts.get(o.id)?.length > 1 ? { ...o, trail: pts.get(o.id) } : o);
+  const left = o => pts.get(o.id).some(([x, y]) => x < o.box[0] || x > o.box[0] + o.box[2] || y < o.box[1] || y > o.box[1] + o.box[3]);
+  return objects.map(o => pts.get(o.id)?.length > 1 && (!o.item || left(o)) ? { ...o, trail: pts.get(o.id) } : o);
 }
 // Draw AI boxes from an observation on a canvas laid over a video/image element. A mark with dash (a person the
 // server's tracker follows, an item out of sight, cash out of sight in a hand or gone) is drawn with a dashed line;

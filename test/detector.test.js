@@ -10,7 +10,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
-import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsRegions, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, heldOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateRect } from '../server/detector-worker.js';
+import { objectsOf, LABELS, zoomRegion, crop, addZoomed, poseSquare, poseOf, handsWho, handsRegion, POSE_POINTS, palmTiles, personTiles, palmsOf, cashOf, heldOf, sceneOf, sceneCuts, cutAround, platesOf, plateText, plateRect } from '../server/detector-worker.js';
+import { goodsOf, oneEach, notMoney, isGoods, ITEMS, CARRIERS } from '../server/goods.js';
 import { loadCv, Picture } from '../server/cv.js';
 
 await loadCv();
@@ -78,24 +79,52 @@ test('the pose model\'s cut and answer: a square around the person, its points p
   assert.equal(poseOf(lm, 0.4, sq, 768, 432), null, 'not sure it saw a person: no pose');
 });
 
-test('the hands pass: a square around each posed person\'s hands, enlarged up to four times, for the two tallest', () => {
-  // A person 130 px tall in a 768 x 432 picture, both wrists seen at the hips: 160 px around them (640 / 4).
+test('the hands pass: whose hands are looked at, and the square around them that is enlarged', () => {
+  // A person 130 px tall in a 768 x 432 picture, both wrists seen at the hips: 256 px around them (640 / 2.5).
   const kp = Object.keys(POSE_POINTS).map(() => [0.43, 0.45, 0.9]);
   kp[5] = [0.41, 0.53, 0.9]; kp[6] = [0.45, 0.53, 0.9]; // the wrists (POSE_POINTS' order)
-  const person = (box, k = kp) => ({ label: 'person', score: 0.8, box, pose: { score: 0.9, kp: k } });
-  const [r, more] = handsRegions([person([0.4, 0.3, 0.06, 0.3]), { label: 'bottle', score: 0.5, box: [0.4, 0.5, 0.01, 0.04] }], 768, 432);
-  near(r, [0.326, 0.345, 0.208, 0.37], 'around the wrists');
-  assert.equal(more, undefined, 'one person, one region');
+  const box = [0.4, 0.3, 0.06, 0.3], person = (box, k = kp) => ({ label: 'person', score: 0.8, box, ...(k && { pose: { score: 0.9, kp: k } }) });
+  near(handsRegion(person(box), 768, 432), [0.263, 0.234, 0.333, 0.593], 'around the wrists, with the place around them');
   const hidden = kp.map((p, i) => i === 5 || i === 6 ? [p[0], p[1], 0.1] : p);
-  assert.deepEqual(handsRegions([person([0.4, 0.3, 0.06, 0.3], hidden)], 768, 432), [], 'no wrist seen: nothing to enlarge');
-  assert.deepEqual(handsRegions([{ label: 'person', score: 0.8, box: [0.4, 0.3, 0.06, 0.3] }], 768, 432), [], 'no pose: no hands');
-  // Near the camera, arms spread: the region would be most of the picture, enlarged too little to help.
-  const wide = kp.map((p, i) => i === 5 ? [0.2, 0.6, 0.9] : i === 6 ? [0.8, 0.6, 0.9] : p);
-  assert.deepEqual(handsRegions([person([0.1, 0, 0.8, 1], wide)], 768, 432), []);
-  // Three people: the two tallest, tallest first.
-  const regions = handsRegions([person([0.1, 0.3, 0.05, 0.2]), person([0.4, 0.3, 0.06, 0.3]), person([0.7, 0.3, 0.05, 0.25])], 768, 432);
-  assert.equal(regions.length, 2);
-  near(regions[0], [0.326, 0.345, 0.208, 0.37], 'the tallest first');
+  near(handsRegion(person(box, hidden), 768, 432), [0.263, 0.154, 0.333, 0.593], 'no wrist seen: around the person');
+  near(handsRegion({ ...person(box, null), hands: [{ score: 0.6, box: [0.6, 0.5, 0.02, 0.04] }] }, 768, 432), [0.443, 0.224, 0.333, 0.593], 'the palm model\'s hand counts as one');
+  assert.equal(handsRegion(person(box, hidden), 768, 432, { anyone: false }), null, 'without the goods detector only at hands');
+  // Near the camera, arms spread: most of the picture; enlarged too little for the person check's model, not for the goods detector.
+  const wide = person([0.1, 0, 0.8, 1], kp.map((p, i) => i === 5 ? [0.2, 0.6, 0.9] : i === 6 ? [0.8, 0.6, 0.9] : p));
+  near(handsRegion(wide, 768, 432), [0.219, 0, 0.563, 1]);
+  assert.equal(handsRegion(wide, 768, 432, { gain: 1.6 }), null);
+  // Four people: those whose turn it is first (as they were a moment ago), then the tallest; never staff nor a faint finding.
+  const four = [person([0.1, 0.3, 0.05, 0.2]), person(box), person([0.7, 0.3, 0.05, 0.25]), person([0.85, 0.3, 0.05, 0.5]), { ...person([0.5, 0.2, 0.05, 0.6]), faint: true }], x = os => os.map(o => o.box[0]);
+  assert.deepEqual(x(handsWho(four)), [0.85, 0.4]);
+  assert.deepEqual(x(handsWho(four, { first: [[0.11, 0.3, 0.05, 0.2]], skip: [[0.85, 0.3, 0.05, 0.5]] })), [0.1, 0.4]);
+  assert.deepEqual(handsWho([{ label: 'bottle', score: 0.5, box }], null), []);
+  // The palm model's tile on a person near the camera: the cash watch's tiles cover them already, the hands pass has no other.
+  assert.equal(personTiles([[0.1, 0, 0.8, 1]], 768, 432).length, 0); assert.equal(personTiles([[0.1, 0, 0.8, 1]], 768, 432, true).length, 1);
+});
+
+test('the goods detector: its answers read into goods, bags and baskets, one per thing', () => {
+  // Objects365 has 365 classes and the model one more, 0: no class. Its numbers are before a sigmoid.
+  const N = 366, z = p => Math.log(p / (1 - p)), answer = rows => { const l = new Float32Array(rows.length * N).fill(-9); rows.forEach((r, i) => Object.entries(r.is).forEach(([c, p]) => { l[i * N + +c] = z(p); })); return l; };
+  const rows = [
+    { is: { 9: 0.6 }, at: [0.5, 0.5, 0.1, 0.2] },      // a bottle
+    { is: { 65: 0.4 }, at: [0.505, 0.5, 0.1, 0.2] },   // the same thing, called a can
+    { is: { 14: 0.5 }, at: [0.5, 0.55, 0.3, 0.4] },    // a handbag behind it
+    { is: { 53: 0.3 }, at: [0.5, 0.55, 0.3, 0.4] },    // the same bag, called a basket
+    { is: { 304: 0.15 }, at: [0.9, 0.1, 0.1, 0.1] },   // chips, faint
+    { is: { 1: 0.9 }, at: [0.2, 0.5, 0.2, 0.8] },      // a person
+    { is: { 1: 0.8, 65: 0.3 }, at: [0.2, 0.2, 0.1, 0.1] } // a head it might call a can
+  ];
+  const l = answer(rows), b = Float32Array.from(rows.flatMap(r => r.at));
+  assert.deepEqual(goodsOf(l, b, N, 0.2).map(o => [o.label, o.score]), [['bottle', 0.6], ['handbag', 0.5]], 'a bag is no rival of the item in front of it, a basket is of the bag');
+  near(goodsOf(l, b, N, 0.2)[0].box, [0.45, 0.4, 0.1, 0.2]);
+  assert.deepEqual(goodsOf(l, b, N, 0.2, 0.1).filter(o => o.faint).map(o => o.label), ['chips'], 'the faint only on request, and marked');
+  assert.deepEqual([isGoods('chips'), isGoods('basket'), isGoods('person'), isGoods('headphones')], [true, true, false, false]);
+  assert.deepEqual([CARRIERS.has('basket'), ITEMS.has('basket'), ITEMS.has('can')], [true, false, true]);
+  assert.equal(oneEach([{ label: 'can', score: 0.3, box: [0.1, 0.1, 0.1, 0.1] }, { label: 'can', score: 0.4, box: [0.3, 0.1, 0.1, 0.1] }]).length, 2, 'two cans are two');
+  // What the cash watch knows as money, a card or a slip of paper is no merchandise.
+  const goods = [{ label: 'package', box: [0.4, 0.4, 0.02, 0.04] }, { label: 'can', box: [0.7, 0.4, 0.02, 0.04] }, { label: 'handbag', box: [0.4, 0.4, 0.02, 0.04] }], hand = o => ({ hand: true, box: [0.39, 0.39, 0.04, 0.06], ...o }), left = h => notMoney(goods, h).map(g => g.label);
+  assert.deepEqual(left([hand({ holds: 'receipt' })]), ['can', 'handbag']); assert.deepEqual(left([hand({ hot: true })]), ['can', 'handbag']);
+  assert.deepEqual(left([hand({ holds: 'cigarettes' })]), ['package', 'can', 'handbag']); assert.deepEqual(left([]), ['package', 'can', 'handbag']);
 });
 
 test('the cash watch: the palm model looks at square tiles, and its answer is read into hands on the picture', () => {

@@ -107,11 +107,12 @@ function noteMarks(camId, t, objects) {
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The items in people's hands the person tracker follows (people.js itemMarks, after each of its pictures: analyzer.js
-// trackPeople), for alert clips: drawn red there (item), dashed once out of sight (dash). name and who (its kind and
-// its person's letter) are for the AI's picture (itemsAt).
+// trackPeople), for alert clips: drawn red there (item) with where it went (id: core.js withTrails), dashed once out of
+// sight (dash). name and who (its kind and its person's letter) and unseen (the tracker's guess) are for the AI's
+// picture (itemsAt).
 export function noteItems(camId, t, items) {
   const h = itemHistory.get(camId) || itemHistory.set(camId, []).get(camId);
-  h.push({ t, objects: items.map(o => ({ label: o.label, box: round(o.box), item: true, ...(o.hidden && { dash: true }), ...(o.name && { name: o.name, who: o.who }) })) });
+  h.push({ t, objects: items.map(o => ({ label: o.label, box: round(o.box), item: true, ...(o.id && { id: `i${o.id}` }), ...(o.hidden && { dash: true }), ...(o.unseen && { unseen: true }), ...(o.name && { name: o.name, who: o.who }) })) });
   while (h.length && h[0].t < t - HISTORY_MS) h.shift();
 }
 // The people the person tracker follows on a camera (people.js peopleMarks, after each of its pictures: analyzer.js
@@ -144,8 +145,16 @@ export function peopleAt(camId, t, within = INCIDENT_MS) {
   const k = (t - a.t) / (b.t - a.t), [near, far] = k < 0.5 ? [a, b] : [b, a];
   return near.people.map(p => { const q = far.people.find(x => x.key === p.key); if (!q) return p; const [from, to] = near === a ? [p, q] : [q, p]; return { ...p, box: round(between(from.box, to.box, k)) }; });
 }
-// The items in people's hands at the moment t (the tracker's picture nearest t: the held ones, not those out of sight).
-export const itemsAt = (camId, t, within = INCIDENT_MS) => (nearest(itemHistory.get(camId), t, within)?.objects || []).filter(o => !o.dash);
+// The items in people's hands at the moment t, for the same marks: the held ones of the tracker's picture nearest t
+// (not those out of sight), each where it was seen: on its way between the pictures before and after t it was seen in
+// (as peopleAt), else as that nearest picture has it, unless it is the tracker's guess there (unseen: no box then).
+export function itemsAt(camId, t, within = INCIDENT_MS) {
+  const h = (itemHistory.get(camId) || []).filter(e => Math.abs(e.t - t) <= within), of = (e, id) => e?.objects.find(o => o.id === id && !o.dash && !o.unseen);
+  return (nearest(h, t, within)?.objects || []).filter(o => !o.dash).map(o => {
+    const a = o.id && h.findLast(e => e.t <= t && of(e, o.id)), b = o.id && h.find(e => e.t > t && of(e, o.id));
+    return a && b ? { ...o, box: round(between(of(a, o.id).box, of(b, o.id).box, (t - a.t) / (b.t - a.t))) } : o.unseen ? null : o;
+  }).filter(Boolean);
+}
 // The cash watch's hands and cash nearest the moment t (within ms of it at most), for a moment of the motion strip.
 export const watchNear = (camId, t, within) => (nearest((history.get(camId) || []).filter(e => e.objects.some(isWatch)), t, within)?.objects || []).filter(o => o.box && (o.hand || o.cash));
 export function noteIncident(camId, t, name, boxes) {

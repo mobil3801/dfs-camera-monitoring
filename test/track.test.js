@@ -166,6 +166,12 @@ test('where the tracker had the people at a moment: between two of its pictures 
   noteItems(cam, at(1), [{ label: 'Merchandise: bottle · A', name: 'Merchandise', who: 'A', box: [0.2, 0.5, 0.02, 0.05] }, { label: 'Merchandise: can in pocket? · A', name: 'Merchandise', who: 'A', box: [0.2, 0.6, 0.02, 0.05], hidden: 'waist' }]);
   assert.deepEqual(itemsAt(cam, at(1.2)).map(i => [i.name, i.who]), [['Merchandise', 'A']], 'the held one, not the one out of sight');
   assert.deepEqual(itemsAt(cam, at(9)), []);
+  // An item the tracker follows from picture to picture (its id): where it was seen, on its way between, never a guess.
+  const can = (x, o = {}) => ({ id: 7, label: 'Merchandise: can · B', name: 'Merchandise', who: 'B', box: [x, 0.5, 0.02, 0.05], ...o }), xs = t => itemsAt(cam, t).map(i => i.box[0]);
+  noteItems(cam, at(20), [can(0.2)]); noteItems(cam, at(20.5), [can(0.9, { unseen: true })]); noteItems(cam, at(21), [can(0.3)]); noteItems(cam, at(22), [can(0.8, { unseen: true })]);
+  assert.deepEqual(xs(at(20.4)), [0.24]); assert.deepEqual(xs(at(20.5)), [0.25], 'between the pictures it was seen in, not where the tracker guessed it');
+  assert.deepEqual(xs(at(21.9)), [], 'only guessed since: no box for the AI');
+  assert.deepEqual(marksBetween(cam, at(20), at(22)).at(-1).objects.map(o => [o.id, o.box[0]]), [['i7', 0.8]], 'the clip draws the guess, under the id its trail goes by');
 });
 
 test('an alert\'s incident in its clips: a caption at its moment, the person it is about followed by the tracker, a still thing held', () => {

@@ -497,54 +497,83 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   ... (an item may have been hidden there, or they put away their own phone, wallet or keys...)". The prompt names
   the gesture for a minute (`peopleText`), and the live tiles draw each person's pose and *hand to body* for 10 s.
   The AI decides, by what it sees: the rule counts only a store item seen going there. When the pose model's
-  download fails the person check runs without it (the Monitoring card says why), and so does the item tracker.
-  **Items in hand** (`followItems` in `server/people.js`): on those cameras the tracker also follows the goods in
-  people's hands, from the moment they are picked up until they are put down or back, or go out of sight, and draws
-  each one in red. The detector knows 80 everyday objects; the item tracker counts the goods a hand carries
-  (`ITEMS`: bottle, cup, wine glass, bowl, fruit, a sandwich, a donut, a cake and other food, a book, scissors, a
-  toothbrush, a vase, a teddy bear, a ball...) and bags (`BAGS`: handbag, backpack, suitcase). A *cell phone* or a
-  *remote* (most often the shopper's own phone, or a wallet the detector takes for one) counts only when the hand
-  reached out just before (taken from a shelf), and is then called an *item*. **The hands pass**
-  (`handsRegions` in `server/detector-worker.js`): an item in a hand is a dozen pixels in the AI frame, too small
-  for the detector, so after the poses it looks once more at the hands of the two tallest posed people, a square
-  around both wrists with 15% of the person's height on each side, enlarged to its input (two to four times), and
-  keeps only those labels from it. It is made only while the detector has nothing else waiting (`detect` in
-  `server/detector.js`): it never delays the person check, and on a busy detector the tracker works from the whole
-  picture. In torso lengths of the person (the shoulders' middle to the hips'): an object within 0.35 of a wrist is
-  in that hand; it is **held** (drawn) once it has moved with the hand twice (the wrist moved a quarter of a torso
-  or more between two pictures and the object as far the same way, within half the wrist's move), so goods on a
-  shelf beside a hand, or one walked past, are never taken for it; a hand with three goods or more within half a
-  torso is at a shelf, and nothing starts there until it leaves with an item. While someone on the camera holds an
-  item (or may), or cash the cash tracker follows (*Tracked marks*, below), the camera gets a tracker picture every
-  half second instead of every second (`HELD_TRACK_MS` in `server/analyzer.js`). A held item is followed where the hand takes it, and kept where the hand holds it when the
-  detector misses it (drawn for 4 s, followed for a minute). Seen where it was, in no hand, in two pictures in a row:
-  **put down** (on a shelf or the counter), no longer drawn. Not seen while its hand reaches out: **put back** (or
-  handed over), no longer drawn. Not seen with its hand at a bag (the bag's box and a fifth of a torso), the waist, a
-  pocket or the chest, within 2.5 s of when it was last seen in that hand, and still not seen in the next picture:
-  **out of sight** there. That is the *conceal* cue at once (one per item, one every 10 s per camera), and the look is
-  made at the first picture without it (the analyzer keeps the tracker's last four pictures), with the reason "the
-  server's item tracker followed a bottle in person B's right hand for 6 s (the hand had reached out just before it
-  held it: taken from a shelf); then the bottle was no longer seen, with the hand at a bag ... (it may have been
-  hidden there, or the detector lost sight of it while it is still in the hand or behind the body)". The motion strip
-  then shows the AI the second and a quarter after, and an item still in a hand there is no alert. The item stays
-  drawn on its person, dashed (*Merchandise: bottle in bag? · B*; a held one is *Merchandise: bottle · B*, a phone or a remote, likely the person's own, *Item · B*), where the hand was, for as long as they are in view; seen in
-  the hand again within 3 s it was only missed and is held again, later an item in that hand is a new one (a second
-  item taken is never the first one, hidden). The concealment gesture gives no cue when the hand that came to the
-  body holds an item the tracker sees in it then: it carries it in front of the body (its going out of sight there
-  would be the item's cue). Every look names what each person holds (`peopleText`: "holding a bottle in the right
-  hand for 8 s (taken from a shelf: the hand reached out just before)"; "a bottle the server's item tracker followed
-  in the right hand was last seen 3 s ago and not since the hand was at a bag (maybe hidden there)", for a minute),
-  and says what the detector can miss. Staff (recognized by face, a group such as *Employee*, *Staff*, *Cashier*, or
-  standing in the camera's staff area: below) are not followed: handling goods is their work. The items are drawn red on the live tiles (`withPeople` in
-  `public/js/video.js`, `drawBoxes` in `public/js/core.js`) and in alert clips (`noteItems` in `server/track.js`);
-  `/api/status` has each camera's `people.items` and the detector's `hands` (the hands looked at enlarged) and
-  `handsMs`, and the camera list and the Monitoring card show them; to measure it on the store's own pictures, each
-  theft-rule camera's `people.found` (`itemCounts`: since the tracker began on it, the goods in its pictures, those in
-  a hand, those of them at a shelf, the items it followed, those seen moving with the hand and drawn, and those gone
-  out of sight), which the Monitoring card adds up. It covers every camera in a rule about theft
-  (*Shoplifting detection*, or one whose words say conceal, shoplift, steal...) on every site, existing and future:
-  the rule's cue, not a setting, turns it on, with *Person tracking* on. `test/people.test.js` shows it on given
-  boxes and poses, `test/detector.test.js` the hands pass's regions.
+  download fails the person check runs without it (the Monitoring card says why); the item tracker then goes by the
+  hands the palm model finds (below).
+  **Items in hand** (`followItems` in `server/people.js`; owner, 2026-12-21: "open source better detectors for
+  merchandise detection ... to mark and continuously track merchandise in customers' hands when taken from any
+  shelf"): on those cameras the tracker also follows the merchandise in people's hands, from the moment it is picked
+  up until it is put down or back, or goes out of sight, and draws each item in red with the way it went.
+  **The goods detector** (`server/goods.js`) is D-FINE-S trained on Objects365 (Peng et al., ICLR 2025; Apache-2.0;
+  `onnx-community/dfine_s_obj365-ONNX`, 42 MB, downloaded when a theft-rule camera first needs it and checked by
+  SHA-256, `MODELS.goods`). It knows 365 kinds of things, with bottles, cans, bags of chips, candy, cookies, boxes,
+  cosmetics, cleaning products, cigarettes and a hundred kinds of food among them, where the person check's YOLOX-S
+  knows 80, a bottle and a cup but no can, bag of chips or box. What it is good at is *where* the thing in a hand is;
+  what it calls it is often wrong on a small picture (a box is "Book" to it, a white bag "Cell Phone"). So the tracker
+  goes by the boxes whatever they are called, and names an item by the votes of all its pictures, or not at all when
+  they do not agree (*Merchandise · B*). Classes it kept finding where there were none (headphones for bare heads,
+  pens for shelf edges, umbrellas for shelving) are left out (`CLASSES`). Until its file is there, or if it does not
+  load, YOLOX-S looks in its place.
+  **The hands pass** (`handsPass`, `handsWho`, `handsRegion` in `server/detector-worker.js`): an item in a hand is a
+  dozen pixels in the AI frame, so the detector looks at the hands enlarged. For two people a picture (who holds an
+  item first, then whoever waited longest, never staff: `handsTurn`) the palm model the cash watch uses finds the
+  hands, also where the pose model sees no wrist, and a square around the hands with half the person's height on each
+  side is enlarged to the detector's input, two and a half times at most (measured on 95 labeled frames with an item
+  in a hand: something found at the hand in 59 of them, against 43 with the hands cut out close). It is made only
+  while the detector has nothing else waiting (`detect` in `server/detector.js`): it never delays the person check,
+  and on a busy detector there is no look at the hands in that picture.
+  **Following**: every good within a torso's length of someone has a ByteTrack track of its own (*Detection engine*),
+  the ones on a shelf as well as the one in a hand, so a hand that passes a bottle does not take its track along; a
+  held one's track goes where its hand goes (`carry`). A good is with a person when it is within reach of one of their
+  hands (or on their body, for someone no hand of whom is seen). It is **held** (drawn) once it has moved half a torso
+  the way that hand or that person moved; or, for a shopper who stands reading a label, once a palm was seen at it in
+  three pictures, when it was not lying there before the hand came. What stays where it is while the person walks on
+  is in nobody's hand. A *cell phone*, a *wallet*, *keys*, a *remote* or a *tablet* (`OWN`: most often the shopper's
+  own) counts only when the hand reached out just before or it lay still before (taken from a shelf), and is then
+  called an *item*. What the cash watch knows in a hand as bank notes, coins, a receipt, a card, a phone or a lottery
+  ticket is no merchandise (`notMoney`). While someone on the camera holds an item (or may), or cash the cash tracker
+  follows (*Tracked marks*, below), the camera gets a tracker picture every half second instead of every second
+  (`HELD_TRACK_MS` in `server/analyzer.js`). When the detector misses a held item it is drawn where its hand has it
+  for 1.5 s (1 s when that hand is not seen either; not on top of another item seen there) and followed for a minute.
+  With nobody in two pictures in a row: **put down**, no longer drawn. Not seen while its hand reaches out: **put
+  back** (or handed over). Not seen with its hand at a store basket or cart: **laid into it**, which is shopping and
+  no cue (a basket the detector calls a handbag now and then is still a basket: by the votes of its pictures). Not
+  seen with its hand at a bag (the bag's box and a fifth of a torso), the waist, a pocket or the chest, within 2.5 s
+  of when it was last seen in that hand, and still not seen in the next pictures (two, or more for an item the
+  detector often missed before: `goneAfter`): **out of sight** there. That is the *conceal* cue at once (one per item,
+  one every 10 s per camera), and the look is made at the first picture without it (the analyzer keeps the tracker's
+  last four pictures), with the reason "the server's item tracker followed a bottle in person B's right hand for 6 s
+  (the hand had reached out just before it held it: taken from a shelf); then the bottle was no longer seen, with the
+  hand at a bag ... (it may have been hidden there, or the detector lost sight of it while it is still in the hand or
+  behind the body)". The motion strip then shows the AI the second and a quarter after, and an item still in a hand
+  there is no alert. The item stays drawn on its person for 30 s, dashed (*Merchandise: bottle in bag? · B*; a held
+  one is *Merchandise: bottle · B*, a phone or a wallet *Item · B*), where the hand was. Seen in that hand again
+  without a new reach it was only missed, and is held again; after a reach it is a new one (a second item taken is
+  never the first one, hidden). The concealment gesture gives no cue when the hand that came to the body holds an item
+  the tracker sees in it then: it carries it in front of the body (its going out of sight there would be the item's
+  cue). Every look names what each person holds (`peopleText`: "holding a bottle in the right hand for 8 s (taken from
+  a shelf: the hand reached out just before)"; "a bottle the server's item tracker followed in the right hand was last
+  seen 3 s ago and not since the hand was at a bag (maybe hidden there)"; "laid a bottle it was followed with into a
+  store basket", for a minute), and says what the detector can miss. Staff (recognized by face, a group such as
+  *Employee*, *Staff*, *Cashier*, or standing in the camera's staff area: below) are not followed: handling goods is
+  their work.
+  **Where it is drawn**: on the live tiles (`withPeople` in `public/js/video.js`, `drawBoxes` in `public/js/core.js`),
+  on the alert clip and its extended video (`noteItems`, `marksBetween` in `server/track.js`; both with a trail of the
+  last 3 s: `withTrails`), and on every picture the AI gets (*Detections on the AI's pictures*), there only where the
+  detector saw it, never where the tracker only thinks it is. `/api/status` has each camera's `people.items`, the
+  detector's `goods` (ready, downloading, or why it is missing), `hands` (the hands looked at enlarged) and `handsMs`,
+  and the camera list and the Monitoring card show them; to measure it on the store's own pictures, each theft-rule
+  camera's `people.found` (`itemCounts`: since the tracker began on it, the goods near people in its pictures, those
+  in a hand, those of them lying still there, the items it followed, those held and drawn, those laid into a store
+  basket and those gone out of sight), which the Monitoring card adds up.
+  **Measured** (2026-12-21, on the development PC, not on the store's cameras yet): on three labeled overhead store
+  videos (MERL Shopping, two pictures a second), of the 357 pictures in which the shopper was handling an item the
+  item was drawn in 171 (34 of 114, 66 of 99 and 71 of 144); with YOLOX-S alone, before, in none. A pass took 210 to
+  225 ms a picture there. On small, dim surveillance video (320 pixels wide) it draws few, and now and then a thing
+  beside someone who keeps moving about. What it misses it does not name, so the AI still looks for itself. It covers
+  every camera in a rule about theft (*Shoplifting detection*, or one whose words say conceal, shoplift, steal...) on
+  every site, existing and future: the rule's cue, not a setting, turns it on, with *Person tracking* on.
+  `test/people.test.js` shows it on given boxes, poses and hands, `test/detector.test.js` the goods detector's answer
+  and the hands pass's regions.
   **Staff it recognizes**: on a camera face recognition also watches, a face it recognizes as someone the operator
   named (a name, a group such as *Employee*, the watchlist: `knownFace`, from `server/faces.js`) belongs to the person
   the tracker follows whose box holds it in its top half, within 1.5 s; the prompt names that person for as long as
@@ -1083,21 +1112,24 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   in the image worker; the stored frame and the clips stay clean): a white box **PERSON A** around each person the
   detector found in that frame, with the letter the person tracker follows them under, and a violet **EMPLOYEE B**
   for one it knows as staff (a recognized face, or the camera's staff area); a red **MERCHANDISE A** (**ITEM A** for
-  a phone or a remote) around an item the tracker follows in that person's hand; the cash watch's blue **HAND 3 4%**
+  a phone or a wallet) around an item the tracker follows in that person's hand, where the goods detector saw it; the
+  cash watch's blue **HAND 3 4%**
   or **HAND 3 LOTTERY TICKET** and green **HAND 3 CASH 90%**; a tan **CAR ABC1234** (truck, bus, motorcycle,
   bicycle) with the plate the plate reader read on it, and **BAG**; a red **KNIFE?** or **BAT?** where a rule asks
   the detector for them. The detector's objects are the frame's own (`objectsIn`: the one run per frame the person
   check already makes, waited for 1.5 s at most; without it, the tracker's people where it had them). Not drawn:
   goods on shelves and furniture, a place the AI already found nobody at (a poster the detector takes for a
-  person), an item that went out of sight, the AI's own earlier marks, and anything about what someone does. **The
+  person), an item that went out of sight or that the tracker only thinks is still in the hand, the AI's own earlier marks, and anything about what someone does. **The
   motion strip has them too**: each of its six moments carries the people where the tracker had them then (between
   two of its pictures, on the way from one to the other: `peopleAt` in `server/track.js`), with their letter, the
-  items in their hands and the cash watch's hands and cash, in the same colors (`stripMarks`, drawn per moment:
+  items in their hands (`itemsAt`: the same way, between the pictures they were seen in) and the cash watch's hands and cash, in the same colors (`stripMarks`, drawn per moment:
   `tileRects` in `server/zones.js`, `STRIP_PAD` in `server/stream.js`). The prompt says what the boxes are, only
   for the kinds that were drawn (`legend`): measurements, not part of the scene, never to be described or listed;
   a box says where something is and what a detector takes it for, never what it does, and is no evidence by
-  itself; the detectors make mistakes and miss things, and what has no box counts just the same. **The AI's own
-  boxes take the detector's size** (`fitBoxes`): a model's box of a person, a vehicle or a bag is often loose, so
+  itself; the detectors make mistakes and miss things, and what has no box counts just the same. When the strip has an
+  item on it, the prompt also says how to read its red box from moment to moment: follow where the item went, and
+  where the box is missing look whether it is still in the hand, in a bag or clothing, in a store basket or back on
+  the shelf. **The AI's own boxes take the detector's size** (`fitBoxes`): a model's box of a person, a vehicle or a bag is often loose, so
   each takes the box of the detector's object of that kind it overlaps most (from 0.3 of overlap, or 0.12 when it
   covers 70 % of the detector's box), in the alert's picture, the tiles and the clips; one the detector did not
   find keeps the model's box, and so does the cash it marks. No extra AI call and no extra picture; the prompt is a
@@ -1718,9 +1750,9 @@ follows from picture to picture goes through one tracker (`server/inference.js`,
 `server/bytetrack.js`; since 1.0.90: before it ONNX Runtime ran the models, the app's own JavaScript scaled and cut their
 pictures, and the person tracker, the cash watch and the server's own rules each matched their things their own way):
 
-- **OpenVINO** (`openvino-node`, Apache-2.0, on the CPU) runs YOLOX-S (the person check, the person tracker, the
-  items in hand), BlazePose (the concealment gesture, the cash path), the palm model and CLIP's picture half (the
-  cash watch, the scene words), the plate finder and reader, and face recognition's SCRFD and ArcFace (InsightFace's). Measured against
+- **OpenVINO** (`openvino-node`, Apache-2.0, on the CPU) runs YOLOX-S (the person check, the person tracker),
+  D-FINE-S (the merchandise in people's hands), BlazePose (the concealment gesture, the cash path), the palm model
+  (the cash watch, the hands pass) and CLIP's picture half (the cash watch, the scene words), the plate finder and reader, and face recognition's SCRFD and ArcFace (InsightFace's). Measured against
   ONNX Runtime on the store's server (AMD EPYC 9355P, 8 cores, 200 of MOBIL's saved frames, 2026-12-20; the median
   time of one run): YOLOX-S 38 ms instead of 66, with the same 190 people found from 25 %; the pose model 4.2 ms
   instead of 8.5; the palm model 2.3 instead of 7.3; the plate finder 15.5 instead of 26.5 and the reader 6.4 instead
@@ -1739,8 +1771,8 @@ pictures, and the person tracker, the cash watch and the server's own rules each
   padded to each model's input, the turned and scaled cuts of the pose and face models, and the sharp zoom of the saved face pictures), follows the AI's cash
   marks on the gray frames (`GrayPicture`: `matchTemplate`) and reads the camera health pictures (`healthOf`).
 - **ByteTrack** (the algorithm of Zhang et al., ECCV 2022, MIT; written anew in `server/bytetrack.js`) follows the
-  people (the person tracker), the bags and vehicles the server's own rules watch (`server/local-rules.js`) and the
-  cash watch's hands, each with its own settings: every box has a Kalman filter, so a thing that moves is looked for
+  people (the person tracker), the merchandise near them and their bags and baskets (the item tracker), the bags and
+  vehicles the server's own rules watch (`server/local-rules.js`) and the cash watch's hands, each with its own settings: every box has a Kalman filter, so a thing that moves is looked for
   where it was heading (its noise set for pictures up to a second apart: a person's and a hand's place and speed may
   change five and twenty times as much from picture to picture as ByteTrack's own, made for 30 frames a second, allow),
   and a picture's boxes are matched in two rounds, the sure ones first and then the faint ones
@@ -1752,7 +1784,7 @@ pictures, and the person tracker, the cash watch and the server's own rules each
 **The CPU tuning** (`server/tuning.js`; `benchmark` and `retune` in `server/detector.js`). How many detector threads
 a server runs, and how many processor threads one model run uses, is measured on the server itself. The tuning runs
 the person check's model in every layout worth measuring (1, 2 or 4 processor threads a run; 1 detector thread or
-more, at most the server's cores less two in all, and no more detector threads than half its memory holds at 1.7 GB
+more, at most the server's cores less two in all, and no more detector threads than half its memory holds at 1.9 GB
 each: `memoryWorkers`), all threads at once for 3 s each on a grey picture (the time does not depend on what the
 picture shows), and keeps the layout with the most pictures a second (of those within 5 % of the most, the quickest
 picture, then the fewest threads). It is saved in `tuning.json` of the data folder for that processor and number of
@@ -1980,7 +2012,7 @@ requests that carry the console's signed word.
    Docker without compose, the port taken by something else, no internet), what is only a warning (another system
    than Ubuntu or Debian, fewer than 4 cores, no AVX2, a clock more than 90 s off, the recorder not answering) and
    **about how many cameras it carries**: 2.5 a core, and 200 MB a camera of the memory the app (1 GB) and its
-   detector threads (1.7 GB each, as many as it would run: *Detection engine*) leave, whichever is less.
+   detector threads (1.9 GB each, as many as it would run: *Detection engine*) leave, whichever is less.
    That number is an estimate from this console's own load, not measured on a site server: on 2026-12-20 the
    console's server (8 cores) ran 16 AI cameras at 52% of its processor on average and 80% at most in an hour,
    which is 2.5 cameras a core at the busiest, with about 4 GB of memory. It grows with the cores without an upper
@@ -2157,9 +2189,8 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   (`motionOnlyV`: 2); all of it can be set again afterwards. **Person check** (`personCheck`, on by default) has a
   detector on the server decide whether a movement in an empty view goes to the AI (see AI worker). **Person
   tracking** (`personTrack`, on by default) has the same detector follow the people in view and measure how long
-  they stay, whether they fall or scuffle, and on a theft rule's cameras the items in their hands, drawn red (see AI
-  worker). **Bank note
-  close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
+  they stay, whether they fall or scuffle, and on a theft rule's cameras the merchandise in their hands, found by the
+  goods detector and drawn red (see AI worker). **Bank note close-up** (`cashZoom`, on by default) gives the looks at the cash rule's cameras the cash area at full
   resolution (see *Bank note close-up*). **Motion strip** (`motionStrip`, on by default) gives the looks at a theft
   rule's cameras six moments from 1.25 s before the frame to 1.25 s after it, cut around the people, and the cash rule's looks at a hand to a pocket (see *Motion strip*). **Cash watch** (`cashWatch`, on by default) finds the hands and the bank notes in them on the server on the cash rule's cameras, draws them (also on the AI's picture), tells the AI, and turns a cash alert the server saw no bank notes for into a quiet check (see *The cash watch*). **Detections on the AI's pictures** (`lookMarks`, on by default) draws everything the server's detectors found, each as a box with its name, on every look's frame and on the motion strip's moments (see *Detections on the AI's pictures*). **Sharper poses** (`sharpPose`, on by default) cuts small people from the main video for the pose model (see *Sharper poses*). The card
   names the cameras that have detection settings of their own.
@@ -2206,7 +2237,7 @@ average and slowest answer, and the looks they disagreed on with their pictures 
 - The person check costs CPU, not money: about 40 ms of the processor threads the tuning gives a model run per
   checked picture on the VPS (the frames the AI gets, at *Frame width sent to AI*; OpenVINO, 2026-12-20: 66 ms on ONNX
   Runtime before; JPEG decoding comes on top), twice that when the zoomed pass runs, memory for the models while they
-  run (about 1.7 GB a detector thread with every model loaded, most of it CLIP's: *Detection engine*), and a 36 MB
+  run (about 1.9 GB a detector thread with every model loaded, most of it CLIP's: *Detection engine*), and a 36 MB
   model in `models/`. The person tracker adds a picture a second per camera that may have someone in view, at a low
   priority: however many cameras, the detector threads never use more processor threads than the tuning gave them
   (*Detection engine*), and the tracker's pictures are the ones left out when they are busy (the Monitoring card says
@@ -2215,8 +2246,9 @@ average and slowest answer, and the looks they disagreed on with their pictures 
   every 10 s while something goes on there: five runs of the model for the whole picture and its quarters, or one
   per person for up to three people, at the same low priority (the Monitoring card says how many pictures and how
   long each took; not measured on the rented server yet). On cameras a theft rule watches the pose model adds
-  about 4 ms per person in those pictures (and a 5.6 MB model), and the hands pass one or two more runs of the
-  detector (about 40 ms each), only while it has nothing else waiting; while someone holds an item the camera's
+  about 4 ms per person in those pictures (and a 5.6 MB model), and the hands pass one or two runs of the goods
+  detector (a 42 MB model, about as long a run as the person check's) and of the palm model, only while nothing else
+  waits; while someone holds an item the camera's
   tracker pictures come twice a second, still within the detector's threads. The cash watch, on the cash rule's
   cameras while someone may be in view, takes at most 30 % of a thread's time over all cameras, also at the low
   priority (a 3.9 MB and an 87 MB model in `models/`, loaded when a camera first needs them). Its looks at once (a long stay, a
@@ -2542,17 +2574,18 @@ server/
   scene-words.json  The lines of words per scene (fire, spill, blocked exit, fuel pumps, weapon, grazing) the same model compares parts of a picture with, for the looks on cues (made by scripts/clip-words.mjs)
   local-rules.js    The rules the server decides by itself on a site that looks on cues: a count of people, a person in a marked zone, a customer waiting with the staff area empty, a bag left alone, a fall, and a zone nobody has been in for the rule's time (the unattended counter's second form, decided on a site that looks on motion too); the things standing in view and the vehicle that arrives (bags and vehicles followed with ByteTrack)
   look-marks.js     The marks on the pictures a look gives the AI: every detection of the server's own as a box with its name (Person A, Employee B, Merchandise A, Hand 3 Cash 90%, Car and its plate) on the look's frame and on the motion strip's moments, the words that say what the boxes are, the AI's own boxes fit to the detector's size, and the names the tiles use too
-  people.js         The person tracker: people the detector finds followed from frame to frame (ByteTrack, the faint ones keeping a track), their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the items in their hands (held while they move with the hand, put down, put back, out of sight at a bag or the body); the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
+  people.js         The person tracker: people the detector finds followed from frame to frame (ByteTrack, the faint ones keeping a track), their time in view, standing still, speed, outline (upright, lying), time in the rules' zones and arms (the concealment gesture, from the pose), and the merchandise in their hands (every good near them followed with ByteTrack, held once it moves with the hand or a palm is seen at it, put down, put back, laid into a store basket, out of sight at a bag or the body), whose hands are looked at next; the staff area; its cues (a long stay, a fall, a scuffle, a hand to the body after reaching out, a hand from the register or a reach to a pocket on a cash camera, an item gone out of sight, someone running off with an item), the measured times and the items held for the look's prompt, the people and items the live tiles draw, and the hands the cash tracker goes by
   closeup.js        The bank note close-up's cash area (the rule's zones and the people at them, else the people in view), its way back to the frame, its prompt words; the motion strip's prompt words and its inHandAfter answer
   faces.js          Face recognition: model download, camera feeds, matching people, tracks, look-alikes to merge, face watchlist alerts, 30-day retention, each site's own count of people (nextNum)
   purge.js          Deleting a site deletes everything of it, and so does its move to a server of its own on the console: recorders, cameras, settings, AI usage, picture checks, rules, plates, alerts, clips, cases, observations, plate log, POS transactions, people, and the site's own folder; the one list of a site's stored files (recordFiles)
   site-move.js      A console's site handed over to a server of its own, both ends: the reach check, the files copied while the site runs, the switch (cameras held, the site in one piece, imported under the same ids), the console's copy deleted, an unfinished switch settled
   face-worker.js    Face worker thread: InsightFace's SCRFD face detection, alignment, its ArcFace signatures, face crops and how blurred they are (OpenVINO at full precision, inference.js)
-  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
-  detector-worker.js  The person check's worker thread (its models on OpenVINO, inference.js; their pictures made with OpenCV, cv.js): YOLOX-S object detection (people, vehicles, everyday goods, and the faint people that keep a track), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands enlarged, for the items in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut), the camera health readings (cv.js healthOf) and the CPU tuning's runs
+  goods.js          Merchandise: what the detectors call the goods, bags and store baskets a hand can carry, the goods detector's (D-FINE-S, Objects365) answer read into them, one box per thing, and what the cash watch knows as money or paper left out
+  detector.js       The person check's detector (also the person tracker's, with the pose model and the hands pass, and the camera health readings): its worker threads (as tuned to the processor, else one for every four cores, three at most, and no more than its memory holds; a picture to the one with the fewest waiting), their start, stop and restarts, the CPU tuning's measurement (benchmark, retune) and the detection status (engineStatus), models' download (the cash watch's two, the goods detector and the plate reader's two when a camera first needs them; the plate reader's freed a minute after no camera reads plates), queue (the tracker's, the cash watch's, the scene pictures and the plate reader's at a low priority; the hands pass only while nothing waits) and time limit
+  detector-worker.js  The person check's worker thread (its models on OpenVINO, inference.js; their pictures made with OpenCV, cv.js): YOLOX-S object detection (people, vehicles, bags, and the faint people that keep a track), the zoomed pass on the part of the picture that moved, the pose model (MediaPipe BlazePose) on the people of the tracker's pictures on theft-rule cameras, the hands pass (their hands found with the palm model and enlarged, for the merchandise D-FINE-S finds in them), and the cash watch's pictures (MediaPipe palm detection on square tiles, CLIP ViT-B/16's picture half on the cut around a hand or a mark), and the scene pictures of the looks on cues (the same model on the whole picture, its quarters or the cuts around people, against scene-words.json), and the plate reader's pictures (FastALPR's plate finder, a YOLOv9-t, and its plate reader, fast-plate-ocr's cct_s_v2_global, on a vehicle's cut), the camera health readings (cv.js healthOf) and the CPU tuning's runs
   inference.js      The one engine of the server's own models: OpenVINO on the CPU (load a model with its threads, precision and compiled-model cache; run it)
   cv.js             OpenCV (WebAssembly) for the models' pictures (Picture: decode, scale and pad to a model's input, turned and scaled cuts, the sharp zoom of a saved face picture), the cash marks' template matching (GrayPicture) and the camera health reading (healthOf)
-  bytetrack.js      ByteTrack, the one tracker of what the detectors find (people, hands, bags, vehicles): Kalman filter per box, two rounds of the Hungarian assignment (sure boxes, then faint ones), tracks that cover the same thing made one
+  bytetrack.js      ByteTrack, the one tracker of what the detectors find (people, hands, goods, bags, vehicles): Kalman filter per box, two rounds of the Hungarian assignment (sure boxes, then faint ones), tracks that cover the same thing made one
   tuning.js         The CPU tuning: the layouts worth measuring (memoryWorkers: what the memory holds), the choice, tuning.json per processor
   camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json, with its last picture's time and the notices sent, kept over a restart), notices and audit lines, the System tab's table and warnings
   models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check (a file by itself, or one file of a .zip pack: InsightFace's), the deletion of files of models no longer used (dropRetiredModels), all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's), which are there (modelFiles), the engine's compiled-model cache (engineCache)
@@ -2598,10 +2631,10 @@ test/
   runner.test.js    The helper that starts the one-off ffmpegs: the same answer started by it or here, megabytes both ways, a timeout, a program that cannot be started, the helper ending mid-run, a motion strip through it (npm test)
   live-sources.test.js  The AI's live sources: the brands' (Uniview only for a single camera) and a recorder's own HTTP live stream templates, the RTSP URL moved to the web port for RTSP over HTTP, the order RTSP, RTSP over HTTP, HTTP stream, HTTP snapshots (an ONVIF import on its recorder's ONVIF port), and an AI stream whose RTSP and HTTP stream fail reading the snapshots once a second, saying so and what each failed with; a camera none of whose sources answers keeps naming each through a reconnect by the AI's watchdog (npm test)
   motion.test.js    The AI's motion gate on made-up pictures: noise, a brightness change and single cells are not movement, a person is seen in the first frame, the same at 4 frames a second, 1 a second and a snapshot every 5 s; the image worker's two jobs; overlapping detections reduced; the server's marks drawn on the model's frame as a box with its words on a plate; two still pictures compared (a change of the scene counts, the people left out do not) (npm test)
-  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), a plate's cut, the pose model's square cut and its points back on the picture, the hands pass's regions, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words), the scene pictures' parts and score, and that every scene the catalog names has its lines of words (npm test)
+  detector.test.js  The person check's detector: YOLOX-S output read into objects (the surest box of each, as fractions of the picture), the zoomed pass (its region, the cut, its objects back in the whole picture), a plate's cut, the pose model's square cut and its points back on the picture, the hands pass (whose hands, the square around them), the goods detector's answer read into goods, bags and baskets, and the cash watch's models (the palm model's tiles, also the squares around people far from the camera, and its answer read into hands, a cut's bank note score from the lines of words), the scene pictures' parts and score, and that every scene the catalog names has its lines of words (npm test)
   local-rules.test.js  The rules the server decides by itself, on given tracks: a count of people, a person in a marked zone, an unattended counter, a zone with nobody in it for the rule's time, a bag left alone, a fall, and the vehicle that arrives and stays (npm test)
   look-marks.test.js  The marks on the AI's pictures, on given detections: every detection a named box (people with their letter, staff as employees, items, hands and what they hold, vehicles with plates), the same boxes on a motion strip's moments, the prompt's words for the kinds drawn, and the AI's boxes fit to the detector's size (npm test)
-  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the items in hand (held once they move with the hand, never goods on a shelf beside it, put down, put back, out of sight at the waist or a bag with the cue, missed for a picture only, the shopper's own phone, staff, no pose), the staff area, the pocket cue (staff, from the register zone, both cues without zones), grab and run, the hands the cash tracker goes by, the arrive cue (once a person, one per camera in half a minute, in the zones given) and the measured facts the local deciders use (npm test)
+  people.test.js    The person tracker on given boxes: people followed as the same person (also after a moment hidden), time in view and standing still, a long stay at 2 minutes and every 5 after, a fall (not an outline cut off at the edge), a scuffle, time in a zone, the measured times in the prompt, the people the live tiles draw, doubt after a look that saw nobody, the arms of a pose and the concealment gesture (not for a hand held at the chest, nor one carrying an item it is seen with), the items in hand (held once they move with the hand or a palm is seen at them, never goods on a shelf beside it, an armful, put down, put back, laid into a store basket, out of sight at the waist or a bag with the cue, missed for a picture or two, the shopper's own phone, staff, no pose), whose hands are looked at next, the staff area, the pocket cue (staff, from the register zone, both cues without zones), grab and run, the hands the cash tracker goes by, the arrive cue (once a person, one per camera in half a minute, in the zones given) and the measured facts the local deciders use (npm test)
   track.test.js     The cash path on made-up pictures: a bank note followed into the hand that holds it, carried to the register (no look), taken out of the register and out of sight with the hand at the waist (a look as it left, another as it went, with its path in words), back into the register after a look was asked for (told, so it can be called off), marked a little elsewhere on each look while it lies still (no movement), on a camera without register zones; what the prompt says and the marks the tiles and clips draw; an alert's incident in its clips (npm test)
   cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test); and the detector's threads: how many a server runs (by its cores and its memory), which one a picture goes to, and when one more is refused
   bytetrack.test.js  ByteTrack on made-up boxes: a walker followed through a missed picture, one counted only once found twice, a faint box that keeps a track and starts none, a fall (standing to lying) as the same track, two people who cross, tracks gone after a time or a number of pictures (also with no picture in between), the assignment and the overlap (npm test)

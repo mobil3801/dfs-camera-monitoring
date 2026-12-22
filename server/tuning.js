@@ -19,9 +19,10 @@ const RUN_THREADS = [1, 2, 4];
 const file = () => path.join(DATA_DIR, 'tuning.json');
 // The memory of one detector thread with every model loaded (detector.js, on OpenVINO, measured 2026-12-20): CLIP's
 // picture model alone takes about 1.2 GB (the engine runs its 8-bit weights at full size), the others and OpenCV
-// about 0.5 GB. The detector threads take at most MEM_SHARE of the server's memory (in MB): the detector threads it
-// holds, at least one (detector.js poolSize; servers.js judge counts them too).
-export const DETECTOR_MB = 1700;
+// about 0.5 GB; the goods detector 0.2 GB more (2026-12-21). The detector threads take at most MEM_SHARE of the
+// server's memory (in MB): the detector threads it holds, at least one (detector.js poolSize; servers.js judge counts
+// them too).
+export const DETECTOR_MB = 1900;
 const MEM_SHARE = 0.5;
 export const memoryWorkers = (memMb = os.totalmem() / 2 ** 20) => Math.max(1, Math.floor(memMb * MEM_SHARE / DETECTOR_MB));
 // This server's processor: its name and its cores (the tuning applies to that pair only).
