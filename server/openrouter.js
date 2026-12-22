@@ -58,12 +58,13 @@ async function fetchModels(siteId) {
   if (ref.status === 'rejected') console.warn('[ai] model list OpenRouter (list prices)', ref.reason?.message);
   direct.forEach((r, i) => { if (r.status === 'rejected') fail(ready[i], r.reason); else models.push(...withListInfo(r.value, prices, listVendor(siteId, ready[i]))); });
   models.sort((a, b) => a.name.localeCompare(b.name));
+  if (own.status === 'fulfilled' && keyed) Object.assign(videoOf(siteId), { at: Date.now(), ids: new Set(own.value.filter(m => m.video).map(m => m.id)) });
   const list = { models, failed };
   if (!failed.length) modelCache.set(siteId, { at: Date.now(), list }); else modelCache.delete(siteId);
   return list;
 }
 // After a provider's settings change, the next list is fetched again.
-export const resetModels = siteId => modelCache.delete(siteId);
+export const resetModels = siteId => { modelCache.delete(siteId); videoModels.delete(siteId); };
 // OpenRouter's models. With a site: the ones its key may use (GET /models/user, with the account's guardrails,
 // provider preferences and privacy settings applied: a model the key cannot call is not listed); key: an unsaved key
 // from the settings form, to test it. Without a site: the public list.
@@ -73,21 +74,44 @@ export async function openRouterModels(siteId, key) {
   const { data } = await res.json();
   return data.map(m => ({
     id: m.id, name: m.name, context: m.context_length, maxOutput: m.top_provider?.max_completion_tokens || 0, provider: 'openrouter', priced: true,
-    vision: seesPictures(m.architecture),
+    vision: takes(m.architecture, 'image'), video: takes(m.architecture, 'video'),
     promptPrice: Number(m.pricing?.prompt || 0) * 1e6,       // USD per 1M input tokens; -1 for a router (the price of the model it picks)
     completionPrice: Number(m.pricing?.completion || 0) * 1e6,
     requestPrice: Number(m.pricing?.request || 0),           // USD per call, on top (music models: $0.04 and more a call)
     imagePrice: Number(m.pricing?.image || 0)
   }));
 }
-// Whether an OpenRouter model sees pictures, as its list says: images among the kinds it takes, and text among the
-// kinds it gives where the list names them (a camera look's answer is text). architecture: { input_modalities,
-// output_modalities } or the older modality "text+image->text".
-function seesPictures(a = {}) {
-  const [takes = '', gives = ''] = String(a.modality || '').split('->');
-  const ins = a.input_modalities || takes.split('+'), outs = a.output_modalities || (gives ? gives.split('+') : null);
-  return ins.includes('image') && (!outs || outs.includes('text'));
+// Whether an OpenRouter model takes a kind of input ('image': it sees pictures; 'video': it takes a video), as its
+// list says: that kind among the kinds it takes, and text among the kinds it gives where the list names them (a
+// camera look's answer is text). architecture: { input_modalities, output_modalities } or the older modality
+// "text+image->text".
+function takes(a = {}, kind) {
+  const [given = '', gives = ''] = String(a.modality || '').split('->');
+  const ins = a.input_modalities || given.split('+'), outs = a.output_modalities || (gives ? gives.split('+') : null);
+  return ins.includes(kind) && (!outs || outs.includes('text'));
 }
+// ---------- video ----------
+// Whether a call to a model may carry a video (the look's video, analyzer.js lookStrips): only an OpenRouter model
+// whose entry in the list of the site's key names video among what it takes (openRouterModels; the direct providers'
+// lists do not say, so their models get pictures). Answered at once from the list the site last fetched (videoModels,
+// kept apart from modelCache, which is dropped when another provider's list fails): a look never waits for a list.
+// While there is none, or it is VIDEO_LIST_MS old, it is fetched meanwhile, at most every VIDEO_ASK_MS, and the
+// answer is no until it is in. A model whose provider refused a video (noVideo: the list said yes, the host that
+// answered said no) gets none for VIDEO_REFUSED_MS.
+const VIDEO_LIST_MS = 3600e3, VIDEO_ASK_MS = 60e3, VIDEO_REFUSED_MS = 3600e3;
+const videoModels = new Map(); // siteId -> { at, askedAt, ids: Set of model ids, refused: Map of model id -> until }
+const videoOf = siteId => videoModels.get(siteId) || videoModels.set(siteId, { at: 0, askedAt: 0, ids: new Set(), refused: new Map() }).get(siteId);
+export function takesVideo(siteId, model) {
+  const { provider, id } = splitModel(model || siteSettings(siteId).openrouter.model);
+  if (provider !== 'openrouter' || !id || !openRouterKey(siteId)) return false;
+  const known = videoOf(siteId), now = Date.now();
+  if (now - known.at > VIDEO_LIST_MS && now - known.askedAt > VIDEO_ASK_MS) { known.askedAt = now; listModels(siteId, true).catch(() => { /* asked again in a minute */ }); }
+  return !(known.refused.get(id) > now) && (known.ids.has(id) || known.ids.has(id.replace(/:(nitro|floor|online)$/, '')));
+}
+// A provider's error that refuses a call's video for the model, not the call itself: the request was not accepted
+// (HTTP 400, 413, 415, 422) and its words are about video or the kind of content.
+export const refusedVideo = e => [400, 413, 415, 422].includes(e?.status) && /video|modalit|mime|media|content.?type|unsupported|not support/i.test(e?.message || '');
+export const noVideo = (siteId, model) => { const { id } = splitModel(model || siteSettings(siteId).openrouter.model); videoOf(siteId).refused.set(id, Date.now() + VIDEO_REFUSED_MS); };
 // A model's name as both lists can be compared: "claude-sonnet-4-5-20250929" (the provider's id) and
 // "claude-sonnet-4.5" (OpenRouter's, after the vendor) give the same.
 const plainId = id => id.toLowerCase().replace(/\./g, '-');
@@ -227,7 +251,8 @@ export function usageRows(siteId) {
   return rows;
 }
 
-// messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. model: an OpenRouter id
+// messages: OpenAI-style. images: optional JPEG buffers attached to the last user message. video: an optional MP4
+// after them, sent only to an OpenRouter model (takesVideo says which take one). model: an OpenRouter id
 // or "<provider>:<model>" (providers.js); empty = the site's default vision model. key: an unsaved OpenRouter key
 // (tests). siteId: the site whose keys, models and usage counters the call uses. think: false = this call does not
 // think, whatever the site's Thinking switch says (the analyzer's fast first look). camId: the camera the call is
@@ -235,15 +260,15 @@ export function usageRows(siteId) {
 // The same request asked again while it is still being answered (two users, two tabs, a double click) is sent once:
 // every asker gets that one answer, and it is counted once (shared.js once).
 export function chat(o = {}) {
-  return once('chat:' + digest(o.siteId, o.model || '', o.messages, !!o.json, o.maxTokens ?? null, o.temperature ?? null, o.key || '', o.think !== false, ...(o.images || [])), () => send(o));
+  return once('chat:' + digest(o.siteId, o.model || '', o.messages, !!o.json, o.maxTokens ?? null, o.temperature ?? null, o.key || '', o.think !== false, ...(o.images || []), o.video || ''), () => send(o));
 }
 // A call that was not sent because its model is not running: it fails at once and is not counted as a call.
 const notRunning = why => Object.assign(new Error(`The model is not running (${why}): this call was not sent.`), { status: 503, code: 'NOT_RUNNING' });
-async function send({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], key, think = true } = {}) {
+async function send({ siteId, camId, messages, model, json = false, maxTokens, temperature, images = [], video = null, key, think = true } = {}) {
   const cfg = siteSettings(siteId).openrouter;
   const { provider, id } = splitModel(model || cfg.model);
   if (!id) throw Object.assign(new Error('No AI model is picked for this site. Pick a default vision model in Settings → AI models.'), { status: 400 });
-  const req = { id, messages, images, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
+  const req = { id, messages, images, video: provider === 'openrouter' ? video : null, maxTokens: maxTokens ?? cfg.maxTokens, temperature: temperature ?? cfg.temperature, json: json && cfg.jsonMode, thinkTokens: cfg.thinking && think ? cfg.thinkingTokens : 0 };
   const label = providerLabel(provider);
   const asked = provider === 'openrouter' ? id : `${provider}:${id}`;
   // One call to the provider, counted as it went. None goes to a model that is not running (owner, 2026-12-20:
@@ -288,9 +313,9 @@ async function send({ siteId, camId, messages, model, json = false, maxTokens, t
 }
 
 // thinkTokens: the most tokens the model may spend thinking, 0 = no thinking (the site's Thinking switch and limit).
-async function sendOpenRouter(siteId, { id, messages, images, maxTokens, temperature, json, thinkTokens }, key) {
+async function sendOpenRouter(siteId, { id, messages, images, video, maxTokens, temperature, json, thinkTokens }, key) {
   const body = {
-    model: id, messages: openAIMessages(messages, images), max_tokens: replyRoom(maxTokens) + thinkTokens, temperature,
+    model: id, messages: openAIMessages(messages, images, video), max_tokens: replyRoom(maxTokens) + thinkTokens, temperature,
     // Reasoning ("thinking") models count their reasoning against max_tokens and can spend all of it before
     // answering, which leaves an empty reply and costs many times the answer. A token budget holds on models that
     // ignore an effort hint (Qwen thought 1,500-4,000 tokens per frame at effort low), so thinking gets the site's

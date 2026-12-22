@@ -75,6 +75,9 @@ test('the prompt says what the boxes are, for the kinds that were drawn, and tha
   assert.doesNotMatch(cars, /motion strip|PERSON around/);
   const strip = /On the strip a red box is an item in a hand: follow it from moment to moment .*in a store basket, or back on the shelf/;
   assert.match(legend(new Set(['person']), true, true), strip, 'an item on the strip alone'); assert.match(legend(new Set(['item']), true), strip); assert.doesNotMatch(text, strip);
+  // The strip as the look's video is called that.
+  const video = legend(new Set(['person', 'item']), true, true, true);
+  assert.match(video, /The video has the same boxes in the same colors on each of its moments/); assert.match(video, /On the video a red box is an item in a hand/); assert.doesNotMatch(video, /strip/);
 });
 
 test("the AI's boxes of people, vehicles and bags take the size the detector found; what it did not find keeps the AI's box", () => {

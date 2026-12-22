@@ -14,7 +14,9 @@
 // match, an object tied to a rule; never a "no", however sure, nor a vehicle that is only in view), the person
 // check (it learns on every look, then skips the movements in an empty view it finds nobody in), that the
 // clean-up deletes a frame nothing points to, also before its retention, and that a POS exception gets the camera
-// of its register one look at once, with the transaction in the prompt. And a rule's match below the rule's minimum
+// of its register one look at once, with the transaction in the prompt. And the look's video: a model whose list entry
+// says it takes video gets the motion strip as a short MP4 in the strip's place, and a provider that refuses it is
+// asked again without it. And a rule's match below the rule's minimum
 // confidence: no alert and no check; a match from it: an alert, counted in the Reports funnel; a theft match with no
 // item seen being taken: a check, or nothing.
 // Run with: npm test
@@ -75,14 +77,16 @@ const scenes = Object.fromEntries(['door', 'gate', 'yard', 'aisle', 'till', 'she
 // A call that asks the model COMPARE.model (compare: true; Settings → AI models → Compare a model) is answered after
 // COMPARE.ms with COMPARE.answer for R1.
 // failing[cam].status: the HTTP status of the failed calls (500 when none is given).
+// LISTED: the models the stand-in lists (a model list is empty but for these). REFUSE.video: it refuses a call that
+// carries a video. A call's entry also has how many pictures it carried (images) and its video (an MP4, or null).
 // PLATE_TOLD: the one place a look's prompt may speak of plates: where it says that a vehicle's box drawn on the
 // picture carries the plate the server's own reader read (look-marks.js legend). That tells the AI a plate; it asks for none.
 const PLATE_TOLD = /and followed by its license plate when the server's plate reader read it/;
-const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, COMPARE = { model: 'test/compare', ms: 400, answer: null };
+const calls = [], failing = {}, CAR_CAMS = ['Lot', 'Shop'], PLATE = 'KJB4471', EMPTY_CAMS = new Set(), ANSWERS = {}, OBJECTS = {}, COMPARE = { model: 'test/compare', ms: 400, answer: null }, LISTED = [], REFUSE = { video: false };
 const ai = http.createServer((req, res) => {
   const shown = scenes[/^\/(\w+)\.jpg$/.exec(req.url)?.[1]];
   if (shown) return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(shown.moving ? walk[shown.n++ % walk.length] : still);
-  if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"data":[]}'); // a model list (/models, /models/user): empty
+  if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data: LISTED })); // a model list (/models, /models/user)
   let body = ''; req.on('data', d => { body += d; });
   req.on('end', () => {
     const sent = JSON.parse(body);
@@ -90,7 +94,9 @@ const ai = http.createServer((req, res) => {
     // The first picture, as base64, in the message's parts (the OpenAI format).
     const image = (typeof user === 'string' ? '' : user.find(p => p.type === 'image_url')?.image_url.url.replace(/^data:image\/jpeg;base64,/, '')) || '';
     const cam = /Camera: "([^"]+)"/.exec(text)?.[1] || '', compare = sent.model === COMPARE.model, down = compare ? null : failing[cam];
-    calls.push({ t: Date.now(), cam, compare, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text.replace(PLATE_TOLD, '')), text, model: sent.model });
+    const parts = typeof user === 'string' ? [] : user, clip = parts.find(p => p.type === 'video_url')?.video_url.url || '', MP4 = 'data:video/mp4;base64,';
+    calls.push({ t: Date.now(), cam, compare, images: parts.filter(p => p.type === 'image_url').length, video: clip.startsWith(MP4) ? Buffer.from(clip.slice(MP4.length), 'base64') : null, image: image && crypto.createHash('sha1').update(image).digest('hex'), plate: /\bplate\b/i.test(text.replace(PLATE_TOLD, '')), text, model: sent.model });
+    if (REFUSE.video && clip) return res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"error":{"message":"This model does not support video input."}}');
     if (down?.left) { down.left--; return setTimeout(() => res.writeHead(down.status || 500, { 'Content-Type': 'application/json' }).end('{"error":{"message":"The model is down"}}'), down.afterMs); }
     const car = CAR_CAMS.includes(cam);
     const content = JSON.stringify(text.startsWith('An operator wrote this alert rule')
@@ -901,6 +907,46 @@ test('a theft match needs an item seen being taken: by the AI and the item track
     assert.deepEqual([f?.matched, f?.untaken, f?.unseen, f?.checks, f?.alerts], [5, 1, 3, 2, 1], String(JSON.stringify(f)));
   } finally {
     delete ANSWERS.Nook;
+    assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
+  }
+});
+
+test('the look\'s video: a model that takes video gets the motion strip as a short video in its place; a refused video is asked again without it', async () => {
+  // A test-pattern camera: its AI stream gives four pictures a second, enough for the video's fifteen moments (a
+  // camera of one picture a second keeps the strip). The site's model is listed as one that takes video.
+  const [front] = cams;
+  const rule = (await admin.post('/api/rules' + q(), { name: 'Front theft', prompt: 'A shopper conceals merchandise in a pocket or bag.', minConfidence: 0.65, cameraIds: [front.id] })).data;
+  assert.ok(rule.id, JSON.stringify(rule));
+  LISTED.push({ id: 'test/vision', name: 'Vision', context_length: 1000, architecture: { input_modalities: ['text', 'image', 'video'], output_modalities: ['text'] }, pricing: {} });
+  const look = async () => { await sleep(5200); const from = Date.now(), r = await admin.post(`/api/cameras/${front.id}/analyze` + q()); assert.equal(r.status, 200, JSON.stringify(r.data)); return { obs: r.data.observation, sent: calls.filter(c => c.cam === 'Front' && c.t >= from) }; };
+  try {
+    assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookVideo: true } })).status, 200);
+    // The first look asks for the model list, which is not waited for: it goes with the strip's picture. The looks
+    // after it carry the video (the camera's own looks do too, so the call is found by its video).
+    let seen = await look();
+    for (let i = 0; i < 4 && !seen.obs.video; i++) seen = await look();
+    assert.ok(seen.obs.video && seen.obs.strip, JSON.stringify(seen.obs).slice(0, 300));
+    const call = seen.sent.find(c => c.video);
+    assert.ok(call, 'the look\'s call carried a video');
+    assert.equal(call.video.subarray(4, 8).toString(), 'ftyp', 'an MP4');
+    assert.ok(call.images >= 1 && call.images <= 2, `the frame (and a person's track), no strip picture: ${call.images}`);
+    assert.match(call.text, /With the pictures comes a short video of this camera in slow motion: 15 moments/);
+    assert.match(call.text, /"inHandAfter", before "matched": .* in the video's last seconds, after the first picture's moment/);
+    assert.doesNotMatch(call.text, /picture is a motion strip/);
+    // A provider that refuses the video: that call is made again at once without it, the look is made all the same,
+    // and the model gets the strip's picture from then on.
+    REFUSE.video = true;
+    const since = Date.now(), refused = await look(), next = await look();
+    assert.ok(!refused.obs.video && !next.obs.video, 'no look was answered with a video');
+    const tried = calls.filter(c => c.cam === 'Front' && c.t >= since && c.video).length;
+    assert.ok(tried >= 1 && tried <= 2 && !next.sent.some(c => c.video), `the video was refused once (twice when the camera's own look was out at the same moment), and no call after that carried one: ${tried}`);
+    const last = next.sent.at(-1);
+    assert.ok(last && !last.video, JSON.stringify(next.sent.map(c => [c.images, !!c.video])));
+    assert.match(last.text, /picture is a motion strip: six moments/);
+    assert.doesNotMatch(last.text, /short video/);
+  } finally {
+    REFUSE.video = false; LISTED.length = 0;
+    assert.equal((await admin.put('/api/settings' + q(), { analysis: { lookVideo: false } })).status, 200);
     assert.equal((await admin.put(`/api/rules/${rule.id}` + q(), { enabled: false })).status, 200);
   }
 });

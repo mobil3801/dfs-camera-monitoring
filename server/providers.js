@@ -82,12 +82,14 @@ export async function sendOpenAI(url, headers, body) {
     throw fail(msg, status);
   }
 }
-// OpenAI-format messages: images as data URLs in the last user message.
-export function openAIMessages(messages, images) {
+// OpenAI-format messages: images as data URLs in the last user message, and after them the call's video (an MP4, as
+// OpenRouter's video_url part: only for a model that takes video, openrouter.js takesVideo).
+export function openAIMessages(messages, images, video = null) {
   const msgs = structuredClone(messages);
-  if (images.length) {
+  if (images.length || video) {
     const last = msgs[msgs.length - 1];
-    last.content = [{ type: 'text', text: String(last.content) }, ...images.map(img => ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64(img) } }))];
+    last.content = [{ type: 'text', text: String(last.content) }, ...images.map(img => ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64(img) } })),
+      ...(video ? [{ type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + b64(video) } }] : [])];
   }
   return msgs;
 }

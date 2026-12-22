@@ -30,8 +30,8 @@ const thinkers = [], sent = []; // the requests the two thinking models got; eve
 let keyDown = false;
 // The models this key may use (GET /models/user), one of them a music model priced per call, and the public list,
 // which has one more.
-const model = (id, pricing, outputs = ['text']) => ({ id, name: id, context_length: 1000, architecture: { input_modalities: ['text', 'image'], output_modalities: outputs }, pricing, top_provider: { max_completion_tokens: 500 } });
-const KEY_MODELS = [model('vendor/eye', { prompt: '0.000001', completion: '0.000002' }), model('vendor/song', { prompt: '0', completion: '0', request: '0.04' }, ['text', 'audio'])];
+const model = (id, pricing, outputs = ['text'], inputs = ['text', 'image']) => ({ id, name: id, context_length: 1000, architecture: { input_modalities: inputs, output_modalities: outputs }, pricing, top_provider: { max_completion_tokens: 500 } });
+const KEY_MODELS = [model('vendor/eye', { prompt: '0.000001', completion: '0.000002' }, ['text'], ['text', 'image', 'video']), model('vendor/song', { prompt: '0', completion: '0', request: '0.04' }, ['text', 'audio'])];
 let modelsAuth = '';
 const json =(res, status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
 // An OpenAI-compatible server set up directly, under /direct: its list names the models and nothing else. eye-model
@@ -152,7 +152,7 @@ test('when the provider refuses the key: its error, no account numbers, the rows
 test('the model list is what the site\'s key may use, a price per call included', async () => {
   const { models, failed } = (await call('GET', `/api/openrouter/models?siteId=${site}&refresh=1`)).data;
   assert.equal(modelsAuth, 'Bearer test-key', 'read with the site\'s key');
-  assert.deepEqual(models.map(m => [m.id, m.vision, m.requestPrice]), [['vendor/eye', true, 0], ['vendor/song', true, 0.04]], 'only the key\'s models, the music model with its price per call');
+  assert.deepEqual(models.map(m => [m.id, m.vision, m.video, m.requestPrice]), [['vendor/eye', true, true, 0], ['vendor/song', true, false, 0.04]], 'only the key\'s models, the one that takes video marked, the music model with its price per call');
   assert.deepEqual(failed, []);
 });
 

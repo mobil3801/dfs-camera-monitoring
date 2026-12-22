@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
 import { FFMPEG as ffmpegPath } from './config.js';
 import { db, siteSettings, camDetect, aiWatched, camWidths } from './db.js';
 import { recorderUrl, maskUrl } from './brands.js';
@@ -321,7 +322,8 @@ class JpegSplitter {
 // from memory: no connection to the camera.
 // strip: { frames, seconds, cols }: instead of one picture, `frames` pictures evenly over `seconds` of the video (from
 // its start), each the region `width` wide, laid out left to right and top to bottom, `cols` to a row, in one JPEG
-// (the motion strip, analyzer.js motionStrip), STRIP_PAD white pixels between them. Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
+// (the motion strip, analyzer.js motionStrip), STRIP_PAD white pixels between them (strip.pad: another number of
+// them; 0 for a strip that becomes a video, stripVideo). Not for snapshots. A source of type 'jpegs' ({ jpegs: [JPEG] }: pictures
 // the server already has, one per moment) is tiled the same way, each picture one moment.
 // follow: for such a strip of pictures, where the region is cut in each of them ([[x, y]]: its top left corner in
 // the first picture, the second..., fractions; the region gives the size): a cut that moves with what it shows from
@@ -355,7 +357,7 @@ async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, st
   // late, white where the video ended; and no picture at all, ffmpeg's "Conversion failed!", when the video ended
   // before a second strip began (MOBIL, 2026-12-21: 60 of 1,606 strips since that night's restart).
   const cut = strip && src.type === 'ts';
-  const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${STRIP_PAD}:color=white`
+  const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=${strip.pad ?? STRIP_PAD}:color=white`
     : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : fitScale(width);
   const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
     '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
@@ -364,6 +366,30 @@ async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, st
   if (r.timedOut) throw new Error(input ? `Not made within ${timeoutMs / 1000} s: the server is busy (it is cut from video and pictures the server already holds).` : explainError(r.err + '\ntimed out'));
   if (r.out.length > 100) return { jpeg: r.out, info: parseInfo(r.err) };
   throw new Error(explainError(r.err));
+}
+
+// A strip's picture as a video (the look's video, analyzer.js lookStrips): its moments one after the other, an H.264
+// MP4 as a vision model takes one. jpeg: a strip made with pad 0 (grabOnce), with whatever was drawn on it since;
+// strip: its { frames, cols }. Each moment is shown for one whole second, whatever time lies between two of them: a
+// model reads a video at about one picture a second (Google's Gemini: 1 a second unless its own API is told
+// otherwise, which a call through OpenRouter cannot do), so at the strip's own speed it would see every third moment
+// of a movement that takes a second in all. The file has VIDEO_FPS pictures a second, each moment repeated: a video
+// of one picture a second is one some readers do not take. Written to a temporary file (an MP4 a reader can open
+// from its start needs a file to be finished in) and read back; resolves the MP4.
+const VIDEO_FPS = 5;
+let videos = 0;
+export async function stripVideo(jpeg, { frames, cols }, timeoutMs = 15000) {
+  const file = path.join(os.tmpdir(), `look-${process.pid}-${++videos}.mp4`);
+  const args = ['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an',
+    '-vf', `untile=${cols}x${Math.ceil(frames / cols)},setpts=N/TB,tpad=stop_mode=clone:stop_duration=1,fps=${VIDEO_FPS},format=yuv420p`, '-frames:v', String(frames * VIDEO_FPS),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-movflags', '+faststart', '-f', 'mp4', '-y', file];
+  try {
+    const r = await runOnce(ffmpegPath, args, { input: jpeg, timeoutMs });
+    if (r.timedOut) throw new Error(`Not made within ${timeoutMs / 1000} s: the server is busy (it is made from pictures the server already holds).`);
+    const mp4 = await fs.promises.readFile(file).catch(() => null);
+    if (!(mp4?.length > 1000)) throw new Error(explainError(r.err));
+    return mp4;
+  } finally { fs.promises.unlink(file).catch(() => { /* never written */ }); }
 }
 
 // Whether a network camera's address takes a connection at all, asked before a stream's ffmpeg is started

@@ -5,7 +5,7 @@
 // the model's boxes are read: [x, y, w, h], or two corners as some models give them (public/js/boxes.js normBox).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cashArea, meets, toFrame, closeUpText, stripText, HELD_KEY, HELD_TEXT, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
+import { cashArea, meets, toFrame, closeUpText, stripText, videoText, HELD_KEY, heldText, TAKEN_KEY, TAKEN_TEXT, BANKNOTES_KEY } from '../server/closeup.js';
 import { centerIn, normBox, cornerBoxes } from '../public/js/boxes.js';
 import { RULE_GUIDES } from '../server/rules-catalog.js';
 
@@ -75,8 +75,20 @@ test('the prompt says what the motion strip is, where it was cut from, and that 
 
 test('with the motion strip a theft rule says, before its verdict, whether the item is still in a hand afterwards', () => {
   assert.match(HELD_KEY, /"inHandAfter": true\|false/);
-  assert.match(HELD_TEXT, /"inHandAfter", before "matched"/);
-  assert.match(HELD_TEXT, /still seen in a person's hand, outside any bag, pocket or clothing, in the motion strip's bottom row/);
+  assert.match(heldText(), /"inHandAfter", before "matched"/);
+  assert.match(heldText(), /still seen in a person's hand, outside any bag, pocket or clothing, in the motion strip's bottom row/);
+  assert.match(heldText(true), /outside any bag, pocket or clothing, in the video's last seconds, after the first picture's moment; false when/, 'the same question of the look\'s video');
+});
+
+test('the prompt says what the look\'s video is: slowed, how its seconds map to real time, and where the picture\'s moment is in it', () => {
+  const text = videoText([0.2, 0.4, 0.5, 0.4], { frames: 15, seconds: 5, at: 10 });
+  assert.match(text, /^With the pictures comes a short video of this camera in slow motion: 15 moments, 0\.3 s apart, each held for one second of the video/);
+  assert.match(text, /Its first 10 seconds are the 3\.3 s before the first picture's moment, the second after those is that moment, and its last 4 seconds are the 1\.3 s after it/);
+  assert.match(text, /from x 0\.2, y 0\.4 to x 0\.7, y 0\.8/, 'the same words for the part as the strip');
+  assert.match(text, /only when the video's last seconds show it inside or gone/, 'how it ended decides');
+  assert.match(text, /while it still holds the item hid nothing/); assert.match(text, /Every box you give is in the first picture/);
+  assert.doesNotMatch(text, /picture is a motion strip|bottom row/, 'it is no picture');
+  assert.match(videoText(null, { frames: 15, seconds: 5, at: 10 }), /the whole picture/);
 });
 
 test('a theft rule says, before its verdict, whether the item was seen being taken from its place', () => {

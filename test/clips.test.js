@@ -21,7 +21,7 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
-let FFMPEG, tsItems, tsCut, grabOnce, clipPlan, clipBefore, clipMarks, decode;
+let FFMPEG, tsItems, tsCut, grabOnce, stripVideo, clipPlan, clipBefore, clipMarks, decode;
 
 // ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
 let matching = false;
@@ -86,7 +86,7 @@ before(async () => {
   await import('../server/index.js');
   ({ FFMPEG } = await import('../server/config.js'));
   ({ tsItems, tsCut, clipPlan, clipBefore, clipMarks } = await import('../server/clips.js'));
-  ({ grabOnce } = await import('../server/stream.js'));
+  ({ grabOnce, stripVideo } = await import('../server/stream.js'));
   ({ decode } = await import('../server/motion.js'));
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); break; } catch { await sleep(100); } }
   if (GO2RTC) await startRtsp();
@@ -191,6 +191,22 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   const frames = await grabOnce({ type: 'jpegs', jpegs: Array(6).fill(shot.jpeg) }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: STRIP });
   [w, h] = sizeOf(frames.jpeg);
   assert.ok(w >= 480 && w <= 500 && h >= 240, `six pictures, three by two (${w}x${h})`);
+  // The look's video: the strip with no white between its pictures, then its six moments as an MP4 in which each
+  // lasts one second, so a reader that takes one picture a second gets each moment once, in order.
+  const tight = await grabOnce({ type: 'ts', chunks: cut.chunks, ss: cut.ss }, { width: 160, region: [0.25, 0.25, 0.5, 0.5], strip: { ...STRIP, pad: 0 } });
+  assert.deepEqual(sizeOf(tight.jpeg), [480, 240], 'three pictures of 160 px side by side, two rows, nothing between them');
+  const mp4 = await stripVideo(tight.jpeg, STRIP);
+  assert.equal(mp4.subarray(4, 8).toString(), 'ftyp', 'an MP4');
+  const whole = await probe(['-i', 'pipe:0'], [mp4]);
+  assert.ok(whole.frames === 30 && Math.abs(whole.seconds - 6) < 0.3 && !whole.err, `six moments of one second each, five pictures a second (${whole.frames} pictures, ${whole.seconds} s) ${whole.err}`);
+  const read = await new Promise((resolve, reject) => {
+    const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vf', 'fps=1,scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'], { windowsHide: true }), out = [];
+    p.stdout.on('data', d => out.push(d)); p.on('error', reject); p.on('close', () => resolve(Buffer.concat(out)));
+    p.stdin.on('error', () => {}); p.stdin.end(mp4);
+  });
+  const seen = [...read].map(v => (v - 20) / 25); // each picture's mean gray -> the video's seconds, as above
+  assert.ok(seen.length === 6 || seen.length === 7, `read at one picture a second: ${seen.length} pictures (the last moment may be read twice)`);
+  for (let k = 1; k < 6; k++) assert.ok(Math.abs(seen[k] - seen[k - 1] - 0.5) < 0.2, `each second of it is the next moment, half a second later (${seen.map(m => m.toFixed(2)).join(', ')})`);
 
   // The same seconds of the second run come from the second run; seconds between the runs have no video.
   const later = tsCut(items, from + 60000, to + 60000);
