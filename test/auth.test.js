@@ -273,6 +273,13 @@ test('password recovery: a one-time link; changing the password signs other devi
   // "Forgot password" answers the same for an account and for none.
   const [yes, no] = [await client('198.51.100.21').post('/api/auth/forgot', { login: 'bob' }), await client('198.51.100.22').post('/api/auth/forgot', { login: 'nobody' })];
   assert.deepEqual(yes.data, no.data);
+  // Asking for an email has its own limit per device (reset links and confirmations together), and is no wrong
+  // password: the device that asked too often still gets its sign-in checked.
+  const asker = client('198.51.100.23');
+  for (let i = 0; i < 5; i++) assert.equal((await asker.post('/api/auth/forgot', { login: 'nobody' })).status, 200);
+  assert.equal((await asker.post('/api/auth/forgot', { login: 'nobody' })).status, 429);
+  assert.equal((await asker.post('/api/auth/resend', { login: 'nobody' })).status, 429);
+  assert.equal((await login(asker, 'no-such-user', PW)).status, 401, 'a sign-in from there is checked, not made to wait');
   // Changing the password in "My account" needs the current one and ends the other sessions.
   const phone = client(); await login(phone, 'bob', PW2);
   assert.equal((await bob.post('/api/me/password', { current: 'nope', password: PW, confirm: PW })).status, 403);
@@ -386,6 +393,12 @@ test('input the pages never send is refused, and the server stays up', async () 
   // What adding a case refuses, changing it refuses too; a request without a body is answered, not a server fault.
   assert.equal((await admin.put('/api/cases/' + k.id, { title: ' ' })).status, 400);
   assert.equal((await fetch(BASE + '/api/search', { method: 'POST', headers: { Cookie: admin.cookie() } })).status, 200);
+  // A settings section is a set of fields: sent as anything else, the save is refused whole and nothing is stored.
+  const rev = (await admin.get('/api/settings?siteId=' + site)).data.rev;
+  for (const body of [{ clips: 'on' }, { pos: 5 }, { faces: [] }, { analysis: { retentionDays: 9 }, clips: 'on' }]) assert.equal((await admin.put('/api/settings?siteId=' + site, body)).status, 400, JSON.stringify(body));
+  assert.equal((await admin.get('/api/settings?siteId=' + site)).data.rev, rev, 'nothing was saved');
+  // An address that is no route is "not found" in the API's own words.
+  assert.deepEqual((await admin.put('/api/cameras', { name: 'x' })).data, { error: 'Not found' });
   // Old pictures: a file beside the camera folders does not stop the clean-up.
   const FRAMES_DIR = (await import('../server/config.js')).siteDir(db.sites[0].id, 'images');
   fs.mkdirSync(FRAMES_DIR, { recursive: true }); fs.writeFileSync(path.join(FRAMES_DIR, 'Thumbs.db'), 'x');

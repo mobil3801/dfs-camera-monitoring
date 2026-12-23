@@ -8,12 +8,11 @@ import { sendMail, mailReady } from './mail.js';
 import { systemStatus } from './metrics.js';
 import { serversApi, findServer, ask } from './servers.js';
 import { retune } from './detector.js';
-import { sameHost, clamp, paged } from './shared.js';
+import { sameHost, clamp, paged, str } from './shared.js';
 import { accountProblem, newUser, newPassword, accountMail } from './accounts.js';
-import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog } from './auth.js';
+import { authSettings, policyText, changed, findUser, findRole, isAdmin, permsOf, endSessions, sessionsOf, dropTokens, need, bad, denied, lockedFor, secLog, addressOf } from './auth.js';
 
 export const admin = express.Router();
-const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 
 // ---------- no privilege escalation ----------
 // An administrator may do everything here. Anyone else with user or role permissions works below their own level:
@@ -275,7 +274,7 @@ admin.put('/auth-settings', need('security.configure'), (req, res) => {
   Object.assign(s, { passwordMinLength: clamp(s.passwordMinLength, 8, 64), sessionTimeoutMin: clamp(s.sessionTimeoutMin, 5, 10080), rememberDays: clamp(s.rememberDays, 1, 365),
     maxFailedAttempts: clamp(s.maxFailedAttempts, 3, 20), lockoutMin: clamp(s.lockoutMin, 1, 1440), inviteExpiryHours: clamp(s.inviteExpiryHours, 1, 720), smtpPort: clamp(s.smtpPort, 1, 65535) });
   // Emailed links need the console's address: an administrator who sets up email is using it right now.
-  if (s.smtpHost && !s.publicUrl) s.publicUrl = `${req.secure || String(req.headers['x-forwarded-proto'] || '').startsWith('https') ? 'https' : 'http'}://${req.headers.host}`;
+  if (s.smtpHost && !s.publicUrl) s.publicUrl = addressOf(req);
   saveDb();
   if (JSON.stringify(s) !== before) secLog('settings', 'Sign-in settings changed', req);
   res.json(pubAuth());

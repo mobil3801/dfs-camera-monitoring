@@ -12,7 +12,8 @@ import { promisify } from 'node:util';
 import { db, saveDb, audit, actor, remoteCams } from './db.js';
 import { ADMIN_ROLE, ALL_PERMISSIONS, allows, cleanPermissions } from './permissions.js';
 import { SITE_SERVER, HUB_KEY } from './config.js';
-import { verify, HUB_HEADER } from './hub.js';
+import { verify, firstUse, HUB_HEADER } from './hub.js';
+import { sameText } from './shared.js';
 
 const scrypt = promisify(crypto.scrypt);
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -38,8 +39,7 @@ export async function verifyPassword(pw, stored) {
 // someone may set up the first administrator (accounts.js).
 export const legacySecret = () => !!(process.env.APP_PASSWORD || db.settings.security.passwordHash);
 export function checkLegacySecret(pw) {
-  const eq = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest());
-  if (process.env.APP_PASSWORD) return eq(String(pw), process.env.APP_PASSWORD);
+  if (process.env.APP_PASSWORD) return sameText(pw, process.env.APP_PASSWORD);
   const [salt, hash] = String(db.settings.security.passwordHash).split(':');
   if (!salt || !hash) return false;
   return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), crypto.scryptSync(String(pw), salt, 32));
@@ -130,9 +130,15 @@ export function authOf(req, { touch = false } = {}) {
 // the key the two share (hub.js). The user, their permissions and their camera scope are the console's; every check
 // after this one is the same code as on the console. A request without the console's word is nobody's. live(): the
 // console ends the connections of a user whose session ended (forward.js), so here it stays who it was.
+// A word opens one request (hub.js firstUse): the answer is kept with the request, for whoever asks of it again.
+const ASSERTED = Symbol('asserted');
 function asserted(req) {
-  const p = verify(HUB_KEY, req.headers[HUB_HEADER], req.method, String(req.originalUrl || req.url).split('?')[0]);
-  if (!p?.u?.id) return null;
+  if (!(ASSERTED in req)) req[ASSERTED] = readWord(req);
+  return req[ASSERTED];
+}
+function readWord(req) {
+  const p = verify(HUB_KEY, req.headers[HUB_HEADER], req.method, req.originalUrl || req.url);
+  if (!p?.u?.id || !firstUse(p)) return null;
   const admin = !!p.admin, perms = new Set(admin ? ALL_PERMISSIONS : cleanPermissions(p.perms)), ids = v => (Array.isArray(v) ? v.map(String) : []);
   const user = { id: String(p.u.id), username: String(p.u.username || ''), name: String(p.u.name || ''), email: '', emailVerified: true, roleIds: [], status: 'active',
     access: admin || p.access?.all ? { all: true, siteIds: [], cameraIds: [] } : { all: false, siteIds: ids(p.access?.siteIds), cameraIds: ids(p.access?.cameraIds) } };
@@ -141,6 +147,9 @@ function asserted(req) {
   return { ...me, sid: '', live: () => me };
 }
 const secureReq = req => req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+// The address a request was sent to, as its browser wrote it: where an emailed link leads when no console address is
+// set (accounts.js, admin.js).
+export const addressOf = req => `${secureReq(req) ? 'https' : 'http'}://${req.headers.host}`;
 const cookie = (req, value, maxAge) => `${COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/${maxAge === undefined ? '' : `; Max-Age=${maxAge}`}${secureReq(req) ? '; Secure' : ''}`;
 export function startSession(req, res, user, remember) {
   const a = authSettings(), now = Date.now(), token = crypto.randomBytes(32).toString('hex');
@@ -236,20 +245,30 @@ export const need = (...perms) => (req, res, next) => (req.auth.can(...perms) ? 
 // Per client address, whatever the account: 5 free tries, then a pause that doubles (30 s, 1 min … 1 h) until a
 // correct sign-in. No limit is shared by all addresses: a stranger could fill it and keep everyone out. The
 // address limits reset when the app restarts; an account's lock is stored.
-const fails = new Map(); // client -> { n, until }
+// Emails asked for by someone not signed in (a reset link, the confirmation again) have the same limit per address,
+// counted apart: asking for a link is no wrong password, so it never blocks a sign-in from that address (a store's
+// devices share one). That count starts over an hour after the last ask.
+// One such count: blocked(req) the seconds left to wait (0 = none), count(req) one more, clear(req) starts over.
+// forgetMs: a count whose last one is older than this starts over by itself.
+function limit(forgetMs = Infinity) {
+  const map = new Map(); // client -> { n, until, last }
+  return {
+    blocked(req) { const now = Date.now(), f = map.get(clientOf(req)); return f?.until > now ? Math.ceil((f.until - now) / 1000) : 0; },
+    count(req) {
+      const key = clientOf(req), now = Date.now(), f = map.get(key) || { n: 0, until: 0, last: 0 };
+      if (now - f.last > forgetMs) f.n = 0;
+      f.n++; f.last = now;
+      if (f.n >= 5) f.until = now + Math.min(3600e3, 30e3 * 2 ** (f.n - 5));
+      map.set(key, f);
+      if (map.size > 5000) map.delete(map.keys().next().value);
+    },
+    clear: req => map.delete(clientOf(req))
+  };
+}
+const fails = limit(), mails = limit(3600e3);
 const ghosts = new Map(); // login name that is no account -> { failed, lockedUntil }
-export function clientBlocked(req) {
-  const now = Date.now(), f = fails.get(clientOf(req));
-  return f?.until > now ? Math.ceil((f.until - now) / 1000) : 0;
-}
-export function clientFailed(req) {
-  const key = clientOf(req), f = fails.get(key) || { n: 0, until: 0 };
-  f.n++;
-  if (f.n >= 5) f.until = Date.now() + Math.min(3600e3, 30e3 * 2 ** (f.n - 5));
-  fails.set(key, f);
-  if (fails.size > 5000) fails.delete(fails.keys().next().value);
-}
-export const clientCleared = req => fails.delete(clientOf(req));
+export const clientBlocked = fails.blocked, clientFailed = fails.count, clientCleared = fails.clear;
+export const mailBlocked = mails.blocked, mailAsked = mails.count;
 // One password check at a time per client address: the limits above are read before the (slow) check and counted
 // after it, so checks made side by side would all pass them. fn: the check, its limits included.
 const checking = new Map(); // client -> the end of its last check

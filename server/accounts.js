@@ -9,14 +9,14 @@ import { db, saveDb, uid } from './db.js';
 import { DATA_DIR } from './config.js';
 import { ADMIN_ROLE, ALL_PERMISSIONS } from './permissions.js';
 import { sendMail, mailReady, validEmail } from './mail.js';
+import { str, sameText } from './shared.js';
 import {
   authSettings, hashPassword, verifyPassword, passwordProblem, policyText, legacySecret, checkLegacySecret, changed, findRole,
   userByLogin, isAdmin, hasAdmin, authOf, startSession, endSession, endSessions, sessionsOf, sidByShort, makeToken, readToken, dropTokens,
-  isLocal, requireAuth, bad, clientBlocked, clientFailed, clientCleared, inTurn, lockOf, lockedFor, wrongPassword, waitText, secLog
+  isLocal, requireAuth, bad, clientBlocked, clientFailed, clientCleared, mailBlocked, mailAsked, inTurn, lockOf, lockedFor, wrongPassword, waitText, secLog, addressOf
 } from './auth.js';
 
 export const accounts = express.Router();
-const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 
 // ---------- account records ----------
 // The one check of a user name and email address (setup, registration, the Admin Panel's user form).
@@ -44,7 +44,7 @@ export async function newPassword(b, user) {
 // The console's address in a link: the one set in Settings → Security, else (for a signed-in user only) the address
 // they are using. A request from someone not signed in never decides it: a forged Host header would put another
 // site's address into the email.
-const baseUrl = req => (authSettings().publicUrl || (req.auth ? `${req.secure || String(req.headers['x-forwarded-proto'] || '').startsWith('https') ? 'https' : 'http'}://${req.headers.host}` : '')).replace(/\/+$/, '');
+const baseUrl = req => (authSettings().publicUrl || (req.auth ? addressOf(req) : '')).replace(/\/+$/, '');
 const MAILS = {
   reset: { hours: () => 1, page: 'reset', subject: 'Reset your password', text: (u, link) => `Hello ${u.name || u.username},\n\nSomeone asked to reset the password of your DFS Camera Monitoring account (${u.username}). Open this link within one hour to choose a new password:\n\n${link}\n\nIf it was not you, ignore this email: your password stays as it is.` },
   verify: { hours: () => 48, page: 'verify', subject: 'Confirm your email address', text: (u, link) => `Hello ${u.name || u.username},\n\nConfirm the email address of your DFS Camera Monitoring account (${u.username}) by opening this link:\n\n${link}\n\nIf you did not create this account, ignore this email.` },
@@ -94,7 +94,6 @@ export function announceSetup() {
     ? '[setup] No administrator account yet. Open the console and create it: it asks for the current login PIN or password.'
     : `[setup] No administrator account yet. Open the console on this computer or your local network and create it. From anywhere else it asks for the setup code ${setupCode || newCode()}`);
 }
-const sameText = (a, b) => { const x = crypto.createHash('sha256').update(String(a)).digest(), y = crypto.createHash('sha256').update(String(b)).digest(); return crypto.timingSafeEqual(x, y); };
 
 accounts.post('/auth/setup', async (req, res) => {
   const b = req.body || {}, st = setupState(req);
@@ -187,11 +186,13 @@ accounts.post('/auth/register', async (req, res) => {
   const m = await accountMail('verify', user, req);
   res.json({ ok: true, verify: true, message: m.sent ? 'We sent you an email. Open its link to confirm your address, then sign in.' : 'Your account was created. An administrator must confirm it before you can sign in.' });
 });
-// Always the same answer, whether or not the account exists.
+// Always the same answer, whether or not the account exists. Nobody may send emails in bulk: the two routes that send
+// one to whoever asks count each ask per device (auth.js mailAsked), apart from the wrong passwords, so asking for
+// a link never keeps anyone from signing in.
 accounts.post('/auth/forgot', async (req, res) => {
-  const wait = clientBlocked(req);
+  const wait = mailBlocked(req);
   if (wait) return bad(res, `Too many tries. Try again in ${waitText(wait)}.`, 429);
-  clientFailed(req); // counted like a wrong try: nobody may send reset emails in bulk
+  mailAsked(req);
   const user = userByLogin(str(req.body?.login, 254));
   res.json({ ok: true, message: 'If that account exists, we sent an email with a link to choose a new password. The link works for one hour.' });
   if (!user || user.status !== 'active' || !user.passwordHash) return;
@@ -199,9 +200,9 @@ accounts.post('/auth/forgot', async (req, res) => {
   secLog('password', m.sent ? 'Password reset email sent' : `Password reset asked for, but no email went out (${m.error}). An administrator can reset it in the Admin Panel.`, req, user.username);
 });
 accounts.post('/auth/resend', async (req, res) => {
-  const wait = clientBlocked(req);
+  const wait = mailBlocked(req);
   if (wait) return bad(res, `Too many tries. Try again in ${waitText(wait)}.`, 429);
-  clientFailed(req);
+  mailAsked(req);
   const user = userByLogin(str(req.body?.login, 254));
   res.json({ ok: true, message: 'If that account still needs confirming, we sent the email again.' });
   if (user && user.status === 'active' && !user.emailVerified) await accountMail('verify', user, req);

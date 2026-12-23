@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { sign, verify, whoOf, SYSTEM, HUB_HEADER } from '../server/hub.js';
+import { sign, verify, firstUse, whoOf, SYSTEM, HUB_HEADER } from '../server/hub.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-console-test-')), FAR_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dfs-site-test-'));
@@ -36,7 +36,7 @@ async function site(method, url, word) {
   const res = await fetch(FAR + url, { method, headers: word === undefined ? {} : { [HUB_HEADER]: word } });
   return { status: res.status, data: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
 }
-const word = (who, method, url, key = KEY, now = Date.now()) => sign(key, who, method, url.split('?')[0], now);
+const word = (who, method, url, key = KEY, now = Date.now()) => sign(key, who, method, url, now);
 const asked = (who, method, url) => site(method, url, word(who, method, url));
 const up = async base => { for (let i = 0; i < 300; i++) { try { await fetch(base + '/api/setup/whoami'); return; } catch { await new Promise(r => setTimeout(r, 100)); } } throw new Error(`No server on ${base}`); };
 const startFar = async () => {
@@ -55,7 +55,7 @@ before(async () => {
 });
 after(async () => { console.log = realLog; await stopFar(); setTimeout(() => { for (const d of [DATA, FAR_DATA]) fs.rmSync(d, { recursive: true, force: true }); process.exit(); }, 200); });
 
-test("the console's word: its key holder's, for one method and path, for a few minutes", () => {
+test("the console's word: its key holder's, for one method, path and query, for a few minutes, one time", () => {
   const who = { u: { id: 'u1', username: 'ann', name: 'Ann' }, admin: false, perms: ['live.view'], access: { all: false, siteIds: ['s1'], cameraIds: [] } };
   const now = 1_800_000_000_000, w = sign(KEY, who, 'get', '/api/cameras', now);
   const p = verify(KEY, w, 'GET', '/api/cameras', now + 5000);
@@ -71,6 +71,15 @@ test("the console's word: its key holder's, for one method and path, for a few m
   const [body, sig] = w.split('.'), forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url')), admin: true })).toString('base64url');
   assert.equal(verify(KEY, `${forged}.${sig}`, 'GET', '/api/cameras', now), null);
   for (const junk of ['', 'x', 'a.b.c', `${body}.`, `.${sig}`, undefined, null]) assert.equal(verify(KEY, junk, 'GET', '/api/cameras', now), null);
+  // The query is part of the address: a word for one site's records opens no other's.
+  const wq = sign(KEY, who, 'GET', '/api/rules?siteId=s1', now);
+  assert.ok(verify(KEY, wq, 'GET', '/api/rules?siteId=s1', now));
+  for (const url of ['/api/rules?siteId=s2', '/api/rules', '/api/rules?siteId=s1&limit=1']) assert.equal(verify(KEY, wq, 'GET', url, now), null, url);
+  assert.equal(verify(KEY, w, 'GET', '/api/cameras?siteId=s1', now), null, 'a query the word does not name');
+  // One time: a word's number is taken once (the site server asks this of every word it verified).
+  assert.equal(firstUse(p, now), true); assert.equal(firstUse(p, now), false, 'the same word again');
+  assert.equal(firstUse(verify(KEY, sign(KEY, who, 'GET', '/api/cameras', now), 'GET', '/api/cameras', now), now), true, 'every word has its own number');
+  assert.equal(firstUse({ ...p, n: undefined }, now), false, 'a word without a number');
   // A user as the site server is told of them: an administrator needs no list, anyone else has theirs.
   const adminWho = whoOf({ user: { id: 'u2', username: 'root', name: '' }, admin: true, can: () => true, scope: { all: true } }, '203.0.113.5');
   assert.deepEqual([adminWho.admin, adminWho.perms, adminWho.access, adminWho.ip], [true, [], { all: true }, '203.0.113.5']);
@@ -116,6 +125,9 @@ test('a site server answers its console only, and checks each user as the consol
   assert.equal((await site('GET', '/api/bootstrap', word(SYSTEM, 'GET', '/api/bootstrap', KEY, Date.now() - 10 * 60e3))).status, 401, 'an old word');
   const info = await asked(SYSTEM, 'GET', '/api/hub/info');
   assert.equal(info.status, 200); assert.ok(info.data.site.id); assert.match(info.data.build, /^[0-9a-f]{12}$/); assert.deepEqual(info.data.cameras, []);
+  const once = word(SYSTEM, 'GET', '/api/hub/info');
+  assert.equal((await site('GET', '/api/hub/info', once)).status, 200); assert.equal((await site('GET', '/api/hub/info', once)).status, 401, 'the same word a second time');
+  assert.equal((await site('GET', '/api/bootstrap?siteId=other', word(SYSTEM, 'GET', '/api/bootstrap?siteId=one'))).status, 401, 'a word for another query');
   const id = info.data.site.id;
   // A user's request sent on is not the console itself, whoever the user is.
   const boss = { u: { id: 'u1', username: 'boss', name: 'Boss' }, admin: true };
@@ -302,4 +314,52 @@ test("the other sites' rules follow the main site's: its words and settings, nev
   assert.equal(syncRules(), 0);
   assert.equal(db.rules.some(r => r.siteId === id && r.from === 'r_fresh'), false, 'not brought back');
   assert.equal(db.rules.find(r => r.id === 'r_mine').prompt, 'A dog is in the yard.');
+});
+
+test("Move to…: the sites go on following the main site's rules, whichever site is moved into which", async () => {
+  const { syncRules, followsMain } = await import('../server/db.js');
+  const rulesOf = id => db.rules.filter(r => r.siteId === id), add = async name => (await con('POST', '/api/sites', { name })).data.id;
+  const move = async (from, to) => { const r = await con('POST', `/api/sites/${from}/move`, { to }); assert.equal(r.status, 200, JSON.stringify(r.data)); };
+  const main = db.mainSiteId, m = db.rules.find(r => r.siteId === main && r.key === 'intrusion');
+  const a = await add('Branch A'), b = await add('Branch B'), c = await add('Branch C'), d = await add('Branch D');
+  assert.equal((await con('POST', `/api/cameras?siteId=${a}`, { name: 'A door', sourceType: 'rtsp', url: 'rtsp://127.0.0.1:9/a' })).status, 200);
+  const had = rulesOf(d).length;
+  // One following site into another: each main rule is there twice, once for each site's cameras, and both follow it.
+  await move(a, b);
+  const twice = rulesOf(b).filter(r => r.from === m.id);
+  assert.equal(twice.length, 2); assert.equal(rulesOf(a).length, 0);
+  m.prompt = 'A person climbs the fence.'; syncRules();
+  assert.deepEqual(twice.map(r => r.prompt), [m.prompt, m.prompt], "both take the main rule's words");
+  // Into the main site: the copies that come in are that site's own, for the moved cameras, and go to no other site.
+  await move(b, main);
+  assert.equal(rulesOf(main).filter(r => r.from === m.id).length, 2);
+  assert.deepEqual([rulesOf(a).length, rulesOf(c).length, rulesOf(d).length], [0, had, had], 'no site got a rule a second time');
+  // The main site into another: that one is the main site now, and the others follow the same rules as before.
+  await move(main, c);
+  assert.equal(db.mainSiteId, c); assert.equal(m.siteId, c);
+  const mine = rulesOf(d);
+  assert.equal(mine.length, had); assert.ok(mine.every(r => followsMain(r)), 'each still follows its rule');
+  assert.equal(followsMain(mine.find(r => r.from === m.id)), m);
+  assert.equal(syncRules(), 0, 'in step: the move itself put the rules right');
+  assert.equal(rulesOf(await add('Branch E')).length, had, 'a new site gets each followed rule once');
+});
+
+test("a recorder and its cameras are at one site: they move with it, never one alone; an imported channel's name is text", async () => {
+  const one = (await con('POST', '/api/sites', { name: 'Rec one' })).data.id, two = (await con('POST', '/api/sites', { name: 'Rec two' })).data.id;
+  const rec = (await con('POST', `/api/recorders?siteId=${one}`, { name: 'Store NVR', brand: 'hikvision', host: '127.0.0.1', channels: 2 })).data;
+  assert.equal(rec.siteId, one);
+  // Channels as a page never sends them: a name that is no text, a channel that is no channel or is there already.
+  const made = await con('POST', `/api/recorders/${rec.id}/import?siteId=${one}`, { channels: [{ channel: 1, name: 'Till' }, { channel: 2, name: { a: 1 }, area: 7 }, { channel: 2.4 }, { channel: 'x' }, { channel: 5000 }] });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  assert.deepEqual(made.data.map(x => [x.channel, x.name, x.area, x.siteId]), [[1, 'Till', 'Inside', one], [2, '[object Object]', '7', one]]);
+  const cam = made.data[0], rule = db.rules.find(r => r.siteId === one);
+  Object.assign(rule, { enabled: false, cameraIds: [cam.id] });
+  const alone = await con('PUT', `/api/cameras/${cam.id}?siteId=${one}`, { siteId: two });
+  assert.equal(alone.status, 400); assert.match(alone.data.error, /Store NVR is at Rec one.*change the recorder's site/);
+  assert.equal((await con('POST', `/api/cameras?siteId=${two}`, { name: 'CH3', siteId: two, sourceType: 'recorder', recorderId: rec.id, channel: 3 })).status, 400, 'no camera of it at another site');
+  assert.equal((await con('PUT', `/api/cameras/${cam.id}?siteId=${one}`, { name: 'Till 1' })).status, 200, 'any other change is saved');
+  const put = await con('PUT', `/api/recorders/${rec.id}?siteId=${one}`, { siteId: two });
+  assert.equal(put.status, 200, JSON.stringify(put.data));
+  assert.deepEqual(db.cameras.filter(x => x.recorderId === rec.id).map(x => x.siteId), [two, two], 'its cameras went with it');
+  assert.deepEqual(rule.cameraIds, [], "the old site's rule forgets the camera");
 });

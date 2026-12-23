@@ -26,6 +26,7 @@ import { DATA_DIR, ROOT, BUILD, VERSION } from './config.js';
 import { sign, HUB_HEADER, SYSTEM } from './hub.js';
 import { broadcast } from './events.js';
 import { need, bad } from './auth.js';
+import { str } from './shared.js';
 import { poolSize } from './detector.js';
 import { DETECTOR_MB } from './tuning.js';
 import { fmtHM } from '../public/js/time.js';
@@ -166,12 +167,12 @@ const keepAlive = { true: new https.Agent({ keepAlive: true, maxSockets: 8 }), f
 export function request(s, method, pathAndQuery, who, headers = {}, keep = false) {
   const l = link(s);
   return (l.secure ? https : http).request({ host: s.host, port: s.port, method, path: pathAndQuery, agent: keep ? keepAlive[l.secure] : false, ...l.tls,
-    headers: { ...headers, [HUB_HEADER]: sign(s.key, who, method, pathAndQuery.split('?')[0]) } });
+    headers: { ...headers, [HUB_HEADER]: sign(s.key, who, method, pathAndQuery) } });
 }
 // The address and options of a WebSocket to the app there (ws), signed the same way.
 export function socketTo(s, pathAndQuery, who) {
   const l = link(s);
-  return [`${l.secure ? 'wss' : 'ws'}://${s.host}:${s.port}${pathAndQuery}`, { ...l.tls, handshakeTimeout: 10e3, headers: { [HUB_HEADER]: sign(s.key, who, 'GET', pathAndQuery.split('?')[0]) } }];
+  return [`${l.secure ? 'wss' : 'ws'}://${s.host}:${s.port}${pathAndQuery}`, { ...l.tls, handshakeTimeout: 10e3, headers: { [HUB_HEADER]: sign(s.key, who, 'GET', pathAndQuery) } }];
 }
 // Why a request to the app there failed, in plain words where the cause is known: a certificate the console did not
 // pin (the server was set up again, or something else answers at its address), a refused or timed-out connection.
@@ -408,7 +409,7 @@ serversApi.get('/', need('servers.view'), async (req, res) => {
 });
 // Adds a server: its SSH host key is read now and shown (fingerprint), and is the only one accepted from then on.
 serversApi.post('/', need('servers.create'), async (req, res) => {
-  const name = String(req.body.name ?? '').trim().slice(0, 60), host = cleanHost(req.body.host), sshPort = cleanPort(req.body.sshPort, 22), port = cleanPort(req.body.port, APP_PORT);
+  const name = str(req.body.name, 60), host = cleanHost(req.body.host), sshPort = cleanPort(req.body.sshPort, 22), port = cleanPort(req.body.port, APP_PORT);
   if (!name) return bad(res, 'Name is required');
   if (!host) return bad(res, "Enter the server's IP address or host name (letters, digits, dots and hyphens).");
   if (!sshPort || !port) return bad(res, 'A port is a number from 1 to 65535.');
@@ -416,6 +417,7 @@ serversApi.post('/', need('servers.create'), async (req, res) => {
   let hostKey; try { await publicKey(); hostKey = await scanHostKey(host, sshPort); } catch (e) { return bad(res, e.message); }
   const site = req.body.siteId ? siteFor(req, null, String(req.body.siteId)) : null;
   if (typeof site === 'string') return bad(res, site);
+  if (db.servers.some(s => s.host === host)) return bad(res, 'That server is in the list already.'); // added by another request while its host key was read
   const s = { id: uid('sv_'), name, host, sshPort, port, hostKey, key: crypto.randomBytes(32).toString('hex'), state: 'new', steps: [], createdAt: Date.now() };
   db.servers.push(s);
   audit(`Site server added: ${name} (${host}), SSH host key ${fingerprint(hostKey)}`);

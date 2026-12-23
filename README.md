@@ -291,6 +291,12 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   pointed at the configured host and, if set, a forwarded RTSP port; snapshot URIs (`GetSnapshotUri`, when the
   device has them) at the host and ONVIF/HTTP port. Editing the recorder updates the login and address of its
   imported cameras.
+- **A recorder's cameras are at its site** (`recorderProblem` in `server/api.js`): a site's recorders and cameras
+  are moved, handed to a server of its own and deleted together. Changing a recorder's **Site** (**DVR / NVR &
+  Cameras → DVR / NVR → Edit**) moves its cameras with it, each as a camera moved by itself: its old site's alert
+  rules, face recognition, plate reading and POS registers forget it. A camera of a recorder is not moved alone,
+  and none is added at another site: the save says where the recorder is. The camera form offers the recorders of
+  the site picked in it.
 - **One AI engine, on the server** (`server/analyzer.js`, `server/shared.js`, `server/events.js`): every AI call
   is made by the server and none by a browser, so what the AI costs depends on the cameras (their movement and
   interval) and never on how many users, browsers, tabs or devices are open.
@@ -2084,7 +2090,8 @@ site: the `db.json`, `faces.json`... named below are the ones in that folder.
   and the desktop notification of an alert while the page is in the background.
 - **One way to save.** Every settings form saves through `saveSettings` in `public/js/core.js` (`PUT /api/settings`
   in `server/api.js`). The server checks the values (numbers are kept inside `SETTING_LIMITS` in `server/db.js`; an
-  empty or unreadable one leaves the saved value), stores them, writes `db.json` at once (`commitDb`) and only then
+  empty or unreadable one leaves the saved value; a section sent as anything but a set of fields refuses the whole
+  save), stores them, writes `db.json` at once (`commitDb`) and only then
   applies them and answers. When the write fails, the old settings are put back and the save is answered with the
   error, so the page never says "saved" for something that is not on disk. Each site's settings carry a revision
   (`rev`): a save made from a page that loaded older settings (another tab or device saved since) is refused and
@@ -2113,7 +2120,7 @@ site: the `db.json`, `faces.json`... named below are the ones in that folder.
   configurations from MOBIL to all existing and future sites and alert rules, while preserving each site's individual
   camera settings and marked zones"). The main site is the console's own site with the most cameras when first asked
   for (MOBIL), and stays that one (`db.mainSiteId`). Each of its rules has a copy in every other site on this
-  server (`rule.from`; a copy from before, found by the built-in rule's key or the rule's name), and the copy takes
+  server (`rule.from`; a copy from before, found by the built-in rule's key or the rule's name; two copies where **Move to…** made one site of two that each had one, both kept), and the copy takes
   the main rule's name, group, description, words, severity, cooldown, minimum confidence and hours whenever they
   differ, and its reading when the copy has none as new: at the start, and whenever a rule is added, saved or read
   (`shareRules` in `server/api.js`). A rule new on the main site is copied to every site once, with no camera
@@ -2137,7 +2144,11 @@ site: the `db.json`, `faces.json`... named below are the ones in that folder.
   its data (`server/purge.js`). **Move to…** moves a site into another: its DVR/NVRs, cameras, alerts, cases, AI history, plate log, POS transactions, people (who get the other site's next numbers) and their
   sightings, its stored pictures and clips (into the other site's folder), and its alert rules, each limited to the moved cameras (a rule for every camera gets them ticked). The
   other site's own rules, settings and watchlists apply to the moved cameras too, so a rule both sites had can
-  alert twice until one is switched off. The emptied site keeps its settings and plates; the moved cameras leave every site's POS register list, so the other site's registers are matched to them again in its Settings → POS.
+  alert twice until one is switched off. The rules the sites follow are put right in the same step
+  (`syncRules`): a site moved into the main site brings its copies of the main site's rules as that site's own, for
+  the moved cameras (`sharedRules` in `server/db.js`: a copy of one of the main site's own rules is given to no
+  other site); the main site moved with its cameras makes the other site the main site (`mainMovedTo`), whose
+  rules every site goes on following and which a new site is made like. The emptied site keeps its settings and plates; the moved cameras leave every site's POS register list, so the other site's registers are matched to them again in its Settings → POS.
 - **One per server, shared by all sites**, because the server has only one of each: the storage folder (each site
   has its own folder in it), the downloaded AI models and the logs, the user accounts, roles and sign-in settings (`users`, `roles`, `settings.auth`), the port,
   the security and audit log, the face worker threads and the other face settings (one set for every site: *Face recognition*), and the server lock
@@ -2273,7 +2284,10 @@ stream and tells its own browsers what it hears, marked with the site.
 
 **Who is asking.** Every request the console sends carries the signed-in user as the console knows them (id,
 name, permissions, camera scope, address) in the `x-hub-auth` header, signed with the key the two servers share
-(HMAC-SHA256, `server/hub.js`), for that one method and path and for a minute (clocks may differ by two). The
+(HMAC-SHA256, `server/hub.js`), for that one request: its method, path and query (the query by its SHA-256), for
+a minute (clocks may differ by two), and one time: every word has a random number, which the site server remembers
+until the word is too old anyway (`firstUse`; in memory, so a restart forgets the last minutes' numbers). A
+request's body is not signed: the console passes a browser's request on as it arrives. The
 site server builds the same kind of principal from it (`asserted` in `server/auth.js`), so every permission and
 camera check there is the code that runs on the console. The console pins the site server's certificate; the key
 never reaches a browser. Without the word a site server tells nothing of its site: it answers only which app and
@@ -2577,6 +2591,9 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). **Every s
   could fill it and keep everyone out). One sign-in is checked at a time per device (`inTurn` in `server/auth.js`), so
   tries sent side by side are counted one after the other; a wrong current password at *My account*'s email change
   counts like one at *Change password*. Sign-in and *Forgot password* answer the same whether the account exists.
+  *Forgot password* and sending the confirmation email again have the same limit per device, counted on its own
+  (`mailAsked`; it starts over an hour after the last ask): nobody sends emails in bulk, and asking for a link is
+  no wrong password, so it never makes a sign-in from that address wait.
   The device is known by its address (`clientOf` in `server/auth.js`), also written to the audit log: the
   connection's own, or, when the request comes through a proxy on a private address (Caddy, a tunnel), the last
   `X-Forwarded-For` entry, the one that proxy added. A header sent straight to the app from anywhere else is
@@ -2597,7 +2614,7 @@ storage** (`server/storage.js`; default: `DATA_DIR`, that is `data/`). **Every s
 - **Site servers** (see *Site servers*): the console reaches one over SSH with its own key and a pinned host key,
   and over https with a pinned certificate. A site server's firewall admits the console's address only, it has no
   accounts and no pages, and it tells nothing of its site without the console's signed word (refused: a wrong key,
-  another method or path, a word older than a few minutes). The shared key and the certificate are stored in the console's
+  another method, path or query, a word older than a few minutes, a word sent a second time). The shared key and the certificate are stored in the console's
   `database/db.json` and never sent to a browser.
 
 ## Automatic updates (after `git push`)
@@ -2772,16 +2789,16 @@ server/
   tuning.js         The CPU tuning: the layouts worth measuring (memoryWorkers: what the memory holds), the choice, tuning.json per processor
   camera-health.js  The camera health service: offline, frozen, no picture, blurred, view changed or slow, each camera's usual look learned by day and by night (camera-health.json, with its last picture's time and the notices sent, kept over a restart), notices and audit lines, the System tab's table and warnings
   models.js         The local AI models (MODELS: the one list of files, addresses and checksums), their download into models/ with its SHA-256 check (a file by itself, or one file of a .zip pack: InsightFace's), the deletion of files of models no longer used (dropRetiredModels), all of them at once for a new site server (ensureModels) (face recognition, the person check and its pose model, the cash watch's models, the plate reader's), which are there (modelFiles), the engine's compiled-model cache (engineCache)
-  hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method and path and a minute (sign, verify)
+  hub.js            The console's word to a site server: who is asking, signed with the key the two share, for one method, path and query, a minute and one use (sign, verify, firstUse)
   servers.js        Site servers, the console's side: the list, the console's SSH key, Check (scripts/check-server.sh and its verdict), Install (with the models and the CPU tuning), Update and Remove over SSH, the pinned https requests, the health check every 10 s (with the detection status)
   forward.js        The one place that sends a request on to a site's own server: API calls, stored pictures and clips, live tiles and live video, the far sites' part of /api/bootstrap, their events told to the console's browsers
   openrouter.js     AI client: chat() for every AI call (an identical call in flight is shared; a reply that is empty because the model thought its whole limit away is asked for once more without thinking; a model that gave no answer gets one call at a time until it answers, silent, and the others are not sent, notRunning), OpenRouter calls, the model list of the providers the site has a key for (whether each model sees pictures, as its provider said, and the picture check for the lists that do not say), what keeps the site's AI off (aiMissing), usage tracking per day, camera and model, the key's account at OpenRouter
-  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for; masked(), isMasked(): a saved key as the pages see it; mapLimit(): work over a list, a few at a time
+  shared.js         once(): one piece of work per key for everyone who asks (calls in flight are joined, some results kept a while); sameHost(): a saved secret stays with the host it was saved for; masked(), isMasked(): a saved key as the pages see it; text(), str(): a text field of a request; sameText(): two secrets compared in constant time; mapLimit(): work over a list, a few at a time
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' overlap reduction (nms); a picture of one color (blankFrame); a stream's damaged pictures (DamageCheck); two still pictures compared with the people left out (gridChange)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows, the items in their hands and the vehicles and bags the detector found (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications (one sender for an alert's and the camera health's: sendNotice)
   metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status, what the server's thread is busy with when it is held up (measureThread, busiestOf) (Admin Panel > System)
-  auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout and wrong-guess limits
+  auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout, wrong-guess and emailed-link limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
   admin.js          Admin Panel API: users, roles, sign-in settings, security and audit log, system health, with the rules against privilege escalation
@@ -2805,7 +2822,7 @@ Dockerfile, docker-compose.yml, Caddyfile, .dockerignore   Rented Linux server: 
 docker-compose.site.yml   A site server: the app alone, on the server's own network, https by itself
 test/
   auth.test.js      Accounts and access control end to end, on a spare port with an empty data folder; also that Analytics covers only the cameras face recognition watches and reuses its answer; the alert workflow (On it, kept as evidence and who may release it, cases of several alerts seen per camera, kept alerts outliving 31 days); Reports (totals, by rule, camera, shift and day, a user's cameras only, the AI cost for administrators, the shifts' checks); the POS feed (the token made, masked and replaced, refused requests, the POS's words for a type, transactions taken once, the prompt's lines for a rule about the cash only, the exceptions in Reports with the camera's look and alerts) (npm test)
-  servers.test.js   Site servers without SSH: the signed word (key, method, path, age, a changed content), the check's verdict and camera estimate, addresses as typed, a new site made like the main site without its keys, and a site on its own server end to end with a second app process as the site server (handed over at once when it is added for a server, used through the console, its events and log lines, away, deleted; a site with a camera, an alert and its picture handed over, waiting while a camera does not answer from the server)
+  servers.test.js   Site servers without SSH: the signed word (key, method, path, query, age, a changed content, a second use), the check's verdict and camera estimate, addresses as typed, a new site made like the main site without its keys, and a site on its own server end to end with a second app process as the site server (handed over at once when it is added for a server, used through the console, its events and log lines, away, deleted; a site with a camera, an alert and its picture handed over, waiting while a camera does not answer from the server); the rules every site follows, also after Move to… in each direction; a recorder moved to another site with its cameras, and imported channels' names
   db-upgrade.test.js  An existing database upgraded on load: the built-in rules added since come to each site once, off and with no camera (a deleted one stays deleted, a second load adds nothing), a one-alert case holds its alert in alertIds, old settings get the POS and shift defaults, the vision model server's address and certificates go and a pick of its models becomes no model (npm test)
   update.test.js    The server's version and build at /api/version and in the stream's hello, the uncached page with build addresses, cache rules per address, the ping event (npm test)
   fmp4.test.js      The relay's video header: corrected when the recorder announced another picture than the video has (H.265, H.264), untouched when they agree (npm test)

@@ -19,6 +19,7 @@
 import crypto from 'node:crypto';
 import { db, observations, posLog, savePos, siteSettings, uid } from './db.js';
 import { ALERT_DAYS } from './config.js';
+import { str } from './shared.js';
 import { fmtT } from '../public/js/time.js';
 import { POS_TYPES, posAmount } from '../public/js/pos.js';
 
@@ -50,20 +51,19 @@ function timeOf(v, now) {
   const n = typeof v === 'number' ? v : /^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v) : Date.parse(String(v));
   return !Number.isFinite(n) ? NaN : n < 1e11 ? Math.round(n * 1000) : Math.round(n);
 }
-const text = (v, max) => String(v ?? '').trim().slice(0, max);
 // A register's name as transactions and the camera list are matched on: its own letters, case left out.
-export const sameRegister = (a, b) => text(a, 40).toLowerCase() === text(b, 40).toLowerCase();
+export const sameRegister = (a, b) => str(a, 40).toLowerCase() === str(b, 40).toLowerCase();
 // One transaction as it is kept, or the reason it is not taken (a string).
 function readTx(x, siteId, now) {
   if (!x || typeof x !== 'object' || Array.isArray(x)) return 'not a transaction (a JSON object)';
   const t = timeOf(x.time ?? x.t ?? x.timestamp, now);
-  if (!Number.isFinite(t)) return `time "${text(x.time, 40)}" is not a date and time`;
+  if (!Number.isFinite(t)) return `time "${str(x.time, 40)}" is not a date and time`;
   if (t < now - ALERT_DAYS * 864e5 || t > now + 864e5) return `time ${new Date(t).toISOString()} is outside the last ${ALERT_DAYS} days`;
   const amount = Number(x.amount ?? x.total), items = Math.round(Number(x.items ?? x.itemCount));
   return {
-    id: uid('t_'), siteId, t, at: now, ext: text(x.id ?? x.transactionId, 80), register: text(x.register ?? x.terminal ?? x.till, 40) || '1', type: posType(x.type ?? x.kind ?? x.event),
+    id: uid('t_'), siteId, t, at: now, ext: str(x.id ?? x.transactionId, 80), register: str(x.register ?? x.terminal ?? x.till, 40) || '1', type: posType(x.type ?? x.kind ?? x.event),
     amount: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0, items: Number.isFinite(items) && items > 0 ? items : 0,
-    cashier: text(x.cashier ?? x.employee ?? x.operator, 60), payment: text(x.payment ?? x.tender, 30), text: text(x.text ?? x.description, 200)
+    cashier: str(x.cashier ?? x.employee ?? x.operator, 60), payment: str(x.payment ?? x.tender, 30), text: str(x.text ?? x.description, 200)
   };
 }
 // A token compared without telling how much of it matched.

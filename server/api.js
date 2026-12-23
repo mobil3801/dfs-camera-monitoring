@@ -2,7 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
-import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, shareFaces, siteUsage, initSite, syncRules, followsMain, mainSiteName, RULE_OWN, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
+import { db, observations, vehicleLog, faceDb, posLog, saveDb, commitDb, saveObs, saveVehicles, saveFaces, savePos, uid, audit, flushAll, DEFAULTS, SETTING_LIMITS, siteSettings, shareFaces, siteUsage, initSite, syncRules, followsMain, mainSiteName, mainMovedTo, RULE_OWN, heldSites, camDetect, aiWatched, cleanDetect, cleanHeartbeat, SENSITIVITIES, LOOK_MODES, mergeSection } from './db.js';
 import { storageStatus, browse, checkTarget, moveStorage, moveSiteFiles } from './storage.js';
 import { siteDir, storedPath, SEVERITIES, CLIP_DAYS_LOCK, CLIP_AFTER_SEC, ALERT_DAYS, PLATE_DAYS, FACE_DAYS, VERSION, BUILD, SITE_SERVER } from './config.js';
 import { clipDays, heldNow } from './clips.js';
@@ -17,7 +17,7 @@ import { listModels, resetModels, chat, parseJson, testKey, keyInfo, usageRows, 
 import { PROVIDERS, ALL_PROVIDERS, providerModels, providerConfig, splitModel } from './providers.js';
 import { analyzeNow, reconcile, aiStatus, shadowReport, applyReport, rulesFor, readsPlates, readRuleText, localCheck, staleReading, plateWatch, normPlate } from './analyzer.js';
 import { sseHandler, broadcast } from './events.js';
-import { once, digest, sameHost, paged, clamp, masked, isMasked, mapLimit } from './shared.js';
+import { once, digest, sameHost, paged, clamp, masked, isMasked, mapLimit, text } from './shared.js';
 import { requireAuth, sameOrigin, bad, denied } from './auth.js';
 import { accounts, meView } from './accounts.js';
 import { admin } from './admin.js';
@@ -62,8 +62,6 @@ const lim = (v, def, max = 5000) => { const n = Math.floor(Number(v)); return n 
 // A secret field left blank or sent back masked keeps the stored secret.
 const kept = v => v === undefined || v === '' || v === '********';
 const keepSecret = (incoming, old) => (kept(incoming) ? old : incoming);
-// A text field of a request, whatever type was sent, without the spaces around it.
-const text = v => String(v ?? '').trim();
 
 // ---------- public views ----------
 // snapshot: the recorder has an HTTP snapshot URL, so its cameras can use "Recorder snapshots" for AI. http: it has an
@@ -118,7 +116,7 @@ const ROUTES = [
   ['GET', '/recorders', ['cameras.view']], ['POST', '/recorders', ['cameras.create']], ['POST', '/recorders/test', CAM_SETUP], ['PUT', '/recorders/:id', ['cameras.edit']],
   ['DELETE', '/recorders/:id', ['cameras.delete']], ['POST', '/recorders/:id/scan', CAM_SETUP], ['POST', '/recorders/:id/import', ['cameras.create']],
   ['POST', '/onvif/discover', ['cameras.create']],
-  ['GET', '/cameras', ANY], ['POST', '/cameras', ['cameras.create']], ['POST', '/cameras/test', CAM_SETUP], ['PUT', '/cameras', ['cameras.edit']], ['PUT', '/cameras/:id', ['cameras.edit']],
+  ['GET', '/cameras', ANY], ['POST', '/cameras', ['cameras.create']], ['POST', '/cameras/test', CAM_SETUP], ['PUT', '/cameras/:id', ['cameras.edit']],
   ['DELETE', '/cameras/:id', ['cameras.delete']], ['GET', '/cameras/:id/snapshot', ['live.view', 'ai.edit', 'cameras.view']], ['POST', '/cameras/:id/analyze', ['ai.edit']],
   ['GET', '/rules', ['ai.view']], ['POST', '/rules', ['ai.create'], 'site'], ['PUT', '/rules/:id', ['ai.edit']], ['DELETE', '/rules/:id', ['ai.delete']], ['GET', '/rules/active/:camId', ANY],
   ['GET', '/alerts', ['alerts.view', 'recordings.view']], ['PUT', '/alerts/:id', ['alerts.edit']], ['POST', '/alerts/:id/comments', ['alerts.edit']], ['POST', '/alerts/resolve-all', ['alerts.edit']], ['POST', '/alerts/mark', ['alerts.edit']],
@@ -165,7 +163,15 @@ const alertsById = (req, ids) => [...new Set((Array.isArray(ids) ? ids : []).map
 // What belongs to a site as a whole (its recorders, rules, watchlists) needs the whole site.
 const wholeSite = (req, res, id) => sc(req).site(id) || (denied(res), false);
 // A camera may only use a recorder (its address and login) of a site the user has whole.
-const recorderOk = (req, cam) => { const r = cam.recorderId && find(db.recorders, cam.recorderId); return !r || sc(req).site(r.siteId); };
+// A recorder's cameras are at its site: a site's recorders and cameras are moved, handed to a server of its own and
+// deleted together. Why a camera cannot be this recorder's (null = it can): a recorder the user may not see is "not
+// found"; one at another site says how its cameras are moved.
+function recorderProblem(req, cam) {
+  const r = cam.recorderId && find(db.recorders, cam.recorderId);
+  if (!r) return null;
+  if (!sc(req).site(r.siteId)) return { msg: 'Not found', code: 404 };
+  return r.siteId === cam.siteId ? null : { code: 400, msg: `${r.name} is at ${find(db.sites, r.siteId)?.name || 'another site'}, and a recorder's cameras are at its site. To move them, change the recorder's site (DVR / NVR & Cameras → DVR / NVR → Edit): its cameras go with it.` };
+}
 // What the server keeps per camera id (tracks, AI workers), for the cameras this user may see only.
 const ownCams = (req, byCam) => Object.fromEntries(Object.entries(byCam || {}).filter(([id]) => sc(req).cam(id)));
 // A site's AI status (analyzer.js aiStatus) with only this user's cameras in it.
@@ -267,6 +273,9 @@ api.put('/sites/:id', async (req, res) => {
 // settings and plates, and its rules when it had no camera to limit them to. The stored pictures and clips go from
 // its folder to the other site's (storage.js moveSiteFiles), and the people who come in get the other site's next
 // numbers (faces.js renumber): a number is one person's in a site.
+// The rules the sites follow (db.js syncRules) are put right at once: the main site moved with its cameras makes the
+// other site the main site, whose rules every site goes on following; a rule that comes into the main site as a copy
+// of one of its own stays that site's, for the moved cameras, and is given to no other site.
 api.post('/sites/:id/move', (req, res) => {
   const from = find(db.sites, req.params.id), to = find(db.sites, req.body.to);
   if (!from || !to || !sc(req).site(from.id) || !sc(req).site(to.id)) return bad(res, 'Not found', 404);
@@ -277,12 +286,15 @@ api.post('/sites/:id/move', (req, res) => {
   const camIds = db.cameras.filter(c => c.siteId === from.id).map(c => c.id);
   // A moved rule's agent keeps the AI model picked for it (settings.agents.models, by rule id, is the site's).
   const models = siteSettings(from.id).agents.models, theirs = siteSettings(to.id).agents.models;
-  if (camIds.length) for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; if (models[r.id]) { theirs[r.id] = models[r.id]; delete models[r.id]; } }
+  if (camIds.length) {
+    for (const r of db.rules) if (r.siteId === from.id) { r.siteId = to.id; n++; if (models[r.id]) { theirs[r.id] = models[r.id]; delete models[r.id]; } }
+    mainMovedTo(from.id, to.id);
+  }
   unlinkCameras(camIds, false); // the old site's face recognition forgets them; the moved rules keep them (and are their agents in the new site)
   const people = faceDb.people.filter(p => p.siteId === from.id);
   for (const list of [db.recorders, db.cameras, db.alerts, db.cases, observations.items, vehicleLog.visits, posLog.items, faceDb.people, ...faceDb.people.map(p => p.sightings)]) for (const x of list) if (x.siteId === from.id) { x.siteId = to.id; n++; }
   moveSiteFiles(from.id, to.id); renumber(people);
-  reconcile();
+  syncRules(); reconcile();
   audit(`Site ${from.name} moved into ${to.name}`); flushAll(); // at once: the files are in the other site's folder already
   res.json({ ok: true, moved: n });
 });
@@ -372,9 +384,18 @@ api.put('/recorders/:id', (req, res) => {
   const next = normRecorder(req.body, db.recorders[i]);
   if (!next.name || !next.host || !BRANDS[next.brand]) return bad(res, 'Name, brand and host are required');
   if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404);
-  const moved = recSecretProblem(req.body, db.recorders[i], next); if (moved) return bad(res, moved);
+  const was = db.recorders[i].siteId;
+  if (next.siteId !== was) {
+    if (isHeld(was, res) || isHeld(next.siteId, res)) return;
+    if (find(db.sites, next.siteId).serverId) return bad(res, 'A site that runs on its own server has its recorders there: add this recorder at that site instead.', 409);
+  }
+  const secret = recSecretProblem(req.body, db.recorders[i], next); if (secret) return bad(res, secret);
   if (cloudIdProblem(next.host, next.brand)) return bad(res, cloudIdProblem(next.host, next.brand));
   const rec = db.recorders[i] = next;
+  // Its cameras are at its site (recorderProblem): they go with it to another one, each as a camera moved by itself
+  // does (PUT /cameras/:id): its old site's rules, face recognition, plate reading and POS registers forget it.
+  const moved = rec.siteId === was ? [] : db.cameras.filter(c => c.recorderId === rec.id && c.siteId !== rec.siteId);
+  if (moved.length) { unlinkCameras(moved.map(c => c.id)); for (const c of moved) c.siteId = rec.siteId; }
   // ONVIF-imported cameras hold full stream and snapshot URIs: point them at the new host, ports and login
   // (snapshots go to the ONVIF/HTTP port).
   if (rec.brand === 'onvif') {
@@ -383,8 +404,9 @@ api.put('/recorders/:id', (req, res) => {
     db.cameras.filter(c => c.recorderId === rec.id && c.sourceType === 'rtsp').forEach(c => { c.url = retargetUrl(c.url, rec); if (c.subUrl) c.subUrl = retargetUrl(c.subUrl, rec); if (c.snapUrl) c.snapUrl = retargetUrl(c.snapUrl, web); });
   }
   saveDb();
-  db.cameras.filter(c => c.recorderId === req.params.id).forEach(c => restartCamera(c.id));
-  audit(`Recorder updated: ${db.recorders[i].name}`); res.json(pubRecorder(db.recorders[i]));
+  db.cameras.filter(c => c.recorderId === rec.id).forEach(c => restartCamera(c.id));
+  if (rec.siteId !== was) reconcile();
+  audit(`Recorder updated: ${rec.name}${rec.siteId === was ? '' : `, moved to ${find(db.sites, rec.siteId).name} with ${moved.length} camera${moved.length === 1 ? '' : 's'}`}`); res.json(pubRecorder(rec));
 });
 api.delete('/recorders/:id', (req, res) => {
   const r = recOf(req, res); if (!r) return;
@@ -552,9 +574,10 @@ api.post('/recorders/:id/import', (req, res) => {
   const ai = pick(req.body.ai || {}, ['stream']);
   const made = [];
   for (const c of Array.isArray(req.body.channels) ? req.body.channels : []) {
-    const ch = Number(c?.channel); if (!ch) continue;
+    const ch = Math.round(Number(c?.channel)); if (!(ch >= 1 && ch <= 1024)) continue;
     if (db.cameras.some(x => x.recorderId === rec.id && Number(x.channel) === ch)) continue;
-    const cam = newCamera({ name: c.name || `${rec.name} CH${ch}`, siteId: rec.siteId, area: c.area || 'Inside', sourceType: 'recorder', recorderId: rec.id, channel: ch, ai });
+    // Its name and area go through the camera's own save (applyCamera): text, whatever the request sent.
+    const cam = applyCamera(newCamera({ siteId: rec.siteId, sourceType: 'recorder', recorderId: rec.id, channel: ch, ai }), { name: text(c.name) || `${rec.name} CH${ch}`, area: text(c.area) || 'Inside' });
     if (rec.brand === 'onvif') {
       const oc = rec.onvifChannels?.find(x => x.channel === ch);
       if (!oc) continue;
@@ -626,7 +649,7 @@ api.post('/cameras', (req, res) => {
   const cam = applyCamera(newCamera({ siteId: req.body.siteId || siteId(req) || db.sites[0]?.id }), req.body);
   if (!find(db.sites, cam.siteId)) return bad(res, 'Add a site first (Settings > Sites)');
   if (!wholeSite(req, res, cam.siteId)) return;
-  if (!recorderOk(req, cam)) return bad(res, 'Not found', 404);
+  const rp = recorderProblem(req, cam); if (rp) return bad(res, rp.msg, rp.code);
   if (!cam.name || !cam.sourceType) return bad(res, 'Name and source are required');
   try { sourceFor(cam, 'main'); } catch (e) { return bad(res, e.message); }
   if (camProblem(req, cam)) return bad(res, camProblem(req, cam));
@@ -636,7 +659,7 @@ api.put('/cameras/:id', (req, res) => {
   const cam = camOf(req, res); if (!cam) return;
   const next = applyCamera(structuredClone(cam), req.body);
   if (camProblem(req, next, cam)) return bad(res, camProblem(req, next, cam));
-  if (next.recorderId !== cam.recorderId && !recorderOk(req, next)) return bad(res, 'Not found', 404);
+  const rp = (next.recorderId !== cam.recorderId || next.siteId !== cam.siteId) && recorderProblem(req, next); if (rp) return bad(res, rp.msg, rp.code);
   const before = CAM_SOURCE(cam);
   const moved = next.siteId !== cam.siteId, old = structuredClone(cam), links = moved && structuredClone({ rules: db.rules, siteSettings: db.siteSettings });
   if (moved) { if (!find(db.sites, next.siteId) || !sc(req).site(next.siteId)) return bad(res, 'Not found', 404); unlinkCameras([cam.id]); } // its old site's rules (their agents' sub-agents) and faces forget it
@@ -673,7 +696,7 @@ api.post('/cameras/test', async (req, res) => {
   const old = req.body.id ? find(db.cameras, req.body.id) : null;
   if (old && !sc(req).cam(old.id)) return bad(res, 'Not found', 404);
   const cam = applyCamera(newCamera(old ? structuredClone(old) : {}), req.body);
-  if (cam.recorderId !== old?.recorderId && !recorderOk(req, cam)) return bad(res, 'Not found', 404);
+  if (cam.recorderId !== old?.recorderId && recorderProblem(req, cam)?.code === 404) return bad(res, 'Not found', 404); // a test saves nothing: only a recorder the user may not see is refused
   const wrong = addressProblem(req, cam, old);
   if (wrong) return res.json({ ok: false, error: wrong, snapshot: null });
   // With AI frames from "Recorder snapshots" the snapshot is checked too (over a remote link it may be all that works).
@@ -1205,6 +1228,9 @@ api.get('/settings', (req, res) => res.json(pubSettings(siteId(req), req.auth)))
 api.put('/settings', (req, res) => {
   const b = req.body || {}, site = find(db.sites, siteId(req)), sections = Object.keys(b).filter(k => k !== 'rev');
   if (sections.some(k => !SECTION_PERM[k] || !req.auth.can(SECTION_PERM[k]))) return denied(res);
+  // A section is a set of fields. Anything else (a text, a number, a list) is refused here, before a field is stored.
+  const odd = sections.find(k => !b[k] || typeof b[k] !== 'object' || Array.isArray(b[k]));
+  if (odd) return bad(res, `Not saved: "${odd}" must be a set of fields.`);
   if (!site && sections.length) return bad(res, 'Pick a site first (the site button in the sidebar).');
   const s = site && siteSettings(site.id);
   if (sections.length && b.rev != null && Number(b.rev) !== (s.rev || 0))

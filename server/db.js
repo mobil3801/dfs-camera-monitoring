@@ -486,11 +486,22 @@ const RULE_KEPT = ['id', 'siteId', 'from', 'actions', ...RULE_OWN];
 // a copy whose rule the main site deleted: that one is the site's own again).
 export const followsMain = rule => { const m = rule.from && data.rules.find(x => x.id === rule.from); return m && m.siteId === data.mainSiteId && m.siteId !== rule.siteId ? m : null; };
 export const mainSiteName = () => data.sites.find(x => x.id === data.mainSiteId)?.name || '';
+// The main site's rules that the other sites have a copy of: all of them but a copy of another of its own rules. Such
+// a copy came in with a site moved into the main site (api.js: Move to…), limited to the moved cameras; it is the
+// main site's own and is given to no site a second time.
+const sharedRules = main => { const all = data.rules.filter(r => r.siteId === main.id), ids = new Set(all.map(r => r.id)); return all.filter(r => !ids.has(r.from)); };
+// The main site was moved into another site, its rules with it (api.js: Move to…): that site is the main site from
+// then on, so the other sites go on following the same rules and a new site is made like the site that has them.
+export function mainMovedTo(fromId, toId) {
+  if (data.mainSiteId !== fromId) return;
+  data.mainSiteId = toId; delete data.rulesGiven?.[toId];
+}
 // The alert rules of every other site of this server follow the main site's (owner, 2026-12-21: "Automatically
 // synchronize all detection improvements, AI instructions, verification logic, and alert configurations from MOBIL
 // to all existing and future sites and alert rules, while preserving each site's individual camera settings and
-// marked zones"). Each rule of the main site has its copy in every site (found by `from`; a copy made before there
-// was one, by the built-in rule's key or the rule's name), which takes the main rule's name, group, description,
+// marked zones"). Each rule of the main site (sharedRules) has its copy in every site (found by `from`; a copy made
+// before there was one, by the built-in rule's key or the rule's name; two copies where a site that had one was
+// moved into another that had one too, each kept), which takes the main rule's name, group, description,
 // words, severity, cooldown, minimum confidence and hours whenever they differ, and its reading (actions) when the
 // copy has no good reading of those words as new as it. A rule new on the main site is copied to every site once
 // (data.rulesGiven: the main rules each site was given; one the site deleted is not brought back), switched as on the
@@ -500,18 +511,22 @@ export const mainSiteName = () => data.sites.find(x => x.id === data.mainSiteId)
 // Sites on a server of their own keep their rules there. Returns how many things it changed (the caller saves).
 export function syncRules() {
   const main = modelSite(); if (!main) return 0;
-  const theirs = data.rules.filter(r => r.siteId === main.id), good = a => !!a && !a.pending && !a.error, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const theirs = sharedRules(main), good = a => !!a && !a.pending && !a.error, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   let n = 0;
   for (const site of data.sites) {
     if (site === main || site.serverId || !data.siteSettings[site.id]) continue;
     const given = data.rulesGiven ||= {}, mine = data.rules.filter(r => r.siteId === site.id), had = new Set(given[site.id] || []), taken = new Set();
     for (const m of theirs) {
-      const x = mine.find(r => r.from === m.id) || mine.find(r => !r.from && !taken.has(r) && (m.key ? r.key === m.key : !r.key && r.name === m.name));
-      if (!x) { if (!had.has(m.id)) { data.rules.push(copyRule(m, site)); n++; } had.add(m.id); continue; }
-      taken.add(x); had.add(m.id);
-      if (x.from !== m.id) { x.from = m.id; n++; }
-      for (const k of Object.keys(m)) if (!RULE_KEPT.includes(k) && !same(x[k], m[k])) { x[k] = structuredClone(m[k]); n++; }
-      if (good(m.actions) && m.actions.text === x.prompt && !(good(x.actions) && x.actions.text === x.prompt && (x.actions.v || 0) >= (m.actions.v || 0))) { x.actions = structuredClone(m.actions); n++; }
+      const copies = mine.filter(r => r.from === m.id), old = !copies.length && mine.find(r => !r.from && !taken.has(r) && (m.key ? r.key === m.key : !r.key && r.name === m.name));
+      if (old) copies.push(old);
+      if (!copies.length && !had.has(m.id)) { data.rules.push(copyRule(m, site)); n++; }
+      had.add(m.id);
+      for (const x of copies) {
+        taken.add(x);
+        if (x.from !== m.id) { x.from = m.id; n++; }
+        for (const k of Object.keys(m)) if (!RULE_KEPT.includes(k) && !same(x[k], m[k])) { x[k] = structuredClone(m[k]); n++; }
+        if (good(m.actions) && m.actions.text === x.prompt && !(good(x.actions) && x.actions.text === x.prompt && (x.actions.v || 0) >= (m.actions.v || 0))) { x.actions = structuredClone(m.actions); n++; }
+      }
     }
     if (had.size !== (given[site.id] || []).length) { given[site.id] = [...had]; n++; }
   }
@@ -532,7 +547,7 @@ export function initSite(site) {
   if (loose.length) for (const r of loose) r.siteId = site.id;
   else if (like) {
     const ids = new Map(); // the model site's rule -> the new site's copy of it
-    for (const r of data.rules.filter(x => x.siteId === like.id)) { const copy = copyRule(r, site); ids.set(r.id, copy.id); data.rules.push(copy); }
+    for (const r of sharedRules(like)) { const copy = copyRule(r, site); ids.set(r.id, copy.id); data.rules.push(copy); }
     (data.rulesGiven ||= {})[site.id] = [...ids.keys()];
     s.agents.models = Object.fromEntries(Object.entries(s.agents.models).filter(([id]) => ids.has(id)).map(([id, m]) => [ids.get(id), m]));
   } else data.rules.push(...DEFAULT_RULES.map(r => ({ ...r, id: uid('r_'), siteId: site.id, cameraIds: [] })));

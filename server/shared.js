@@ -52,13 +52,22 @@ export const sameHost = (oldAddress, newAddress) => hostOf(oldAddress) === hostO
 export const masked = key => key ? '********' + String(key).slice(-4) : '';
 export const isMasked = v => String(v ?? '').startsWith('********');
 
-// A whole number from a request or a setting, within lo-hi (lo when it is not a number).
+// A text field of a request, whatever type was sent, without the spaces around it (text), and at most max characters
+// of it (str). The one way the routes read one (accounts.js, admin.js, api.js, pos.js, servers.js).
+export const text = v => String(v ?? '').trim();
+export const str = (v, max = 200) => text(v).slice(0, max);
+// Are two secrets the same text: compared by their hashes in constant time, so the answer's timing tells nothing of
+// where they differ (the setup code and the old single login: accounts.js, auth.js).
+const sha256 = v => crypto.createHash('sha256').update(String(v)).digest();
+export const sameText = (a, b) => crypto.timingSafeEqual(sha256(a), sha256(b));
+
 // fn over every item, at most n at a time; the results in the items' order.
 export async function mapLimit(items, n, fn) {
   const out = new Array(items.length); let i = 0;
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
   return out;
 }
+// A whole number from a request or a setting, within lo-hi (lo when it is not a number).
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || lo));
 // One page of a list, the one way the server pages a list (the Admin Panel's users and logs, Vehicles; the page's
 // side is core.js pager): q.page (from 1, kept within the pages there are) and q.limit (default def, at most max).
