@@ -6,6 +6,9 @@
 import { parentPort } from 'node:worker_threads';
 import { outlineZones } from './zones.js';
 import { fitFrame } from './motion.js';
+import { nameThread } from './cpu.js';
+
+nameThread('pictures'); // the CPU split (cpu.js)
 
 parentPort.on('message', ({ id, jpeg, groups, marks, tiles, fit }) => {
   const buf = Buffer.from(jpeg);

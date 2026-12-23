@@ -1860,6 +1860,20 @@ ffmpeg 'face' profile (4 fps, 1280 px) ──► frames in which something moved
   functions of the app, or the packages, that took most of its time, with the built-in each spent it in and the
   function of another file that called it ("storage.js commitTemp 35% (in fsync, called from alerts.js saveFrame)"):
   `busiestOf`),
+  **what the CPU is used for, by kind of work** (Linux; `server/cpu.js`, the card *CPU by kind of work*: the processor
+  cores each kind kept busy, the average of the last ten minutes, most first, and every 10 minutes a
+  `[health] cpu by work` log line). It is read from `/proc`, where every thread and every program has its own count
+  of the CPU time it used (`cpuMeter`). The server's own process is counted by thread: the main thread, the
+  detectors, face recognition and the picture worker (each worker thread names itself as it starts, `nameThread`,
+  and a thread it starts, such as the engine's for its models, is born with that name), and its other threads with
+  their names. Each camera's ffmpeg counts under its use and the stream it reads (`streamPids`: "AI frames, main
+  streams" apart from "AI frames, sub-streams"); the helper and the ffmpegs it runs once count as the looks'
+  pictures and videos, divided by what they made (videos, moments and track sheets, close-ups, single pictures:
+  each such ffmpeg says what it used as it ends, `-benchmark`, counted by `onceCost` in `server/stream.js`); an
+  alert clip's encoder, the live relay and any other program the server started have their own rows; a program
+  that came and went between two readings is counted from what its starter waited for; and *Everything else on
+  this machine* is the machine's busy CPU that is none of these (`cpuByWork`). The detectors' own work is not
+  divided further: they share their threads (their runs and times are on the *Detection engine* card),
   network in and out (Linux), every video stream (delivering or not, pictures a second, reconnects, stalls and damaged pictures left out since
   the start: `streamCounts` in `server/stream.js`), connected browsers and their video, and each site's AI calls,
   failures, cost and call time today. It keeps the last hour (`GET /api/admin/system`; streams and AI of the sites
@@ -2756,6 +2770,7 @@ server/
   fmp4.js           The relay's video header (init segment) corrected from the first keyframe's parameter sets
   api.js            REST API and its permission table (`ROUTES`: what each route needs; a route not listed is closed) (sites, recorders, cameras, rules, alerts, search, ask, cases, plates, vehicles, faces, analytics, reports, settings, storage, the POS feed's entrance)
   stream.js         ffmpeg pipelines (JPEG frames, and an RTSP camera's own compressed video for alert clips), source resolution, one-shot frame grabs (one picture, a part of it, a strip of moments, a strip whose cut moves from picture to picture), HTTP snapshots (Basic/Digest)
+  cpu.js            What the CPU is used for, read from /proc (Linux): cpuMeter (the server's threads by the name each worker gives itself, nameThread; its programs by who started them; ended ones from what their starter waited for), cpuSeconds
   runner.js         The helper process that starts the one-off ffmpegs (startRunner, runOnce: a program run once, by the helper or, without one, here), and the one way an ffmpeg is ended (endProcess)
   brands.js         DVR/NVR stream and snapshot URL templates (single source of truth for URLs)
   find-recorder.js  Finds a recorder's ports, brand or ONVIF and channels from its address and login
@@ -2797,7 +2812,7 @@ server/
   providers.js      The AI providers (ALL_PROVIDERS, none the default) and the direct ones' calls: OpenAI-compatible, Google Gemini, Anthropic Claude (@anthropic-ai/sdk)
   motion.js         JPEG decode/encode, the AI's motion gate (background, per-cell noise, clusters, sensitivity, learning by the second), snapshot downscaling with its motion grid, the image worker's client (imageWork) (jpeg-js); gray picture sizes; the detection models' overlap reduction (nms); a picture of one color (blankFrame); a stream's damaged pictures (DamageCheck); two still pictures compared with the people left out (gridChange)
   events.js         Server-Sent Events to every browser (AI results, the newest result per camera on connect, each camera's state (`motion`: its motion event or a look at it began or ended), the people the person tracker follows, the items in their hands and the vehicles and bags the detector found (`people`, for the live tiles), 'config' changes, the running build and version in `hello`, a `ping` event the page watches), webhook and Telegram notifications (one sender for an alert's and the camera health's: sendNotice)
-  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status, what the server's thread is busy with when it is held up (measureThread, busiestOf) (Admin Panel > System)
+  metrics.js        System health: the server's own measurements every 10 s, the last hour, warnings (a site whose AI looks mostly fail and the cameras' health among them), problems reported by browsers, the detection status, what the server's thread is busy with when it is held up (measureThread, busiestOf), what the CPU is used for by kind of work (cpuSplit, cpuByWork) (Admin Panel > System)
   auth.js           Password hashing, sessions, who a request is and what it may do and see (permissions, camera scope), lockout, wrong-guess and emailed-link limits
   permissions.js    The permission catalog (modules × actions) and the built-in roles: the one list server and pages use
   accounts.js       Sign-in, sign-out, first administrator setup and recovery, registration, password reset, email verification, invitations, My account
@@ -2839,6 +2854,7 @@ test/
   cash-watch.test.js  The cash watch with given hands and scores: a hand drawn and scored once it moved, holding cash from a half, the state, cash into the register (no look), taken from a register zone and out of sight outside it (a look, once), handed to another hand (no look), what the prompt says (also of a hand that holds no bank notes), a still hand drawn on a person the tracker follows, the cameras' turns, the check of the AI's cash marks, and whether the server saw bank notes for a cash alert (npm test); and the detector's threads: how many a server runs (by its cores and its memory), which one a picture goes to, and when one more is refused
   bytetrack.test.js  ByteTrack on made-up boxes: a walker followed through a missed picture, one counted only once found twice, a faint box that keeps a track and starts none, a fall (standing to lying) as the same track, two people who cross, tracks gone after a time or a number of pictures (also with no picture in between), the assignment and the overlap (npm test)
   tuning.test.js    The CPU tuning: the layouts measured (by the cores and the memory), the choice, a tuning saved for its processor and read back, a layout that fails (npm test)
+  cpu.test.js       What the CPU is used for, from a made-up /proc: threads by their names, programs by who started them, an ended program from what its starter waited for, nothing that is not the server's; the System tab's averaged split with what the looks' ffmpegs made and the rest of the machine; a failed ffmpeg's error is not its closing lines
   cv.test.js        OpenCV's pictures: scaled and padded for a model (the pixels normalized, a part past the edge), a turned cut, a mark's template found again (also a big one, a flat one, a window too small), color to gray, a camera health reading (npm test)
   camera-health.test.js  The camera health service on made-up frames: offline after 2 minutes and well again (told once each), frozen, no picture, slow against its own usual rate (not a camera that always sent keyframes only), blurred and turned against its learned look, a lasting new view learned, the night look learned apart, a reading about once a minute while the detector runs (a camera not read yet: well by its frames while it does not), a restart that keeps a camera's last picture time and tells a lasting problem once (npm test)
   person-track.test.js  The person track review: the moments of a track, their cuts, its prompt words, and the moments cut by ffmpeg from made-up pictures of a walking person (npm test)

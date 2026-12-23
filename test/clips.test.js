@@ -21,7 +21,7 @@ const BASE = `http://127.0.0.1:${PORT}`, PW = 'Correct-Horse-9';
 const realLog = console.log, realWarn = console.warn; console.log = () => {}; console.warn = () => {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ROOT = path.resolve(import.meta.dirname, '..');
-let FFMPEG, tsItems, tsCut, grabOnce, stripVideo, clipPlan, clipBefore, clipMarks, decode;
+let FFMPEG, tsItems, tsCut, grabOnce, stripVideo, onceCost, clipPlan, clipBefore, clipMarks, decode;
 
 // ---------- the AI provider's stand-in: once matching is on, every look matches rule R1 ----------
 let matching = false;
@@ -87,7 +87,7 @@ before(async () => {
   await import('../server/index.js');
   ({ FFMPEG } = await import('../server/config.js'));
   ({ tsItems, tsCut, clipPlan, clipBefore, clipMarks } = await import('../server/clips.js'));
-  ({ grabOnce, stripVideo } = await import('../server/stream.js'));
+  ({ grabOnce, stripVideo, onceCost } = await import('../server/stream.js'));
   ({ decode } = await import('../server/motion.js'));
   for (let i = 0; i < 100; i++) { try { await fetch(BASE + '/api/session'); break; } catch { await sleep(100); } }
   if (GO2RTC) await startRtsp();
@@ -194,8 +194,11 @@ test('compressed video is cut at a keyframe, to the seconds asked for', async ()
   assert.deepEqual([w, h], [480, 240], 'six pictures, three by two');
   // The look's video: the strip's six moments as an MP4 in which each lasts one second, so a reader that takes one
   // picture a second gets each moment once, in order.
+  const cost = onceCost();
   const mp4 = await stripVideo(strip.jpeg, STRIP);
   assert.equal(mp4.subarray(4, 8).toString(), 'ftyp', 'an MP4');
+  // What making it used of the CPU is counted as ffmpeg itself said it, under the looks' videos (the System tab's CPU split).
+  assert.ok(onceCost().video > cost.video && onceCost().moments === cost.moments && cost.moments > 0, `the video's CPU seconds are counted, apart from the strips' (${JSON.stringify(cost)} -> ${JSON.stringify(onceCost())})`);
   const whole = await probe(['-i', 'pipe:0'], [mp4]);
   assert.ok(whole.frames === 30 && Math.abs(whole.seconds - 6) < 0.3 && !whole.err, `six moments of one second each, five pictures a second (${whole.frames} pictures, ${whole.seconds} s) ${whole.err}`);
   // A video read at one picture a second: each picture's mean gray -> the video's seconds, as above.

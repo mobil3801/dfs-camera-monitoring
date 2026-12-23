@@ -19,6 +19,9 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { decode, encode, nms } from './motion.js';
 import { loadCv, Picture } from './cv.js';
 import { load } from './inference.js';
+import { nameThread } from './cpu.js';
+
+nameThread('faces'); // before the models: their threads carry the name (the CPU split, cpu.js)
 
 const DET = 640;                         // the detector's square input (InsightFace's det_size): photos, the second look
 // ...and its input for a picture wider than that (a camera frame): the picture at its full width, up to WIDE. Shrunk

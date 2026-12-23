@@ -5,7 +5,8 @@
 // or fell back: public/js/core.js report()). A sample is taken every SAMPLE_MS and kept for an hour; trouble goes
 // to the server log when it starts and when it is over, and a summary line every LOG_MS, so the daily log files
 // (storage.js) show how the server did at any time. While the thread is held up, what it is busy with is measured
-// (measureThread) and said with the warning and in the log.
+// (measureThread) and said with the warning and in the log. What the CPU is used for, by kind of work, is read
+// with every sample too (cpuSplit) and shown as the average of the last ten minutes (cpuByWork).
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,8 +15,10 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { STORAGE_DIR, VERSION } from './config.js';
 import { disk } from './storage.js';
 import { db, siteUsage } from './db.js';
-import { pipelineStats, streamCounts, easeLoad, motionLight, motionEased, watchMotionCost } from './stream.js';
-import { relayStatus } from './relay.js';
+import { pipelineStats, streamCounts, easeLoad, motionLight, motionEased, watchMotionCost, streamPids, onceCost } from './stream.js';
+import { relayStatus, relayPid } from './relay.js';
+import { runnerPid } from './runner.js';
+import { cpuMeter } from './cpu.js';
 import { clientCount } from './events.js';
 import { aiStatus, aiTrouble } from './analyzer.js';
 import { usageDay } from './openrouter.js';
@@ -26,7 +29,7 @@ import { cameraHealth, healthWarnings } from './camera-health.js';
 
 const SAMPLE_MS = 10e3, KEEP = 360, LOG_MS = 600e3, MAX_REPORTS = 100;
 const startedAt = Date.now();
-const samples = [];              // newest last: { t, cpu, load, mem, rss, loop, loopMax, rx, tx, pipelines, live, failing, frames, restarts, browsers, video }
+const samples = [];              // newest last: { t, cpu, load, mem, rss, loop, loopMax, rx, tx, pipelines, live, failing, frames, restarts, browsers, video, split }
 const reports = [];              // newest first: what browsers reported
 const gauges = {};               // name -> () => number: counts other modules keep (index.js: open video sockets)
 const loop = monitorEventLoopDelay({ resolution: 20 });
@@ -89,6 +92,46 @@ const busiestText = b => `In ${Math.round(b.ms / 1000)} s measured at ${fmtHM(b.
 
 export const gauge = (name, fn) => { gauges[name] = fn; };
 
+// ---------- what the CPU is used for ----------
+// One sample's split (cpu.js cpuMeter; null where it cannot be read: not Linux, the first sample): { rows: [{ kind,
+// cores, n, names }], made: the CPU seconds the ffmpegs run once said they used, by what they made (stream.js
+// onceCost) }. The kinds: the server's own threads ('main', 'detector', 'faces', 'pictures', 'threads'), each
+// camera stream's ffmpeg by its use and the stream it reads ('stream:ai:main'…), the helper with the ffmpegs it
+// runs once ('runs'), the live relay ('relay'), an alert clip's encoder and whatever else the server ran and waited
+// for ('clips'), and any other program it started ('programs').
+const meter = cpuMeter();
+let madeBefore = null;
+function cpuSplit() {
+  const rows = meter({ kinds: new Map([...streamPids(), [runnerPid(), 'runs'], [relayPid(), 'relay']].filter(([pid]) => pid)), rest: p => (!p || p.name === 'ffmpeg' ? 'clips' : 'programs') });
+  const now = onceCost(), made = madeBefore && Object.fromEntries(Object.entries(now).map(([k, v]) => [k, v - madeBefore[k]]));
+  madeBefore = now;
+  return rows && { rows, made };
+}
+// The split over these samples (the last ten minutes), averaged: { seconds: how long they cover, cores: the
+// machine's, rows: [{ kind, cores, n (threads or programs of it in the newest sample), names, parts }] most first };
+// null while no sample has one. 'outside': what the machine's busy CPU holds beyond the server's own (the system,
+// other programs on it). parts, of 'runs': its cores divided by what the runs made ([{ what, cores }]).
+const SPLIT_SAMPLES = 60, round2 = v => Math.round(v * 100) / 100;
+export function cpuByWork(of = samples.slice(-SPLIT_SAMPLES)) {
+  const recent = of.filter(x => x.split); if (!recent.length) return null;
+  const cores = os.cpus().length, by = new Map(), made = {}, newest = new Map(recent.at(-1).split.rows.map(r => [r.kind, r]));
+  let outside = 0;
+  for (const s of recent) {
+    let own = 0;
+    for (const r of s.split.rows) { by.set(r.kind, (by.get(r.kind) || 0) + r.cores); own += r.cores; }
+    for (const [k, v] of Object.entries(s.split.made || {})) made[k] = (made[k] || 0) + v;
+    outside += Math.max(0, s.cpu / 100 * cores - own);
+  }
+  const all = Object.values(made).reduce((a, b) => a + b, 0);
+  const rows = [...by, ['outside', outside]].map(([kind, sum]) => {
+    const c = sum / recent.length, r = { kind, cores: round2(c), n: newest.get(kind)?.n || 0 };
+    if (newest.get(kind)?.names?.length) r.names = newest.get(kind).names;
+    if (kind === 'runs' && all > 0) r.parts = Object.entries(made).filter(([, v]) => v > 0).map(([what, v]) => ({ what, cores: round2(c * v / all) })).sort((a, b) => b.cores - a.cores);
+    return r;
+  }).sort((a, b) => b.cores - a.cores);
+  return { seconds: recent.length * SAMPLE_MS / 1000, cores, rows };
+}
+
 const cpuTimes = () => os.cpus().reduce((a, c) => { const t = c.times; a.busy += t.user + t.nice + t.sys + t.irq; a.all += t.user + t.nice + t.sys + t.irq + t.idle; return a; }, { busy: 0, all: 0 });
 // Bytes in and out over the network since the machine (in Docker: the container) started; Linux only.
 function netBytes() {
@@ -114,7 +157,7 @@ function sample() {
     rx: !net ? null : sec && last.net ? Math.round((net.rx - last.net.rx) * 8 / sec / 1e4) / 100 : 0, tx: !net ? null : sec && last.net ? Math.round((net.tx - last.net.tx) * 8 / sec / 1e4) / 100 : 0,
     pipelines: pl.length, live: pl.filter(p => p.status === 'live').length, failing: pl.filter(p => p.status === 'error').length,
     fps: sec ? Math.max(0, Math.round((frames - last.frames) / sec * 10) / 10) : 0, restarts: streamCounts.restarts, damaged: streamCounts.damaged,
-    browsers: clientCount(), video: Object.fromEntries(Object.entries(gauges).map(([k, fn]) => [k, fn()]))
+    browsers: clientCount(), video: Object.fromEntries(Object.entries(gauges).map(([k, fn]) => [k, fn()])), split: cpuSplit()
   };
   loop.reset();
   last = { t: now, cpu, net, frames };
@@ -169,7 +212,8 @@ export function noteReport(user, body, ua) {
 export function systemStatus(siteIds) {
   const s = samples.at(-1) || sample(), d = disk(STORAGE_DIR), day = usageDay();
   return {
-    now: s, warnings: warnings(s, siteIds, true), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
+    now: { ...s, split: undefined }, warnings: warnings(s, siteIds, true), history: samples.map(x => ({ t: x.t, cpu: x.cpu, mem: x.mem, loop: x.loopMax, rx: x.rx, fps: x.fps })),
+    cpu: cpuByWork(),
     host: { name: os.hostname(), platform: `${os.type()} ${os.release()}`, cores: os.cpus().length, cpuModel: os.cpus()[0]?.model || '', memTotal: os.totalmem(), node: process.version, version: VERSION, startedAt, disk: d },
     relay: relayStatus(),
     pipelines: streams().filter(p => siteIds(p.siteId)),
@@ -200,5 +244,7 @@ export function startMetrics() {
   setInterval(() => {
     const s = samples.at(-1), since = samples.slice(-LOG_MS / SAMPLE_MS), avg = k => Math.round(since.reduce((n, x) => n + x[k], 0) / since.length);
     console.log(`[health] cpu ${avg('cpu')}% load ${s.load} mem ${s.mem}% app ${Math.round(s.rss / 1e6)} MB thread delay max ${Math.max(...since.map(x => x.loopMax))} ms, net in ${s.rx ?? '?'} Mbit/s, streams ${s.live}/${s.pipelines} live (${s.restarts} restarts and ${s.damaged} damaged pictures left out since start), ${s.browsers} browsers`);
+    const work = cpuByWork(since);
+    if (work) console.log(`[health] cpu by work, in cores of ${work.cores}: ${work.rows.filter(r => r.cores >= 0.05).map(r => `${r.kind} ${r.cores}${r.parts ? ` (${r.parts.map(p => `${p.what} ${p.cores}`).join(', ')})` : ''}`).join(', ') || 'next to none'}`);
   }, LOG_MS).unref();
 }

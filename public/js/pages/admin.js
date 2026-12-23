@@ -95,6 +95,38 @@ function detectionCard(d, of) {
     <div class="bars" style="margin-top:8px">${d.models.map(m => `<div><span>${MODEL_NAMES[m.key] || esc(m.key)}</span><span class="mono small muted">${m.here ? `${(m.size / 1e6).toFixed(m.size < 1e7 ? 1 : 0)} MB` : 'not downloaded'}</span></div>`).join('')}</div>
     ${missing.length ? `<p class="muted small" style="margin:8px 0 0">Not downloaded yet: ${missing.length} of ${d.models.length}. Each is fetched once a camera needs it.</p>` : ''}</section>`;
 }
+// What the server's CPU is used for (server/metrics.js cpuByWork, measured by server/cpu.js): each kind of work
+// with the processor cores it kept busy on average, most first. w: { seconds, cores, rows: [{ kind, cores, n, names,
+// parts }] }. A kind's [name, what it is]; a camera stream's kind is 'stream:<use>:<the stream read>'.
+const WORK = {
+  main: ['Main thread', 'The one thread every request, video frame and AI result passes through'],
+  detector: ['Detectors', 'People, poses, hands, goods, bank notes and plates, found on the pictures'],
+  faces: ['Face recognition', 'Faces found on the pictures and compared with the saved people'],
+  pictures: ['Picture worker', 'Zones and marks drawn on pictures, snapshots resized'],
+  threads: ["The app's other threads", "Files, memory, and any thread of the detection engine that is not one worker's own"],
+  runs: ["Looks' pictures and videos", 'ffmpeg run once for each: the moments of a look, its video, close-ups, single pictures'],
+  clips: ['Alert clips', "Their encoding, and anything else the server ran once itself"],
+  relay: ['Live relay (go2rtc)', 'Smooth live video for the tiles'],
+  programs: ['Other programs the server started', ''],
+  outside: ['Everything else on this machine', 'The system and other programs: the busy CPU that is not this app']
+};
+const MADE = { video: 'videos', moments: 'moments and track sheets', closeup: 'close-ups', picture: 'single pictures' };
+const STREAM_READ = { main: 'main streams', sub: 'sub-streams' };
+function workName(kind) {
+  const [, use, read] = /^stream:([^:]*):?(.*)$/.exec(kind) || [];
+  if (use === undefined) return WORK[kind] || [kind, ''];
+  return [`Cameras read: ${USE[use] || use}${STREAM_READ[read] ? `, ${STREAM_READ[read]}` : ''}`, 'ffmpeg receiving and decoding the cameras for this use'];
+}
+function cpuCard(w) {
+  const mins = Math.max(1, Math.round(w.seconds / 60)), cores = v => (v < 0.995 ? v.toFixed(2) : v.toFixed(1));
+  return `<section class="card" style="margin-top:14px"><div class="hd"><h3>${ic('zap', 'sm')} CPU by kind of work</h3><span class="muted small">processor cores kept busy, of ${w.cores}: the average of the last ${mins} minute${mins === 1 ? '' : 's'}</span></div>
+    <div class="bars work">${w.rows.filter(r => r.cores >= 0.005).map(r => {
+      const [name, what] = workName(r.kind), share = Math.round(r.cores / w.cores * 100);
+      const more = [r.parts?.length ? r.parts.map(p => `${MADE[p.what] || esc(p.what)} ${cores(p.cores)}`).join(' · ') : '', r.names?.length ? r.names.map(esc).join(', ') : ''].filter(Boolean).join(' · ');
+      return `<div title="${esc(what)}"><span>${esc(name)}${more ? `<small class="muted"> ${more}</small>` : ''}</span><span class="b" style="width:${Math.min(100, r.cores / w.cores * 100)}%"></span><span class="mono">${cores(r.cores)} · ${share}%</span></div>`;
+    }).join('') || '<div class="empty">Next to nothing is running.</div>'}</div>
+    <p class="muted small" style="margin:10px 0 0">Read from each thread's and each program's own count of the CPU time it used. A program that came and went between two readings is counted when it ends, from what its starter waited for.</p></section>`;
+}
 // The cameras the server reads, as the camera health service sees them (server/camera-health.js). d: the server's
 // detection engine, whose threads read the pictures (none: a site server on an older build).
 const HEALTH_STATE = { ok: ['Well', 'ok'], learning: ['Learning its view', 'info'], problem: ['Needs a look', 'critical'] };
@@ -136,6 +168,7 @@ async function system(el, of = '') {
       </div>
       <section class="card"><div class="hd"><h3>Last hour</h3><span class="sp"></span><div class="seg syscharts">${SYS_CHARTS.map(([k, l]) => `<button class="${sysChart === k ? 'on' : ''}" data-act="sys-chart" data-v="${k}">${l}</button>`).join('')}</div></div>
         ${areaChart(pts.map(x => x[sysChart] ?? 0), pts.map(x => fmtHM(x.t)), { h: 200 })}</section>
+      ${s.cpu ? cpuCard(s.cpu) : ''}
       <div class="dgrid" style="margin-top:14px">
         <section class="card"><div class="hd"><h3>${ic('live', 'sm')} Video streams</h3><span class="muted small">one ffmpeg per camera and use, shared by everyone</span></div>
           <div class="bars">${Object.entries(by).map(([k, v]) => `<div><span>${USE[k] || esc(k)}</span><span class="b" style="width:${v.live / Math.max(1, v.n) * 100}%"></span><span class="mono">${v.live}/${v.n}</span></div>`).join('') || '<div class="empty">No stream is running.</div>'}</div>

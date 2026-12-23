@@ -316,6 +316,9 @@ dl.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .bars{display:flex;flex-direction:column;gap:8px}
 .bars div{display:grid;grid-template-columns:160px 1fr 40px;gap:8px;align-items:center;font-size:13px}
 .bars span.b{height:10px;border-radius:9px;background:var(--accent)}
+.bars.work div{grid-template-columns:minmax(120px,2fr) minmax(40px,3fr) 92px}
+.bars.work small{display:block}
+.bars.work .mono{text-align:right;white-space:nowrap}
 .setlist{display:flex;flex-direction:column;gap:8px;max-width:900px}
 .setlist a{display:flex;align-items:center;gap:14px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:11px;color:var(--ink);text-decoration:none}
 .setlist a:hover{border-color:var(--accent)}

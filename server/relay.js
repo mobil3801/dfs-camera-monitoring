@@ -147,6 +147,8 @@ export function stopRelay() {
 }
 
 export const relayStatus = () => ({ installed: !!bin, ready, error: lastError });
+// go2rtc's process number while it runs (the CPU split counts it: metrics.js).
+export const relayPid = () => proc?.pid || 0;
 
 // Browser <-> go2rtc WebSocket bridge for /live?cam=<id>&profile=sub|main. The browser speaks go2rtc's MSE
 // protocol ({type:'mse'} request, mime reply, binary fMP4 segments). Messages pass through unchanged, except the

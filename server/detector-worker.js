@@ -83,6 +83,7 @@
 // plateText, plateRect and LABELS: the models (and OpenCV) are loaded in a worker alone.
 import fs from 'node:fs';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
+import { nameThread } from './cpu.js';
 import { decode, nms, iou } from './motion.js';
 import { overlap } from '../public/js/boxes.js';
 import { goodsOf, isGoods } from './goods.js';
@@ -359,6 +360,7 @@ export function plateRect(b, width, height) {
 }
 
 if (!isMainThread) {
+  nameThread('detector'); // before the models: their threads carry the name (the CPU split, cpu.js)
   await loadCv();
   // threads: the CPU threads of one model run (detector.js: the tuning's); cache: where the engine keeps the models
   // it compiled (inference.js).

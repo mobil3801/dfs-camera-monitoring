@@ -16,6 +16,7 @@ import { recorderUrl, maskUrl } from './brands.js';
 import { fitWidth, fitFrameAsync, DamageCheck, GW, GH, TRACK_W, TRACK_H } from './motion.js';
 import { once } from './shared.js';
 import { runOnce, endProcess, allEnded, stopRunner, END_GRACE_MS } from './runner.js';
+import { cpuSeconds } from './cpu.js';
 
 // Output profiles. 'sub' feeds the grid, 'main' the focused/HD view, 'ai' the analyzer, 'face' face recognition
 // (faces.js), 'rec' the alert clips of a camera whose AI reads another stream (clips.js).
@@ -158,18 +159,13 @@ const keyframesOnly = (prof, src, cam) => !!prof.keyframes && (src.type === 'rts
 function ownSubStream(cam, src) { try { return sourceFor(cam, 'main').url !== (src.base || src.url); } catch { return true; } }
 // The budget: all the ffmpegs that decode every frame may together use at most MOTION_CPU of the machine's CPU.
 // metrics.js calls watchMotionCost with every sample (10 s), which measures what each of them used since the last
-// one (Linux: /proc; where that cannot be read there is no budget, only easeLoad). Over the budget OVER_SAMPLES
+// one (cpu.js cpuSeconds, Linux: /proc; where that cannot be read there is no budget, only easeLoad). Over the budget OVER_SAMPLES
 // times in a row (three minutes): the costliest streams go back to keyframes (eased; checkPlan starts them anew)
 // until the rest fits. They stay there until the camera is saved or the server restarts, like noCopy.
 const MOTION_CPU = 0.1, OVER_SAMPLES = 18;
 const eased = new Set(); // camIds
 let overRun = 0;
 export const motionEased = () => eased.size;
-// CPU seconds a process has used so far, all its threads (fields 14 and 15 of /proc/<pid>/stat, in 1/100 s); null
-// where there is no /proc.
-function cpuSeconds(pid) {
-  try { const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'), f = s.slice(s.lastIndexOf(')') + 2).split(' '); return (+f[11] + +f[12]) / 100; } catch { return null; }
-}
 export function watchMotionCost() {
   const now = Date.now(), used = []; // [{ p, cpu: CPU cores it used }]
   for (const p of pipelines.values()) {
@@ -275,7 +271,8 @@ export function explainError(stderr) {
   if (/No such file/i.test(s)) return 'File not found on the server.';
   // ffmpeg ended without one picture: its last lines are then its progress line and "Conversion failed!", which say nothing.
   if (/received no packets|Could not open encoder before EOF|Output file is empty/i.test(s)) return 'No picture could be made: the video has none at the moment asked for, or none that can be decoded.';
-  const last = s.trim().split(/[\r\n]+/).map(l => l.trim()).filter(l => l && !/^frame=\s*\d+\s+fps=/.test(l) && l !== 'Conversion failed!').slice(-2).join(' ');
+  // Nor do its closing lines at the 'info' level: what it wrote, what the run cost (-benchmark), the encoder's totals.
+  const last = s.trim().split(/[\r\n]+/).map(l => l.trim()).filter(l => l && !/^(frame=\s*\d+\s+fps=|bench: |\[(out|in)#|\[libx264 @|video:\d)/.test(l) && l !== 'Conversion failed!').slice(-2).join(' ');
   return last ? maskUrl(last).slice(0, 300) : 'Stream failed with no error message.';
 }
 
@@ -350,6 +347,15 @@ export async function grabFirst(sources, opts) {
   }
   throw new Error(errs.join(' · ') || 'No source');
 }
+// What the ffmpegs run once used of the CPU, in seconds since the server started, by what they made: a look's video
+// (stripVideo), a look's moments (a strip of a camera's video, a shopper's track sheet), a close-up (a region cut
+// large), a single picture (a camera's test, a snapshot fitted). ffmpeg says it itself as it ends (-benchmark, a
+// line at its 'info' level: "bench: utime=0.109s stime=0.078s"); one that was ended early says nothing and counts
+// for nothing here. The System tab's CPU split divides these programs' CPU by it (metrics.js cpuByWork).
+const spent = { video: 0, moments: 0, closeup: 0, picture: 0 };
+function count(what, err) { const m = /bench: utime=([\d.]+)s stime=([\d.]+)s/.exec(err || ''); if (m) spent[what] += +m[1] + +m[2]; }
+export const onceCost = () => ({ ...spent });
+
 // input: what to feed on stdin (a fetched snapshot to cut a region from, or held video). strip: grabOnce's.
 // ffmpeg is started by the server's helper process (runner.js runOnce), not on the server's thread.
 async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, strip = null, follow = null) {
@@ -366,9 +372,10 @@ async function ffmpegOnce(src, width, timeoutMs, input = null, region = null, st
   const cut = strip && src.type === 'ts';
   const size = strip ? `${cut ? `trim=start=${(src.ss || 0).toFixed(3)},setpts=PTS-STARTPTS,` : ''}${src.type === 'jpeg' ? '' : `fps=${(strip.frames / strip.seconds).toFixed(4)},`}${crop || TRUE_WIDTH}scale=${width}:-2:flags=lanczos,tile=${strip.cols}x${Math.ceil(strip.frames / strip.cols)}:padding=0`
     : region ? `${crop}scale='min(max(iw,${width}),${width * 2})':-2:flags=lanczos` : fitScale(width);
-  const args = ['-hide_banner', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
+  const args = ['-hide_banner', '-benchmark', '-loglevel', 'info', ...inputArgs(cut ? { ...src, ss: 0 } : src, !!region || !strip).filter(a => a !== '-re'), // one picture of a live stream: its first keyframe (grabOnce)
     '-frames:v', '1', '-an', '-vf', size, '-q:v', region ? '2' : '4', '-f', 'mjpeg', 'pipe:1'];
   const r = await runOnce(ffmpegPath, args, { input, timeoutMs });
+  count(strip ? 'moments' : region ? 'closeup' : 'picture', r.err);
   // What is fed on stdin is the server's own: no device is waited for, the server is busy.
   if (r.timedOut) throw new Error(input ? `Not made within ${timeoutMs / 1000} s: the server is busy (it is cut from video and pictures the server already holds).` : explainError(r.err + '\ntimed out'));
   if (r.out.length > 100) return { jpeg: r.out, info: parseInfo(r.err) };
@@ -391,11 +398,12 @@ let videos = 0;
 export async function stripVideo(jpeg, { frames, cols, fill = [] }, timeoutMs = 15000) {
   const file = path.join(os.tmpdir(), `look-${process.pid}-${++videos}.mp4`), rows = Math.ceil(frames / cols);
   const copy = fill.map(([k, g], i) => `split[a${i}][b${i}];[b${i}]crop=iw/${cols}:ih/${rows}:iw/${cols}*${g % cols}:ih/${rows}*${Math.floor(g / cols)}[c${i}];[a${i}][c${i}]overlay=main_w/${cols}*${k % cols}:main_h/${rows}*${Math.floor(k / cols)}:format=auto,`).join('');
-  const args = ['-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an',
+  const args = ['-hide_banner', '-benchmark', '-loglevel', 'info', '-nostats', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an',
     '-vf', `${copy}untile=${cols}x${rows},setpts=N/TB,tpad=stop_mode=clone:stop_duration=1,fps=${VIDEO_FPS},format=yuv420p`, '-frames:v', String(frames * VIDEO_FPS),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-movflags', '+faststart', '-f', 'mp4', '-y', file];
   try {
     const r = await runOnce(ffmpegPath, args, { input: jpeg, timeoutMs });
+    count('video', r.err);
     if (r.timedOut) throw new Error(`Not made within ${timeoutMs / 1000} s: the server is busy (it is made from pictures the server already holds).`);
     const mp4 = await fs.promises.readFile(file).catch(() => null);
     if (!(mp4?.length > 1000)) throw new Error(explainError(r.err));
@@ -835,6 +843,9 @@ export function cameraStatus(camId) {
   return err ? { status: 'error', error: err.error } : { status: 'starting' };
 }
 
+// Every running stream's ffmpeg with the kind of work it counts for in the CPU split (cpu.js cpuMeter kinds):
+// [[pid, 'stream:<profile>:<the stream it reads: main, sub>']].
+export const streamPids = () => [...pipelines.values()].filter(p => p.proc?.pid).map(p => [p.proc.pid, `stream:${p.profileName}:${p.streamName}`]);
 // via: the live source an AI stream reads now, when it has several (liveSources VIA: 'RTSP', 'RTSP over HTTP', 'HTTP stream', 'HTTP snapshots').
 export function pipelineStats() {
   return [...pipelines.values()].map(p => ({ key: p.key, status: p.status, error: p.error, subs: p.subs, frames: p.frames, damaged: p.damaged, bytes: p.bytes, lastFrameAt: p.lastFrameAt, ffmpeg: !!p.proc, via: p.chainLen > 1 ? p.srcVia : '' }));

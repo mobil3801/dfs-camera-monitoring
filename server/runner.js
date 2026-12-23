@@ -62,6 +62,8 @@ function run(file, args, { input = null, timeoutMs = 0, errMax = 20000 } = {}) {
 // helper is ended: its 'exit' starts the next one.
 const HELPER = '--runs-programs', RESTART_MS = 1000, LATE_MS = END_GRACE_MS + 3000;
 let helper = null, wanted = false, seq = 0;
+// The helper's process number while there is one (the CPU split counts it and what it starts: metrics.js).
+export const runnerPid = () => helper?.pid || 0;
 const jobs = new Map();
 // The helper keeps the server's process alive only while a job waits for it (so a test that started one ends).
 const hold = h => { if (h.channel) { if ([...jobs.values()].some(j => j.h === h)) h.channel.ref(); else h.channel.unref(); } };
